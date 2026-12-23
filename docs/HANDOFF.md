@@ -4,7 +4,7 @@
 
 ## 当前断点（交接时覆盖，不追加历史）
 
-- **进度**：P1～P4 全部实现，已产出可安装的 MVP 候选 APK（测试签名）；**未做真机验收，未打 `v0.1.0` 标签**。已提交 Git（实现提交 + 文档提交）。
+- **进度**：P1～P4 全部实现，已产出可安装的 MVP 候选 APK（测试签名）；**未做真机验收，未打 `v0.1.0` 标签**。已提交 Git（b832234，含实现与文档）。
 - **关键入口**：`core/`（IR、解析、校验、编译与 9 项单测，含 CT-03～06 golden）；`app/corebridge/`（唯一引用 libbox：`CoreBridge`、`PlatformBridge`）；`app/data/`（`ProfileRepository`、`ResourceService`、`ProfileStore`、`SettingsStore`、`SettingsResolver`、`SpeedTester`、`LogStore`）；`app/service/`（`RunController` 状态机、`WispVpnService`、`ConnectionNotification`、`WispTileService`、`BootReceiver`）；`app/feature/`（home/profiles/proxy/connections/settings 页面）；`app/src/test/`（4 项逻辑单测）；`.github/workflows/ci.yml`；`scripts/fetch-libbox.sh`。
 - **构建与验证结果**（命令均在仓库根目录，JDK 21）：
   - `./gradlew :core:test :app:testDebugUnitTest :app:assembleRelease` → BUILD SUCCESSFUL；`:core:test` 9 tests passed，`:app:testDebugUnitTest` 4 tests passed。
