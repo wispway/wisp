@@ -55,11 +55,11 @@ object Compiler {
         // Resolve which geo/rule-set resources can be used.
         val availableGeoip = resources.geoipFiles.keys
         val availableGeosite = resources.geositeFiles.keys
-        val convertedRuleSets = LinkedHashMap<String, String>()
+        val convertedRuleSets = LinkedHashMap<String, RuleSetConverter.Converted>()
         for (rs in config.ruleSets) {
             val content = resources.ruleSetContents[rs.id] ?: continue
             try {
-                convertedRuleSets[rs.id] = RuleSetConverter.convert(rs.behavior, rs.format, content)
+                convertedRuleSets[rs.id] = RuleSetConverter.convertRules(rs.behavior, rs.format, content)
             } catch (_: Exception) {
                 // Treated as missing during compilation; reported below if referenced.
             }
@@ -78,6 +78,7 @@ object Compiler {
         val businessRules = mutableListOf<JsonObject>()
         var finalTag = defaultProxyTag
         var matchIsReject = false
+        var resolveAdded = false
         if (ruleMode) {
             for (rule in config.rules) {
                 if (rule.type == RuleTypes.MATCH) {
@@ -88,44 +89,17 @@ object Compiler {
                     rule, config, resources, availableGeoip, availableGeosite, convertedRuleSets,
                     declaredGeoip, declaredGeosite, declaredRuleSets, warnings,
                 ) ?: continue
+                // Kernel Lookup follows DNS rules but excludes Fake-IP. Place it only after
+                // preceding domain/no-resolve rules, and never for an unavailable rule set.
+                if (!resolveAdded && rule.noResolve != true) {
+                    val matchesIp = rule.type in RuleTypes.IP_TYPES || (rule.type == RuleTypes.RULE_SET &&
+                        convertedRuleSets[rule.value]?.matchesIp == true)
+                    if (matchesIp) {
+                        businessRules += buildJsonObject { put("action", "resolve") }
+                        resolveAdded = true
+                    }
+                }
                 businessRules += compiled
-            }
-        }
-
-        // Route rule sets + files.
-        val routeRuleSets = mutableListOf<JsonObject>()
-        for (code in declaredGeoip.sorted()) {
-            val bytes = resources.geoipFiles[code] ?: continue
-            val rel = "$ruleSetDirPrefix/geoip-$code.srs"
-            ruleSetFiles[rel] = bytes
-            routeRuleSets += buildJsonObject {
-                put("type", "local")
-                put("tag", "geoip-$code")
-                put("format", "binary")
-                put("path", rel)
-            }
-        }
-        for (code in declaredGeosite.sorted()) {
-            val bytes = resources.geositeFiles[code] ?: continue
-            val rel = "$ruleSetDirPrefix/geosite-$code.srs"
-            ruleSetFiles[rel] = bytes
-            routeRuleSets += buildJsonObject {
-                put("type", "local")
-                put("tag", "geosite-$code")
-                put("format", "binary")
-                put("path", rel)
-            }
-        }
-        for (rsId in config.ruleSets.map { it.id }) {
-            if (rsId !in declaredRuleSets) continue
-            val json = convertedRuleSets[rsId] ?: continue
-            val rel = "$ruleSetDirPrefix/$rsId.json"
-            ruleSetFiles[rel] = json.toByteArray(Charsets.UTF_8)
-            routeRuleSets += buildJsonObject {
-                put("type", "local")
-                put("tag", rsId)
-                put("format", "source")
-                put("path", rel)
             }
         }
 
@@ -134,12 +108,7 @@ object Compiler {
         if (ruleMode) {
             if ("cn" in availableGeosite) {
                 dnsDirectException = true
-                if (declaredGeosite.add("cn")) {
-                    val bytes = resources.geositeFiles.getValue("cn")
-                    val rel = "$ruleSetDirPrefix/geosite-cn.srs"
-                    ruleSetFiles[rel] = bytes
-                    // routeRuleSets order is rebuilt below to stay deterministic
-                }
+                declaredGeosite += "cn"
             } else {
                 warnings += Diagnostic(
                     Codes.W_COMPILE_GEOSITE_CN_MISSING, "dns",
@@ -147,18 +116,18 @@ object Compiler {
                 )
             }
         }
-        // Rebuild rule set declarations including any DNS-only geosite-cn, sorted deterministically.
-        routeRuleSets.clear()
+        val routeRuleSets = mutableListOf<JsonObject>()
         for (code in declaredGeoip.sorted()) {
-            if (code !in resources.geoipFiles) continue
+            ruleSetFiles["$ruleSetDirPrefix/geoip-$code.srs"] = resources.geoipFiles.getValue(code)
             routeRuleSets += localBinaryRuleSet("geoip-$code", "$ruleSetDirPrefix/geoip-$code.srs")
         }
         for (code in declaredGeosite.sorted()) {
-            if (code !in resources.geositeFiles) continue
+            ruleSetFiles["$ruleSetDirPrefix/geosite-$code.srs"] = resources.geositeFiles.getValue(code)
             routeRuleSets += localBinaryRuleSet("geosite-$code", "$ruleSetDirPrefix/geosite-$code.srs")
         }
         for (rs in config.ruleSets) {
             if (rs.id !in declaredRuleSets || rs.id !in convertedRuleSets) continue
+            ruleSetFiles["$ruleSetDirPrefix/${rs.id}.json"] = convertedRuleSets.getValue(rs.id).json.toByteArray()
             routeRuleSets += localSourceRuleSet(rs.id, "$ruleSetDirPrefix/${rs.id}.json")
         }
 
@@ -193,6 +162,14 @@ object Compiler {
                 put("level", normalizeLogLevel(settings.logLevel))
                 put("timestamp", true)
             })
+            // libbox creates a selector cache even without an explicit cache_file. Never let
+            // a previous profile's g_default override the choice compiled from DataStore.
+            putJsonObject("experimental") {
+                putJsonObject("cache_file") {
+                    put("enabled", true)
+                    put("path", "${resources.workDirRel}/selector.db")
+                }
+            }
             put("dns", dns)
             put("inbounds", buildJsonArray { add(tun) })
             put("outbounds", JsonArray(outbounds))
@@ -226,7 +203,7 @@ object Compiler {
     private fun compileRule(
         rule: Rule, config: WispConfig, resources: ResourceSnapshot,
         availableGeoip: Set<String>, availableGeosite: Set<String>,
-        convertedRuleSets: Map<String, String>,
+        convertedRuleSets: Map<String, RuleSetConverter.Converted>,
         declaredGeoip: LinkedHashSet<String>, declaredGeosite: LinkedHashSet<String>,
         declaredRuleSets: LinkedHashSet<String>, warnings: MutableList<Diagnostic>,
     ): JsonObject? {
@@ -346,7 +323,10 @@ object Compiler {
         tls.alpn?.takeIf { it.isNotEmpty() }?.let { alpn ->
             putJsonArray("alpn") { alpn.forEach { add(JsonPrimitive(it)) } }
         }
-        tls.fingerprint?.takeIf { it in Reserved.UTLS_FINGERPRINTS }?.let { fp ->
+        // Reality requires uTLS even when the provider omitted the fingerprint.
+        val fingerprint = tls.fingerprint?.takeIf { it in Reserved.UTLS_FINGERPRINTS }
+            ?: if (tls.reality != null) "chrome" else null
+        fingerprint?.let { fp ->
             putJsonObject("utls") {
                 put("enabled", true)
                 put("fingerprint", fp)
@@ -417,7 +397,8 @@ object Compiler {
             directDns = settings.directDns,
             remoteDoh = settings.remoteDoh,
         )
-        val parsedDoh = NetUtil.parseHttps(dnsSettings.remoteDoh)
+        require(NetUtil.isIpv4(dnsSettings.directDns)) { "直连 DNS 需为 IPv4 地址" }
+        val parsedDoh = requireNotNull(NetUtil.parseHttps(dnsSettings.remoteDoh)) { "远程 DoH 地址无效" }
         val servers = mutableListOf<JsonObject>()
         servers += buildJsonObject {
             put("type", "udp")
@@ -427,9 +408,9 @@ object Compiler {
         servers += buildJsonObject {
             put("type", "https")
             put("tag", DNS_REMOTE)
-            put("server", parsedDoh?.host ?: "1.1.1.1")
-            if (parsedDoh != null && parsedDoh.port != 443) put("server_port", parsedDoh.port)
-            put("path", parsedDoh?.path ?: "/dns-query")
+            put("server", parsedDoh.host)
+            if (parsedDoh.port != 443) put("server_port", parsedDoh.port)
+            put("path", parsedDoh.path)
             put("detour", defaultProxyTag)
             put("domain_resolver", DNS_DIRECT)
             putJsonObject("tls") { put("enabled", true) }
@@ -470,10 +451,12 @@ object Compiler {
             add(JsonPrimitive("fdfe:dcba:9876::1/126"))
         }
         put("mtu", 1500)
+        put("stack", "gvisor")
         put("auto_route", true)
         put("strict_route", true)
         when (settings.perAppMode) {
-            PerAppMode.ALLOW -> if (settings.allowPackages.isNotEmpty()) {
+            PerAppMode.ALLOW -> {
+                require(settings.allowPackages.any { it.isNotBlank() }) { "E-APP-001: 没有可用的所选应用" }
                 putJsonArray("include_package") { settings.allowPackages.distinct().sorted().forEach { add(JsonPrimitive(it)) } }
             }
             PerAppMode.DISALLOW -> if (settings.disallowPackages.isNotEmpty()) {

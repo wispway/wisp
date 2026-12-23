@@ -57,7 +57,7 @@ class BootReceiver : BroadcastReceiver() {
                 }
             } catch (t: Throwable) {
                 runCatching {
-                    app.graph.settingsStore.setStartNotice("开机自动连接失败：${t.message ?: t.javaClass.simpleName}")
+                    app.graph.settingsStore.setStartNotice("开机自动连接失败：${t.javaClass.simpleName}")
                     app.graph.logStore.add(LogStore.LEVEL_WARN, "开机自动连接失败：${t.message ?: t.javaClass.simpleName}")
                 }
             } finally {

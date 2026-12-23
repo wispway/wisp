@@ -32,7 +32,7 @@ object ShareLinkImporter {
         var content = text.trim()
         if (content.isNotEmpty() && !content.contains("://") && looksLikeBase64(content)) {
             val decoded = ParseUtil.decodeBase64Text(content)
-            if (decoded != null && decoded.contains("://")) content = decoded
+            if (decoded != null && decoded.contains("://")) content = decoded.trim().removePrefix("\uFEFF")
         }
 
         var lineNo = 0
@@ -55,7 +55,7 @@ object ShareLinkImporter {
                 "hysteria2", "hy2" -> parseHysteria2(line, where, warnings)
                 "tuic" -> parseTuic(line, where, warnings)
                 else -> {
-                    warnings += Diagnostic(Codes.W_IMPORT_UNKNOWN_LINK, where, "不支持的链接协议 ${scheme}，已跳过")
+                    warnings += Diagnostic(Codes.W_IMPORT_UNKNOWN_LINK, where, "不支持的链接协议，已跳过")
                     null
                 }
             }
@@ -80,7 +80,7 @@ object ShareLinkImporter {
     private data class ParsedNode(val node: Node)
 
     private fun looksLikeBase64(s: String): Boolean =
-        s.length >= 16 && s.none { it.isWhitespace() } && s.all { it.isLetterOrDigit() || it == '+' || it == '/' || it == '=' || it == '-' || it == '_' }
+        s.length >= 16 && s.all { it.isWhitespace() || it.isLetterOrDigit() || it == '+' || it == '/' || it == '=' || it == '-' || it == '_' }
 
     private fun warn(warnings: MutableList<Diagnostic>, code: String, where: String, message: String) {
         warnings += Diagnostic(code, where, message)
@@ -197,7 +197,7 @@ object ShareLinkImporter {
             "none", "" -> tls = null
             "tls" -> tls = tlsFromQuery(q, warnings, where)
             "reality" -> {
-                val pb = q["pb"]?.trim().orEmpty()
+                val pb = ParseUtil.firstNonBlank(q["pbk"], q["pb"])?.trim().orEmpty()
                 if (pb.isEmpty()) {
                     warn(warnings, Codes.W_IMPORT_NODE_INVALID, where, "Reality 缺少公钥，已跳过")
                     return null

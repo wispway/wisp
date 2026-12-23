@@ -91,11 +91,7 @@ private fun NodesTab(graph: AppGraph, config: WispConfig, state: RunState) {
         when (sortMode) {
             1 -> filtered.sortedBy { it.name.lowercase() }
             2 -> filtered.sortedBy { n ->
-                val d = when (val st = speed[n.id]) {
-                    is SpeedState.Success -> st.delayMs
-                    else -> delayForNode(n.id, state.outbounds, state.groups) ?: Int.MAX_VALUE
-                }
-                d
+                delayForNode(n.id, state.outbounds, state.groups, speed[n.id]) ?: Int.MAX_VALUE
             }
             else -> filtered
         }
@@ -181,6 +177,7 @@ private fun NodesTab(graph: AppGraph, config: WispConfig, state: RunState) {
 
 @Composable
 private fun GroupsTab(graph: AppGraph, config: WispConfig, state: RunState) {
+    val speed by graph.speedTester.results.collectAsStateWithLifecycle()
     val index by graph.repository.index.collectAsStateWithLifecycle()
     val settings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = com.wisp.app.data.AppSettings())
     val currentId = index.currentId
@@ -219,7 +216,7 @@ private fun GroupsTab(graph: AppGraph, config: WispConfig, state: RunState) {
                 }
                 group.members.forEach { memberId ->
                     val isSelected = if (connected) kernelSelected == kernelTagOf(memberId) else effectiveSelected == memberId
-                    val memberDelay = delayForNode(kernelTagOf(memberId), state.outbounds, state.groups)
+                    val memberDelay = delayForNode(kernelTagOf(memberId), state.outbounds, state.groups, speed[memberId])
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -247,7 +244,7 @@ private fun GroupsTab(graph: AppGraph, config: WispConfig, state: RunState) {
                         if (memberDelay != null) {
                             Text("$memberDelay ms", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                         }
-                        if (memberId == savedMember && savedMember != null) {
+                        if (memberId == savedMember) {
                             Text("  已手选", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
@@ -310,7 +307,7 @@ private fun RulesTab(config: WispConfig, state: RunState) {
         }
         item {
             Text(
-                "规则按原顺序匹配，首条命中生效（FR-07）。资源在导入/更新时准备，缺失时可能跳过受影响条目并告警。",
+                "规则按原顺序匹配，首条命中生效。资源在导入/更新时准备，缺失时可能跳过受影响条目并告警。",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),

@@ -3,6 +3,9 @@ package com.wisp.app.corebridge
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.LinkProperties
+import android.system.OsConstants
+import io.nekohasekai.libbox.Libbox
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Process
@@ -33,9 +36,9 @@ class SimpleStringIterator(private val items: List<String>) : StringIterator {
     override fun next(): String = items[index++]
 }
 
-private class EmptyNetworkInterfaceIterator : NetworkInterfaceIterator {
-    override fun hasNext(): Boolean = false
-    override fun next(): LibboxNetworkInterface? = null
+private class Interfaces(private val items: Iterator<LibboxNetworkInterface>) : NetworkInterfaceIterator {
+    override fun hasNext() = items.hasNext()
+    override fun next() = items.next()
 }
 
 /**
@@ -44,12 +47,16 @@ private class EmptyNetworkInterfaceIterator : NetworkInterfaceIterator {
  */
 class PlatformBridge(
     private val context: Context,
-    private val openTunHandler: (TunOptions) -> Int,
+    private val vpn: android.net.VpnService,
+    private val attachTun: (android.os.ParcelFileDescriptor) -> Int,
     private val protectHandler: (Int) -> Boolean,
 ) : PlatformInterface {
 
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
-    private val executor = Executors.newSingleThreadExecutor()
+    // Reload reuses this bridge, but a reconnect creates a new one. Keep one worker per process.
+    private companion object {
+        val executor = Executors.newSingleThreadExecutor { Thread(it, "wisp-network") }
+    }
     private val registered = AtomicBoolean(false)
 
     @Volatile
@@ -57,6 +64,7 @@ class PlatformBridge(
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) = scheduleUpdate()
+        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = scheduleUpdate()
         override fun onLost(network: Network) = scheduleUpdate()
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = scheduleUpdate()
     }
@@ -70,13 +78,14 @@ class PlatformBridge(
         val listener = interfaceListener ?: return
         val cm = connectivity ?: return
         try {
+            val preferred = cm.activeNetwork
             var best: Network? = null
             var bestScore = -1
             for (network in cm.allNetworks) {
                 val caps = cm.getNetworkCapabilities(network) ?: continue
                 if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
                 if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
-                var score = 0
+                var score = if (network == preferred) 32 else 0
                 if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) score += 8
                 if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) score += 4
                 if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) score += 3
@@ -118,11 +127,11 @@ class PlatformBridge(
 
     override fun openTun(options: TunOptions?): Int {
         if (options == null) throw IllegalStateException("android: missing tun options")
-        return openTunHandler(options)
+        return attachTun(vpn.establishTun(options))
     }
 
     override fun autoDetectInterfaceControl(fd: Int) {
-        protectHandler(fd)
+        check(protectHandler(fd)) { "无法保护 VPN 出站套接字" }
     }
 
     override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
@@ -132,8 +141,10 @@ class PlatformBridge(
         if (registered.compareAndSet(false, true)) {
             try {
                 connectivity?.registerDefaultNetworkCallback(networkCallback)
-            } catch (_: Throwable) {
+            } catch (e: Exception) {
                 registered.set(false)
+                interfaceListener = null
+                throw e
             }
         }
         scheduleUpdate()
@@ -146,7 +157,39 @@ class PlatformBridge(
         }
     }
 
-    override fun getInterfaces(): NetworkInterfaceIterator = EmptyNetworkInterfaceIterator()
+    // libbox resolves the index reported by updateDefaultInterface against this snapshot.
+    override fun getInterfaces(): NetworkInterfaceIterator {
+        val cm = checkNotNull(connectivity)
+        val items = cm.allNetworks.mapNotNull { network ->
+            val caps = cm.getNetworkCapabilities(network) ?: return@mapNotNull null
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@mapNotNull null
+            val link = cm.getLinkProperties(network) ?: return@mapNotNull null
+            val name = link.interfaceName ?: return@mapNotNull null
+            val iface = runCatching { NetworkInterface.getByName(name) }.getOrNull() ?: return@mapNotNull null
+            val addresses = link.linkAddresses.mapNotNull { prefix ->
+                prefix.address.hostAddress?.substringBefore('%')?.let { "$it/${prefix.prefixLength}" }
+            }
+            val gateways = link.routes.filter { it.isDefaultRoute }.mapNotNull { it.gateway?.hostAddress }
+            LibboxNetworkInterface().apply {
+                setIndex(iface.index)
+                setName(name)
+                setMTU(runCatching { iface.mtu }.getOrDefault(0))
+                setFlags(if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))
+                    OsConstants.IFF_UP or OsConstants.IFF_RUNNING else 0)
+                setType(when {
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> Libbox.InterfaceTypeWIFI
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> Libbox.InterfaceTypeCellular
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> Libbox.InterfaceTypeEthernet
+                    else -> Libbox.InterfaceTypeOther
+                })
+                setMetered(!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
+                setAddresses(SimpleStringIterator(addresses))
+                setDNSServer(SimpleStringIterator(link.dnsServers.mapNotNull { it.hostAddress }))
+                setGateway(SimpleStringIterator(gateways))
+            }
+        }
+        return Interfaces(items.iterator())
+    }
 
     override fun findConnectionOwner(
         ipProtocol: Int,

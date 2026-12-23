@@ -16,7 +16,7 @@ import io.nekohasekai.libbox.OutboundGroup
 import io.nekohasekai.libbox.OutboundGroupItemIterator
 import io.nekohasekai.libbox.OutboundGroupIterator
 import io.nekohasekai.libbox.OverrideOptions
-import io.nekohasekai.libbox.PlatformInterface
+import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.SetupOptions
 import io.nekohasekai.libbox.StatusMessage
 import kotlinx.coroutines.Dispatchers
@@ -27,7 +27,7 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * The only class allowed to reference io.nekohasekai.libbox (ARCH §1).
+ * All libbox bindings stay inside corebridge (ARCH §1).
  * Owns the libbox setup, one CommandServer per VPN service session and one CommandClient
  * for status/log/connection/group snapshots.
  */
@@ -80,12 +80,14 @@ class CoreBridge(private val context: Context) {
 
     /** Throws on invalid configuration (CONTRACT §5 "配置检查"). */
     suspend fun checkConfig(configJson: String) {
+        ensureSetup()
         withContext(Dispatchers.IO) {
             Libbox.checkConfig(configJson)
         }
     }
 
-    suspend fun startServer(handler: CommandServerHandler, platform: PlatformInterface) {
+    suspend fun startServer(platform: PlatformBridge, onStop: () -> Unit, onDebug: (String) -> Unit) {
+        val handler = ServerHandler(onStop, onDebug)
         ensureSetup()
         withContext(Dispatchers.IO) {
             val created = Libbox.newCommandServer(handler, platform)
@@ -141,7 +143,6 @@ class CoreBridge(private val context: Context) {
             options.addCommand(Libbox.CommandLog)
             options.addCommand(Libbox.CommandConnections)
             options.addCommand(Libbox.CommandOutbounds)
-            options.addCommand(Libbox.CommandClashMode)
             val newClient = Libbox.newCommandClient(handler, options)
             client = newClient
             clientConnections = Libbox.newConnections()
@@ -254,7 +255,7 @@ class CoreBridge(private val context: Context) {
                     items = items,
                 )
             }
-            listener?.onGroups(groups)
+            if (active()) listener?.onGroups(groups)
         }
 
         override fun writeOutbounds(message: OutboundGroupItemIterator) {
@@ -269,7 +270,7 @@ class CoreBridge(private val context: Context) {
                     urlTestDelay = item.getURLTestDelay(),
                 )
             }
-            listener?.onOutbounds(items)
+            if (active()) listener?.onOutbounds(items)
         }
 
         override fun writeLogs(messageList: LogIterator) {
@@ -279,7 +280,7 @@ class CoreBridge(private val context: Context) {
                 val entry: LogEntry = messageList.next() ?: continue
                 lines += CoreLogLine(entry.getLevel(), entry.getMessage() ?: "")
             }
-            if (lines.isNotEmpty()) listener?.onLogs(lines)
+            if (active() && lines.isNotEmpty()) listener?.onLogs(lines)
         }
 
         override fun clearLogs() {
@@ -288,10 +289,10 @@ class CoreBridge(private val context: Context) {
 
         override fun writeConnectionEvents(events: io.nekohasekai.libbox.ConnectionEvents?) {
             if (!active() || events == null) return
-            val connections = synchronized(clientLock) { clientConnections } ?: return
+            val connections = synchronized(clientLock) { if (active()) clientConnections else null } ?: return
             runCatching {
                 connections.applyEvents(events)
-                connections.filterState(1)
+                connections.filterState(Libbox.ConnectionStateActive.toInt())
                 val list = mutableListOf<CoreConnection>()
                 val iterator = connections.iterator()
                 while (iterator.hasNext()) {
@@ -320,7 +321,9 @@ class CoreBridge(private val context: Context) {
                         createdAtMs = created,
                     )
                 }
-                listener?.onConnections(list)
+                if (active()) listener?.onConnections(list)
+            }.onFailure {
+                if (active()) listener?.onClientDisconnected("读取活动连接失败：${it.javaClass.simpleName}")
             }
         }
 
@@ -329,5 +332,22 @@ class CoreBridge(private val context: Context) {
         override fun updateClashMode(newMode: String?) = Unit
 
         override fun setDefaultLogLevel(level: Int) = Unit
+    }
+
+    private class ServerHandler(
+        private val onStop: () -> Unit,
+        private val onDebug: (String) -> Unit,
+    ) : CommandServerHandler {
+        override fun connectSSHAgent(): Int = 0
+        override fun getSystemProxyStatus(): SystemProxyStatus = SystemProxyStatus()
+        override fun serviceReload() {}
+        override fun serviceStop() {
+            onStop()
+        }
+        override fun setSystemProxyEnabled(enabled: Boolean) {}
+        override fun triggerNativeCrash() {}
+        override fun writeDebugMessage(message: String?) {
+            if (!message.isNullOrBlank()) onDebug(message)
+        }
     }
 }

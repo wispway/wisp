@@ -50,6 +50,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wisp.app.AppGraph
+import com.wisp.core.util.NetUtil
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import com.wisp.app.BuildConfig
 import com.wisp.app.data.AppSettings
 import com.wisp.app.service.ConnPhase
@@ -74,6 +76,7 @@ fun SettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val kernelVersion = remember { graph.bridge.kernelVersion }
+    var fakeIp by remember(settings.fakeIpOverride) { mutableStateOf(settings.fakeIpOverride) }
     var dnsDirect by remember(settings.dnsDirect) { mutableStateOf(settings.dnsDirect ?: "") }
     var dnsRemote by remember(settings.dnsRemote) { mutableStateOf(settings.dnsRemote ?: "") }
     var speedtestUrl by remember(settings.speedtestUrl) { mutableStateOf(settings.speedtestUrl) }
@@ -94,7 +97,7 @@ fun SettingsScreen(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
         )
 
-        SectionCard("分应用代理（FR-08）") {
+        SectionCard("分应用代理") {
             Text(
                 when (settings.perAppMode) {
                     PerAppMode.ALL -> "全部应用：除 Wisp 自身外全部进入 VPN。"
@@ -131,24 +134,18 @@ fun SettingsScreen(
             )
         }
 
-        SectionCard("DNS（FR-09）") {
+        SectionCard("DNS") {
             Text(
-                "未设置时继承当前配置；用户覆盖优先，重连/应用设置后生效。Fake-IP 默认开启；开启时 A 查询在规则/全局模式按约定返回 198.18.0.0/15 虚拟地址，AAAA 等走远程真实解析。直连 DNS 默认 223.5.5.5，远程 DoH 默认 https://1.1.1.1/dns-query。",
+                "留空继承当前配置。点击“保存 DNS 设置”后，已连接时立即应用，否则下次连接生效。Fake-IP 默认开启；开启时 A 查询在规则/全局模式按约定返回 198.18.0.0/15 虚拟地址，AAAA 等走远程真实解析。直连 DNS 默认 223.5.5.5，远程 DoH 默认 https://1.1.1.1/dns-query。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(6.dp))
             Text("Fake-IP", style = MaterialTheme.typography.labelLarge)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = settings.fakeIpOverride == null, onClick = {
-                    scope.launch { graph.settingsStore.setFakeIpOverride(null); toast("Fake-IP 已改为继承配置") }
-                }, label = { Text("继承配置") })
-                FilterChip(selected = settings.fakeIpOverride == true, onClick = {
-                    scope.launch { graph.settingsStore.setFakeIpOverride(true); toast("Fake-IP 已设为开启") }
-                }, label = { Text("开启") })
-                FilterChip(selected = settings.fakeIpOverride == false, onClick = {
-                    scope.launch { graph.settingsStore.setFakeIpOverride(false); toast("Fake-IP 已设为关闭") }
-                }, label = { Text("关闭") })
+                FilterChip(selected = fakeIp == null, onClick = { fakeIp = null }, label = { Text("继承配置") })
+                FilterChip(selected = fakeIp == true, onClick = { fakeIp = true }, label = { Text("开启") })
+                FilterChip(selected = fakeIp == false, onClick = { fakeIp = false }, label = { Text("关闭") })
             }
             Spacer(Modifier.height(6.dp))
             OutlinedTextField(
@@ -178,9 +175,18 @@ fun SettingsScreen(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
+                    val direct = dnsDirect.trim()
+                    val remote = dnsRemote.trim()
+                    if (direct.isNotEmpty() && !NetUtil.isIpv4(direct)) {
+                        toast("直连 DNS 请填 IPv4 地址或留空")
+                        return@Button
+                    }
+                    if (remote.isNotEmpty() && !NetUtil.isValidHttpsUrl(remote)) {
+                        toast("远程 DoH 请填 HTTPS 地址，不含账号、查询参数或片段")
+                        return@Button
+                    }
                     scope.launch {
-                        graph.settingsStore.setDnsDirect(dnsDirect.trim().ifEmpty { null })
-                        graph.settingsStore.setDnsRemote(dnsRemote.trim().ifEmpty { null })
+                        graph.settingsStore.setDns(direct, remote, fakeIp)
                         graph.controller.reapplySettings()
                         toast(if (state.phase == ConnPhase.CONNECTED) "DNS 设置已保存并尝试应用" else "DNS 设置已保存，下次连接生效")
                     }
@@ -188,7 +194,7 @@ fun SettingsScreen(
             }
         }
 
-        SectionCard("启动与恢复（FR-12）") {
+        SectionCard("启动与恢复") {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("切模式自动重连", style = MaterialTheme.typography.bodyLarge)
@@ -229,7 +235,7 @@ fun SettingsScreen(
             }
         }
 
-        SectionCard("测速地址（FR-15）") {
+        SectionCard("测速地址") {
             OutlinedTextField(
                 value = speedtestUrl,
                 onValueChange = { speedtestUrl = it },
@@ -246,6 +252,10 @@ fun SettingsScreen(
             Spacer(Modifier.height(4.dp))
             Button(onClick = {
                 val v = speedtestUrl.trim().ifEmpty { AppSettings.DEFAULT_SPEEDTEST_URL }
+                if (v.toHttpUrlOrNull() == null) {
+                    toast("请填写有效的 HTTP 或 HTTPS 测速地址")
+                    return@Button
+                }
                 scope.launch {
                     graph.settingsStore.setSpeedtestUrl(v)
                     graph.controller.reapplySettings()
@@ -254,7 +264,7 @@ fun SettingsScreen(
             }) { Text("保存测速地址") }
         }
 
-        SectionCard("日志级别（FR-15）") {
+        SectionCard("日志级别") {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 AppSettings.LOG_LEVELS.forEach { lvl ->
                     FilterChip(
@@ -365,11 +375,9 @@ private fun PerAppScreen(graph: AppGraph, settings: AppSettings, onBack: () -> U
             Button(
                 onClick = {
                     scope.launch {
-                        graph.settingsStore.setPerAppMode(mode)
-                        graph.settingsStore.setAllowPackages(allow)
-                        graph.settingsStore.setDisallowPackages(disallow)
+                        graph.settingsStore.setPerApp(mode, allow, disallow)
                         if (mode == PerAppMode.ALLOW && allow.isEmpty()) {
-                            Toast.makeText(context, "已保存；注意：仅代理模式下名单为空时连接会被拒绝", Toast.LENGTH_LONG).show()
+                            Toast.makeText(context, "名单为空，未应用；请先选择应用，原连接不会改变", Toast.LENGTH_LONG).show()
                         } else {
                             Toast.makeText(context, "名单已保存", Toast.LENGTH_SHORT).show()
                         }
@@ -377,7 +385,7 @@ private fun PerAppScreen(graph: AppGraph, settings: AppSettings, onBack: () -> U
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
-            ) { Text("应用名单与模式") }
+            ) { Text("保存名单与模式") }
             Text(
                 "保存后若已连接会立即重载内核；未连接则下次连接生效。Wisp 自身始终不进入 VPN。",
                 style = MaterialTheme.typography.labelSmall,

@@ -105,7 +105,7 @@ object Normalizer {
                     val targetOk = target in nodeIds || target in nowGroups || target == Targets.DIRECT || target == Targets.REJECT
                     if (!targetOk) {
                         warnings += Diagnostic(Codes.W_IMPORT_TARGET_MISSING, "rules.MATCH", "兜底规则目标不存在，已丢弃并重新补齐")
-                        rules.clear()
+                        rules.removeAt(last)
                         changed = true
                         continue
                     }

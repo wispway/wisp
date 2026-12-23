@@ -29,7 +29,14 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.time.Instant
 
+enum class RuntimeSlot(val path: String) {
+    FIRST("work/session-a"), SECOND("work/session-b"), VERIFY("work/verify");
+
+    fun alternate() = if (this == FIRST) SECOND else FIRST
+}
+
 data class CompiledRuntime(
+    val slot: RuntimeSlot,
     val configJson: String,
     val ruleSetFiles: Map<String, ByteArray>,
     val warnings: List<Diagnostic>,
@@ -41,9 +48,6 @@ data class PreparedProfile(
     val config: WispConfig,
     val manifest: List<CachedResource>,
     val warnings: List<Diagnostic>,
-    val isUpdate: Boolean,
-    val cleanedSelections: Map<String, String>,
-    val selectionsChanged: Boolean,
 )
 
 sealed class PrepareOutcome {
@@ -160,8 +164,6 @@ class ProfileRepository(
         name: String,
         sourceUrl: String?,
         previousManifest: List<CachedResource>,
-        cleanedSelections: Map<String, String>,
-        selectionsChanged: Boolean,
     ): PrepareOutcome {
         val format = ProfileParser.detect(text)
         var providerWarnings: List<Diagnostic> = emptyList()
@@ -190,8 +192,10 @@ class ProfileRepository(
         val warnings = (providerWarnings + outcome.warnings + resolved.warnings).toMutableList()
 
         val settings = settingsStore.current()
-        val effective = SettingsResolver.effectiveSettings(config, settings, packageFilter = null, selfPackage = null)
-        val compiled = compileWith(config, resolved.entries, ProxyMode.RULE, effective, cleanedSelections, VERIFY_DIR_REL)
+        // Validate the profile independently of a temporarily empty device allowlist.
+        val effective = SettingsResolver.effectiveSettings(config, settings).copy(perAppMode = com.wisp.core.compile.PerAppMode.ALL)
+        val cleaned = SettingsResolver.cleanSelections(config, settings.savedSelections[profileId].orEmpty())
+        val compiled = compileWith(config, resolved.entries, ProxyMode.RULE, effective, cleaned.selections, RuntimeSlot.VERIFY)
         val checkError = try {
             writeRuntimeFiles(compiled)
             kernelCheck(compiled.configJson)
@@ -200,7 +204,7 @@ class ProfileRepository(
             t
         } finally {
             withContext(Dispatchers.IO) {
-                runCatching { java.io.File(store.filesDir, VERIFY_DIR_REL).deleteRecursively() }
+                runCatching { java.io.File(store.filesDir, RuntimeSlot.VERIFY.path).deleteRecursively() }
             }
         }
         if (checkError != null) {
@@ -229,23 +233,15 @@ class ProfileRepository(
                 config = config,
                 manifest = resolved.entries,
                 warnings = warnings,
-                isUpdate = false,
-                cleanedSelections = cleanedSelections,
-                selectionsChanged = selectionsChanged,
             ),
         )
-    }
-
-    private suspend fun cleanSelectionsFor(config: WispConfig, profileId: String): SelectionResult {
-        val settings = settingsStore.current()
-        return SettingsResolver.cleanSelections(config, settings.savedSelections[profileId].orEmpty())
     }
 
     suspend fun prepareNew(text: String, requestedName: String?, sourceUrl: String?): PrepareOutcome = mutex.withLock {
         val fallbackName = "配置 ${_index.value.profiles.size + 1}"
         val name = ProfileStore.sanitizeName(requestedName, fallbackName)
         val profileId = ProfileStore.newProfileId()
-        prepareLocked(text, profileId, name, sourceUrl, emptyList(), emptyMap(), false)
+        prepareLocked(text, profileId, name, sourceUrl, emptyList())
     }
 
     private suspend fun prepareLocked(
@@ -254,21 +250,17 @@ class ProfileRepository(
         name: String,
         sourceUrl: String?,
         previousManifest: List<CachedResource>,
-        cleanedSelections: Map<String, String>,
-        selectionsChanged: Boolean,
     ): PrepareOutcome {
-        val outcome = parseAndResolve(text, profileId, name, sourceUrl, previousManifest, cleanedSelections, selectionsChanged)
-        if (outcome is PrepareOutcome.Ready) {
-            // Import format does not pre-clean selections for new profiles; update path performs its own cleanup.
+        return withContext(Dispatchers.Default) {
+            parseAndResolve(text, profileId, name, sourceUrl, previousManifest)
         }
-        return outcome
     }
 
     suspend fun prepareUpdate(id: String, replacementText: String?): PrepareOutcome = mutex.withLock {
         val index = _index.value
         val summary = index.profiles.firstOrNull { it.id == id }
             ?: return@withLock PrepareOutcome.Failed(listOf(error(Codes.E_APP_003, "profiles", "配置不存在")))
-        val existing = withContext(Dispatchers.IO) { store.readConfig(id, summary.revision) }
+        withContext(Dispatchers.IO) { store.readConfig(id, summary.revision) }
             ?: return@withLock PrepareOutcome.Failed(listOf(error(Codes.E_APP_003, "profiles", "当前配置内容不可读")))
         val previousManifest = withContext(Dispatchers.IO) { store.readManifest(id, summary.revision) }
 
@@ -288,39 +280,12 @@ class ProfileRepository(
                 return@withLock PrepareOutcome.Failed(listOf(error(Codes.E_SUB_005, "subscription", "订阅更新失败")))
             }
         }
-        val existingSelections = cleanSelectionsFor(existing, id)
         val name = ProfileStore.sanitizeName(summary.name, summary.name)
-        val sourceUrl = summary.sourceUrl
-        when (val outcome = prepareLocked(
-            text = text,
-            profileId = id,
-            name = name,
-            sourceUrl = sourceUrl,
-            previousManifest = previousManifest,
-            cleanedSelections = existingSelections.selections,
-            selectionsChanged = existingSelections.changed,
-        )) {
-            is PrepareOutcome.Ready -> {
-                val selRes = cleanSelectionsFor(outcome.prepared.config, id)
-                if (selRes.changed || outcome.prepared.selectionsChanged) {
-                    // Effective selections are validated against the new revision before commit.
-                    val adjusted = outcome.prepared.copy(
-                        cleanedSelections = selRes.selections,
-                        selectionsChanged = true,
-                    )
-                    PrepareOutcome.Ready(adjusted)
-                } else {
-                    PrepareOutcome.Ready(
-                        outcome.prepared.copy(cleanedSelections = selRes.selections, selectionsChanged = false),
-                    )
-                }
-            }
-            is PrepareOutcome.Failed -> outcome
-        }
+        prepareLocked(text, id, name, summary.sourceUrl, previousManifest)
     }
 
     /** Links a prepared revision in index.json atomically. */
-    suspend fun promote(prepared: PreparedProfile) = withContext(Dispatchers.IO) {
+    suspend fun promote(prepared: PreparedProfile, selection: SelectionResult) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val index = store.readIndex()
             val summary = ProfileSummary(
@@ -341,14 +306,12 @@ class ProfileRepository(
             val newProfiles = (others + summary).sortedBy { it.id }
             val newCurrent = if (index.currentId == null || index.currentId == prepared.profileId) prepared.profileId else index.currentId
             store.writeIndex(index.copy(currentId = newCurrent, profiles = newProfiles))
-            store.pruneRevisions(prepared.profileId, prepared.revision)
-            if (prepared.selectionsChanged || prepared.cleanedSelections.isNotEmpty()) {
-                runCatching { settingsStore.replaceSelections(prepared.profileId, prepared.cleanedSelections) }
+            runCatching { store.pruneRevisions(prepared.profileId, prepared.revision) }
+            if (selection.changed) {
+                runCatching { settingsStore.replaceSelections(prepared.profileId, selection.selections) }
             }
-            _index.value = store.readIndex()
-            _currentConfig.value = _index.value.currentId?.let { cid ->
-                _index.value.profiles.firstOrNull { it.id == cid }?.let { store.readConfig(cid, it.revision) }
-            }
+            _index.value = ProfileIndex(newCurrent, newProfiles)
+            if (newCurrent == prepared.profileId) _currentConfig.value = prepared.config
             runCatching {
                 val manifests = _index.value.profiles.map { store.readManifest(it.id, it.revision) }
                 store.cleanupUnreferencedCache(manifests)
@@ -356,9 +319,13 @@ class ProfileRepository(
         }
     }
 
-    suspend fun discard(prepared: PreparedProfile) {
-        withContext(Dispatchers.IO) {
-            store.deleteRevision(prepared.profileId, prepared.revision)
+    fun isCommitted(prepared: PreparedProfile): Boolean = _index.value.profiles.any {
+        it.id == prepared.profileId && it.revision == prepared.revision
+    }
+
+    suspend fun discardIfUncommitted(prepared: PreparedProfile) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (!isCommitted(prepared)) store.deleteRevision(prepared.profileId, prepared.revision)
         }
     }
 
@@ -405,7 +372,7 @@ class ProfileRepository(
     suspend fun setCurrent(id: String) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val index = store.readIndex()
-            if (index.profiles.none { it.id == id }) return@withLock
+            check(index.profiles.any { it.id == id }) { "配置不存在" }
             if (index.currentId != id) store.writeIndex(index.copy(currentId = id))
             _index.value = store.readIndex()
             _currentConfig.value = index.profiles.firstOrNull { it.id == id }?.let { store.readConfig(id, it.revision) }
@@ -425,28 +392,22 @@ class ProfileRepository(
         mode: ProxyMode,
         settings: EffectiveSettings,
         selections: Map<String, String>,
-    ): CompiledRuntime = compile(config, manifest, mode, settings, selections)
+        slot: RuntimeSlot = RuntimeSlot.FIRST,
+    ): CompiledRuntime = compileWith(config, manifest, mode, settings, selections, slot)
 
-    private suspend fun writeRuntimeFiles(compiled: CompiledRuntime) = withContext(Dispatchers.IO) {
-        val root = store.filesDir.canonicalFile
+    /** Only for an inactive slot: never overwrite the current service's rules or cache. */
+    suspend fun writeRuntimeFiles(compiled: CompiledRuntime) = withContext(Dispatchers.IO) {
+        val root = java.io.File(store.filesDir, compiled.slot.path).canonicalFile
+        check(root.isDirectory || root.mkdirs()) { "无法创建运行目录" }
+        val cache = root.resolve("selector.db")
+        check(!cache.exists() || cache.delete()) { "无法清理旧选择缓存" }
         for ((rel, bytes) in compiled.ruleSetFiles) {
-            val file = java.io.File(store.filesDir, rel)
-            val canonical = file.canonicalFile
-            if (!canonical.path.startsWith(root.path + java.io.File.separator)) {
-                throw IllegalStateException("非法的规则文件路径")
-            }
-            canonical.parentFile?.mkdirs()
-            canonical.writeBytes(bytes)
+            val dest = java.io.File(store.filesDir, rel).canonicalFile
+            check(dest.parentFile == root.resolve("rule_sets")) { "非法的规则文件路径" }
+            dest.parentFile?.mkdirs()
+            dest.writeBytes(bytes)
         }
     }
-
-    private suspend fun compile(
-        config: WispConfig,
-        manifest: List<CachedResource>,
-        mode: ProxyMode,
-        settings: EffectiveSettings,
-        selections: Map<String, String>,
-    ): CompiledRuntime = compileWith(config, manifest, mode, settings, selections, WORK_DIR_REL)
 
     private suspend fun compileWith(
         config: WispConfig,
@@ -454,8 +415,8 @@ class ProfileRepository(
         mode: ProxyMode,
         settings: EffectiveSettings,
         selections: Map<String, String>,
-        workDirRel: String,
-    ): CompiledRuntime {
+        slot: RuntimeSlot,
+    ): CompiledRuntime = withContext(Dispatchers.Default) {
         val entries = resources.readEntries(manifest)
         val geoip = LinkedHashMap<String, ByteArray>()
         val geosite = LinkedHashMap<String, ByteArray>()
@@ -473,13 +434,13 @@ class ProfileRepository(
             settings = settings,
             selections = selections,
             resources = ResourceSnapshot(
-                workDirRel = workDirRel,
+                workDirRel = slot.path,
                 geoipFiles = geoip,
                 geositeFiles = geosite,
                 ruleSetContents = ruleSets,
             ),
         )
-        return CompiledRuntime(result.configJson, result.ruleSetFiles, result.warnings)
+        CompiledRuntime(slot, result.configJson, result.ruleSetFiles, result.warnings)
     }
 
     fun reportFor(prepared: PreparedProfile): ImportReport = ImportReport(
@@ -489,9 +450,4 @@ class ProfileRepository(
         warnings = prepared.warnings,
         errors = emptyList(),
     )
-
-    companion object {
-        const val WORK_DIR_REL = "work/session"
-        const val VERIFY_DIR_REL = "work/verify"
-    }
 }

@@ -53,6 +53,9 @@ object SettingsResolver {
                 warnings += "策略组「${group.name}」的原手选成员已失效，已回退为默认选择"
             }
         }
+        if (saved.keys.any { id -> config.groups.none { it.id == id } }) {
+            warnings += "部分策略组已移除，对应手选记录已清理"
+        }
         return SelectionResult(cleaned, warnings, cleaned != saved)
     }
 }

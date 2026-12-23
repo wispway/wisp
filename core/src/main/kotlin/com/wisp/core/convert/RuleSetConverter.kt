@@ -17,7 +17,12 @@ object RuleSetConverter {
 
     class ConversionException(message: String) : Exception(message)
 
-    fun convert(behavior: String, format: String, content: String): String {
+    data class Converted(val json: String, val matchesIp: Boolean)
+
+    fun convert(behavior: String, format: String, content: String): String =
+        convertRules(behavior, format, content).json
+
+    fun convertRules(behavior: String, format: String, content: String): Converted {
         val payload = parsePayload(format, content)
         if (payload.isEmpty()) throw ConversionException("规则集内容为空")
         val rules: List<JsonObject> = when (behavior) {
@@ -34,7 +39,7 @@ object RuleSetConverter {
             put("version", 1)
             put("rules", JsonArray(rules))
         }
-        return root.toString()
+        return Converted(root.toString(), rules.any { "ip_cidr" in it })
     }
 
     private fun parsePayload(format: String, content: String): List<String> {

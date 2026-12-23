@@ -28,7 +28,7 @@ class AppGraph(val app: Application) {
     val bridge = CoreBridge(app)
     val logStore = LogStore()
     val connections = ConnectionStore()
-    val speedTester = SpeedTester(bridge, scope)
+    val speedTester = SpeedTester(scope, trigger = bridge::urlTest)
     val notifications = ConnectionNotification(app)
     val repository = ProfileRepository(
         store = store,
@@ -59,7 +59,7 @@ class AppGraph(val app: Application) {
                     .onFailure { logStore.add(LogStore.LEVEL_WARN, "内核初始化失败：${it.message}") }
                 repository.initialize()
             } catch (t: Throwable) {
-                Log.w("Wisp", "init failed: ${t.message}")
+                Log.w("Wisp", "init failed: ${t.javaClass.simpleName}")
                 logStore.add(LogStore.LEVEL_ERROR, "启动初始化失败：${t.message ?: t.javaClass.simpleName}")
             } finally {
                 ready.complete(Unit)

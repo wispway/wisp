@@ -64,7 +64,10 @@ class WispTileService : TileService() {
                 return
             }
         }
-        graph.controller.toggleConnection(Origin.TILE)
+        graph.scope.launch {
+            graph.ready.await()
+            graph.controller.toggleConnection(Origin.TILE)
+        }
     }
 
     @SuppressLint("StartActivityAndCollapseDeprecated")

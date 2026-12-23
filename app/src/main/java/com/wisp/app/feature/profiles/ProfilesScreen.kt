@@ -2,8 +2,7 @@ package com.wisp.app.feature.profiles
 
 import com.wisp.app.ui.*
 
-import android.content.Intent
-import android.net.Uri
+import androidx.compose.runtime.saveable.rememberSaveable
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -67,7 +66,8 @@ fun ProfilesScreen(
     var reportTitle by remember { mutableStateOf<String?>(null) }
     var report by remember { mutableStateOf<ImportReport?>(null) }
     var importKind by remember { mutableStateOf<ImportKind?>(null) }
-    var updateById by remember { mutableStateOf<String?>(null) }
+    var pendingExportId by rememberSaveable { mutableStateOf<String?>(null) }
+    var updateById by rememberSaveable { mutableStateOf<String?>(null) }
     var renameTarget by remember { mutableStateOf<ProfileSummary?>(null) }
     var deleteTarget by remember { mutableStateOf<ProfileSummary?>(null) }
     var exportTarget by remember { mutableStateOf<Pair<ProfileSummary, ExportAction>?>(null) }
@@ -122,10 +122,11 @@ fun ProfilesScreen(
         updateById = null
     }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        val t = exportTarget
-        if (uri != null && t != null && t.second == ExportAction.SAVE) {
+        val id = pendingExportId
+        pendingExportId = null
+        if (uri != null && id != null) {
             scope.launch {
-                val json = graph.repository.exportConfig(t.first.id)
+                val json = graph.repository.exportConfig(id)
                 if (json == null) {
                     toast("导出失败：配置内容不可读")
                 } else {
@@ -155,7 +156,7 @@ fun ProfilesScreen(
             }
         }
 
-        SectionCard("新增配置（FR-01）") {
+        SectionCard("新增配置") {
             Text(
                 "支持 Clash YAML（订阅 / 文件 / 粘贴）、逐行分享链接（VMess、VLESS、Trojan、Shadowsocks、Hysteria2、TUIC）和 Wisp JSON。导入成功前不会改动现有配置。",
                 style = MaterialTheme.typography.bodySmall,
@@ -290,7 +291,7 @@ fun ProfilesScreen(
                     } catch (e: SubFetchException) {
                         ImportReport(ok = false, errors = listOf(Diagnostic(e.code, "subscription", e.message ?: "订阅下载失败")))
                     } catch (t: Throwable) {
-                        ImportReport(ok = false, errors = listOf(Diagnostic(Codes.E_SUB_005, "subscription", t.message ?: "订阅下载失败")))
+                        ImportReport(ok = false, errors = listOf(Diagnostic(Codes.E_SUB_005, "subscription", "订阅下载失败")))
                     }
                     busy = null
                     reportTitle = "导入订阅"
@@ -325,7 +326,11 @@ fun ProfilesScreen(
                     val newName = name
                     renameTarget = null
                     if (newName.isNotBlank()) {
-                        scope.launch { graph.controller.renameProfile(p.id, newName) }
+                        scope.launch {
+                            if (!runCatching { graph.controller.renameProfile(p.id, newName) }.getOrDefault(false)) {
+                                toast("重命名失败，请重试")
+                            }
+                        }
                     }
                 }) { Text("保存") }
             },
@@ -348,9 +353,9 @@ fun ProfilesScreen(
                     deleteTarget = null
                     scope.launch {
                         busy = "正在删除配置…"
-                        graph.controller.deleteProfile(p.id)
+                        val result = runCatching { graph.controller.deleteProfile(p.id) }
                         busy = null
-                        toast("配置已删除")
+                        toast(if (result.isSuccess) "配置已删除" else "删除失败，请重试")
                     }
                 }) { Text("删除", color = MaterialTheme.colorScheme.error) }
             },
@@ -368,33 +373,17 @@ fun ProfilesScreen(
             confirmButton = {
                 TextButton(onClick = {
                     exportTarget = null
-                    scope.launch {
-                        if (action == ExportAction.SAVE) {
+                    if (action == ExportAction.SAVE) {
+                        pendingExportId = p.id
+                        runCatching { exportLauncher.launch(suggestedExportName(p.name)) }.onFailure {
+                            pendingExportId = null
+                            toast("无法打开系统保存界面")
+                        }
+                    } else {
+                        scope.launch {
                             val json = graph.repository.exportConfig(p.id)
-                            if (json == null) {
-                                toast("导出失败：配置内容不可读")
-                            } else {
-                                // Write a temporary export copy, then let the system picker copy it to a user-chosen location.
-                                val tmp = java.io.File(graph.repository.exportsDir(), suggestedExportName(p.name))
-                                withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        tmp.parentFile?.mkdirs()
-                                        tmp.writeText(json)
-                                    }
-                                }
-                                runCatching { exportLauncher.launch(suggestedExportName(p.name)) }.onFailure { toast("无法打开系统保存界面") }
-                            }
-                        } else {
-                            val json = graph.repository.exportConfig(p.id)
-                            if (json == null) {
-                                toast("分享失败：配置内容不可读")
-                            } else {
-                                val send = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_SUBJECT, "Wisp 配置：${p.name}")
-                                    putExtra(Intent.EXTRA_TEXT, json)
-                                }
-                                runCatching { context.startActivity(Intent.createChooser(send, "分享 Wisp 配置")) }
+                            if (json == null || !shareTextFile(context, graph.repository.exportsDir(), suggestedExportName(p.name), json, "application/json")) {
+                                toast("无法分享配置，请尝试导出文件")
                             }
                         }
                     }
@@ -445,7 +434,11 @@ private fun ProfileCard(
             Text(
                 buildString {
                     append(sourceLabel)
-                    profile.sourceHost?.let { append(" · ").append(it) }
+                    profile.sourceHost?.let { host ->
+                        append("订阅 · ")
+                        append(if (profile.sourceUrl?.startsWith("http://", ignoreCase = true) == true) "HTTP 明文 · " else "HTTPS · ")
+                        append(host)
+                    }
                     append(" · 更新于 ").append(profile.updatedAt.take(19).replace('T', ' '))
                 },
                 style = MaterialTheme.typography.labelSmall,
@@ -506,7 +499,12 @@ private fun ImportDialog(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(6.dp))
-                    Text("订阅地址只保存在应用私有目录；界面仅显示协议与主机。", style = MaterialTheme.typography.labelSmall)
+                    Text(
+                        if (url.trimStart().startsWith("http://", ignoreCase = true))
+                            "HTTP 会明文传输订阅地址和节点信息，建议改用 HTTPS。"
+                        else "订阅地址仅保存在应用私有目录。",
+                        style = MaterialTheme.typography.labelSmall,
+                    )
                 } else {
                     OutlinedTextField(
                         value = text,
@@ -551,12 +549,13 @@ fun ReportDialog(title: String, report: ImportReport, onDismiss: () -> Unit) {
                 if (report.errors.isNotEmpty()) {
                     Text("失败（${report.errors.size}）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.error)
                     Spacer(Modifier.height(4.dp))
-                    report.errors.forEach { d ->
+                    if (report.errors.size > 100) Text("仅展示前 100 条错误")
+                    report.errors.take(100).forEach { d ->
                         Text(
                             buildString {
                                 append(d.code)
-                                if (d.where.isNotBlank()) append(" @ ").append(d.where)
-                                if (d.message.isNotBlank()) append("：").append(d.message)
+                                if (d.where.isNotBlank()) append(" @ ").append(com.wisp.app.data.Redactor.sanitize(d.where))
+                                if (d.message.isNotBlank()) append("：").append(com.wisp.app.data.Redactor.sanitize(d.message))
                             },
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(vertical = 2.dp),
@@ -567,13 +566,14 @@ fun ReportDialog(title: String, report: ImportReport, onDismiss: () -> Unit) {
                 if (report.warnings.isNotEmpty()) {
                     Text("提示 / 降级 / 跳过（${report.warnings.size}）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(4.dp))
-                    report.warnings.forEach { d ->
+                    if (report.warnings.size > 100) Text("仅展示前 100 条提示")
+                    report.warnings.take(100).forEach { d ->
                         val sev = if (d.severity == Diagnostic.SEV_ERROR) "失败" else "提示"
                         Text(
                             buildString {
                                 append("[$sev] ").append(d.code)
-                                if (d.where.isNotBlank()) append(" @ ").append(d.where)
-                                if (d.message.isNotBlank()) append("：").append(d.message)
+                                if (d.where.isNotBlank()) append(" @ ").append(com.wisp.app.data.Redactor.sanitize(d.where))
+                                if (d.message.isNotBlank()) append("：").append(com.wisp.app.data.Redactor.sanitize(d.message))
                             },
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(vertical = 2.dp),

@@ -32,7 +32,7 @@ jobs:
       - name: Unit tests and debug APK
         run: |
           chmod +x gradlew
-          ./gradlew :core:test :app:assembleDebug --console=plain
+          ./gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --console=plain
 
       - name: Upload APK
         uses: actions/upload-artifact@v4

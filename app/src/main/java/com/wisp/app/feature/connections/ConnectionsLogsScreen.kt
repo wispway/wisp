@@ -2,7 +2,7 @@ package com.wisp.app.feature.connections
 
 import com.wisp.app.ui.*
 
-import android.content.Intent
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
@@ -72,6 +72,8 @@ fun ConnectionsLogsScreen(graph: AppGraph, state: RunState) {
 
 @Composable
 private fun ConnectionsTab(graph: AppGraph, state: RunState) {
+    val config by graph.repository.currentConfig.collectAsStateWithLifecycle()
+    fun display(tag: String) = config?.let { kernelTargetName(it, tag) } ?: tag.ifBlank { "未知" }
     val list by graph.connections.connections.collectAsStateWithLifecycle()
     val total by graph.connections.total.collectAsStateWithLifecycle()
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -113,8 +115,8 @@ private fun ConnectionsTab(graph: AppGraph, state: RunState) {
                 SectionCard(title = c.destination) {
                     InfoRow("网络", "${c.network} · ${c.protocol}")
                     InfoRow("命中规则", c.rule)
-                    InfoRow("出站节点", c.outbound)
-                    if (c.chain.isNotEmpty()) InfoRow("出站链", c.chain.joinToString(" → "))
+                    InfoRow("出站节点", display(c.outbound))
+                    if (c.chain.isNotEmpty()) InfoRow("出站链", c.chain.joinToString(" → ", transform = ::display))
                     InfoRow("流量", "↑ ${formatBytes(c.upload)}  ↓ ${formatBytes(c.download)}")
                     InfoRow("持续时间", formatDuration((now - c.createdAtMs).coerceAtLeast(0)))
                     InfoRow("开始时间", formatTime(c.createdAtMs))
@@ -137,7 +139,6 @@ private fun LogsTab(graph: AppGraph) {
     val listState = rememberLazyListState()
     var levelFilter by remember { mutableStateOf<Int?>(null) }
     var keyword by remember { mutableStateOf("") }
-    var pendingShareText by remember { mutableStateOf<String?>(null) }
     var privacyAction by remember { mutableStateOf<String?>(null) }
     var pendingSaveText by remember { mutableStateOf<String?>(null) }
 
@@ -145,7 +146,10 @@ private fun LogsTab(graph: AppGraph) {
         val text = pendingSaveText
         pendingSaveText = null
         if (uri != null && text != null) {
-            scope.launch { writeTextToUri(context, uri, text) }
+            scope.launch {
+                val ok = writeTextToUri(context, uri, text)
+                Toast.makeText(context, if (ok) "已保存日志" else "写入日志失败", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -214,12 +218,11 @@ private fun LogsTab(graph: AppGraph) {
                         pendingSaveText = text
                         runCatching { saveLauncher.launch("wisp-log.txt") }
                     } else {
-                        val send = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_SUBJECT, "Wisp 日志")
-                            putExtra(Intent.EXTRA_TEXT, text)
+                        scope.launch {
+                            if (!shareTextFile(context, graph.repository.exportsDir(), "wisp-log.txt", text, "text/plain")) {
+                                Toast.makeText(context, "无法分享日志", Toast.LENGTH_SHORT).show()
+                            }
                         }
-                        runCatching { context.startActivity(Intent.createChooser(send, "分享 Wisp 日志")) }
                     }
                 }) { Text(if (action == "save") "继续保存" else "继续分享") }
             },

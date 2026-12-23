@@ -1,6 +1,7 @@
 package com.wisp.app.ui
 
 import com.wisp.app.corebridge.CoreGroup
+import com.wisp.app.data.SpeedState
 import com.wisp.app.corebridge.CoreGroupItem
 import com.wisp.core.model.Targets
 import com.wisp.core.model.WispConfig
@@ -14,29 +15,20 @@ fun kernelTargetName(config: WispConfig, id: String?): String {
     return id
 }
 
-fun resolveActualNodeId(config: WispConfig, groups: List<CoreGroup>): String? {
-    var current: String? = config.defaultProxy.takeIf { it.isNotBlank() }
-    val seen = mutableSetOf<String>()
-    var depth = 0
-    while (current != null && depth < 12) {
-        if (!seen.add(current)) return null
-        val group = config.groups.firstOrNull { it.id == current }
-        if (group == null) return current
-        val kernelGroup = groups.firstOrNull { it.tag == group.id }
-        val chosen = kernelGroup?.selected?.takeIf { it.isNotBlank() }
-            ?: group.members.firstOrNull()
-            ?: return null
-        current = chosen
-        depth++
-    }
-    return null
-}
+fun resolveActualNodeId(config: WispConfig, groups: List<CoreGroup>): String? =
+    resolveFromGroup(config, groups, config.defaultProxy)
 
 fun delayForNode(
     tag: String?,
     outbounds: List<CoreGroupItem>,
     groups: List<CoreGroup>,
+    manual: SpeedState? = null,
 ): Int? {
+    when (manual) {
+        is SpeedState.Success -> return manual.delayMs
+        SpeedState.Testing, SpeedState.Failed -> return null
+        else -> Unit
+    }
     if (tag.isNullOrBlank()) return null
     outbounds.firstOrNull { it.tag == tag }?.let { if (it.urlTestDelay > 0) return it.urlTestDelay }
     for (g in groups) {
@@ -54,7 +46,7 @@ fun resolveFromGroup(config: WispConfig, groups: List<CoreGroup>, startId: Strin
         val group = config.groups.firstOrNull { it.id == current }
         if (group == null) return current
         val kernelGroup = groups.firstOrNull { it.tag == group.id }
-        current = kernelGroup?.selected?.takeIf { it.isNotBlank() } ?: group.members.firstOrNull()
+        current = kernelGroup?.selected?.takeIf { it.isNotBlank() } ?: return null
         depth++
     }
     return null

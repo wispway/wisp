@@ -114,11 +114,8 @@ class ProfileStore(val filesDir: File) {
 
     fun readIndex(): ProfileIndex {
         if (!indexFile.exists()) return ProfileIndex()
-        return try {
-            WispJson.json.decodeFromString<ProfileIndex>(indexFile.readText())
-        } catch (_: Throwable) {
-            ProfileIndex()
-        }
+        // A read failure is not an empty index: startup GC must never delete all revisions.
+        return WispJson.json.decodeFromString<ProfileIndex>(indexFile.readText())
     }
 
     fun writeIndex(index: ProfileIndex) {

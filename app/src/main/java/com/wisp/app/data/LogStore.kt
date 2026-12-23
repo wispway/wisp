@@ -19,14 +19,16 @@ data class LogLine(
 
 /** Removes credentials, share links, complete URLs and secret fields before anything reaches UI, disk or exports. */
 object Redactor {
+    private val ansi = Regex("\\u001B\\[[0-9;]*m")
+    private val uuid = Regex("(?i)\\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\\b")
     private val shareLink = Regex("""(?i)\b(vmess|vless|trojan|ss|hysteria2|hy2|tuic)://\S+""")
     private val httpUrl = Regex("""(?i)\b(https?)://([^/\s@]+@)?([^/\s?#]+)([^\s]*)""")
     private val secretField = Regex(
-        """(?i)\b(password|passwd|pass|pwd|token|secret|uuid|public[_-]?key|pbk|short[_-]?id|sid|authorization)\s*[=:]\s*("[^"]*"|'[^']*'|[^\s,;]+)""",
+        """(?i)\b(password|passwd|pass|pwd|token|secret|uuid|public[_-]?key|pbk|pb|short[_-]?id|sid|authorization)["']?\s*[=:]\s*(?:(?:Bearer|Basic)\s+)?("(?:\\.|[^"\\]++)*+"|'[^']*'|[^\s,;]+)""",
     )
 
     fun sanitize(text: String): String {
-        var s = shareLink.replace(text) { m -> "${m.groupValues[1]}://[已脱敏]" }
+        var s = shareLink.replace(ansi.replace(text, "")) { m -> "${m.groupValues[1]}://[已脱敏]" }
         s = httpUrl.replace(s) { m ->
             val scheme = m.groupValues[1]
             val host = m.groupValues[3]
@@ -35,7 +37,7 @@ object Redactor {
             "$scheme://$host$suffix"
         }
         s = secretField.replace(s) { m -> "${m.groupValues[1]}=[已脱敏]" }
-        return s
+        return uuid.replace(s, "[已脱敏]")
     }
 }
 

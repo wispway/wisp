@@ -152,7 +152,7 @@ object Validator {
         val ruleSetIds = mutableSetOf<String>()
         config.ruleSets.forEachIndexed { i, rs ->
             val where = "rule_sets[$i]"
-            if (!rs.id.startsWith("rs_") || !ruleSetIds.add(rs.id)) err(Codes.E_VALIDATE_006, where, "规则集 ID 重复或前缀无效")
+            if (!Regex("rs_[A-Za-z0-9_-]+").matches(rs.id) || !ruleSetIds.add(rs.id)) err(Codes.E_VALIDATE_006, where, "规则集 ID 重复或前缀无效")
             if (rs.name.isBlank()) err(Codes.E_VALIDATE_006, where, "规则集名称不能为空")
             if (rs.behavior !in setOf(RuleSet.BEHAVIOR_DOMAIN, RuleSet.BEHAVIOR_IPCIDR, RuleSet.BEHAVIOR_CLASSICAL)) {
                 err(Codes.E_VALIDATE_006, where, "不支持的规则集行为")
@@ -189,7 +189,7 @@ object Validator {
                     }
                     RuleTypes.RULE_SET -> if (v !in ruleSetIds) err(Codes.E_VALIDATE_004, where, "规则集引用不存在")
                 }
-                if (r.noResolve == true && r.type !in RuleTypes.IP_TYPES) {
+                if (r.noResolve == true && r.type !in RuleTypes.IP_TYPES && r.type != RuleTypes.RULE_SET) {
                     err(Codes.E_VALIDATE_004, where, "no_resolve 仅适用于 IP 规则")
                 }
             }

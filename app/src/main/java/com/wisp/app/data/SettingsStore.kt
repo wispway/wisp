@@ -106,9 +106,17 @@ class SettingsStore(context: Context) {
         else -> null
     }
 
-    suspend fun setMode(mode: String) = appContext.wispDataStore.edit { it[Keys.mode] = mode }
+    suspend fun setPerApp(mode: PerAppMode, allow: Set<String>, disallow: Set<String>) =
+        appContext.wispDataStore.edit {
+            it[Keys.perAppMode] = mode.key
+            it[Keys.allowPackages] = allow
+            it[Keys.disallowPackages] = disallow
+        }
 
-    suspend fun setLastProxyMode(mode: String) = appContext.wispDataStore.edit { it[Keys.lastProxyMode] = mode }
+    suspend fun setMode(mode: String) = appContext.wispDataStore.edit {
+        it[Keys.mode] = mode
+        if (mode != AppSettings.MODE_DIRECT) it[Keys.lastProxyMode] = mode
+    }
 
     suspend fun saveSelection(profileId: String, groupId: String, memberId: String) {
         appContext.wispDataStore.edit { p ->
@@ -142,22 +150,13 @@ class SettingsStore(context: Context) {
         }
     }
 
-    suspend fun setPerAppMode(mode: PerAppMode) = appContext.wispDataStore.edit { it[Keys.perAppMode] = mode.key }
 
-    suspend fun setAllowPackages(packages: Set<String>) = appContext.wispDataStore.edit { it[Keys.allowPackages] = packages }
 
-    suspend fun setDisallowPackages(packages: Set<String>) = appContext.wispDataStore.edit { it[Keys.disallowPackages] = packages }
 
-    suspend fun setDnsDirect(value: String?) = appContext.wispDataStore.edit {
-        if (value.isNullOrBlank()) it.remove(Keys.dnsDirect) else it[Keys.dnsDirect] = value
-    }
-
-    suspend fun setDnsRemote(value: String?) = appContext.wispDataStore.edit {
-        if (value.isNullOrBlank()) it.remove(Keys.dnsRemote) else it[Keys.dnsRemote] = value
-    }
-
-    suspend fun setFakeIpOverride(value: Boolean?) = appContext.wispDataStore.edit {
-        if (value == null) it.remove(Keys.fakeIpOverride) else it[Keys.fakeIpOverride] = if (value) 1 else 0
+    suspend fun setDns(direct: String, remote: String, fakeIp: Boolean?) = appContext.wispDataStore.edit {
+        if (direct.isBlank()) it.remove(Keys.dnsDirect) else it[Keys.dnsDirect] = direct
+        if (remote.isBlank()) it.remove(Keys.dnsRemote) else it[Keys.dnsRemote] = remote
+        if (fakeIp == null) it.remove(Keys.fakeIpOverride) else it[Keys.fakeIpOverride] = if (fakeIp) 1 else 0
     }
 
     suspend fun setBootConnect(enabled: Boolean) = appContext.wispDataStore.edit { it[Keys.bootConnect] = enabled }

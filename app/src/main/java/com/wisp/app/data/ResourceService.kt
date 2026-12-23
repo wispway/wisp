@@ -105,8 +105,7 @@ class ResourceService(private val store: ProfileStore, private val http: WispHtt
 
         // Failure: reuse valid old cache of the same source if present.
         if (old != null) {
-            val oldFile = File(store.filesDir, old.cachePath)
-            if (oldFile.exists() && oldFile.length() > 0) {
+            if (verifiedBytes(old) != null) {
                 return OneResult(
                     old,
                     Diagnostic(
@@ -157,7 +156,7 @@ class ResourceService(private val store: ProfileStore, private val http: WispHtt
             val contentHash = Hashing.sha256Hex(bytes)
             val dir = File(store.cacheDir(), sourceKey).apply { mkdirs() }
             val file = File(dir, "$contentHash.bin")
-            if (!file.exists()) {
+            if (!file.isFile || !file.readBytes().contentEquals(bytes)) {
                 val tmp = File(dir, "$contentHash.bin.tmp")
                 tmp.writeBytes(bytes)
                 if (!tmp.renameTo(file)) {
@@ -171,12 +170,15 @@ class ResourceService(private val store: ProfileStore, private val http: WispHtt
         }
     }
 
-    /** Reads cached bytes for a manifest entry, or null when the cache file is missing. */
+    private fun verifiedBytes(entry: CachedResource): ByteArray? = runCatching {
+        File(store.filesDir, entry.cachePath).readBytes().takeIf {
+            it.isNotEmpty() && Hashing.sha256Hex(it) == entry.sha256
+        }
+    }.getOrNull()
+
     suspend fun readEntries(entries: List<CachedResource>): List<Pair<CachedResource, ByteArray>> = withContext(Dispatchers.IO) {
         entries.mapNotNull { entry ->
-            val file = File(store.filesDir, entry.cachePath)
-            if (!file.exists()) return@mapNotNull null
-            runCatching { entry to file.readBytes() }.getOrNull()
+            verifiedBytes(entry)?.let { entry to it }
         }
     }
 }

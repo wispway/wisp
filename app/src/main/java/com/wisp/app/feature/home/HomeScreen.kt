@@ -62,6 +62,7 @@ fun HomeScreen(
     onOpenProfiles: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
+    val speedResults by graph.speedTester.results.collectAsStateWithLifecycle()
     val connTotal by graph.connections.total.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val budget by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = com.wisp.app.data.AppSettings())
@@ -255,7 +256,7 @@ fun HomeScreen(
                 actualId == null -> "未知"
                 else -> kernelTargetName(config, actualId)
             }
-            val delayMs = if (state.phase == ConnPhase.CONNECTED) delayForNode(actualId, outbounds, groups) else null
+            val delayMs = if (state.phase == ConnPhase.CONNECTED) delayForNode(actualId, outbounds, groups, speedResults[actualId]) else null
             val speed = state.status?.let { s ->
                 if (s.trafficAvailable) "↑ ${formatBytes(s.uplink)}/s  ↓ ${formatBytes(s.downlink)}/s" else null
             }
@@ -266,7 +267,13 @@ fun HomeScreen(
                 InfoRow("模式", (state.activeMode ?: state.mode).label())
                 InfoRow("默认代理", defaultName)
                 InfoRow("实际节点", actualName)
-                InfoRow("最近延迟", if (delayMs != null) "$delayMs ms" else if (state.phase == ConnPhase.CONNECTED) "未测" else "—")
+                InfoRow("最近延迟", when {
+                    state.phase != ConnPhase.CONNECTED -> "—"
+                    delayMs != null -> "$delayMs ms"
+                    speedResults[actualId] == com.wisp.app.data.SpeedState.Failed -> "失败"
+                    speedResults[actualId] == com.wisp.app.data.SpeedState.Testing -> "测速中…"
+                    else -> "未测"
+                })
                 InfoRow("上行速率", if (state.phase == ConnPhase.CONNECTED) speed?.substringBefore("  ")?.removePrefix("↑ ") ?: "—" else "—")
                 InfoRow("下行速率", if (state.phase == ConnPhase.CONNECTED) speed?.substringAfter("↓ ") ?: "—" else "—")
                 InfoRow("活动连接", if (state.phase == ConnPhase.CONNECTED) "$connTotal 条" else "—")

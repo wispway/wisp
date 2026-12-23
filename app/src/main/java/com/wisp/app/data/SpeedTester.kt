@@ -1,6 +1,5 @@
 package com.wisp.app.data
 
-import com.wisp.app.corebridge.CoreBridge
 import com.wisp.app.corebridge.CoreGroupItem
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -26,7 +25,11 @@ sealed interface SpeedState {
  * 5 s per node, results are correlated by kernel URLTest history timestamp and never reused
  * across sessions or failed/timeout tests.
  */
-class SpeedTester(private val bridge: CoreBridge, private val scope: CoroutineScope) {
+class SpeedTester(
+    private val scope: CoroutineScope,
+    private val timeoutMs: Long = 5_000L,
+    private val trigger: suspend (String) -> Unit,
+) {
     private val _results = MutableStateFlow<Map<String, SpeedState>>(emptyMap())
     val results: StateFlow<Map<String, SpeedState>> = _results.asStateFlow()
 
@@ -56,9 +59,9 @@ class SpeedTester(private val bridge: CoreBridge, private val scope: CoroutineSc
             testing.clear()
             oldJobs = jobs.toList()
             jobs.clear()
+            _results.value = emptyMap()
         }
         oldJobs.forEach { it.cancel() }
-        _results.value = emptyMap()
     }
 
     fun endSession() = beginSession()
@@ -71,7 +74,7 @@ class SpeedTester(private val bridge: CoreBridge, private val scope: CoroutineSc
                 val waiter = iterator.next()
                 val item = newItems.firstOrNull { it.tag == waiter.tag } ?: continue
                 if (item.urlTestDelay <= 0) continue
-                val newer = item.urlTestTime > waiter.baselineTime && item.urlTestTime >= waiter.startSec - 1
+                val newer = item.urlTestTime > waiter.baselineTime && item.urlTestTime >= waiter.startSec
                 val sameSecondChanged = item.urlTestTime == waiter.baselineTime &&
                     item.urlTestTime >= waiter.startSec && item.urlTestDelay != waiter.baselineDelay
                 if (newer || sameSecondChanged) {
@@ -94,32 +97,31 @@ class SpeedTester(private val bridge: CoreBridge, private val scope: CoroutineSc
         synchronized(lock) {
             if (!testing.add(tag)) return
             val currentEpoch = epoch
-            val baseline = items.firstOrNull { it.tag == tag }
-            val baselineTime = baseline?.urlTestTime ?: -1L
-            val baselineDelay = baseline?.urlTestDelay ?: -1
-            val startSec = System.currentTimeMillis() / 1000
-            val deferred = CompletableDeferred<Int>()
-            val waiter = Waiter(tag, baselineTime, baselineDelay, startSec, deferred)
-            waiters += waiter
             setResultLocked(tag, SpeedState.Testing, currentEpoch)
             job = scope.launch(Dispatchers.IO) {
-                val delay = semaphore.withPermit {
-                    try {
-                        bridge.urlTest(tag)
-                    } catch (_: Throwable) {
-                        deferred.complete(-1)
+                semaphore.withPermit {
+                    // A queued node can receive automatic measurements while other nodes run.
+                    val waiter = synchronized(lock) {
+                        if (currentEpoch != epoch) return@withPermit
+                        val old = items.firstOrNull { it.tag == tag }
+                        Waiter(tag, old?.urlTestTime ?: -1L, old?.urlTestDelay ?: -1,
+                            System.currentTimeMillis() / 1000, CompletableDeferred()).also { waiters += it }
                     }
-                    withTimeoutOrNull(5_000L) { deferred.await() } ?: -1
-                }
-                synchronized(lock) {
-                    waiters.remove(waiter)
-                    testing.remove(tag)
-                    if (currentEpoch == epoch) {
-                        setResultLocked(
-                            tag,
-                            if (delay > 0) SpeedState.Success(delay, System.currentTimeMillis()) else SpeedState.Failed,
-                            currentEpoch,
-                        )
+                    val delay = runCatching {
+                        withTimeoutOrNull(timeoutMs) {
+                            trigger(tag)
+                            waiter.deferred.await()
+                        }
+                    }.getOrNull()
+                    synchronized(lock) {
+                        if (currentEpoch == epoch) {
+                            waiters.remove(waiter)
+                            testing.remove(tag)
+                            val state = if (delay != null && delay > 0) {
+                                SpeedState.Success(delay, System.currentTimeMillis())
+                            } else SpeedState.Failed
+                            setResultLocked(tag, state, currentEpoch)
+                        }
                     }
                 }
             }

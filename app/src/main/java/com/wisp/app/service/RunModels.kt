@@ -45,7 +45,7 @@ object ErrorCatalog {
             Codes.E_SUB_005 -> UiError(code, "订阅网络失败", "无法访问订阅地址，请检查网络后重试，原配置保持不变。")
             else -> UiError(code, "操作失败", "请稍后重试，或查看日志了解详情。")
         }
-        return mapped.copy(detail = raw?.takeIf { it.isNotBlank() })
+        return mapped.copy(detail = raw?.takeIf { it.isNotBlank() }?.let(com.wisp.app.data.Redactor::sanitize))
     }
 }
 

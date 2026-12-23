@@ -24,6 +24,7 @@ import com.wisp.core.util.NetUtil
 import org.yaml.snakeyaml.LoaderOptions
 import org.yaml.snakeyaml.Yaml
 import org.yaml.snakeyaml.constructor.SafeConstructor
+import org.yaml.snakeyaml.nodes.Tag
 
 object ClashImporter {
 
@@ -40,7 +41,16 @@ object ClashImporter {
     )
 
     private fun safeLoadYaml(text: String): Any? {
-        val yaml = Yaml(SafeConstructor(LoaderOptions()))
+        // YAML 1.1 会把 0012 当成八进制数；密码、Reality short-id 不能丢失前导零。
+        // 端口、带宽等数值由各字段的解析器明确转换。
+        val options = LoaderOptions().apply { codePointLimit = 10 * 1024 * 1024 }
+        val yaml = Yaml(object : SafeConstructor(options) {
+            init {
+                for (tag in listOf(Tag.INT, Tag.FLOAT, Tag.TIMESTAMP)) {
+                    yamlConstructors[tag] = yamlConstructors.getValue(Tag.STR)
+                }
+            }
+        })
         return yaml.load<Any?>(text)
     }
 
@@ -418,7 +428,10 @@ object ClashImporter {
                 }
                 else -> Unit
             }
-            if (noResolve != null && type !in setOf(RuleTypes.IP_CIDR, RuleTypes.IP_CIDR6)) noResolve = null
+            if (noResolve != null && type !in RuleTypes.IP_TYPES && type != RuleTypes.RULE_SET) {
+                warn(warnings, Codes.W_IMPORT_RULE_OPTION, where, "非 IP 规则忽略 no-resolve")
+                noResolve = null
+            }
             rules += Rule(type = type, value = value, target = target, noResolve = noResolve)
         }
 

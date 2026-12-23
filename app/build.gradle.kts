@@ -17,19 +17,18 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
-
-        ndk {
-            abiFilters += "arm64-v8a"
-        }
     }
 
     buildTypes {
         release {
+            ndk { abiFilters += "arm64-v8a" }
             isMinifyEnabled = false
             isShrinkResources = false
             signingConfig = signingConfigs.getByName("debug")
         }
         debug {
+            // ARM translation on x86 emulators cannot run all Go runtime instructions.
+            ndk { abiFilters += if (providers.gradleProperty("wispEmulator").isPresent) "x86_64" else "arm64-v8a" }
             isMinifyEnabled = false
         }
     }
@@ -72,9 +71,6 @@ android {
         unitTests.isReturnDefaultValues = true
     }
 
-    lint {
-        abortOnError = false
-    }
 }
 
 dependencies {

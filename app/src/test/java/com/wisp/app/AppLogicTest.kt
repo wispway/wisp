@@ -72,6 +72,8 @@ class AppLogicTest {
         val res = SettingsResolver.cleanSelections(config, mapOf("g_select" to "n2", "g_auto" to "n1", "ghost" to "n1"))
         assertEquals(mapOf("g_select" to "n2"), res.selections)
         assertTrue(res.changed)
-        assertEquals(1, res.warnings.size)
+        assertEquals(2, res.warnings.size)
+        assertTrue(res.warnings.any { "已移除" in it })
+        assertTrue(res.warnings.any { "不是手选组" in it })
     }
 }

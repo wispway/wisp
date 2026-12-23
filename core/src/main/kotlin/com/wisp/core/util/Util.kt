@@ -50,42 +50,17 @@ object NetUtil {
     fun isUuid(value: String): Boolean =
         Regex("""^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$""").matches(value)
 
-    fun isValidHttpsUrl(value: String): Boolean {
-        if (!value.startsWith("https://", ignoreCase = true)) return false
-        val rest = value.substring(8)
-        if (rest.isBlank() || rest.any { it.isWhitespace() }) return false
-        val authority = rest.substringBefore('/').substringBefore('?').substringBefore('#')
-        if (authority.isEmpty()) return false
-        val host = when {
-            authority.startsWith("[") -> authority.substringAfter('[').substringBefore(']')
-            else -> authority.substringBefore(':')
-        }
-        if (authority.contains('@')) return false
-        return isValidHost(host)
-    }
+    fun isValidHttpsUrl(value: String): Boolean = parseHttps(value) != null
 
-    /** Return host/port/path from an https URL, or null when malformed. */
+    /** DoH transport takes a server, port and path. Never silently drop unsupported URL parts. */
     fun parseHttps(value: String): HttpsUrl? {
-        if (!isValidHttpsUrl(value)) return null
-        val rest = value.substring(8)
-        val authority = rest.substringBefore('/').substringBefore('?').substringBefore('#')
-        val hostPart: String
-        val portPart: String?
-        if (authority.startsWith("[")) {
-            hostPart = authority.substringAfter('[').substringBefore(']')
-            portPart = authority.substringAfter(']', "").removePrefix(":").ifEmpty { null }
-        } else if (authority.contains(':')) {
-            hostPart = authority.substringBefore(':')
-            portPart = authority.substringAfter(':')
-        } else {
-            hostPart = authority
-            portPart = null
-        }
-        val port = portPart?.toIntOrNull() ?: 443
-        if (port !in 1..65535) return null
-        val afterAuthority = rest.removePrefix(authority)
-        val path = afterAuthority.substringBefore('?').substringBefore('#').ifEmpty { "/dns-query" }
-        return HttpsUrl(hostPart, port, path)
+        val uri = runCatching { java.net.URI(value) }.getOrNull() ?: return null
+        if (!uri.scheme.equals("https", ignoreCase = true) || uri.rawUserInfo != null ||
+            uri.rawFragment != null || uri.rawQuery != null || uri.rawAuthority?.endsWith(':') == true) return null
+        val host = uri.host?.removeSurrounding("[", "]") ?: return null
+        val port = if (uri.port == -1) 443 else uri.port
+        if (!isValidHost(host) || port !in 1..65535) return null
+        return HttpsUrl(host, port, uri.rawPath.orEmpty().ifEmpty { "/dns-query" })
     }
 
     data class HttpsUrl(val host: String, val port: Int, val path: String)

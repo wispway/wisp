@@ -23,7 +23,6 @@ import com.wisp.app.data.PreparedProfile
 import com.wisp.app.data.ProfileRepository
 import com.wisp.app.data.ProfileSummary
 import com.wisp.app.data.Redactor
-import com.wisp.app.data.ResourceService
 import com.wisp.app.data.SettingsResolver
 import com.wisp.app.data.SettingsStore
 import com.wisp.app.data.SpeedTester
@@ -34,11 +33,8 @@ import com.wisp.core.model.Codes
 import com.wisp.core.model.Diagnostic
 import com.wisp.core.model.GroupType
 import com.wisp.core.model.ImportReport
-import com.wisp.core.model.ProfileSource
 import com.wisp.core.model.Reserved
 import com.wisp.core.model.Targets
-import io.nekohasekai.libbox.CommandServerHandler
-import io.nekohasekai.libbox.SystemProxyStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -59,7 +55,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.io.File
 
 enum class Origin { UI, TILE, BOOT }
 
@@ -83,9 +78,9 @@ class RunController(
     private val gate = Mutex()
     private var transitionJob: Job? = null
     private var cleanupJob: Job? = null
-    private var active: ActiveSession? = null
+    @Volatile private var active: ActiveSession? = null
     private var pendingConnect: PendingConnect? = null
-    private var sessionEpoch = 0L
+    @Volatile private var sessionEpoch = 0L
     private var serviceAwait: ServiceAwait? = null
 
     @Volatile
@@ -93,7 +88,7 @@ class RunController(
 
     private data class PendingConnect(val origin: Origin)
     private data class ServiceAwait(val epoch: Long, val deferred: CompletableDeferred<WispVpnService>)
-    private class StaleSessionException : Exception("会话已过期")
+    private class StaleSessionException : CancellationException("会话已过期")
 
     private data class ActiveSession(
         val epoch: Long,
@@ -107,11 +102,8 @@ class RunController(
         var timeoutJob: Job? = null,
     )
 
-    private sealed interface ReloadOutcome {
-        data object Success : ReloadOutcome
-        data class FailedRestored(val reason: String) : ReloadOutcome
-        data class FailedUnrecoverable(val newReason: String, val restoreReason: String) : ReloadOutcome
-    }
+    // Prevent another import/delete from collecting files belonging to a prepared candidate.
+    private val profileWrites = Mutex()
 
     init {
         bridge.listener = this
@@ -259,7 +251,7 @@ class RunController(
     }
 
     fun selectGroupMember(groupId: String, memberId: String) {
-        scope.launch { handleSelectGroupMember(groupId, memberId) }
+        scope.launch { gate.withLock { handleSelectGroupMember(groupId, memberId) } }
     }
 
     fun closeConnection(id: String) {
@@ -286,7 +278,7 @@ class RunController(
                 _state.update { it.copy(error = ErrorCatalog.describe(Codes.E_CORE_004)) }
                 return@launch
             }
-            val ids = nodeIds ?: repository.currentProfileSync()?.config?.nodes?.map { it.id }.orEmpty()
+            val ids = nodeIds ?: repository.currentConfig.value?.nodes?.map { it.id }.orEmpty()
             if (ids.isNotEmpty()) speedTester.testNodes(ids)
         }
     }
@@ -307,16 +299,14 @@ class RunController(
                     return@withLock
                 }
                 val compiled = try {
-                    repository.compileRuntime(session.profile.config, session.profile.manifest, session.mode, eff, session.selections)
+                    repository.compileRuntime(session.profile.config, session.profile.manifest, session.mode, eff, session.selections, session.compiled.slot.alternate())
                 } catch (t: Throwable) {
                     _state.update { it.copy(error = ErrorCatalog.describe(Codes.E_CORE_002, t.message)) }
                     return@withLock
                 }
-                when (val outcome = applyReload(session, eff, session.selections, compiled)) {
+                when (val outcome = applyReload(session, compiled)) {
                     is ReloadOutcome.Success -> {
                         active = session.copy(effective = eff, compiled = compiled, warnings = compiled.warnings)
-                        speedTester.beginSession()
-                        connections.clear()
                         _state.update {
                             it.copy(
                                 appliedEffective = eff,
@@ -343,119 +333,118 @@ class RunController(
         }
     }
 
-    suspend fun updateProfile(id: String, replacementText: String?): ImportReport {
-        val outcome = repository.prepareUpdate(id, replacementText)
-        when (outcome) {
-            is PrepareOutcome.Failed -> return ImportReport(ok = false, warnings = outcome.warnings, errors = outcome.errors)
-            is PrepareOutcome.Ready -> {
-                val prepared = outcome.prepared
-                val report = repository.reportFor(prepared)
-                val isCurrent = repository.index.value.currentId == id
-                val connectedCurrent = _state.value.phase == ConnPhase.CONNECTED && active?.profile?.summary?.id == id && isCurrent
-                if (!connectedCurrent) {
-                    repository.promote(prepared)
-                    logStore.add(LogStore.LEVEL_INFO, "配置已更新：${prepared.config.name}")
-                    return report
-                }
-                cleanupJob?.join()
-                var failure: Diagnostic? = null
-                gate.withLock {
-                    val session = active
-                    if (session == null || session.profile.summary.id != id || _state.value.phase != ConnPhase.CONNECTED || sessionEpoch != session.epoch) {
-                        repository.promote(prepared)
-                        return@withLock
-                    }
-                    val settings = settingsStore.current()
-                    val eff = SettingsResolver.effectiveSettings(prepared.config, settings, ::isInstalled, app.packageName)
-                    val selRes = SettingsResolver.cleanSelections(prepared.config, settings.savedSelections[id].orEmpty())
-                    val compiled = try {
-                        repository.compileRuntime(prepared.config, prepared.manifest, session.mode, eff, selRes.selections)
-                    } catch (t: Throwable) {
-                        repository.discard(prepared)
-                        failure = Diagnostic(Codes.E_CORE_002, "runtime", "配置编译失败：${Redactor.sanitize(t.message ?: "未知错误")}", Diagnostic.SEV_ERROR)
-                        return@withLock
-                    }
-                    val newProfile = CurrentProfile(summaryFor(prepared), prepared.config, prepared.manifest)
-                    when (val ro = applyReload(session, eff, selRes.selections, compiled)) {
-                        is ReloadOutcome.Success -> {
-                            repository.promote(prepared)
-                            active = session.copy(
-                                profile = newProfile,
-                                effective = eff,
-                                selections = selRes.selections,
-                                compiled = compiled,
-                                warnings = compiled.warnings,
-                            )
-                            speedTester.beginSession()
-                            connections.clear()
-                            _state.update {
-                                it.copy(
-                                    runningProfileName = prepared.config.name,
-                                    runtimeWarnings = compiled.warnings,
-                                    appliedEffective = eff,
-                                    startedAtMs = System.currentTimeMillis(),
-                                    groups = emptyList(),
-                                    error = null,
-                                    banner = "配置已更新并生效",
-                                )
+    suspend fun updateProfile(id: String, replacementText: String?): ImportReport =
+        changeProfile { repository.prepareUpdate(id, replacementText) }
+
+    suspend fun importProfile(text: String, name: String?, sourceUrl: String?): ImportReport =
+        changeProfile { repository.prepareNew(text, name, sourceUrl) }
+
+    private suspend fun changeProfile(prepare: suspend () -> PrepareOutcome): ImportReport =
+        withContext(Dispatchers.Main.immediate) {
+            profileWrites.withLock {
+                try {
+                    when (val outcome = prepare()) {
+                        is PrepareOutcome.Failed -> ImportReport(false, warnings = outcome.warnings, errors = outcome.errors)
+                        is PrepareOutcome.Ready -> {
+                            val candidate = outcome.prepared
+                            try {
+                                // Do not cancel between switching the running service and publishing its revision.
+                                gate.withLock { withContext(NonCancellable) { commitProfile(candidate) } }
+                            } finally {
+                                withContext(NonCancellable) { repository.discardIfUncommitted(candidate) }
                             }
-                            logStore.add(LogStore.LEVEL_INFO, "当前配置已更新并生效：${prepared.config.name}")
-                        }
-                        is ReloadOutcome.FailedRestored -> {
-                            repository.discard(prepared)
-                            val err = Diagnostic(Codes.E_CORE_006, "runtime", "配置更新失败，已恢复旧版本：${Redactor.sanitize(ro.reason)}", Diagnostic.SEV_ERROR)
-                            failure = err
-                            _state.update {
-                                it.copy(
-                                    error = ErrorCatalog.describe(Codes.E_CORE_006, ro.reason),
-                                    banner = "配置更新失败，已恢复旧版本",
-                                )
-                            }
-                            logStore.add(LogStore.LEVEL_WARN, "配置更新失败，已恢复旧版本：${Redactor.sanitize(ro.reason)}")
-                        }
-                        is ReloadOutcome.FailedUnrecoverable -> {
-                            repository.discard(prepared)
-                            fullStopUnrecoverable(ro.newReason, ro.restoreReason)
-                            failure = Diagnostic(
-                                Codes.E_APP_004, "runtime",
-                                "配置更新失败且旧版本恢复失败：${Redactor.sanitize(ro.newReason)}；${Redactor.sanitize(ro.restoreReason)}",
-                                Diagnostic.SEV_ERROR,
-                            )
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    logStore.add(LogStore.LEVEL_ERROR, "配置提交失败：${e.javaClass.simpleName}")
+                    ImportReport(false, errors = listOf(Diagnostic(Codes.E_APP_003, "storage", "配置未提交，保留原版本", Diagnostic.SEV_ERROR)))
                 }
-                return if (failure == null) report
-                else ImportReport(ok = false, profileId = id, warnings = prepared.warnings, errors = listOf(failure!!))
+            }
+        }
+
+    private suspend fun commitProfile(prepared: PreparedProfile): ImportReport {
+        val id = prepared.profileId
+        // Group choices can change while a subscription downloads. Read them under the commit gate.
+        val settings = settingsStore.current()
+        val sel = SettingsResolver.cleanSelections(prepared.config, settings.savedSelections[id].orEmpty())
+        val report = repository.reportFor(prepared).copy(warnings = prepared.warnings + sel.warnings.map {
+            Diagnostic(Codes.W_IMPORT_SELECTION_INVALID, "groups", it)
+        })
+        val session = active
+        if (session == null || session.profile.summary.id != id) {
+            repository.promote(prepared, sel)
+            logStore.add(LogStore.LEVEL_INFO, "已保存配置：${prepared.config.name}")
+            return report
+        }
+        fun failure(code: String, message: String): ImportReport {
+            val diagnostic = Diagnostic(code, "runtime", Redactor.sanitize(message), Diagnostic.SEV_ERROR)
+            logStore.add(LogStore.LEVEL_ERROR, diagnostic.message)
+            return report.copy(ok = false, errors = listOf(diagnostic))
+        }
+        val eff = SettingsResolver.effectiveSettings(prepared.config, settings, ::isInstalled, app.packageName)
+        if (eff.perAppMode == PerAppMode.ALLOW && eff.allowPackages.isEmpty()) {
+            return failure(Codes.E_APP_001, "没有有效的所选应用，未更新运行配置")
+        }
+        val compiled = try {
+            repository.compileRuntime(prepared.config, prepared.manifest, session.mode, eff, sel.selections, session.compiled.slot.alternate())
+        } catch (e: Exception) {
+            return failure(Codes.E_CORE_002, "配置编译失败，已保留旧版本")
+        }
+        val result = try {
+            applyReload(session, compiled) {
+                repository.promote(prepared, sel)
+            }
+        } catch (_: CancellationException) {
+            return if (repository.isCommitted(prepared)) report else failure(Codes.E_CORE_006, "连接已结束，未更新配置")
+        }
+        return when (result) {
+            ReloadOutcome.Success -> {
+                active = session.copy(
+                    profile = CurrentProfile(summaryFor(prepared), prepared.config, prepared.manifest),
+                    effective = eff, selections = sel.selections, compiled = compiled, warnings = compiled.warnings,
+                )
+                _state.update { it.copy(
+                    runningProfileName = prepared.config.name, runtimeWarnings = compiled.warnings,
+                    appliedEffective = eff, startedAtMs = System.currentTimeMillis(), error = null,
+                    banner = "配置已更新并生效",
+                ) }
+                logStore.add(LogStore.LEVEL_INFO, "当前配置已更新并生效：${prepared.config.name}")
+                report
+            }
+            is ReloadOutcome.FailedRestored -> failure(Codes.E_CORE_006, "配置更新失败，已恢复旧版本：${result.reason}")
+            is ReloadOutcome.FailedUnrecoverable -> {
+                fullStopUnrecoverable(result.newReason, result.restoreReason)
+                failure(Codes.E_APP_004, "配置更新和旧版本恢复均失败：${result.newReason}；${result.restoreReason}")
             }
         }
     }
 
-    suspend fun importProfile(text: String, name: String?, sourceUrl: String?): ImportReport {
-        return when (val outcome = repository.prepareNew(text, name, sourceUrl)) {
-            is PrepareOutcome.Failed -> ImportReport(ok = false, warnings = outcome.warnings, errors = outcome.errors)
-            is PrepareOutcome.Ready -> {
-                repository.promote(outcome.prepared)
-                logStore.add(LogStore.LEVEL_INFO, "已导入配置：${outcome.prepared.config.name}")
-                repository.reportFor(outcome.prepared)
+    suspend fun renameProfile(id: String, newName: String): Boolean = profileWrites.withLock {
+        gate.withLock {
+            val ok = repository.renameProfile(id, newName)
+            if (ok) {
+                active?.takeIf { it.profile.summary.id == id }?.let { session ->
+                    val name = repository.currentConfig.value?.name ?: newName
+                    active = session.copy(profile = session.profile.copy(config = session.profile.config.copy(name = name)))
+                    _state.update { it.copy(runningProfileName = name) }
+                }
+                logStore.add(LogStore.LEVEL_INFO, "配置已重命名")
             }
+            ok
         }
     }
 
-    suspend fun renameProfile(id: String, newName: String): Boolean {
-        val ok = repository.renameProfile(id, newName)
-        if (ok) logStore.add(LogStore.LEVEL_INFO, "配置已重命名")
-        return ok
-    }
-
-    suspend fun deleteProfile(id: String): String? {
-        val runningId = active?.profile?.summary?.id
-        if (runningId == id || (_state.value.phase != ConnPhase.DISCONNECTED && repository.index.value.currentId == id)) {
-            disconnectAndWait()
+    suspend fun deleteProfile(id: String): String? = profileWrites.withLock {
+        if (repository.index.value.currentId == id) disconnectAndWait()
+        gate.withLock {
+            check(active?.profile?.summary?.id != id) { "配置正在使用中" }
+            val next = repository.deleteProfile(id)
+            _state.update { it.copy(banner = "配置已删除") }
+            logStore.add(LogStore.LEVEL_INFO, "已删除配置")
+            next
         }
-        val newCurrent = repository.deleteProfile(id)
-        _state.update { it.copy(banner = if (newCurrent != null) "配置已删除，已选中下一份配置" else "配置已删除") }
-        logStore.add(LogStore.LEVEL_INFO, "已删除配置")
-        return newCurrent
     }
 
     // ----------------------------------------------------------- service callbacks
@@ -473,7 +462,12 @@ class RunController(
         if (await == null || await.epoch != epoch) return false
         liveService = service
         session.service = service
-        service.startForegroundSafe(notifications.buildConnecting())
+        try {
+            service.startForegroundSafe(notifications.buildConnecting())
+        } catch (e: Exception) {
+            await.deferred.completeExceptionally(IllegalStateException("无法启动 VPN 前台服务", e))
+            return false
+        }
         await.deferred.complete(service)
         return true
     }
@@ -481,13 +475,18 @@ class RunController(
     fun onServiceDestroyed(service: WispVpnService) {
         if (liveService === service) liveService = null
         val session = active
-        if (session?.service === service) session.service = null
-        if (session != null && sessionEpoch == session.epoch) {
-            scope.launch { handleServiceLost() }
+        if (session == null || session.service !== service) return
+        session.service = null
+        if (sessionEpoch == session.epoch) {
+            scope.launch { if (active === session) handleServiceLost() }
         }
     }
 
-    fun onSystemRevoked() {
+    fun onSystemRevoked(service: WispVpnService) {
+        scope.launch { if (active?.service === service) handleRevoke() }
+    }
+
+    private fun handleRevoke() {
         val session = active ?: return
         sessionEpoch++
         pendingConnect = null
@@ -619,7 +618,10 @@ class RunController(
         }
         session.timeoutJob = timeoutJob
         try {
-            writeRuntimeFiles(compiled)
+            repository.writeRuntimeFiles(compiled)
+            ensureEpoch(epoch)
+            bridge.checkConfig(compiled.configJson)
+            ensureEpoch(epoch)
             val await = ServiceAwait(epoch, CompletableDeferred())
             serviceAwait = await
             val intent = Intent(app, WispVpnService::class.java)
@@ -637,13 +639,22 @@ class RunController(
             ensureEpoch(epoch)
             val platform = PlatformBridge(
                 context = app,
-                openTunHandler = { options ->
-                    serviceForEpoch(epoch)?.openTunInternal(options)
-                        ?: throw IllegalStateException("VPN 服务未就绪")
+                vpn = service,
+                attachTun = { pfd ->
+                    val current = serviceForEpoch(epoch)
+                    if (current == null) {
+                        pfd.close()
+                        throw StaleSessionException()
+                    }
+                    current.attachTun(pfd)
                 },
                 protectHandler = { fd -> serviceForEpoch(epoch)?.protectFd(fd) ?: false },
             )
-            bridge.startServer(ServerHandler(), platform)
+            bridge.startServer(
+                platform,
+                onStop = { scope.launch { if (isEpochCurrent(epoch)) disconnect() } },
+                onDebug = { logStore.add(LogStore.LEVEL_DEBUG, "内核：$it") },
+            )
             ensureEpoch(epoch)
             bridge.startOrReloadService(compiled.configJson)
             ensureEpoch(epoch)
@@ -651,9 +662,9 @@ class RunController(
             session.timeoutJob = null
             if (comingFromDirect) {
                 settingsStore.setMode(mode.name.lowercase())
-                settingsStore.setLastProxyMode(mode.name.lowercase())
             }
             runCatching { settingsStore.setStartNotice(null) }
+            ensureEpoch(epoch)
             _state.update {
                 it.copy(
                     phase = ConnPhase.CONNECTED,
@@ -806,22 +817,20 @@ class RunController(
                 _state.update { it.copy(mode = ProxyMode.DIRECT) }
             } else {
                 settingsStore.setMode(newMode.name.lowercase())
-                settingsStore.setLastProxyMode(newMode.name.lowercase())
                 _state.update { it.copy(mode = newMode) }
                 if (oldMode == ProxyMode.DIRECT && settingsStore.current().autoReconnect) requestConnect(Origin.UI)
             }
             return
         }
         if (newMode == ProxyMode.DIRECT) {
+            disconnect()
             settingsStore.setMode(AppSettings.MODE_DIRECT)
             _state.update { it.copy(mode = ProxyMode.DIRECT) }
-            if (current.phase == ConnPhase.CONNECTED) disconnect()
             return
         }
         if (current.phase != ConnPhase.CONNECTED) {
             val oldMode = current.mode
             settingsStore.setMode(newMode.name.lowercase())
-            settingsStore.setLastProxyMode(newMode.name.lowercase())
             _state.update { it.copy(mode = newMode, error = null) }
             if (oldMode == ProxyMode.DIRECT && settingsStore.current().autoReconnect) requestConnect(Origin.UI)
             return
@@ -833,24 +842,19 @@ class RunController(
                 val session = active
                 if (session == null || _state.value.phase != ConnPhase.CONNECTED || sessionEpoch != session.epoch) return@withLock
                 val compiled = try {
-                    repository.compileRuntime(session.profile.config, session.profile.manifest, newMode, session.effective, session.selections)
+                    repository.compileRuntime(session.profile.config, session.profile.manifest, newMode, session.effective, session.selections, session.compiled.slot.alternate())
                 } catch (t: Throwable) {
                     _state.update { it.copy(error = ErrorCatalog.describe(Codes.E_CORE_002, t.message)) }
                     return@withLock
                 }
-                when (val ro = applyReload(session, session.effective, session.selections, compiled)) {
+                when (val ro = applyReload(session, compiled) { settingsStore.setMode(newMode.name.lowercase()) }) {
                     is ReloadOutcome.Success -> {
                         active = session.copy(mode = newMode, compiled = compiled, warnings = compiled.warnings)
-                        settingsStore.setMode(newMode.name.lowercase())
-                        settingsStore.setLastProxyMode(newMode.name.lowercase())
-                        speedTester.beginSession()
-                        connections.clear()
                         _state.update {
                             it.copy(
                                 mode = newMode,
                                 activeMode = newMode,
                                 startedAtMs = System.currentTimeMillis(),
-                                groups = emptyList(),
                                 runtimeWarnings = compiled.warnings,
                                 error = null,
                                 banner = "已切换到${newMode.label()}模式",
@@ -880,7 +884,9 @@ class RunController(
                 _state.update { it.copy(banner = "正在连接中，请先断开后再切换配置") }
             }
             ConnPhase.DISCONNECTED -> {
-                repository.setCurrent(id)
+                gate.withLock {
+                    if (active == null) repository.setCurrent(id)
+                }
                 logStore.add(LogStore.LEVEL_INFO, "已选择配置")
             }
             ConnPhase.CONNECTED -> {
@@ -904,14 +910,13 @@ class RunController(
                         val selRes = SettingsResolver.cleanSelections(cand.config, settings.savedSelections[id].orEmpty())
                         if (selRes.changed) settingsStore.replaceSelections(id, selRes.selections)
                         val compiled = try {
-                            repository.compileRuntime(cand.config, cand.manifest, session.mode, eff, selRes.selections)
+                            repository.compileRuntime(cand.config, cand.manifest, session.mode, eff, selRes.selections, session.compiled.slot.alternate())
                         } catch (t: Throwable) {
                             _state.update { it.copy(error = ErrorCatalog.describe(Codes.E_CORE_002, t.message)) }
                             return@withLock
                         }
-                        when (val ro = applyReload(session, eff, selRes.selections, compiled, targetProfile = cand)) {
+                        when (val ro = applyReload(session, compiled) { repository.setCurrent(id) }) {
                             is ReloadOutcome.Success -> {
-                                repository.setCurrent(id)
                                 active = session.copy(
                                     profile = cand,
                                     effective = eff,
@@ -919,8 +924,6 @@ class RunController(
                                     compiled = compiled,
                                     warnings = compiled.warnings,
                                 )
-                                speedTester.beginSession()
-                                connections.clear()
                                 _state.update {
                                     it.copy(
                                         runningProfileId = id,
@@ -928,7 +931,6 @@ class RunController(
                                         runtimeWarnings = compiled.warnings,
                                         appliedEffective = eff,
                                         startedAtMs = System.currentTimeMillis(),
-                                        groups = emptyList(),
                                         error = null,
                                         banner = "已切换到配置「${cand.config.name}」",
                                     )
@@ -953,11 +955,12 @@ class RunController(
     }
 
     private suspend fun handleSelectGroupMember(groupId: String, memberId: String) {
-        val profile = active?.profile ?: repository.currentProfileSync() ?: return
+        val profile = active?.profile ?: repository.loadCurrent() ?: return
         val group = profile.config.groups.firstOrNull { it.id == groupId } ?: return
         if (group.type != GroupType.SELECT || memberId !in group.members) return
         val profileId = profile.summary.id
-        val connected = _state.value.phase == ConnPhase.CONNECTED && active != null
+        val atStart = active
+        val connected = _state.value.phase == ConnPhase.CONNECTED && atStart != null
         if (connected) {
             val kernelTag = if (memberId == Targets.DIRECT) Reserved.DIRECT_OUTBOUND else memberId
             try {
@@ -970,13 +973,14 @@ class RunController(
             val confirmed = withTimeoutOrNull(3_000L) {
                 _state.first { s -> s.groups.any { it.tag == groupId && it.selected == kernelTag } }
             } != null
+            if (active !== atStart) return
             if (!confirmed) {
                 logStore.add(LogStore.LEVEL_WARN, "内核未确认手选，未保存该选择")
                 _state.update { it.copy(error = ErrorCatalog.describe(Codes.E_CORE_006, "内核未确认选择")) }
                 return
             }
             settingsStore.saveSelection(profileId, groupId, memberId)
-            active?.let { session ->
+            active?.takeIf { it === atStart }?.let { session ->
                 active = session.copy(selections = session.selections + (groupId to memberId))
             }
             val memberName = resolveMemberName(profile.config, memberId)
@@ -990,46 +994,36 @@ class RunController(
 
     private suspend fun applyReload(
         session: ActiveSession,
-        newEff: EffectiveSettings,
-        newSelections: Map<String, String>,
-        newCompiled: CompiledRuntime,
-        targetProfile: CurrentProfile? = null,
-    ): ReloadOutcome {
-        try {
-            writeRuntimeFiles(newCompiled)
-        } catch (t: Throwable) {
-            runCatching { writeRuntimeFiles(session.compiled) }
-            return ReloadOutcome.FailedRestored("写入运行配置失败：${t.message ?: "存储错误"}")
+        candidate: CompiledRuntime,
+        commit: suspend () -> Unit = {},
+    ): ReloadOutcome = withContext(NonCancellable) {
+        fun current() = isEpochCurrent(session.epoch)
+        suspend fun activate(runtime: CompiledRuntime) {
+            ensureEpoch(session.epoch)
+            bridge.stopClient()
+            speedTester.beginSession()
+            connections.clear()
+            _state.update { it.copy(groups = emptyList(), outbounds = emptyList(), status = null) }
+            bridge.startOrReloadService(runtime.configJson)
+            ensureEpoch(session.epoch)
+            // The connection event stream belongs to the old service and must be resubscribed.
+            bridge.startClient()
         }
-        val checkError = try {
-            bridge.checkConfig(newCompiled.configJson)
-            null
-        } catch (t: Throwable) {
-            t
-        }
-        if (checkError != null) {
-            runCatching { writeRuntimeFiles(session.compiled) }
-            return ReloadOutcome.FailedRestored("配置检查未通过：${checkError.message ?: checkError.javaClass.simpleName}")
-        }
-        try {
-            bridge.startOrReloadService(newCompiled.configJson)
-        } catch (t: Throwable) {
-            val newReason = t.message ?: t.javaClass.simpleName
-            logStore.add(LogStore.LEVEL_WARN, "重载内核失败，尝试恢复旧配置：${Redactor.sanitize(newReason)}")
-            var restoreErr: String? = null
-            val restored = try {
-                writeRuntimeFiles(session.compiled)
-                bridge.startOrReloadService(session.compiled.configJson)
-                true
-            } catch (t2: Throwable) {
-                restoreErr = t2.message ?: t2.javaClass.simpleName
-                logStore.add(LogStore.LEVEL_ERROR, "恢复旧配置失败：${Redactor.sanitize(restoreErr)}")
-                false
-            }
-            return if (restored) ReloadOutcome.FailedRestored(newReason)
-            else ReloadOutcome.FailedUnrecoverable(newReason, restoreErr ?: "恢复旧配置失败")
-        }
-        return ReloadOutcome.Success
+        reloadTransaction(
+            current = ::current,
+            verify = {
+                check(candidate.slot != session.compiled.slot)
+                repository.writeRuntimeFiles(candidate)
+                bridge.checkConfig(candidate.configJson)
+            },
+            activate = { activate(candidate) },
+            commit = commit,
+            restore = { restart ->
+                // Candidate verification never touches the active slot. The previous slot still
+                // has its exact rules and the kernel's most recent confirmed manual selection.
+                if (restart) activate(session.compiled)
+            },
+        )
     }
 
     private suspend fun fullStopUnrecoverable(newReason: String, restoreReason: String) {
@@ -1060,26 +1054,6 @@ class RunController(
             LogStore.LEVEL_ERROR,
             "新配置启动失败且旧配置恢复失败，已断开：${Redactor.sanitize(newReason)} / ${Redactor.sanitize(restoreReason)}",
         )
-    }
-
-    // --------------------------------------------------------------------- runtime files
-
-    private suspend fun writeRuntimeFiles(compiled: CompiledRuntime) = withContext(Dispatchers.IO) {
-        val filesDir = app.filesDir
-        val workRoot = File(filesDir, ProfileRepository.WORK_DIR_REL)
-        if (workRoot.exists()) workRoot.deleteRecursively()
-        workRoot.mkdirs()
-        val canonicalRoot = workRoot.canonicalFile
-        for ((rel, bytes) in compiled.ruleSetFiles) {
-            val file = File(filesDir, rel)
-            val canonical = file.canonicalFile
-            if (!canonical.path.startsWith(canonicalRoot.path + File.separator)) {
-                throw IllegalStateException("非法的规则文件路径")
-            }
-            canonical.parentFile?.mkdirs()
-            canonical.writeBytes(bytes)
-        }
-        File(workRoot, "config.json").writeText(compiled.configJson)
     }
 
     // ------------------------------------------------------------------ coroutine callbacks
@@ -1170,10 +1144,8 @@ class RunController(
         }
         val kernelGroup = groups.firstOrNull { it.tag == tag }
         val chosen = kernelGroup?.selected?.takeIf { it.isNotBlank() }
-            ?: group.members.firstOrNull()
             ?: return null
         if (chosen == Reserved.DIRECT_OUTBOUND || chosen == Targets.DIRECT) return "直连"
-        if (group.members.none { it == chosen } && chosen == "direct") return "直连"
         return followNode(config, groups, chosen, depth + 1)
     }
 
@@ -1183,25 +1155,11 @@ class RunController(
         val modeLabel = (s.activeMode ?: s.mode).label()
         val profile = s.runningProfileName ?: "未选择配置"
         val node = resolveActualNode(s)
-        val title = if (s.phase == ConnPhase.CONNECTING) "正在连接…（$modeLabel 模式）" else "已连接 · $modeLabel 模式"
+        val title = if (s.phase == ConnPhase.CONNECTING) "正在连接…（${modeLabel}模式）" else "已连接 · ${modeLabel}模式"
         val text = buildString {
             append(profile)
             if (node != null) append(" · ").append(node)
         }
         runCatching { svc.updateNotification(notifications.build(title, text)) }
-    }
-
-    private inner class ServerHandler : CommandServerHandler {
-        override fun connectSSHAgent(): Int = 0
-        override fun getSystemProxyStatus(): SystemProxyStatus = SystemProxyStatus()
-        override fun serviceReload() {}
-        override fun serviceStop() {
-            scope.launch { disconnect() }
-        }
-        override fun setSystemProxyEnabled(enabled: Boolean) {}
-        override fun triggerNativeCrash() {}
-        override fun writeDebugMessage(message: String?) {
-            if (!message.isNullOrBlank()) logStore.add(LogStore.LEVEL_DEBUG, "内核：$message")
-        }
     }
 }

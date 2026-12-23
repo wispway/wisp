@@ -160,7 +160,7 @@ object RuleTypes {
         DOMAIN, DOMAIN_SUFFIX, DOMAIN_KEYWORD, IP_CIDR, IP_CIDR6,
         GEOIP, GEOSITE, RULE_SET, MATCH,
     )
-    val IP_TYPES = setOf(IP_CIDR, IP_CIDR6)
+    val IP_TYPES = setOf(IP_CIDR, IP_CIDR6, GEOIP)
 }
 
 object NodeTypes {

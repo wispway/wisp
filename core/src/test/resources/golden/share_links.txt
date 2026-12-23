@@ -1,5 +1,5 @@
 vmess://eyJ2IjogIjIiLCAicHMiOiAiVk1lc3PnpLrkvosiLCAiYWRkIjogInZtZXNzLmV4YW1wbGUuY29tIiwgInBvcnQiOiAiNDQzIiwgImlkIjogIjExMTExMTExLTIyMjItMzMzMy00NDQ0LTU1NTU1NTU1NTU1NSIsICJhaWQiOiAiMCIsICJzY3kiOiAiYXV0byIsICJuZXQiOiAid3MiLCAidHlwZSI6ICJub25lIiwgImhvc3QiOiAiY2RuLmV4YW1wbGUuY29tIiwgInBhdGgiOiAiL3dzIiwgInRscyI6ICJ0bHMiLCAic25pIjogImNkbi5leGFtcGxlLmNvbSIsICJhbHBuIjogImgyLGh0dHAvMS4xIn0=
-vless://aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee@vless.example.com:443?encryption=none&security=reality&sni=www.example.com&fp=chrome&pb=EQECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&sid=abcd&flow=xtls-rprx-vision&type=tcp#VLESS示例
+vless://aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee@vless.example.com:443?encryption=none&security=reality&sni=www.example.com&fp=chrome&pbk=EQECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8&sid=abcd&flow=xtls-rprx-vision&type=tcp#VLESS示例
 trojan://tr-pass@trojan.example.com:8443?sni=trojan.example.com&allowInsecure=1&alpn=h2%2Chttp%2F1.1&fp=firefox&type=ws&path=%2Ftr&host=tr.example.com#Trojan示例
 ss://YWVzLTEyOC1nY206c3MtcGFzcw==@ss.example.com:8388/?plugin=obfs-local%3Bobfs%3Dtls%3Bobfs-host%3Dcdn.example.com#SS示例
 hy2://hy-pass@hy.example.com:443?sni=hy.example.com&obfs=salamander&obfs-password=obfs-pass&up=100&down=200#HY2示例

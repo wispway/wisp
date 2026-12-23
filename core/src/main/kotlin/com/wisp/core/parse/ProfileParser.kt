@@ -14,9 +14,9 @@ object ProfileParser {
     enum class Format { WISP_JSON, CLASH_YAML, SHARE_LINKS }
 
     fun detect(text: String): Format {
-        val trimmed = text.trim()
+        val trimmed = text.trim().removePrefix("\uFEFF").trimStart()
         if (trimmed.startsWith("{")) return Format.WISP_JSON
-        val lines = trimmed.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        val lines = trimmed.lineSequence().map { it.trim() }
         val yamlSignals = setOf("proxies:", "proxy-groups:", "rules:", "proxy-providers:", "rule-providers:")
         if (lines.any { line -> yamlSignals.any { line.startsWith(it) } }) return Format.CLASH_YAML
         return Format.SHARE_LINKS
@@ -37,15 +37,16 @@ object ProfileParser {
                 listOf(Diagnostic(Codes.E_IMPORT_001, "input", "输入内容为空", Diagnostic.SEV_ERROR)),
             )
         }
-        return when (detect(text)) {
+        val input = text.trim().removePrefix("\uFEFF").trimStart()
+        return when (detect(input)) {
             Format.WISP_JSON -> WispJsonImporter.parse(
-                text, ImportContext(profileId, name, updatedAt, ProfileSource(SourceKind.WISP, null)),
+                input, ImportContext(profileId, name, updatedAt, ProfileSource(SourceKind.WISP, null)),
             )
             Format.CLASH_YAML -> ClashImporter.parse(
-                text, ImportContext(profileId, name, updatedAt, ProfileSource(SourceKind.CLASH, sourceUrl), externalProviders),
+                input, ImportContext(profileId, name, updatedAt, ProfileSource(SourceKind.CLASH, sourceUrl), externalProviders),
             )
             Format.SHARE_LINKS -> ShareLinkImporter.parse(
-                text, ImportContext(profileId, name, updatedAt, ProfileSource(SourceKind.SHARE_LINKS, sourceUrl)),
+                input, ImportContext(profileId, name, updatedAt, ProfileSource(SourceKind.SHARE_LINKS, sourceUrl)),
             )
         }
     }

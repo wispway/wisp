@@ -19,6 +19,7 @@ class WispHttp {
         .readTimeout(20, TimeUnit.SECONDS)
         .callTimeout(30, TimeUnit.SECONDS)
         .followRedirects(true)
+        .followSslRedirects(false)
         .build()
 
     private val resourceClient = OkHttpClient.Builder()
@@ -26,6 +27,7 @@ class WispHttp {
         .readTimeout(8, TimeUnit.SECONDS)
         .callTimeout(8, TimeUnit.SECONDS)
         .followRedirects(true)
+        .followSslRedirects(false)
         .build()
 
     companion object {
@@ -37,8 +39,8 @@ class WispHttp {
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
             throw SubFetchException(Codes.E_SUB_005, "订阅地址必须以 http:// 或 https:// 开头")
         }
-        val request = Request.Builder().url(url).header("User-Agent", "Wisp/0.1.0").build()
         try {
+            val request = Request.Builder().url(url).header("User-Agent", "Wisp/0.1.0").build()
             subscriptionClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
                     throw SubFetchException(Codes.E_SUB_002, "订阅服务器返回 HTTP ${response.code}")

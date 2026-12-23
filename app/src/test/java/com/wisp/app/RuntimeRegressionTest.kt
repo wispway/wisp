@@ -1,0 +1,126 @@
+package com.wisp.app
+
+import com.wisp.app.corebridge.CoreConnection
+import com.wisp.app.corebridge.CoreGroupItem
+import com.wisp.app.data.*
+import com.wisp.app.ui.delayForNode
+import com.wisp.core.util.Hashing
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.util.concurrent.atomic.AtomicInteger
+
+class RuntimeRegressionTest {
+    @get:Rule val dir = TemporaryFolder()
+
+    @Test fun activeAndCandidateUseDistinctCacheAndRuleDirectories() {
+        val slot = RuntimeSlot.FIRST
+        assertEquals(slot, slot.alternate().alternate())
+        assertEquals(3, setOf(slot.path, slot.alternate().path, RuntimeSlot.VERIFY.path).size)
+    }
+
+    @Test fun brokenIndexDoesNotDestroyExistingRevisions() {
+        val store = ProfileStore(dir.root)
+        val revision = store.revisionDir("p_example", "previous").apply { mkdirs() }
+        val config = revision.resolve("config.json").apply { writeText("existing") }
+        dir.root.resolve("profiles/index.json").writeText("{")
+        assertThrows(IllegalArgumentException::class.java) { store.cleanupOnStartup() }
+        assertEquals("existing", config.readText())
+    }
+
+    @Test fun cacheCannotReuseDifferentBytes() = runBlocking {
+        val store = ProfileStore(dir.root)
+        val resources = ResourceService(store, WispHttp())
+        val file = store.cacheDir().resolve("sample.bin").apply { writeText("first") }
+        val entry = CachedResource("geoip", "cn", "test", cachePath = "rule_cache/sample.bin", sha256 = Hashing.sha256Hex(file.readBytes()))
+        assertEquals(entry, resources.readEntries(listOf(entry)).single().first)
+        file.writeText("other")
+        assertTrue(resources.readEntries(listOf(entry)).isEmpty())
+        assertNull(resources.resolve(listOf(com.wisp.core.model.ResourceNeed(
+            com.wisp.core.model.ResourceKind.GEOIP, "cn", "test")), listOf(entry)).entries.firstOrNull())
+    }
+
+    @Test fun redactStructuredValuesAndLongSecrets() {
+        val raw = "\u001b[32mINFO\u001b[0m {\"password\":\"${"x".repeat(32000)} secret value\",\"short_id\":\"0012\"}" +
+            " Authorization: Bearer bearerValue 11111111-2222-4333-8444-555555555555"
+        val clean = Redactor.sanitize(raw)
+        assertTrue(clean.startsWith("INFO"))
+        for (s in listOf("0012", "secret value", "bearerValue", "11111111-2222", "xxxx")) assertFalse(clean.contains(s))
+    }
+
+    @Test fun connectionsLimitOnlyAffectsDisplay() {
+        val store = ConnectionStore()
+        val all = (1..210).map {
+            CoreConnection("$it", "tun", "tun", "tcp", "", "", "example:443", "", "", "direct", "direct", emptyList(), 0, 0, it.toLong())
+        }
+        store.update(all)
+        assertEquals(210, store.total.value)
+        assertEquals(200, store.connections.value.size)
+        assertEquals("210", store.connections.value.first().id)
+        store.update(all.dropLast(1))
+        assertEquals("209", store.connections.value.first().id)
+        store.clear()
+        assertTrue(store.connections.value.isEmpty())
+        assertEquals(0, store.total.value)
+    }
+
+    @Test fun timeoutDoesNotReuseOldMeasurement() = runBlocking {
+        val item = CoreGroupItem("n", "vless", System.currentTimeMillis() / 1000, 24)
+        lateinit var tester: SpeedTester
+        tester = SpeedTester(this, timeoutMs = 150) { tester.onOutbounds(listOf(item)) }
+        tester.onOutbounds(listOf(item))
+        tester.testNodes(listOf("n"))
+        withTimeout(2500) { tester.results.first { it["n"] == SpeedState.Failed } }
+        assertNull(delayForNode("n", listOf(item), emptyList(), tester.results.value["n"]))
+    }
+
+    @Test fun newMeasurementsAreBoundedAndSessionScoped() = runBlocking {
+        val inflight = AtomicInteger()
+        val peak = AtomicInteger()
+        val calls = AtomicInteger()
+        val ready = CompletableDeferred<Unit>()
+        lateinit var tester: SpeedTester
+        tester = SpeedTester(this) { tag ->
+            calls.incrementAndGet()
+            val count = inflight.incrementAndGet()
+            peak.updateAndGet { maxOf(it, count) }
+            if (count == 4) ready.complete(Unit)
+            ready.await()
+            inflight.decrementAndGet()
+            tester.onOutbounds(listOf(CoreGroupItem(tag, "vless", System.currentTimeMillis() / 1000, 30)))
+        }
+        val ids = (1..9).map { "n$it" }
+        tester.testNodes(ids + ids)
+        withTimeout(3000) { tester.results.first { m -> ids.all { m[it] is SpeedState.Success } } }
+        assertEquals(9, calls.get())
+        assertEquals(4, peak.get())
+        tester.beginSession()
+        assertTrue(tester.results.value.isEmpty())
+    }
+
+    @Test fun endedSessionCannotClearTheNewTestForSameTag() = runBlocking {
+        val first = CompletableDeferred<Unit>()
+        val second = CompletableDeferred<Unit>()
+        val calls = AtomicInteger()
+        val tester = SpeedTester(this) {
+            if (calls.incrementAndGet() == 1) {
+                first.complete(Unit)
+                awaitCancellation()
+            } else second.complete(Unit)
+        }
+        withTimeout(3000) {
+            tester.testNodes(listOf("n"))
+            first.await()
+            tester.beginSession()
+            tester.testNodes(listOf("n"))
+            second.await()
+            tester.testNodes(listOf("n"))
+            tester.onOutbounds(listOf(CoreGroupItem("n", "vless", System.currentTimeMillis() / 1000, 42)))
+            tester.results.first { it["n"] is SpeedState.Success }
+        }
+        assertEquals(2, calls.get())
+    }
+}
