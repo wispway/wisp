@@ -1,0 +1,119 @@
+package com.wisp.app.service
+
+import com.wisp.app.corebridge.CoreConnection
+import com.wisp.app.corebridge.CoreGroup
+import com.wisp.app.corebridge.CoreGroupItem
+import com.wisp.app.corebridge.CoreStatus
+import com.wisp.core.compile.EffectiveSettings
+import com.wisp.core.compile.ProxyMode
+import com.wisp.core.model.Codes
+import com.wisp.core.model.Diagnostic
+
+enum class ConnPhase { DISCONNECTED, CONNECTING, CONNECTED }
+
+fun ProxyMode.label(): String = when (this) {
+    ProxyMode.RULE -> "规则"
+    ProxyMode.GLOBAL -> "全局"
+    ProxyMode.DIRECT -> "直连"
+}
+
+data class UiError(
+    val code: String,
+    val title: String,
+    val hint: String,
+    val detail: String? = null,
+)
+
+object ErrorCatalog {
+    fun describe(code: String, raw: String? = null): UiError {
+        val mapped = when (code) {
+            Codes.E_APP_001 -> UiError(code, "请选择要代理的应用", "“仅代理所选应用”模式下至少要有 1 个已安装且可用的应用；Wisp 自身不会被代理。")
+            Codes.E_APP_002 -> UiError(code, "需要 VPN 授权", "请在系统弹窗中允许 Wisp 创建 VPN 连接；取消后不会启动服务。")
+            Codes.E_APP_003 -> UiError(code, "配置提交失败", "请重试；若仍失败，可重新导入配置或查看日志详情。")
+            Codes.E_APP_004 -> UiError(code, "旧配置也未能恢复", "已断开连接。请检查配置与权限后重试。")
+            Codes.E_CORE_001 -> UiError(code, "内核启动失败", "请重试；若持续失败，请查看日志或更新配置。")
+            Codes.E_CORE_002 -> UiError(code, "内核拒绝该配置", "请检查或更新配置后重试。")
+            Codes.E_CORE_003 -> UiError(code, "创建 TUN 失败", "可能被系统或其他 VPN 应用阻止，请重试。")
+            Codes.E_CORE_004 -> UiError(code, "测速不可用", "请先连接 VPN，再对节点测速。")
+            Codes.E_CORE_005 -> UiError(code, "连接超时", "15 秒内未完成就绪，请检查网络与授权后重试。")
+            Codes.E_CORE_006 -> UiError(code, "切换失败", "已保留原配置与原运行状态，请稍后重试。")
+            Codes.E_CORE_007 -> UiError(code, "关闭连接失败", "该连接可能已结束，请刷新列表。")
+            Codes.E_SUB_001 -> UiError(code, "订阅更新超时", "请检查网络后重试，原配置保持不变。")
+            Codes.E_SUB_002 -> UiError(code, "订阅服务器返回错误", "请检查订阅地址或稍后重试，原配置保持不变。")
+            Codes.E_SUB_003 -> UiError(code, "订阅内容过大", "订阅超过 10 MB 上限，原配置保持不变。")
+            Codes.E_SUB_004 -> UiError(code, "订阅内容为空", "订阅服务器返回了空内容，原配置保持不变。")
+            Codes.E_SUB_005 -> UiError(code, "订阅网络失败", "无法访问订阅地址，请检查网络后重试，原配置保持不变。")
+            else -> UiError(code, "操作失败", "请稍后重试，或查看日志了解详情。")
+        }
+        return mapped.copy(detail = raw?.takeIf { it.isNotBlank() })
+    }
+}
+
+data class RunState(
+    val phase: ConnPhase = ConnPhase.DISCONNECTED,
+    /** Device-selected mode (persisted in preferences). */
+    val mode: ProxyMode = ProxyMode.RULE,
+    /** Mode of the active/connecting session when one exists. */
+    val activeMode: ProxyMode? = null,
+    val runningProfileId: String? = null,
+    val runningProfileName: String? = null,
+    val status: CoreStatus? = null,
+    val groups: List<CoreGroup> = emptyList(),
+    val outbounds: List<CoreGroupItem> = emptyList(),
+    val runtimeWarnings: List<Diagnostic> = emptyList(),
+    val startedAtMs: Long? = null,
+    val error: UiError? = null,
+    val banner: String? = null,
+    /** Settings that would be used if connecting right now with the selected profile. */
+    val desiredEffective: EffectiveSettings? = null,
+    /** Settings currently applied to the running session. */
+    val appliedEffective: EffectiveSettings? = null,
+)
+
+data class ConnectionUi(
+    val id: String,
+    val destination: String,
+    val network: String,
+    val protocol: String,
+    val rule: String,
+    val outbound: String,
+    val chain: List<String>,
+    val upload: Long,
+    val download: Long,
+    val createdAtMs: Long,
+)
+
+fun CoreConnection.toUi(): ConnectionUi = ConnectionUi(
+    id = id,
+    destination = domain.ifBlank { destination }.ifBlank { "未知" },
+    network = network,
+    protocol = protocol,
+    rule = rule.ifBlank { "未知" },
+    outbound = outbound,
+    chain = chain,
+    upload = upload,
+    download = download,
+    createdAtMs = createdAtMs,
+)
+
+fun formatBytes(bytes: Long): String {
+    if (bytes < 0) return "0 B"
+    val kb = 1024.0
+    val units = arrayOf("B", "KB", "MB", "GB", "TB")
+    var value = bytes.toDouble()
+    var idx = 0
+    while (value >= kb && idx < units.lastIndex) {
+        value /= kb
+        idx++
+    }
+    return if (idx == 0) "${bytes} B" else String.format(java.util.Locale.US, "%.1f %s", value, units[idx])
+}
+
+fun formatDuration(ms: Long): String {
+    val totalSec = (ms.coerceAtLeast(0)) / 1000
+    val h = totalSec / 3600
+    val m = (totalSec % 3600) / 60
+    val s = totalSec % 60
+    return if (h > 0) String.format(java.util.Locale.US, "%d:%02d:%02d", h, m, s)
+    else String.format(java.util.Locale.US, "%02d:%02d", m, s)
+}

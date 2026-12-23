@@ -1,0 +1,333 @@
+package com.wisp.app.corebridge
+
+import android.content.Context
+import com.wisp.app.BuildConfig
+import io.nekohasekai.libbox.CommandClient
+import io.nekohasekai.libbox.CommandClientHandler
+import io.nekohasekai.libbox.CommandClientOptions
+import io.nekohasekai.libbox.CommandServer
+import io.nekohasekai.libbox.CommandServerHandler
+import io.nekohasekai.libbox.ConnectionEventIterator
+import io.nekohasekai.libbox.Connections
+import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.LogEntry
+import io.nekohasekai.libbox.LogIterator
+import io.nekohasekai.libbox.OutboundGroup
+import io.nekohasekai.libbox.OutboundGroupItemIterator
+import io.nekohasekai.libbox.OutboundGroupIterator
+import io.nekohasekai.libbox.OverrideOptions
+import io.nekohasekai.libbox.PlatformInterface
+import io.nekohasekai.libbox.SetupOptions
+import io.nekohasekai.libbox.StatusMessage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * The only class allowed to reference io.nekohasekai.libbox (ARCH §1).
+ * Owns the libbox setup, one CommandServer per VPN service session and one CommandClient
+ * for status/log/connection/group snapshots.
+ */
+class CoreBridge(private val context: Context) {
+    @Volatile
+    private var setupDone = false
+    private val setupMutex = Mutex()
+
+    private val serverLock = Any()
+    private var server: CommandServer? = null
+
+    private val clientLock = Any()
+    private var client: CommandClient? = null
+    private var clientGeneration = AtomicInteger(0)
+    private var clientConnections: Connections? = null
+
+    @Volatile
+    var listener: CoreEventListener? = null
+
+    suspend fun ensureSetup() {
+        if (setupDone) return
+        setupMutex.withLock {
+            if (setupDone) return
+            withContext(Dispatchers.IO) {
+                val base = context.filesDir.also { it.mkdirs() }
+                val temp = context.cacheDir.also { it.mkdirs() }
+                val options = SetupOptions()
+                options.setBasePath(base.path)
+                options.setWorkingPath(base.path)
+                options.setTempPath(temp.path)
+                options.setFixAndroidStack(false)
+                options.setCommandServerListenPort(0)
+                options.setCommandServerSecret("")
+                options.setLogMaxLines(2500)
+                options.setDebug(false)
+                options.setCrashReportSource("Wisp")
+                options.setAppVersion(BuildConfig.VERSION_CODE.toString())
+                options.setAppMarketingVersion(BuildConfig.VERSION_NAME)
+                options.setOomKillerEnabled(false)
+                options.setOomKillerDisabled(false)
+                options.setPowerReportEnabled(false)
+                Libbox.setup(options)
+            }
+            setupDone = true
+        }
+    }
+
+    val kernelVersion: String
+        get() = runCatching { Libbox.version() }.getOrDefault("unknown")
+
+    /** Throws on invalid configuration (CONTRACT §5 "配置检查"). */
+    suspend fun checkConfig(configJson: String) {
+        withContext(Dispatchers.IO) {
+            Libbox.checkConfig(configJson)
+        }
+    }
+
+    suspend fun startServer(handler: CommandServerHandler, platform: PlatformInterface) {
+        ensureSetup()
+        withContext(Dispatchers.IO) {
+            val created = Libbox.newCommandServer(handler, platform)
+            try {
+                created.start()
+            } catch (t: Throwable) {
+                runCatching { created.close() }
+                throw t
+            }
+            synchronized(serverLock) {
+                server?.let { runCatching { it.close() } }
+                server = created
+            }
+        }
+    }
+
+    /** Throws if the kernel rejects or fails to start the service. */
+    suspend fun startOrReloadService(configJson: String) {
+        val current = synchronized(serverLock) { server } ?: throw IllegalStateException("内核服务尚未启动")
+        withContext(Dispatchers.IO) {
+            current.startOrReloadService(configJson, OverrideOptions())
+        }
+    }
+
+    suspend fun closeService() {
+        val current = synchronized(serverLock) { server } ?: return
+        withContext(Dispatchers.IO) {
+            runCatching { current.closeService() }
+        }
+    }
+
+    suspend fun closeServer() {
+        val current = synchronized(serverLock) {
+            val s = server
+            server = null
+            s
+        } ?: return
+        withContext(Dispatchers.IO) {
+            runCatching { current.closeService() }
+            runCatching { current.close() }
+        }
+    }
+
+    fun startClient() {
+        synchronized(clientLock) {
+            if (client != null) return
+            val generation = clientGeneration.incrementAndGet()
+            val handler = ClientHandler(generation)
+            val options = CommandClientOptions()
+            options.setStatusInterval(1_000_000_000L)
+            options.addCommand(Libbox.CommandStatus)
+            options.addCommand(Libbox.CommandGroup)
+            options.addCommand(Libbox.CommandLog)
+            options.addCommand(Libbox.CommandConnections)
+            options.addCommand(Libbox.CommandOutbounds)
+            options.addCommand(Libbox.CommandClashMode)
+            val newClient = Libbox.newCommandClient(handler, options)
+            client = newClient
+            clientConnections = Libbox.newConnections()
+            Thread({
+                try {
+                    newClient.connect()
+                } catch (t: Throwable) {
+                    if (generation == clientGeneration.get()) {
+                        listener?.onClientDisconnected(t.message ?: "连接内核命令通道失败")
+                    }
+                }
+            }, "wisp-command-client").start()
+        }
+    }
+
+    fun stopClient() {
+        val old: CommandClient?
+        synchronized(clientLock) {
+            clientGeneration.incrementAndGet()
+            old = client
+            client = null
+            clientConnections = null
+        }
+        if (old != null) {
+            Thread({
+                runCatching { old.disconnect() }
+            }, "wisp-command-client-stop").start()
+        }
+    }
+
+    private fun activeClient(): CommandClient =
+        synchronized(clientLock) { client } ?: throw IllegalStateException("内核命令通道未连接")
+
+    suspend fun selectOutbound(groupTag: String, outboundTag: String) {
+        withContext(Dispatchers.IO) {
+            activeClient().selectOutbound(groupTag, outboundTag)
+        }
+    }
+
+    suspend fun urlTest(outboundTag: String) {
+        withContext(Dispatchers.IO) {
+            activeClient().urlTest(outboundTag)
+        }
+    }
+
+    suspend fun closeConnection(connectionId: String) {
+        withContext(Dispatchers.IO) {
+            activeClient().closeConnection(connectionId)
+        }
+    }
+
+    suspend fun clearLogs() {
+        withContext(Dispatchers.IO) {
+            activeClient().clearLogs()
+        }
+    }
+
+    private inner class ClientHandler(private val generation: Int) : CommandClientHandler {
+        private fun active() = generation == clientGeneration.get()
+
+        override fun connected() {
+            if (active()) listener?.onClientConnected()
+        }
+
+        override fun disconnected(message: String) {
+            if (active()) listener?.onClientDisconnected(message.ifBlank { "内核命令通道已断开" })
+        }
+
+        override fun writeStatus(message: StatusMessage) {
+            if (!active()) return
+            listener?.onStatus(
+                CoreStatus(
+                    memory = message.getMemory(),
+                    goroutines = message.getGoroutines(),
+                    connectionsIn = message.getConnectionsIn(),
+                    connectionsOut = message.getConnectionsOut(),
+                    trafficAvailable = message.getTrafficAvailable(),
+                    uplink = message.getUplink(),
+                    downlink = message.getDownlink(),
+                    uplinkTotal = message.getUplinkTotal(),
+                    downlinkTotal = message.getDownlinkTotal(),
+                ),
+            )
+        }
+
+        override fun writeGroups(message: OutboundGroupIterator) {
+            if (!active()) return
+            val groups = mutableListOf<CoreGroup>()
+            while (message.hasNext()) {
+                val g = message.next() ?: continue
+                val items = mutableListOf<CoreGroupItem>()
+                val iterator: OutboundGroupItemIterator? = g.getItems()
+                if (iterator != null) {
+                    while (iterator.hasNext()) {
+                        val item = iterator.next() ?: continue
+                        items += CoreGroupItem(
+                            tag = item.getTag() ?: "",
+                            type = item.getType() ?: "",
+                            urlTestTime = item.getURLTestTime(),
+                            urlTestDelay = item.getURLTestDelay(),
+                        )
+                    }
+                }
+                groups += CoreGroup(
+                    tag = g.getTag() ?: "",
+                    type = g.getType() ?: "",
+                    selectable = g.getSelectable(),
+                    selected = g.getSelected() ?: "",
+                    isExpand = g.getIsExpand(),
+                    items = items,
+                )
+            }
+            listener?.onGroups(groups)
+        }
+
+        override fun writeOutbounds(message: OutboundGroupItemIterator) {
+            if (!active()) return
+            val items = mutableListOf<CoreGroupItem>()
+            while (message.hasNext()) {
+                val item = message.next() ?: continue
+                items += CoreGroupItem(
+                    tag = item.getTag() ?: "",
+                    type = item.getType() ?: "",
+                    urlTestTime = item.getURLTestTime(),
+                    urlTestDelay = item.getURLTestDelay(),
+                )
+            }
+            listener?.onOutbounds(items)
+        }
+
+        override fun writeLogs(messageList: LogIterator) {
+            if (!active()) return
+            val lines = mutableListOf<CoreLogLine>()
+            while (messageList.hasNext()) {
+                val entry: LogEntry = messageList.next() ?: continue
+                lines += CoreLogLine(entry.getLevel(), entry.getMessage() ?: "")
+            }
+            if (lines.isNotEmpty()) listener?.onLogs(lines)
+        }
+
+        override fun clearLogs() {
+            if (active()) listener?.onLogsCleared()
+        }
+
+        override fun writeConnectionEvents(events: io.nekohasekai.libbox.ConnectionEvents?) {
+            if (!active() || events == null) return
+            val connections = synchronized(clientLock) { clientConnections } ?: return
+            runCatching {
+                connections.applyEvents(events)
+                connections.filterState(1)
+                val list = mutableListOf<CoreConnection>()
+                val iterator = connections.iterator()
+                while (iterator.hasNext()) {
+                    val c = iterator.next() ?: continue
+                    val chain = mutableListOf<String>()
+                    val chainIterator = c.chain()
+                    if (chainIterator != null) {
+                        while (chainIterator.hasNext()) chain += chainIterator.next() ?: ""
+                    }
+                    val created = c.getCreatedAt().let { if (it in 1..9_999_999_999L) it * 1000 else it }
+                    list += CoreConnection(
+                        id = c.getID() ?: "",
+                        inbound = c.getInbound() ?: "",
+                        inboundType = c.getInboundType() ?: "",
+                        network = c.getNetwork() ?: "",
+                        protocol = c.getProtocol() ?: "",
+                        source = c.getSource() ?: "",
+                        destination = c.getDestination() ?: "",
+                        domain = c.getDomain() ?: "",
+                        rule = c.getRule() ?: "",
+                        outbound = c.getOutbound() ?: "",
+                        outboundType = c.getOutboundType() ?: "",
+                        chain = chain,
+                        upload = c.getUplinkTotal(),
+                        download = c.getDownlinkTotal(),
+                        createdAtMs = created,
+                    )
+                }
+                listener?.onConnections(list)
+            }
+        }
+
+        override fun initializeClashMode(modeList: io.nekohasekai.libbox.StringIterator?, currentMode: String?) = Unit
+
+        override fun updateClashMode(newMode: String?) = Unit
+
+        override fun setDefaultLogLevel(level: Int) = Unit
+    }
+}

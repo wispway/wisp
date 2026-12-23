@@ -1,0 +1,233 @@
+package com.wisp.app.data
+
+import com.wisp.core.model.WispConfig
+import com.wisp.core.model.WispJson
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import java.io.File
+import java.net.URI
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.SecureRandom
+
+@Serializable
+data class ProfileSummary(
+    val id: String,
+    val name: String,
+    val updatedAt: String,
+    val sourceKind: String,
+    /** Full subscription URL stays only in private storage; UI shows only [sourceHost]. */
+    val sourceUrl: String? = null,
+    val sourceHost: String? = null,
+    val nodes: Int = 0,
+    val groups: Int = 0,
+    val rules: Int = 0,
+    val ruleSets: Int = 0,
+    val revision: String,
+    val warningCount: Int = 0,
+)
+
+@Serializable
+data class ProfileIndex(
+    val currentId: String? = null,
+    val profiles: List<ProfileSummary> = emptyList(),
+)
+
+@Serializable
+data class CachedResource(
+    val kind: String,
+    val key: String,
+    val url: String,
+    val format: String? = null,
+    val behavior: String? = null,
+    val ruleSetId: String? = null,
+    /** Relative to filesDir. */
+    val cachePath: String,
+    val sha256: String,
+)
+
+@Serializable
+data class StoredManifest(
+    val resources: List<CachedResource> = emptyList(),
+)
+
+object SummaryFields {
+    const val KIND_GEOSITE = "geosite"
+    const val KIND_GEOIP = "geoip"
+    const val KIND_RULESET = "ruleset"
+}
+
+fun hostOfUrl(url: String?): String? {
+    if (url.isNullOrBlank()) return null
+    return try {
+        val uri = URI(url)
+        uri.host?.takeIf { it.isNotBlank() }
+    } catch (_: Throwable) {
+        null
+    }
+}
+
+/** File layout: profiles/index.json, profiles/<id>/<revision>/, rule_cache/, exports/ (CONTRACT §7.1). */
+class ProfileStore(val filesDir: File) {
+    companion object {
+        private val random = SecureRandom()
+        fun newProfileId(): String {
+            val bytes = ByteArray(6)
+            random.nextBytes(bytes)
+            return "p_" + bytes.joinToString("") { "%02x".format(it) }
+        }
+
+        fun newRevision(): String {
+            val bytes = ByteArray(3)
+            random.nextBytes(bytes)
+            val ts = System.currentTimeMillis().toString(36)
+            return ts + "-" + bytes.joinToString("") { "%02x".format(it) }
+        }
+
+        fun sanitizeName(raw: String?, fallback: String): String {
+            val cleaned = raw.orEmpty().replace(Regex("[\\r\\n\\t\\u0000-\\u001f]"), " ").trim().take(64)
+            return cleaned.ifBlank { fallback }
+        }
+
+        fun safeFileName(name: String): String =
+            name.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001f]"), "_").trim().take(60).ifBlank { "wisp" }
+    }
+
+    private val profilesDir = File(filesDir, "profiles")
+    private val indexFile = File(profilesDir, "index.json")
+    private val exportsDir = File(filesDir, "exports")
+    private val cacheDir = File(filesDir, "rule_cache")
+
+    init {
+        profilesDir.mkdirs()
+        exportsDir.mkdirs()
+        cacheDir.mkdirs()
+    }
+
+    fun exportsDir(): File = exportsDir
+
+    fun cacheDir(): File = cacheDir
+
+    fun profileDir(profileId: String): File = File(profilesDir, profileId)
+
+    fun revisionDir(profileId: String, revision: String): File = File(profileDir(profileId), revision)
+
+    fun readIndex(): ProfileIndex {
+        if (!indexFile.exists()) return ProfileIndex()
+        return try {
+            WispJson.json.decodeFromString<ProfileIndex>(indexFile.readText())
+        } catch (_: Throwable) {
+            ProfileIndex()
+        }
+    }
+
+    fun writeIndex(index: ProfileIndex) {
+        profilesDir.mkdirs()
+        val json = WispJson.json.encodeToString(index)
+        val tmp = File(profilesDir, "index.json.tmp")
+        tmp.writeText(json)
+        try {
+            Files.move(
+                tmp.toPath(), indexFile.toPath(),
+                StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE,
+            )
+        } catch (_: Throwable) {
+            Files.move(tmp.toPath(), indexFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
+
+    fun writeRevision(profileId: String, revision: String, config: WispConfig, resources: List<CachedResource>) {
+        val dir = revisionDir(profileId, revision)
+        if (dir.exists()) throw IllegalStateException("revision already exists")
+        dir.mkdirs()
+        writeTextAtomic(File(dir, "config.json"), WispJson.json.encodeToString(config))
+        writeTextAtomic(File(dir, "resources.json"), WispJson.json.encodeToString(StoredManifest(resources)))
+    }
+
+    fun updateConfigInPlace(profileId: String, revision: String, config: WispConfig) {
+        val dir = revisionDir(profileId, revision)
+        writeTextAtomic(File(dir, "config.json"), WispJson.json.encodeToString(config))
+    }
+
+    fun readConfig(profileId: String, revision: String): WispConfig? {
+        val file = File(revisionDir(profileId, revision), "config.json")
+        if (!file.exists()) return null
+        return try {
+            WispJson.json.decodeFromString<WispConfig>(file.readText())
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun readManifest(profileId: String, revision: String): List<CachedResource> {
+        val file = File(revisionDir(profileId, revision), "resources.json")
+        if (!file.exists()) return emptyList()
+        return try {
+            WispJson.json.decodeFromString<StoredManifest>(file.readText()).resources
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    fun revisionExists(profileId: String, revision: String): Boolean =
+        File(revisionDir(profileId, revision), "config.json").exists()
+
+    fun deleteRevision(profileId: String, revision: String) {
+        runCatching { revisionDir(profileId, revision).deleteRecursively() }
+    }
+
+    fun deleteProfile(profileId: String) {
+        runCatching { profileDir(profileId).deleteRecursively() }
+    }
+
+    fun pruneRevisions(profileId: String, keepRevision: String) {
+        val dir = profileDir(profileId)
+        dir.listFiles()?.forEach { child ->
+            if (child.isDirectory && child.name != keepRevision) {
+                runCatching { child.deleteRecursively() }
+            }
+        }
+    }
+
+    /** Removes unreferenced revision directories and stale work directories left by a crash/kill. */
+    fun cleanupOnStartup() {
+        val index = readIndex()
+        val referenced = index.profiles.associate { it.id to it.revision }
+        profilesDir.listFiles()?.forEach { child ->
+            if (child.isDirectory) {
+                val keep = referenced[child.name]
+                child.listFiles()?.forEach { rev ->
+                    if (rev.isDirectory && rev.name != keep) runCatching { rev.deleteRecursively() }
+                }
+                if (!referenced.containsKey(child.name)) runCatching { child.deleteRecursively() }
+            }
+        }
+        runCatching { File(filesDir, "work").listFiles()?.forEach { it.deleteRecursively() } }
+        // Prune exports older than 24 hours.
+        val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+        exportsDir.listFiles()?.forEach { if (it.lastModified() < cutoff) runCatching { it.delete() } }
+    }
+
+    fun cleanupUnreferencedCache(manifests: List<List<CachedResource>>) {
+        val keep = manifests.flatten().map { File(filesDir, it.cachePath).absolutePath }.toSet()
+        cacheDir.listFiles()?.forEach { sourceDir ->
+            if (sourceDir.isDirectory) {
+                sourceDir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.absolutePath !in keep) runCatching { f.delete() }
+                }
+                if (sourceDir.listFiles()?.isEmpty() == true) runCatching { sourceDir.delete() }
+            }
+        }
+    }
+
+    private fun writeTextAtomic(file: File, text: String) {
+        file.parentFile?.mkdirs()
+        val tmp = File(file.parentFile, file.name + ".tmp")
+        tmp.writeText(text)
+        try {
+            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } catch (_: Throwable) {
+            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
+}

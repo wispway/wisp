@@ -147,16 +147,20 @@ TUN 双栈起点 `172.19.0.1/30`、`fdfe:dcba:9876::1/126`，MTU 1500；路由�
 
 ## 5. 内核桥接与能力核对（P1）
 
-`CoreBridge` 是应用接口，不等同于底层函数签名。P1 在本节记录 **实际 tag、AAR 来源/校验值、构建入口和验证环境**；把表中“待核”换成实际绑定和证据，不凭源码名称假定已跑通。
+锁定内核：**sing-box / libbox v1.14.10**。AAR 来源 `https://github.com/singbox-libbox/libbox-android/releases/download/1.14.10/libbox.aar`，仓库路径 `app/libs/libbox.aar`，SHA-256 `f5cc11c29327651560d78cb1d70d46625d9da042c72099148e97b1215eca0fa7`；`scripts/fetch-libbox.sh` 下载并校验同一值。绑定为官方 AAR 内 `io.nekohasekai.libbox`（未修改内核）。
 
-| 应用需要的能力 | 映射与证据（当前未锁版） |
+验证环境：
+- 实际 CLI：sing-box 1.14.10 windows-amd64（`.local/singbox-cli/.../sing-box.exe`，不入库）。对 `clash_sample` 编译出的 RULE、GLOBAL、ALLOW 分应用、关闭 Fake-IP 四份配置连同规则文件执行 `sing-box check -c config.json`，全部 EXIT 0。
+- 应用构建：`:app:compileDebugKotlin` / `:app:assembleRelease` 通过；`:core:test`（9 项）与 `:app:testDebugUnitTest`（4 项）通过。**真机上的内核启动、TUN、平台回调与网络切换尚未运行验证（无设备）**，留待 PRD §5 AC 验收。
+
+| 应用需要的能力 | 实际映射、状态与证据 |
 | --- | --- |
-| 配置检查、启动、停止、运行状态 | 待核：配置拒绝、启动超时、重复停止 |
-| 建 TUN、保护出站、底层网络变化 | 待核：平台回调和 fd 所有权 |
-| 选择组成员、订阅组状态 | 待核：`SelectOutbound` 及组事件、嵌套组实际选择 |
-| 单节点/全量测速 | 待核：`URLTest` 触发、结果来源、可配置地址及运行前提 |
-| 活动连接与关闭单条 | 待核：连接 ID、目标、规则、出站链、上下行、开始时间、`CloseConnection` |
-| 运行统计与日志 | 待核：总流量、活动总数、级别和日志事件 |
+| 配置检查、启动、停止、运行状态 | 已实现并可编译（运行未验证）：`Libbox.setup(SetupOptions{basePath=workingPath=filesDir, tempPath=cacheDir, commandServerListenPort=0, logMaxLines=2500, oomKiller/powerReport 关})`；`Libbox.checkConfig(String)` 在派生自 `Libbox.setup` 的 workingPath 下执行，检查前把规则文件写到 `work/verify/` 并在之后清理；启动走 `Libbox.newCommandServer(CommandServerHandler, PlatformInterface)` + `start()` + `startOrReloadService(configJson, OverrideOptions())`；停止走 `closeService()` + `close()`。`overrideOptions` 为空，分应用名单只写入编译出的 tun `include_package/exclude_package`。配置被拒绝、启动超时（控制器 15 s）、重复停止和迟到回调由 `RunController` 的 epoch/清理状态机处理（单测未覆盖 Android 服务，见 CT-02 手动项）。 |
+| 建 TUN、保护出站、底层网络变化 | 绑定可编译（运行未验证）：`PlatformInterface.openTun(TunOptions)` 委托 `WispVpnService.openTunInternal`，用 `VpnService.Builder` 设置地址 `172.19.0.1/30`、`fdfe:dcba:9876::1/126`、MTU 1500、路由/DNS 与唯一一种应用名单（`addAllowedApplication` 计数为 0 抛 `E-APP-001` 不建隧道），`establish()` 的 fd 由服务持有并在关闭时释放；出站保护 `autoDetectInterfaceControl(fd)` → `VpnService.protect(fd)`（`usePlatformAutoDetectInterfaceControl=true`）；默认网络变化用 `ConnectivityManager.registerDefaultNetworkCallback` → 单线程 executor 选最佳非 VPN 网络 → `InterfaceUpdateListener.updateDefaultInterface(name, index, isExpensive, isConstrained)`，`closeDefaultInterfaceMonitor` 注销。`findConnectionOwner` 在 Q+ 用 `getConnectionOwnerUid`，其他平台回调返回空/否。 |
+| 选择组成员、订阅组状态 | 绑定可编译（运行未验证）：`CommandClient.selectOutbound(groupTag, outboundTag)`；组状态来自 `CommandClientHandler.writeGroups(OutboundGroupIterator)`，取 `OutboundGroup.tag/type/selectable/selected/isExpand/items`，成员 `OutboundGroupItem.tag/type/urlTestTime/urlTestDelay`。手选等待内核组事件的 `selected` 等于目标 tag（3 s 超时）后保存，否则报 `E-CORE-006` 不改当前项；`url-test` 不写入手选。嵌套组实际走向由控制器沿组 `selected` → 成员递归解析并用于首页/通知显示。 |
+| 单节点/全量测速 | 绑定可编译（运行未验证）：`CommandClient.urlTest(outboundTag)`；结果只来自后续 `writeOutbounds`/`writeGroups` 的 `urlTestDelay`（`urlTestTime` 必须晚于基线或同秒延迟变化），不采用手机直连耗时。并发上限 4、单项等待 5 s；超时/失败置“失败”，会话切换后旧结果作废。**自定义测速地址**写入编译配置的 url-test 组 `url`（`settings.speedtestUrl`）；libbox 绑定的单节点 `urlTest` 不接受 URL 参数，若其使用内置目标，设置页已注明自定义地址仅作用于支持它的测试/自动组。需连接后测速，未连接返回 `E-CORE-004`。 |
+| 活动连接与关闭单条 | 绑定可编译（运行未验证）：`CommandClient.closeConnection(id)`（失败 `E-CORE-007`）；连接事件由 `writeConnectionEvents(ConnectionEvents)` → `Connections.applyEvents(events)` → `filterState(1)` 过滤活动状态，取 `ID/Inbound/Network/Protocol/Domain/Destination/Rule/Outbound/chain()/UplinkTotal/DownlinkTotal/CreatedAt`，按 `CreatedAt`（秒转毫秒的启发式判断）降序展示最多 200 条，内核总数另存；断开清空。字段缺失显示“未知”，不从组选择倒推旧连接出口。 |
+| 运行统计与日志 | 绑定可编译（运行未验证）：`CommandClient` 订阅 `CommandStatus/CommandGroup/CommandLog/CommandConnections/CommandOutbounds/CommandClashMode`，状态间隔 1 s（`setStatusInterval(1_000_000_000L)` 纳秒）；`writeStatus(StatusMessage)` 提供 memory/goroutines/connectionsIn/out/trafficAvailable/uplink/downlink/totals；`writeLogs(LogIterator)` 读取 `LogEntry.level/message`（Go 级别 0 panic…6 trace，映射到应用日志级别名称），`clearLogs()` 清内核日志。内核 `log.level` 来自 `EffectiveSettings.logLevel` 的编译结果（重连/应用设置生效）；页面筛选即时生效。所有日志入缓冲前统一脱敏。 |
 
 应用层约束：
 

@@ -1,0 +1,174 @@
+package com.wisp.app.data
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.wisp.core.compile.PerAppMode
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+private val Context.wispDataStore: DataStore<Preferences> by preferencesDataStore(name = "wisp_settings")
+
+data class AppSettings(
+    val mode: String = "rule",
+    val lastProxyMode: String = "rule",
+    val savedSelections: Map<String, Map<String, String>> = emptyMap(),
+    val perAppMode: PerAppMode = PerAppMode.ALL,
+    val allowPackages: Set<String> = emptySet(),
+    val disallowPackages: Set<String> = emptySet(),
+    /** null = inherit current profile DNS settings. */
+    val dnsDirect: String? = null,
+    val dnsRemote: String? = null,
+    /** null = inherit current profile Fake-IP setting. */
+    val fakeIpOverride: Boolean? = null,
+    val bootConnect: Boolean = false,
+    val autoReconnect: Boolean = true,
+    val speedtestUrl: String = DEFAULT_SPEEDTEST_URL,
+    val logLevel: String = "info",
+    val startNotice: String? = null,
+) {
+    companion object {
+        const val DEFAULT_SPEEDTEST_URL = "https://www.gstatic.com/generate_204"
+        const val MODE_RULE = "rule"
+        const val MODE_GLOBAL = "global"
+        const val MODE_DIRECT = "direct"
+        val LOG_LEVELS = listOf("trace", "debug", "info", "warn", "error")
+    }
+}
+
+/** Device-level preferences (CONTRACT §7.2). Profile-specific data stays in ProfileStore. */
+class SettingsStore(context: Context) {
+    private val appContext = context.applicationContext
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private object Keys {
+        val mode = stringPreferencesKey("mode")
+        val lastProxyMode = stringPreferencesKey("last_proxy_mode")
+        val savedSelections = stringPreferencesKey("saved_selections")
+        val perAppMode = stringPreferencesKey("per_app_mode")
+        val allowPackages = stringSetPreferencesKey("allow_packages")
+        val disallowPackages = stringSetPreferencesKey("disallow_packages")
+        val dnsDirect = stringPreferencesKey("dns_direct")
+        val dnsRemote = stringPreferencesKey("dns_remote")
+        val fakeIpOverride = intPreferencesKey("fake_ip_override")
+        val bootConnect = booleanPreferencesKey("boot_connect")
+        val autoReconnect = booleanPreferencesKey("auto_reconnect")
+        val speedtestUrl = stringPreferencesKey("speedtest_url")
+        val logLevel = stringPreferencesKey("log_level")
+        val startNotice = stringPreferencesKey("start_notice")
+    }
+
+    val flow: Flow<AppSettings> = appContext.wispDataStore.data.map { p ->
+        val selections = runCatching {
+            json.decodeFromString<Map<String, Map<String, String>>>(p[Keys.savedSelections] ?: "{}")
+        }.getOrDefault(emptyMap())
+        val fake = p[Keys.fakeIpOverride] ?: -1
+        AppSettings(
+            mode = normalizeMode(p[Keys.mode]) ?: AppSettings.MODE_RULE,
+            lastProxyMode = normalizeProxyMode(p[Keys.lastProxyMode]) ?: AppSettings.MODE_RULE,
+            savedSelections = selections,
+            perAppMode = PerAppMode.fromKey(p[Keys.perAppMode]),
+            allowPackages = p[Keys.allowPackages] ?: emptySet(),
+            disallowPackages = p[Keys.disallowPackages] ?: emptySet(),
+            dnsDirect = p[Keys.dnsDirect]?.takeIf { it.isNotBlank() },
+            dnsRemote = p[Keys.dnsRemote]?.takeIf { it.isNotBlank() },
+            fakeIpOverride = when (fake) {
+                0 -> false
+                1 -> true
+                else -> null
+            },
+            bootConnect = p[Keys.bootConnect] ?: false,
+            autoReconnect = p[Keys.autoReconnect] ?: true,
+            speedtestUrl = p[Keys.speedtestUrl]?.takeIf { it.isNotBlank() } ?: AppSettings.DEFAULT_SPEEDTEST_URL,
+            logLevel = p[Keys.logLevel] ?: "info",
+            startNotice = p[Keys.startNotice]?.takeIf { it.isNotBlank() },
+        )
+    }
+
+    suspend fun current(): AppSettings = flow.first()
+
+    private fun normalizeMode(value: String?): String? = when (value) {
+        AppSettings.MODE_RULE, AppSettings.MODE_GLOBAL, AppSettings.MODE_DIRECT -> value
+        else -> null
+    }
+
+    private fun normalizeProxyMode(value: String?): String? = when (value) {
+        AppSettings.MODE_RULE, AppSettings.MODE_GLOBAL -> value
+        else -> null
+    }
+
+    suspend fun setMode(mode: String) = appContext.wispDataStore.edit { it[Keys.mode] = mode }
+
+    suspend fun setLastProxyMode(mode: String) = appContext.wispDataStore.edit { it[Keys.lastProxyMode] = mode }
+
+    suspend fun saveSelection(profileId: String, groupId: String, memberId: String) {
+        appContext.wispDataStore.edit { p ->
+            val current = runCatching {
+                json.decodeFromString<Map<String, Map<String, String>>>(p[Keys.savedSelections] ?: "{}")
+            }.getOrDefault(emptyMap()).toMutableMap()
+            val profile = current[profileId].orEmpty().toMutableMap()
+            profile[groupId] = memberId
+            current[profileId] = profile
+            p[Keys.savedSelections] = json.encodeToString<Map<String, Map<String, String>>>(current)
+        }
+    }
+
+    suspend fun replaceSelections(profileId: String, selections: Map<String, String>) {
+        appContext.wispDataStore.edit { p ->
+            val current = runCatching {
+                json.decodeFromString<Map<String, Map<String, String>>>(p[Keys.savedSelections] ?: "{}")
+            }.getOrDefault(emptyMap()).toMutableMap()
+            if (selections.isEmpty()) current.remove(profileId) else current[profileId] = selections
+            p[Keys.savedSelections] = json.encodeToString<Map<String, Map<String, String>>>(current)
+        }
+    }
+
+    suspend fun clearSelections(profileId: String) {
+        appContext.wispDataStore.edit { p ->
+            val current = runCatching {
+                json.decodeFromString<Map<String, Map<String, String>>>(p[Keys.savedSelections] ?: "{}")
+            }.getOrDefault(emptyMap()).toMutableMap()
+            current.remove(profileId)
+            p[Keys.savedSelections] = json.encodeToString<Map<String, Map<String, String>>>(current)
+        }
+    }
+
+    suspend fun setPerAppMode(mode: PerAppMode) = appContext.wispDataStore.edit { it[Keys.perAppMode] = mode.key }
+
+    suspend fun setAllowPackages(packages: Set<String>) = appContext.wispDataStore.edit { it[Keys.allowPackages] = packages }
+
+    suspend fun setDisallowPackages(packages: Set<String>) = appContext.wispDataStore.edit { it[Keys.disallowPackages] = packages }
+
+    suspend fun setDnsDirect(value: String?) = appContext.wispDataStore.edit {
+        if (value.isNullOrBlank()) it.remove(Keys.dnsDirect) else it[Keys.dnsDirect] = value
+    }
+
+    suspend fun setDnsRemote(value: String?) = appContext.wispDataStore.edit {
+        if (value.isNullOrBlank()) it.remove(Keys.dnsRemote) else it[Keys.dnsRemote] = value
+    }
+
+    suspend fun setFakeIpOverride(value: Boolean?) = appContext.wispDataStore.edit {
+        if (value == null) it.remove(Keys.fakeIpOverride) else it[Keys.fakeIpOverride] = if (value) 1 else 0
+    }
+
+    suspend fun setBootConnect(enabled: Boolean) = appContext.wispDataStore.edit { it[Keys.bootConnect] = enabled }
+
+    suspend fun setAutoReconnect(enabled: Boolean) = appContext.wispDataStore.edit { it[Keys.autoReconnect] = enabled }
+
+    suspend fun setSpeedtestUrl(url: String) = appContext.wispDataStore.edit { it[Keys.speedtestUrl] = url }
+
+    suspend fun setLogLevel(level: String) = appContext.wispDataStore.edit { it[Keys.logLevel] = level }
+
+    suspend fun setStartNotice(text: String?) = appContext.wispDataStore.edit {
+        if (text.isNullOrBlank()) it.remove(Keys.startNotice) else it[Keys.startNotice] = text
+    }
+}

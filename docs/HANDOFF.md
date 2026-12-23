@@ -4,10 +4,15 @@
 
 ## 当前断点（交接时覆盖，不追加历史）
 
-- **进度**：P0 规格完成，下一步 P1；尚无工程或 APK。
-- **关键入口**：`app/`、`core/` 待创建。真实资料仅放 `.local/`；无真实订阅时用脱敏夹具和本地测试服务继续。
-- **验证**：尚未构建、运行应用或真机验收。暂无已确认的阻塞。
-- **下一步**：检查 JDK、Android SDK 和构建工具，建立双模块工程，验证 libbox 与最小单节点配置。
+- **进度**：P1～P4 全部实现，已产出可安装的 MVP 候选 APK（测试签名）；**未做真机验收，未打 `v0.1.0` 标签**。已提交 Git（实现提交 + 文档提交）。
+- **关键入口**：`core/`（IR、解析、校验、编译与 9 项单测，含 CT-03～06 golden）；`app/corebridge/`（唯一引用 libbox：`CoreBridge`、`PlatformBridge`）；`app/data/`（`ProfileRepository`、`ResourceService`、`ProfileStore`、`SettingsStore`、`SettingsResolver`、`SpeedTester`、`LogStore`）；`app/service/`（`RunController` 状态机、`WispVpnService`、`ConnectionNotification`、`WispTileService`、`BootReceiver`）；`app/feature/`（home/profiles/proxy/connections/settings 页面）；`app/src/test/`（4 项逻辑单测）；`.github/workflows/ci.yml`；`scripts/fetch-libbox.sh`。
+- **构建与验证结果**（命令均在仓库根目录，JDK 21）：
+  - `./gradlew :core:test :app:testDebugUnitTest :app:assembleRelease` → BUILD SUCCESSFUL；`:core:test` 9 tests passed，`:app:testDebugUnitTest` 4 tests passed。
+  - `./gradlew :app:lintDebug` → BUILD SUCCESSFUL，0 error / 26 warning（依赖版本提示等）。
+  - 真实内核配置检查：sing-box 1.14.10 windows-amd64 `sing-box check -c` 对 RULE / GLOBAL / ALLOW 分应用 / 关闭 Fake-IP 四份编译配置连同规则文件全部 EXIT 0（CLI 与样例不入库）。
+  - 候选 APK：`D://Code//Wisp//app//build//outputs//apk//release//app-release.apk`，35.7 MB（arm64-v8a，v2 测试签名 CN=Android Debug），SHA-256 `13f5a2ea73f3174fa07424fc3187e657aaef3f9e8699b881f8ea296b3369463b`；包名 `com.wisp.app`，versionName `0.1.0`/versionCode 1，targetSdk 35。
+- **未测项与原因**：无真机/模拟器，AC-01～AC-12 全部未验证；内核服务启动、TUN 建立、VPN 授权、前台服务与通知、磁贴、开机入口、切网恢复、真实节点连通、测速结果、活动连接事件与 DNS 行为（README 已写 AC-09 检查方法）均仅完成编译与 CLI 配置检查，未在设备运行。`libbox` 单节点 URLTest 是否支持自定义测速地址需真机确认（设置页已注明范围）。
+- **下一步第一件事**：按 PRD §5 在真机安装 `app-release.apk` 执行 AC-01～AC-12（先 AC-01/AC-03/AC-04 验证授权与连接，再 AC-09 DNS 方法），记录实测结果与问题；审计修复后重新出包，用户确认后才打 `v0.1.0` 标签。
 
 ## 按需读，不要每次通读仓库
 

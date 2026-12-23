@@ -1,0 +1,151 @@
+port: 7890
+mode: rule
+log-level: info
+dns:
+  enable: true
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  nameserver:
+    - 223.5.5.5
+    - https://1.1.1.1/dns-query
+proxy-providers:
+  airport:
+    type: http
+    url: https://provider.example.com/sub.yaml
+    path: ./providers/airport.yaml
+proxy-groups:
+  - name: 手动选择
+    type: select
+    proxies:
+      - ss-node1
+      - vmess-ws
+      - vless-reality
+      - trojan-grpc
+      - DIRECT
+      - nonexistent-node
+  - name: 自动优选
+    type: url-test
+    proxies:
+      - ss-node1
+      - vmess-ws
+      - hy2-node
+      - tuic-node
+      - DIRECT
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 50
+  - name: 回退组
+    type: fallback
+    proxies:
+      - ss-node1
+  - name: 订阅节点
+    type: select
+    use:
+      - airport
+    proxies:
+      - ss-node1
+rule-providers:
+  ads-list:
+    type: http
+    behavior: classical
+    format: yaml
+    url: https://rules.example.com/ads.yaml
+    interval: 86400
+  local-list:
+    type: file
+    behavior: domain
+    path: ./rules/local.yaml
+proxies:
+  - name: ss-node1
+    type: ss
+    server: ss.example.com
+    port: 8388
+    cipher: aes-256-gcm
+    password: ss-pass
+  - name: vmess-ws
+    type: vmess
+    server: vmess.example.com
+    port: 443
+    uuid: 11111111-2222-3333-4444-555555555555
+    alterId: 0
+    cipher: auto
+    udp: true
+    custom-unsupported-field: 1
+    tls: true
+    servername: cdn.example.com
+    client-fingerprint: chrome
+    network: ws
+    ws-opts:
+      path: /ws
+      headers:
+        Host: cdn.example.com
+  - name: vless-reality
+    type: vless
+    server: vless.example.com
+    port: 443
+    uuid: aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee
+    flow: xtls-rprx-vision
+    tls: true
+    servername: www.example.com
+    client-fingerprint: chrome
+    reality-opts:
+      public-key: EQECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8
+      short-id: abcd
+    network: tcp
+  - name: trojan-grpc
+    type: trojan
+    server: trojan.example.com
+    port: 8443
+    password: trojan-pass
+    sni: trojan.example.com
+    skip-cert-verify: true
+    alpn:
+      - h2
+      - http/1.1
+    network: grpc
+    grpc-opts:
+      grpc-service-name: tr-service
+  - name: hy2-node
+    type: hysteria2
+    server: hy.example.com
+    port: 443
+    password: hy-pass
+    obfs: salamander
+    obfs-password: obfs-pass
+    up: 100 Mbps
+    down: 200 Mbps
+    sni: hy.example.com
+  - name: tuic-node
+    type: tuic
+    server: tuic.example.com
+    port: 443
+    uuid: bbbbbbbb-cccc-dddd-eeee-ffffffffffff
+    password: tuic-pass
+    congestion-controller: bbr
+    udp-relay-mode: native
+    alpn:
+      - h3
+    sni: tuic.example.com
+  - name: snell-unknown
+    type: snell
+    server: snell.example.com
+    port: 1234
+    psk: secret
+  - name: bad-vmess
+    type: vmess
+    server: bad.example.com
+    port: 443
+rules:
+  - DOMAIN-SUFFIX,example.com,手动选择
+  - DOMAIN,exact.example.org,自动优选
+  - DOMAIN-KEYWORD,ads,REJECT
+  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR6,2001:db8::/32,DIRECT,no-resolve
+  - GEOIP,cn,DIRECT
+  - GEOSITE,example,自动优选
+  - RULE-SET,ads-list,REJECT
+  - RULE-SET,missing-list,REJECT
+  - UNKNOWN-RULE,foo,bar
+  - DOMAIN-SUFFIX,nonexistent-target.example,不存在的组
+  - MATCH,手动选择
+  - DOMAIN-SUFFIX,after.example,手动选择

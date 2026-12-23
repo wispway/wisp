@@ -18,3 +18,9 @@ captures/
 node_modules/
 .DS_Store
 Thumbs.db
+
+# local libbox AAR is fetched by scripts/fetch-libbox.sh
+app/libs/*.aar
+
+# IDE/tool local state
+.serena/

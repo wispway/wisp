@@ -1,0 +1,13 @@
+proxies:
+  - name: 节点一
+    type: ss
+    server: a.example.com
+    port: 8388
+    cipher: aes-256-gcm
+    password: pass-a
+  - name: 节点二
+    type: trojan
+    server: b.example.com
+    port: 443
+    password: pass-b
+    sni: b.example.com

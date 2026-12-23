@@ -1,0 +1,1 @@
+vless://aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee@single.example.com:443?encryption=none&security=tls&sni=single.example.com&type=ws&path=%2Fsingle#单节点

@@ -1,0 +1,142 @@
+package com.wisp.core.convert
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import org.yaml.snakeyaml.LoaderOptions
+import org.yaml.snakeyaml.Yaml
+import org.yaml.snakeyaml.constructor.SafeConstructor
+
+/**
+ * Converts Clash rule-provider payloads (yaml/text, domain/ipcidr/classical)
+ * into sing-box source rule-set JSON (CONTRACT §3.1, §4.3).
+ */
+object RuleSetConverter {
+
+    class ConversionException(message: String) : Exception(message)
+
+    fun convert(behavior: String, format: String, content: String): String {
+        val payload = parsePayload(format, content)
+        if (payload.isEmpty()) throw ConversionException("规则集内容为空")
+        val rules: List<JsonObject> = when (behavior) {
+            "domain" -> listOf(buildDomainRule(payload))
+            "ipcidr" -> {
+                val entries = payload.map { stripEntryOptions(it).trim() }.filter { it.isNotEmpty() }
+                if (entries.isEmpty()) emptyList() else listOf(buildStringListRule("ip_cidr", entries))
+            }
+            "classical" -> payload.mapIndexedNotNull { _, entry -> convertClassicalEntry(entry) }
+            else -> throw ConversionException("不支持的规则集行为：$behavior")
+        }
+        if (rules.isEmpty()) throw ConversionException("规则集没有可用条目")
+        val root: JsonObject = buildJsonObject {
+            put("version", 1)
+            put("rules", JsonArray(rules))
+        }
+        return root.toString()
+    }
+
+    private fun parsePayload(format: String, content: String): List<String> {
+        return when (format) {
+            "text" -> content.lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.startsWith("#") }
+                .toList()
+            "yaml" -> {
+                val yaml = Yaml(SafeConstructor(LoaderOptions()))
+                val loaded: Any? = try {
+                    yaml.load<Any?>(content)
+                } catch (e: Exception) {
+                    throw ConversionException("规则集 YAML 解析失败")
+                }
+                @Suppress("UNCHECKED_CAST")
+                val raw: List<Any?>? = when (loaded) {
+                    is Map<*, *> -> loaded["payload"] as? List<Any?>
+                    is List<*> -> loaded
+                    else -> null
+                }
+                if (raw == null) throw ConversionException("规则集 YAML 缺少 payload")
+                raw.mapNotNull { it?.toString()?.trim() }.filter { it.isNotEmpty() }
+            }
+            else -> throw ConversionException("不支持的规则集格式：$format")
+        }
+    }
+
+    private fun buildDomainRule(entries: List<String>): JsonObject {
+        val suffix = mutableListOf<String>()
+        val keyword = mutableListOf<String>()
+        val regex = mutableListOf<String>()
+        val exact = mutableListOf<String>()
+        for (raw in entries) {
+            val e = raw.trim().lowercase()
+            if (e.isEmpty()) continue
+            when {
+                e.startsWith("keyword:") -> keyword += e.removePrefix("keyword:")
+                e.startsWith("regexp:") -> regex += e.removePrefix("regexp:")
+                e.startsWith("full:") -> exact += e.removePrefix("full:")
+                e.startsWith("+.") -> suffix += e.removePrefix("+.")
+                e.startsWith(".") -> suffix += e.removePrefix(".")
+                e.contains('*') -> regex += globToRegex(e)
+                else -> suffix += e
+            }
+        }
+        return buildJsonObject {
+            putStrings("domain", exact)
+            putStrings("domain_suffix", suffix)
+            putStrings("domain_keyword", keyword)
+            putStrings("domain_regex", regex)
+        }
+    }
+
+    private fun buildStringListRule(key: String, values: List<String>): JsonObject = buildJsonObject {
+        putStrings(key, values)
+    }
+
+    private fun kotlinx.serialization.json.JsonObjectBuilder.putStrings(key: String, values: List<String>) {
+        if (values.isNotEmpty()) {
+            putJsonArray(key) { values.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } }
+        }
+    }
+
+    private fun convertClassicalEntry(raw: String): JsonObject? {
+        val entry = raw.trim()
+        if (entry.isEmpty()) return null
+        val parts = entry.split(',').map { it.trim() }
+        if (parts.size == 1) {
+            val v = parts[0].lowercase()
+            return when {
+                v.contains('/') -> buildStringListRule("ip_cidr", listOf(v))
+                v.contains('.') || v.startsWith("+.") -> buildDomainRule(listOf(v))
+                else -> null
+            }
+        }
+        val type = parts[0].uppercase().replace('-', '_')
+        val value = parts[1]
+        if (value.isEmpty()) return null
+        return when (type) {
+            "DOMAIN" -> buildStringListRule("domain", listOf(value.lowercase()))
+            "DOMAIN_SUFFIX" -> buildStringListRule("domain_suffix", listOf(value.lowercase().removePrefix("+.")))
+            "DOMAIN_KEYWORD" -> buildStringListRule("domain_keyword", listOf(value.lowercase()))
+            "DOMAIN_REGEX" -> buildStringListRule("domain_regex", listOf(value))
+            "IP_CIDR", "IP_CIDR6" -> buildStringListRule("ip_cidr", listOf(value))
+            "PROCESS_NAME" -> buildStringListRule("process_name", listOf(value))
+            else -> null
+        }
+    }
+
+    private fun stripEntryOptions(entry: String): String = entry.substringBefore(',')
+
+    private fun globToRegex(glob: String): String {
+        val sb = StringBuilder("^")
+        for (c in glob) {
+            when (c) {
+                '*' -> sb.append("[^.]*")
+                '.' -> sb.append("\\.")
+                else -> sb.append(Regex.escape(c.toString()))
+            }
+        }
+        sb.append("$")
+        return sb.toString()
+    }
+}
