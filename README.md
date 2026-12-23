@@ -19,47 +19,46 @@
 | 文档 | 解决的问题 |
 | --- | --- |
 | [HANDOFF](docs/HANDOFF.md) | 现在从哪一步做起，做到什么程度交付 |
-| [PRD](docs/PRD.md) | 16 项功能、12 项真机验收、后续功能 |
+| [PRD](docs/PRD.md) | 16 项功能、12 项验收场景、后续功能 |
 | [ARCH](docs/ARCH.md) | 模块职责、Android 集成、数据流与自测 |
 | [CONTRACT](docs/CONTRACT.md) | 字段、导入转换、路由与 DNS、状态机、错误码、回归用例 |
 | [DECISIONS](docs/DECISIONS.md) | 已选方案、理由和需要实测确认的内核能力 |
 
-代码规划：`app/` 放 Android 应用，`core/` 放可在 JVM 单测的转换逻辑，`.local/` 放不入库的本地测试资料。
-
+代码结构：`app/` 放 Android 应用，`core/` 放可在 JVM 单测的转换逻辑，`.local/` 放不入库的本地测试资料。
 
 ## 构建与安装
 
-要求：JDK 21、Android SDK（compileSdk/targetSdk 35）、Gradle Wrapper（仓库自带）。仅打包 `arm64-v8a`。
+要求：JDK 21、Android SDK（compileSdk/targetSdk 35）、Gradle Wrapper（仓库自带）。验收包仅打包 `arm64-v8a`。
 
 ```bash
-# 1. 获取并校验固定版本内核 AAR（sing-box/libbox 1.14.10）
+# 1. 获取并校验固定版本的第三方预编译 AAR（sing-box/libbox 1.14.10，来源见 CONTRACT §5）
 bash scripts/fetch-libbox.sh
 
 # 2. 测试、检查并打包（release 使用测试签名，尚未正式发布）
-./gradlew :core:test :app:testDebugUnitTest :app:assembleRelease
+./gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
 
 # 3. 安装到已开启 USB 调试的 arm64 设备
 adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 
-Debug 包入口相同（`:app:assembleDebug`）。CI 工作流 `.github/workflows/ci.yml` 使用同一 Gradle 入口执行单测与 APK 打包。当前候选包为测试签名（Android Debug 证书，v2 签名方案），不是正式发布包。
+Windows PowerShell 用 `.\gradlew.bat` 代替 `./gradlew`。CI 执行相同的单测和 lint，打包 `:app:assembleDebug`。x86_64 模拟器用 `./gradlew -PwispEmulator :app:assembleDebug`，该参数不改变 release 的 ABI。候选包为 Android Debug 证书 v2 测试签名；已构建的验收包与校验值见 [交接](docs/HANDOFF.md)。
 
 ## AC-09 系统 DNS 查询检查方法
 
 用于真机验收「规则模式 + Fake-IP」与「关闭 Fake-IP」的 DNS 行为。前提：设备已连接 Wisp 规则模式，当前配置含可用的 `geosite-cn`（缺失时编译会告警 `W-COMPILE-002` 并取消该直连例外）；分应用不要选“仅代理所选”而漏掉 `com.android.shell`。
 
-1. 关闭测试端自带加密 DNS：系统设置 → 网络和互联网 → 私人 DNS → 关闭。每次切换开关或网络后先清缓存：可开关一次飞行模式，或执行 `adb shell cmd netd resolver flushdefaultif`（部分 ROM 不支持则以飞行模式为准）。
+1. 记下原设置，临时关闭系统私人 DNS 和浏览器自带的加密 DNS，验完恢复。每次切换开关或网络后先清缓存：可开关一次飞行模式，或执行 `adb shell cmd netd resolver flushdefaultif`（部分 ROM 不支持则以飞行模式为准）。
 2. 在电脑执行（`ping` 由 `com.android.shell` 发起，其 DNS 查询经系统解析器进入 Wisp 的 TUN DNS；不要用 `ping` 目标 IP 的方式绕过 DNS）：
    ```bash
    # 命中 geosite-cn 的域名：A 应为真实地址（直连真实解析）
    adb shell ping -c 1 -W 3 www.baidu.com
    # 未命中的域名且 Fake-IP 开启：括号中的 A 应位于 198.18.0.0/15
    adb shell ping -c 1 -W 3 example.com
-   # AAAA 不应返回虚拟地址（不在 198.18.0.0/15；无 AAAA 记录时返回 unknown host 也算通过）
+   # AAAA 应返回真实 IPv6；若不支持 -6 则改用 ping6
    adb shell ping -6 -c 1 -W 3 example.com
    ```
-   读取输出第一行 `PING <域名> (<IPv4>)` 中的地址；Android 版本/ROM 若 `ping -6` 不可用，可用 `ping6` 替代。
-3. 在 Wisp「设置 → DNS」把 Fake-IP 设为“关闭”，点击保存并在提示后重连（或断开重连），重复清缓存与 `adb shell ping -c 1 -W 3 example.com`：此时 A 应为真实地址（不在 198.18.0.0/15）。
+   读取第一行的解析地址，不以 ICMP 是否收到回复判断 DNS。AAAA 需选有 IPv6 记录的目标；`unknown host` 不能证明解析成功，改用其他已知双栈目标复测，无法确认则记未验证。
+3. 在 Wisp「设置 → DNS」把 Fake-IP 设为“关闭”，点击“保存 DNS 设置”，确认“当前生效”已变化（未生效则断开重连），重复清缓存与 `adb shell ping -c 1 -W 3 example.com`：此时 A 应为真实地址（不在 198.18.0.0/15）。
 4. 两种设置下分别打开测试网页应可访问；节点地址使用域名（非字面 IP）时应能在关闭/开启 Fake-IP 后冷启动连接。未命中的域名在 Fake-IP 开启时若仍拿到真实 A，先确认私人 DNS 已关闭、缓存已清且连接处于规则模式，再查看日志页的 DNS/规则告警。
 
 交接与验收步骤见 [docs/HANDOFF.md](docs/HANDOFF.md)，能力核对证据见 [docs/CONTRACT.md](docs/CONTRACT.md) §5。

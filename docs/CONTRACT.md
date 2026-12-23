@@ -73,7 +73,7 @@ JSON 用 `snake_case`，时间用 UTC ISO-8601。显示名供人阅读，所有�
 | SS `cipher`, `plugin`, `plugin-opts` | `method`, `plugin`, 按插件格式转换的 `plugin_opts` |
 | VMess `alterId`, `cipher`；VLESS `flow` | `alter_id`, `security`, `flow` |
 | `tls`, `servername`/`sni`, `skip-cert-verify`, `alpn`, `client-fingerprint` | `tls.enabled`, `sni`, `insecure`, `alpn`, `fingerprint` |
-| `reality-opts.public-key/short-id` | `tls.reality.public_key/short_id` |
+| `reality-opts.public-key/short-id` | `tls.reality.public_key/short_id`，保留 short-id 的前导零 |
 | `network`, `ws-opts`, `grpc-opts`, `h2-opts` | `transport.type`、路径、Host 和必要请求头、服务名；h2 按兼容 HTTP 传输转换 |
 | Hysteria2 `obfs`, `obfs-password`, `up`, `down` | `obfs.type/password`, `up_mbps`, `down_mbps` |
 | TUIC `congestion-controller`, `udp-relay-mode` | `congestion_control`, `udp_relay_mode` |
@@ -86,12 +86,12 @@ JSON 用 `snake_case`，时间用 UTC ISO-8601。显示名供人阅读，所有�
 
 ### 3.2 分享链接
 
-逐行处理，空行忽略。正确处理 URL 转义、IPv6 方括号以及常见 Base64 变体。名称优先取解码后的片段，再取协议内名称或 `server:port`。坏行单独报告；不要记录原文。
+去掉开头的 BOM；整份 Base64 订阅允许换行。解码后逐行处理，忽略空行，支持 URL 转义、IPv6 方括号以及常见 Base64 变体。名称优先取解码后的片段，再取协议内名称或 `server:port`。坏行单独报告；不要记录原文。
 
 | 前缀 | 关键解析 |
 | --- | --- |
 | `vmess://` | Base64 JSON：`add,port,id,aid,scy,ps,tls,sni,net,host,path,alpn` |
-| `vless://` | UUID、`flow`；`security=none/tls/reality`，`pbk,sid,sni,fp,alpn`；`type,path,host,serviceName` |
+| `vless://` | UUID、`flow`；`security=none/tls/reality`，`pbk` 优先、兼容 `pb`；`sid,sni,fp,alpn`；Reality 缺有效 `fp` 时编译用 `chrome`；`type,path,host,serviceName` |
 | `trojan://` | 密码、`sni,allowInsecure/insecure,alpn,fp` 与传输参数 |
 | `ss://` | SIP002 或整体 Base64 旧格式；拆解 method、password、plugin 及选项 |
 | `hysteria2://`、`hy2://` | 密码、`sni,insecure,obfs,obfs-password,up,down`；仅明确存在单端口时才可降级忽略端口跳跃 |
@@ -136,7 +136,7 @@ TUN 双栈起点 `172.19.0.1/30`、`fdfe:dcba:9876::1/126`，MTU 1500；路由�
 | MATCH → 组、节点、DIRECT | `route.final` 取相应出站 tag，其中 DIRECT 为 `direct` |
 | MATCH → REJECT | 最后一个无条件拒绝动作，不能把 `REJECT` 写入 `route.final` |
 
-规则模式按 IR 顺序生成；普通 REJECT 在命中处拒绝。缺资源跳过对应条目，不能生成悬空引用。全局模式不生成订阅业务分流规则，`route.final = default_proxy`；两种模式均保留必要的 DNS/TUN 处理，不断言全局 `route.rules` 必须为空。关闭 Fake-IP 时同样要验证域名分流实际有效。
+规则模式按 IR 顺序生成；普通 REJECT 在命中处拒绝。首条可用、含 IP 条件且未标 `no-resolve` 的规则前插入一次 `resolve`；此前的域名规则可先命中，`no-resolve` 不主动触发解析。缺资源跳过对应条目，不能生成悬空引用。全局模式不生成订阅业务分流规则，`route.final = default_proxy`；两种模式均保留必要的 DNS/TUN 处理，不断言全局 `route.rules` 必须为空。关闭 Fake-IP 时同样要验证域名分流实际有效。
 
 ### 4.4 DNS 优先级
 
@@ -145,22 +145,22 @@ TUN 双栈起点 `172.19.0.1/30`、`fdfe:dcba:9876::1/126`，MTU 1500；路由�
 3. **应用查询**：执行 [PRD §3.2](PRD.md) 的顺序，直连例外优先于虚拟应答。远程 DoH 的出站是 `default_proxy`，不是 MATCH。Fake-IP 只作用于应用 A 查询；内核为真实拨号或 IP 规则所需的解析不得再次获得虚拟地址。
 4. **降级**：规则模式缺 `geosite-cn` 时不生成其 DNS 引用，记 `W-COMPILE-002`。不要因为资源缺失把全部业务改成直连。
 
-## 5. 内核桥接与能力核对（P1）
+## 5. 内核桥接与验证范围
 
-锁定内核：**sing-box / libbox v1.14.10**。AAR 来源 `https://github.com/singbox-libbox/libbox-android/releases/download/1.14.10/libbox.aar`，仓库路径 `app/libs/libbox.aar`，SHA-256 `f5cc11c29327651560d78cb1d70d46625d9da042c72099148e97b1215eca0fa7`；`scripts/fetch-libbox.sh` 下载并校验同一值。绑定为官方 AAR 内 `io.nekohasekai.libbox`（未修改内核）。
+锁定 **sing-box / libbox 1.14.10**，使用 [singbox-libbox/libbox-android 的第三方预编译 AAR](https://github.com/singbox-libbox/libbox-android/releases/download/1.14.10/libbox.aar)，不是官方发行包。`scripts/fetch-libbox.sh` 校验 `app/libs/libbox.aar`；本地文件 SHA-256 为 `f5cc11c29327651560d78cb1d70d46625d9da042c72099148e97b1215eca0fa7`。校验值用于确认文件一致，未从源码重建比对。
 
-验证环境：
-- 实际 CLI：sing-box 1.14.10 windows-amd64（`.local/singbox-cli/.../sing-box.exe`，不入库）。对 `clash_sample` 编译出的 RULE、GLOBAL、ALLOW 分应用、关闭 Fake-IP 四份配置连同规则文件执行 `sing-box check -c config.json`，全部 EXIT 0。
-- 应用构建：`:app:compileDebugKotlin` / `:app:assembleRelease` 通过；`:core:test`（9 项）与 `:app:testDebugUnitTest`（4 项）通过。**真机上的内核启动、TUN、平台回调与网络切换尚未运行验证（无设备）**，留待 PRD §5 AC 验收。
+- **配置检查**：Windows amd64 的同版 `sing-box check -c` 对最小配置和 `clash_sample` 生成的规则、全局、仅代理所选、关闭 Fake-IP 四个变体均返回 0。使用本地测试规则资源，证明内核接受配置，不代表公网可达。
+- **运行验证**：Android 14 / API 34、x86_64 debug、真实 libbox 和本机隔离测试服务。由模拟器内应用流量经 TUN 访问测试目标，核对服务端协议入口、响应标识和 HTTP 状态。不是 ARM64 真机或用户线路的结果。
 
-| 应用需要的能力 | 实际映射、状态与证据 |
+| 能力与关键实现 | 本地实测 |
 | --- | --- |
-| 配置检查、启动、停止、运行状态 | 已实现并可编译（运行未验证）：`Libbox.setup(SetupOptions{basePath=workingPath=filesDir, tempPath=cacheDir, commandServerListenPort=0, logMaxLines=2500, oomKiller/powerReport 关})`；`Libbox.checkConfig(String)` 在派生自 `Libbox.setup` 的 workingPath 下执行，检查前把规则文件写到 `work/verify/` 并在之后清理；启动走 `Libbox.newCommandServer(CommandServerHandler, PlatformInterface)` + `start()` + `startOrReloadService(configJson, OverrideOptions())`；停止走 `closeService()` + `close()`。`overrideOptions` 为空，分应用名单只写入编译出的 tun `include_package/exclude_package`。配置被拒绝、启动超时（控制器 15 s）、重复停止和迟到回调由 `RunController` 的 epoch/清理状态机处理（单测未覆盖 Android 服务，见 CT-02 手动项）。 |
-| 建 TUN、保护出站、底层网络变化 | 绑定可编译（运行未验证）：`PlatformInterface.openTun(TunOptions)` 委托 `WispVpnService.openTunInternal`，用 `VpnService.Builder` 设置地址 `172.19.0.1/30`、`fdfe:dcba:9876::1/126`、MTU 1500、路由/DNS 与唯一一种应用名单（`addAllowedApplication` 计数为 0 抛 `E-APP-001` 不建隧道），`establish()` 的 fd 由服务持有并在关闭时释放；出站保护 `autoDetectInterfaceControl(fd)` → `VpnService.protect(fd)`（`usePlatformAutoDetectInterfaceControl=true`）；默认网络变化用 `ConnectivityManager.registerDefaultNetworkCallback` → 单线程 executor 选最佳非 VPN 网络 → `InterfaceUpdateListener.updateDefaultInterface(name, index, isExpensive, isConstrained)`，`closeDefaultInterfaceMonitor` 注销。`findConnectionOwner` 在 Q+ 用 `getConnectionOwnerUid`，其他平台回调返回空/否。 |
-| 选择组成员、订阅组状态 | 绑定可编译（运行未验证）：`CommandClient.selectOutbound(groupTag, outboundTag)`；组状态来自 `CommandClientHandler.writeGroups(OutboundGroupIterator)`，取 `OutboundGroup.tag/type/selectable/selected/isExpand/items`，成员 `OutboundGroupItem.tag/type/urlTestTime/urlTestDelay`。手选等待内核组事件的 `selected` 等于目标 tag（3 s 超时）后保存，否则报 `E-CORE-006` 不改当前项；`url-test` 不写入手选。嵌套组实际走向由控制器沿组 `selected` → 成员递归解析并用于首页/通知显示。 |
-| 单节点/全量测速 | 绑定可编译（运行未验证）：`CommandClient.urlTest(outboundTag)`；结果只来自后续 `writeOutbounds`/`writeGroups` 的 `urlTestDelay`（`urlTestTime` 必须晚于基线或同秒延迟变化），不采用手机直连耗时。并发上限 4、单项等待 5 s；超时/失败置“失败”，会话切换后旧结果作废。**自定义测速地址**写入编译配置的 url-test 组 `url`（`settings.speedtestUrl`）；libbox 绑定的单节点 `urlTest` 不接受 URL 参数，若其使用内置目标，设置页已注明自定义地址仅作用于支持它的测试/自动组。需连接后测速，未连接返回 `E-CORE-004`。 |
-| 活动连接与关闭单条 | 绑定可编译（运行未验证）：`CommandClient.closeConnection(id)`（失败 `E-CORE-007`）；连接事件由 `writeConnectionEvents(ConnectionEvents)` → `Connections.applyEvents(events)` → `filterState(1)` 过滤活动状态，取 `ID/Inbound/Network/Protocol/Domain/Destination/Rule/Outbound/chain()/UplinkTotal/DownlinkTotal/CreatedAt`，按 `CreatedAt`（秒转毫秒的启发式判断）降序展示最多 200 条，内核总数另存；断开清空。字段缺失显示“未知”，不从组选择倒推旧连接出口。 |
-| 运行统计与日志 | 绑定可编译（运行未验证）：`CommandClient` 订阅 `CommandStatus/CommandGroup/CommandLog/CommandConnections/CommandOutbounds/CommandClashMode`，状态间隔 1 s（`setStatusInterval(1_000_000_000L)` 纳秒）；`writeStatus(StatusMessage)` 提供 memory/goroutines/connectionsIn/out/trafficAvailable/uplink/downlink/totals；`writeLogs(LogIterator)` 读取 `LogEntry.level/message`（Go 级别 0 panic…6 trace，映射到应用日志级别名称），`clearLogs()` 清内核日志。内核 `log.level` 来自 `EffectiveSettings.logLevel` 的编译结果（重连/应用设置生效）；页面筛选即时生效。所有日志入缓冲前统一脱敏。 |
+| `Libbox.checkConfig`、`startOrReloadService`、`closeService`；`RunController` 串行切换，`ReloadTransaction` 先验证、再激活、最后提交，失败回滚 | VPN 授权可取消再同意；首页、通知断开及磁贴启停可用。坏订阅更新被拒，旧连接仍返回 200。模拟激活、提交、回滚失败及撤权竞态另由单测覆盖。 |
+| `PlatformBridge` 上报非 VPN 接口和默认网络变化，保护出站 socket；`AndroidTun` 建双栈 TUN，`WispVpnService` 管理 fd，栈为 `gvisor` | VLESS + Reality Vision、VMess TCP、Trojan、Shadowsocks、Hysteria2、TUIC 分别走对应本地入口，目标均返回 200。模拟器 Wi-Fi 断开再恢复后，无需手动重连。 |
+| 规则、模式、分应用和 DNS | 验证了代理、直连、拒绝、切全局及直连停 VPN；以 `com.android.shell` 核对仅选、排除、全部。系统 A 查询得到 `198.18.0.2`，请求该地址时测试节点看到原域名，目标返回 200。 |
+| `selectOutbound` 后等 `writeGroups` 确认再持久化；自动组读内核实际选择 | 手选可跨重连保留。相同节点的两份配置来回切换，实际入口依次为 TUIC、VLESS、TUIC；更新移除手选项后告警并回退。自动组首项不可用时选中第二项，业务 GET 返回 200；未模拟运行中节点突然失效。 |
+| `CommandClient.urlTest(tag)`，从 `writeOutbounds` 获取新结果 | 自动组使用配置地址，测试服务对 HEAD 返回 501 时内核仍报告延迟，因此延迟不等于 HTTP 成功。手测使用内置目标，被隔离服务拒绝后显示失败，不沿用旧延迟。公网成功路径待验。 |
+| `writeConnectionEvents`、`closeConnection`；重载后重订阅，丢弃旧客户端回调 | 重载后仍能观察新连接；关闭两条并发请求中的一条，另一条继续。 |
+| `writeStatus`、`writeLogs`；统一脱敏，系统文件选择器保存，私有临时文件分享 | 日志保存为非空文本，抽查未发现测试 UUID、原分享链接或完整订阅地址。配置导出后可回导为独立副本，分享能调起系统选择器，未向第三方发送。 |
 
 应用层约束：
 
@@ -203,8 +203,9 @@ TUN 双栈起点 `172.19.0.1/30`、`fdfe:dcba:9876::1/126`，MTU 1500；路由�
 | `profiles/index.json` | 当前配置 ID（可空）、配置摘要、当前有效版本引用 |
 | `profiles/<id>/<revision>/` | 配置 JSON 与该版本引用的资源清单 |
 | `rule_cache/` | 校验过的资源；以来源、格式和内容版本区分，不能只按显示名覆盖 |
-| `work/<session>/` | 本次运行配置和 `rule_sets/` 文件，停止后可清理 |
-| `exports/` | 主动导出的临时文件，分享结束后适时清理 |
+| `work/session-a/`、`work/session-b/` | 运行与候选交替使用，分别存 `rule_sets/` 和 `selector.db`；只在准备非活动槽时清掉该槽的旧选择缓存，保留原槽供回滚 |
+| `work/verify/` | 导入检查专用，检查后清理；运行 JSON 不另存副本 |
+| `exports/` | 每次分享生成独立快照，只临时授权读取；启动时清理超过 24 小时的文件 |
 
 候选先写新目录，最后原子替换索引，失败保留旧指向。中断后只信任已提交版本，清理不再引用的暂存文件，不能删除运行中或其他配置使用的资源。用户更新同一来源保留本地配置 ID 和自定义显示名。并发更新或切换不得让较早的迟到结果覆盖新选择。
 
@@ -215,7 +216,7 @@ TUN 双栈起点 `172.19.0.1/30`、`fdfe:dcba:9876::1/126`，MTU 1500；路由�
 | `mode`, `last_proxy_mode` | 默认 `rule`。切换与普通断开按 FR-05、§6.1，不把直连保存为上次代理模式 |
 | `saved_selections` | 按 Profile ID、组 ID 保存手选成员 ID。读时检查是否仍属该组；失效回退并告警 |
 | `per_app_mode`, `allow_packages`, `disallow_packages` | `all`、空集合；应用设置重建隧道或下次连接生效 |
-| `dns_direct`, `dns_remote`, `fake_ip_override` | 未设表示继承当前配置；用户覆盖最高优先，重连生效 |
+| `dns_direct`, `dns_remote`, `fake_ip_override` | 未设表示继承当前配置；用户覆盖最高优先，三项一起保存；已连接时尝试立即应用，否则下次连接生效 |
 | `boot_connect`, `auto_reconnect` | 默认关、开；后者控制离开直连时是否自动连接，不覆盖用户主动断开 |
 | `speedtest_url`, `log_level` | 默认值见 FR-15。配置编译的测速组及内核日志级别重连生效，页面日志筛选即时生效 |
 
