@@ -1,191 +1,55 @@
-# Wisp ARCH（架构设计）
+# Wisp 工程约定 · v0.1.0
 
-| 字段 | 值 |
-| --- | --- |
-| 文档版本 | 1.0（P0 冻结稿，待审计） |
-| 日期 | 2026-12-23 |
+## 1. 代码放哪里（各阶段共用）
 
----
+只建 `:app → :core` 两个 Gradle 模块。Kotlin、Compose / Material 3、ViewModel + StateFlow、Coroutines；JSON 用 kotlinx.serialization，YAML 用 SnakeYAML，网络用 OkHttp，偏好用 DataStore。版本集中在 `gradle/libs.versions.toml`，提交 Gradle Wrapper。
 
-## 1. 技术栈
-
-| 层 | 选择 | 说明 |
+| 位置（包路径示意） | 负责 | 不负责 |
 | --- | --- | --- |
-| 语言 / UI | Kotlin 2.x + Jetpack Compose + Material 3 | 原生 Android；不引入跨端 UI 框架（D-03） |
-| 状态与异步 | ViewModel + StateFlow；Coroutines | 单向数据流（UDF） |
-| 序列化 | kotlinx.serialization（JSON） | IR 与持久化统一 JSON |
-| 网络（仅订阅/资源下载） | OkHttp | 拉取订阅、GEO/GEOSITE/RULE-SET 资源 |
-| YAML | SnakeYAML | Clash YAML 解析 |
-| 键值设置 | DataStore Preferences | 存放设置项 |
-| 代理内核 | sing-box `libbox`（官方 gomobile 库，Android AAR） | GPL-3.0；版本 P1 首日锁定（D-05） |
-| 测试 | kotlin.test/JUnit4（`:core` 纯 JVM）+ golden 夹具；真机手测验收 | 见 §10 |
+| `core/model`、`core/validate` | 统一模型、引用、无环、有效性 | Android、磁盘、libbox |
+| `core/parse`、`core/convert` | 按输入格式解析，协议字段映射、补组和诊断 | 网络请求、界面文案拼接 |
+| `core/compile` | 组合出站、路由、DNS、规则资源，返回配置与警告 | 读写工作目录、启动服务 |
+| `app/feature/{home,profiles,nodes,policy,connections,logs,settings}` | 各页面、页面状态和交互；可复用控件放 `ui` | 拼内核 JSON、持有原生对象 |
+| `app/data` | 配置仓库、下载与资源缓存、设置、日志缓冲 | 决定协议转换和分流语义 |
+| `app/service` | 单一运行控制器、VpnService、系统授权衔接、通知、磁贴、开机入口 | 解析订阅、在多个入口各管一套连接状态 |
+| `app/corebridge` | 内核适配、平台回调、事件转换；唯一引用 `libbox` 的包 | 持有页面或决定 UI 行为 |
 
-## 2. 模块与依赖方向
+**拆文件按变化原因，不按行数。** 一个页面入口负责组装，复杂交互放本页 ViewModel；一个转换入口负责编排，独立格式、出站、DNS、路由各自可测。Activity 不承载业务，VpnService 不兼任仓库或编译器。一个文件需要同时改界面、存储和协议，或测试必须启动整个应用时，先把独立责任拆出去。小型同类模型可以同文件，不为拆分建立空接口、空包或新模块。
 
-```
-D:\Code\Wisp\
-  app/     Android 应用（:app）
-  core/    纯 JVM 库（:core），不依赖 Android
-  docs/    本文档所在
-```
+每阶段提交前检查改动最大的文件：跨职责就拆出独立组件，并把对应测试放到同一功能下；单一职责且易读的文件不因行数机械切割。`MainActivity` 只做应用入口，避免通用 `Utils` 或全局单例承接所有业务。UI 只展示状态、发送意图；有一个可信状态源，不让首页、磁贴、服务分别猜测是否已连接。下载、解析、编译、测速和文件操作不阻塞主线程。生产构建不依赖演示节点、模拟响应或开发电脑上的绝对路径。
 
-**依赖方向：`app → core`；`core` 不得依赖任何 Android API 或 libbox。**
+## 2. 内核与 Android
 
-### `:core`（纯 JVM，全部可单测）
+**先证明内核能用。** 选择一个适配 minSdk 和目标 ABI 的稳定版本，记录上游 tag、产物来源、构建参数和校验值。若没有适用的现成 AAR，从同一 tag 的官方源码按上游流程构建，保留可复现入口，不维护私有内核分支。不要只在版本目录写一个版本号却依赖本机未入库的二进制。
 
-| 包 | 职责 |
-| --- | --- |
-| `model` | IR 数据模型：`WispConfig`、`Node`、`Group`、`Rule`、`RuleSet`、`DnsConfig`、`ImportReport` 等（schema 见 CONTRACT §1） |
-| `parse` | `ClashYamlParser`、`ShareLinkParser`、`WispJsonParser`（CONTRACT §3） |
-| `convert` | 类型归一化与降级规则（如策略组类型降级、规则类型不支持告警） |
-| `validate` | `Validator`：ID 引用、无环、MATCH 末位、成员存在性等（CONTRACT §1.6） |
-| `compile` | `Compiler`（IR + Mode + 设置 → sing-box JSON）、`RuleSetCompiler`（资源 → 本地 rule_set 文件）、`DnsCompiler`、`CompileReport`（CONTRACT §4） |
-| `resources` | GEO/GEOSITE 资源 URL 模板、默认 DNS/测速常量、内置最小规则模板 |
+- 首先用最小有效配置验证配置检查、平台回调和服务启停；再接入编译器。将**实际绑定**及验证状态写回 [CONTRACT §5](CONTRACT.md)。对每项能力区分“源码有”“绑定能编译”“运行已验证”。
+- 前台 Activity 处理 `VpnService.prepare()` 的授权结果；系统入口需要授权时引导打开页面。按目标 SDK 声明 VPN 服务、前台类型与权限，及时显示通知；分别处理通知权限、VPN 授权和系统后台限制。
+- `CoreBridge` 通过平台回调请求 `WispVpnService` 建立一次 TUN。按内核参数设置地址、IPv4/IPv6 路由、DNS、MTU 和应用名单，交付 fd，明确由哪一侧关闭；不得由控制器和内核各建一次。出站 socket 按平台要求 `protect()`，跟踪底层非 VPN 网络变化并通知内核。
+- 启停、重连和配置切换经同一控制器串行提交；长任务可取消，迟到回调不能覆盖新会话。停止、撤权、超时和启动失败共用幂等清理，结束事件订阅、释放 fd/服务与通知。详细转换见 CONTRACT §6。
 
-### `:app`（Android 壳）
+## 3. 导入、更新与缓存
 
-| 包 | 职责 |
-| --- | --- |
-| `ui/` | Compose 页面：Home、Profiles/Import、Nodes、Policy（策略组/规则只读查看）、Connections、Logs、Settings |
-| `vm/` | ViewModel 与 UiState；只调用 `core` 与 `CoreBridge` / 仓库接口 |
-| `service/` | `WispVpnService`（VpnService + 前台通知）、Quick Settings Tile、`BootReceiver` |
-| `corebridge/` | `CoreBridge`：**唯一**出现 `libbox.*` 类型的包；实现 CONTRACT §5 接口 |
-| `data/` | `ProfileStore`（Profile/IR 文件）、`SettingsStore`（DataStore）、`LogRepository`、`ResourceCache` |
+`读取输入 → 解析来源及资源引用 → 展开支持的节点源 → 归一化与校验 → 准备规则缓存 → 编译并由内核检查 → 提交或保留旧版`
 
-## 3. 分层与边界
+- `:core` 返回资源需求与转换结果；`:app` 完成网络和文件操作。只下载实际需要的资源，按来源去重，限制并发。`geosite-cn` 也是 DNS 依赖，不能只从业务规则发现。内核连接时不依赖临时下载。
+- 规则资源模板：`https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-<code>.srs` 和 `https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-<code>.srs`。Clash rule-provider 由 `:core` 转为本地 source JSON。检查内容而不只看 HTTP 200。缓存与失败规则见 CONTRACT §3.4、§7。
+- 新版本使用临时目录，先确认解析、引用和内核配置有效，再切换。更新当前已连接配置时，旧版保留到新版启动成功；失败恢复原配置，若恢复也失败，显示已断开及两个原因。用户主动断开或授权被撤销时不自动拉起。
+- 只需保留一次提交前的可用版本，不建历史管理系统。更新非当前配置不打断现有连接。配置重命名不换 ID；删除时移除对应偏好，避免旧选择串入其他配置。
 
-```
-UI (Compose)  ──  ViewModel / StateFlow
-                     │
-             ┌───────┴────────┐
-        ProfileStore      CoreBridge（libbox 封装）
-        SettingsStore          │          ▲
-        ResourceCache      VpnService ────┘（建 TUN、传 fd、通知/磁贴）
-             │
-          :core（IR / parse / validate / compile）纯 JVM
-```
+## 4. 页面、观测与隐私
 
-**硬规则**
+- 先把“无配置 → 导入 → 选择 → 连接 → 看结果”做通。页面至少区分空、加载、可用、失败，不让按钮只有外观没有行为。设置改变后标明已生效或需重连。
+- 用稳定连接 ID 合并新增、更新和关闭事件。活动列表限制展示条数，速率由本次会话字节增量和实际时间差计算，约每秒刷新；切换会话重置基线。实际链路取自连接事件，不能用当前组选择倒推旧连接。
+- 日志先脱敏再入环形缓冲，界面与导出共用这一份数据。诊断只显示来源位置、字段名和可行动的原因，不回显分享链接、口令、密钥、令牌或原始响应。用户主动保存配置与分享日志走系统文件/分享接口，临时文件可清理。
 
-1. 共享业务逻辑（解析、校验、编译、IR）全部在 `:core`，`:app` 不含协议/规则/配置转换代码。
-2. `:app` 中出现 `libbox` 包名的文件只能位于 `corebridge/`；其余层通过 `CoreBridge` 接口交互。
-3. IR 只能经 `:core` 的模型定义与编解码；`ui` 不直接拼 sing-box JSON。
-4. 平台差异（分应用、通知、磁贴、保活）只存在于 `:app`。
+## 5. 怎么证明做完了
 
-## 4. 数据流
-
-### 4.1 导入 / 更新 Profile
-
-1. 输入来源（URL / 本地文件 / 粘贴文本 / 分享链接文本）→ 取得原始文本。
-2. `ResourceCache` 拉取并缓存规则资源（见 §5.2）：RULE-SET provider、GEOIP/GEOSITE `.srs`。
-3. `parse` 识别格式 → `convert` 降级 → 得到 `WispConfig`（IR v1）+ 警告列表。
-4. `validate` 校验；错误分两类：可继续（降级为警告）/ 不可继续（阻止导入并给出错误码）。
-5. `ProfileStore` 落盘 `profiles/<profile_id>.json`；导入结束返回 `ImportReport` 给 UI 展示。
-
-### 4.2 连接 / 断连（状态机见 CONTRACT §6）
-
-1. 用户开启连接（首页开关 / 磁贴 / 开机广播）。
-2. `WispVpnService` 进入前台（常驻通知），读取当前 Profile + 设置 + 模式。
-3. `:core` 的 `Compiler` 编译：`WispConfig + Mode + RuntimeSettings → sing-box JSON`，并把需要的 rule_set 源文件写入 `filesDir/work/`。
-4. `CoreBridge.start(configJson, workDir)`：libbox 启动；同时 `VpnService.Builder` 建立 TUN（地址、路由、MTU、分应用白名单/黑名单、排除 Wisp 自身），将 TUN fd 交给 libbox 平台接口。
-5. 内核把状态、流量、连接事件、日志通过 `CoreBridge` 的回调/Flow 回传；UI 订阅这些 Flow。
-6. 断开：`CoreBridge.stop()` → 关闭 TUN 与通知 → 状态回到未连接。
-
-### 4.3 模式切换
-
-- 规则 ⇄ 全局：已连接 → 重新编译（仅 `route.final` / 规则集不同）+ 重启内核（不重建通知）；未连接无事发生。
-- → 直连：停止内核并断开 VPN。
-- 直连 → 规则/全局：若"切模式自动重连"开启则走 4.2 连接流程。
-
-### 4.4 测速
-
-- `CoreBridge.urlTest(targetTag, timeoutMs)`：对单节点或策略组成员发起 HTTP 测速并返回 ms 或失败；并发上限 4，不阻塞 UI。
-- 存储：延迟仅保存在内存（按节点 ID），不做持久化。
-
-### 4.5 连接列表 / 日志 / 流量
-
-- 连接事件流：连接建立/关闭/更新 → 聚合为活动连接列表（上限 200）。
-- 流量：内核上报总上/下行字节 → 计算实时速率（1 s 窗口）。
-- 日志：内核日志接口 → `LogRepository` 环形缓冲（2000 行）→ 日志页；导出写文件后走系统分享面板。
-
-## 5. IR 与编译设计
-
-### 5.1 为什么是"自有 IR + 编译"
-
-- IR（`WispConfig`）是 Wisp 的稳定内部模型：节点、策略组、规则、规则集、DNS，独立于 sing-box 配置格式；UI、体检报告、导入导出都只依赖 IR。
-- sing-box JSON 属于"每次连接生成的运行时产物"，写入 `filesDir/work/`，不持久化、不对外导出。
-- 优点：sing-box 配置字段变更不污染用户数据；降级/校验逻辑独立可测；导出文件跨内核版本可复用。
-
-### 5.2 规则资源缓存
-
-- `ResourceCache` 目录：`filesDir/rule_cache/`，文件名 = `sha1(url)` + 扩展名。
-- GEO 资源 URL 模板（内置常量，可审计）：
-  - `geosite,<code>` → `https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-<code>.srs`
-  - `geoip,<code>` → `https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-<code>.srs`
-- RULE-SET provider：Clash 格式文本（YAML/文本，behavior=domain/ipcidr/classical）在导入/更新时拉取并**编译为 sing-box 本地 rule_set 源文件**（JSON），存 `filesDir/rule_cache/<id>.json`。
-- 下载失败/超时（默认 8 s）：该资源标记缺失，相关规则在编译时跳过并在 `CompileReport` / 体检报告中给出警告；不阻断导入与连接（FR-07、FR-09）。
-- 缓存无自动刷新（刷新随"更新 Profile"或手动重新导入触发；定时自动更新属于 B-04）。
-
-### 5.3 编译输出（详见 CONTRACT §4）
-
-- outbound：每节点一个，tag = 节点 ID；每个策略组一个 `selector` 或 `urltest`，tag = 策略组 ID；内置 `direct`。
-- 规则：IR 规则按顺序映射为 `route.rules`；`MATCH` 映射为 `route.final`。
-- 模式：规则 = 编译全部规则；全局 = `route.rules` 为空，`route.final` = MATCH 目标组。
-- DNS：见 CONTRACT §4.4；Inbound：`tun`（auto_route）。
-
-## 6. 内核集成（libbox）
-
-- 版本策略：`gradle/libs.versions.toml` 记录 libbox 版本，升级需在 DECISIONS 新增 ADR。P1 首日把锁定版本的 libbox 实际 API 映射回填到 CONTRACT 附录 A。
-- 边界：所有 `libbox` 调用集中在 `corebridge/`；对外只暴露 `CoreBridge` 的领域接口（start/stop/state/connections/logs/traffic/urlTest）与错误码。
-- TUN：由 `WispVpnService` 用 `VpnService.Builder` 建立，`addDisallowedApplication(packageName)` 排除自身，按 FR-08 配置 allow/disallow；MTU 与路由按 libbox 平台接口要求设置。libbox 通过平台接口取得 TUN fd 并处理出站 socket 的 `protect()`。
-- 生命周期：`WispVpnService` 与内核同生共死；`onRevoke`（用户/系统在系统设置里撤销 VPN）与 `onDestroy` 必须停内核、清状态。崩溃/被强停时依赖系统回收 TUN；应用重开后状态为未连接。
-- 日志与连接：内核产生的事件在 `CoreBridge` 内转换为 `Flow<CoreEvent>`；UI 不直接持有 libbox 对象。
-
-## 7. 数据持久化（详见 CONTRACT §7）
-
-| 位置 | 内容 |
-| --- | --- |
-| `filesDir/profiles/<id>.json` | 单个 Profile（IR + 元数据 + 原始来源摘要），明文，仅应用私有目录 |
-| `filesDir/profiles/index.json` | Profile 列表与当前激活 ID |
-| `filesDir/rule_cache/` | 规则资源缓存（见 §5.2） |
-| `filesDir/work/` | 运行时编译产物（sing-box JSON、rule_set 源文件），每次连接覆盖 |
-| `filesDir/exports/` | 用户触发的导出（IR/日志），导出后可清理 |
-| DataStore Preferences | 设置项：mode、per_app_mode、app_lists、dns_direct、dns_remote、fake_ip、boot_connect、auto_reconnect、speedtest_url、log_level |
-
-## 8. 错误处理与降级
-
-- **导入期**：不支持的字段/类型 → `ImportReport.warnings`（不失败）；格式不可解析或 IR 版本过高 → 错误码并终止导入。
-- **校验期**：结构性错误（无节点、无 MATCH、循环引用、目标不存在）→ `E-VALIDATE-*`，阻止连接并指明位置。
-- **连接期**：`E-CORE-*` / TUN 失败 → 状态转错误，首页显示可读原因，保留 Profile 不被破坏。
-- **资源期**：下载失败 → 警告 + 跳过规则 → 连接仍可成功（除非编译后无任何节点/策略组）。
-- 任何层不得静默吞错：所有降级都必须在体检报告/日志/UI 三处之一可见。
-
-## 9. 安全与隐私
-
-- 无遥测、无账号、无第三方 SDK；`allowBackup=false`。
-- 订阅 URL 在 UI 中默认打码（显示协议 + 域名，隐藏路径与参数）；日志中不打印订阅 URL 完整值。
-- IR、节点凭据仅存应用私有目录（明文，依赖 Android 应用沙箱；文档明示此取舍，见 D-09）。
-- 日志导出前提示"可能包含域名与节点地址"；分享面板由用户自行选择目标。
-
-## 10. 测试策略
-
-| 层 | 方式 | 何时跑 |
+| 时机 | 验证 | 证据 |
 | --- | --- | --- |
-| `:core` 解析/转换/校验/编译 | JVM 单测 + golden 夹具（输入 Clash/links → 期望 IR；IR → 期望 sing-box JSON 片段） | 每次提交；CI |
-| 设置/仓库 | JVM 单测（临时目录） | 每次提交；CI |
-| 端到端连通 | 本机运行 sing-box 测试服务端（PC）+ Android 模拟器经 `10.0.2.2` 连接；验证"连上 → 访问探测地址 → 断开" | P1 起，`scripts/e2e` 手动/CI 可选 |
-| 真机验收 | AC-01 ~ AC-12 手工清单（PRD §5） | 里程碑与每次冻结前 |
+| 每次改转换逻辑 | JVM 单测 + 脱敏输入和预期输出（`core/src/test/resources/golden/`） | CONTRACT §9 对应用例；失败能定位到具体字段或规则 |
+| 每次改集成 | 仓库与状态机用假实现测试失败、撤销和并发；生产适配器用真实绑定编译 | 相关测试结果，不能用假实现证明内核工作 |
+| 每个阶段 | 本地运行对应测试、APK 构建；对新生成的代表性配置调用同版本实际内核检查，连同规则资源一起验证 | 实际命令、版本、退出结果，失败修复后重跑 |
+| 候选交付 | 全量单测、Android lint、干净环境可复现的装包构建、核查 ABI/签名/包名，检查 16 项功能入口和关键路径 | CI 与本地使用相同脚本，提供可安装 APK，不把 unsigned 文件当安装包 |
+| 有合适设备时 | 可用自建测试服务做端到端验证；仅 arm64 的 APK 先确认模拟器 ABI 兼容。无设备继续完成非设备验证 | 明确哪些是配置检查、哪些跑过实际联网；最终按 PRD §5 真机验收 |
 
-- 真机不作为 CI 依赖；验收证据（截图/操作记录）由验收人确认后写入 HANDOFF。
-
-## 11. 风险与缓解
-
-| 风险 | 影响 | 缓解 |
-| --- | --- | --- |
-| libbox API 随版本变动、不同步 | P1 集成失败/返工 | 锁定版本；`corebridge` 单点隔离；P1 首日回填 CONTRACT 附录 A 并冻结 |
-| Clash 订阅字段长尾 | 体检报告全是警告、体验差 | MVP 覆盖常见字段；全部降级规则入 CONTRACT §3；用真实订阅做回归夹具 |
-| GEO/GEOSITE 资源依赖外网 | 首次导入/更新失败导致规则缺失 | 缓存复用；失败降级跳过；`geosite-cn` 缺失自动退回全量远程 DNS |
-| ColorOS 后台策略 | 息屏/切网后断开 | 前台服务 + 引导关闭电池优化 + 自启动说明；AC-12 验证；深度适配放 B-09 |
-| 包体超 50 MB | 不满足 NFR-03 | 仅 arm64-v8a、开启 R8、资源仅必要文件；P1 实测后决定是否调整上限（写 DECISIONS） |
-| 同一账号/多端同时测速/下载被风控 | 导入失败 | 超时、重试一次、缓存；错误进报告 |
-| 团队仅 1 人 + AI | 返工 | 契约先行；`:core` 纯 JVM 单测；每阶段冻结 tag |
+不在代码仓库保存真实订阅或签名私钥。CI 无需真实节点；公开样例使用保留域名和测试值。内核检查夹具使用格式有效的测试参数，不能把文档里的占位符当作能连通的节点。

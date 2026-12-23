@@ -1,71 +1,25 @@
-# Wisp DECISIONS（决策记录）
+# Wisp 决策记录
 
-格式：`编号 · 日期 · 状态 · 决策`，下一行写原因与（如适用）被否决方案。`Proposed` 需在对应阶段结束时改为 `Accepted`。
+2026-12-23 · 只在改变选型或追溯原因时读。除 D-05 的具体版本待实测外，以下方案已采用。功能范围看 [PRD](PRD.md)，进度看 [HANDOFF](HANDOFF.md)，不要从历史讨论推断当前任务。
 
----
+| 编号 | 选择 | 为什么 |
+| --- | --- | --- |
+| D-01 | Android 优先，首版仅 arm64 | 先服务主力机，避免同时维护多平台和无用 ABI。 |
+| D-02 | sing-box 官方 libbox | 复用协议、路由和策略能力，不另写代理内核。 |
+| D-03 | Kotlin + Compose 原生界面 | VPN、通知、磁贴等系统集成比跨端 UI 复用更重要。 |
+| D-04 | WispConfig 作为持久模型，按需编译 | UI、导入报告与导出不绑定特定内核的 JSON 字段。 |
+| D-05 | P1 实测后锁定稳定版及构建方式 | 上游源码、生成的 Android 绑定和实际运行能力不等价。具体结果只写在版本目录与 CONTRACT §5。 |
+| D-06 | 手选与自动优选两种策略 | 可由内核提供。其他策略只做明确告警的兼容转换，不自研调度。 |
+| D-07 | 直连模式关闭 VPN | 与主动断开的资源清理相同，但保留返回代理模式的操作语义。 |
+| D-08 | 更新时准备规则，运行时只读本地 | 避免每次连接依赖规则站点。优先使用已验证副本，更新失败不丢原配置。 |
+| D-09 | 应用私有目录明文、禁备份、无遥测 | 不引入口令管理；设备被 root 时仍有风险，主动导出必须提示。 |
+| D-10 | GPL-3.0 | 依赖保持许可兼容，分发时提供对应源码和构建说明。 |
+| D-11 | `:core` 与 `:app` 双模块，模块内按职责拆分 | 转换脱离设备可测，避免把页面、服务、存储和转换堆在一个文件，也不滥建模块。 |
+| D-12 | 手动装配、JSON 文件与 DataStore | 当前数据规模不需要 DI 框架和关系数据库。 |
+| D-13 | JVM 回归 + 真实内核检查 + 最后真机验收 | 分开验证转换正确、内核接受和手机实际联网，三者不能互相替代。 |
+| D-14 | 完整候选、审计修复、用户验收、正式发布 | 以功能和运行证据判断完成，不按估算工期砍功能或提前打标签。 |
+| D-15 | 使用仓库本地 Git 身份，按阶段提交 | 不改全局配置，交接可从工作区与提交恢复。 |
+| D-16 | 默认代理与规则兜底分离 | 即使 MATCH 为直连或拒绝，全局模式与远程 DNS 仍需可用的代理出口。 |
+| D-17 | 显式用户选择与内核运行结果分开 | 手选可跨重连保留，自动选择和单条连接的实际出口由内核报告。 |
 
-**D-01 · 2026-12-23 · Accepted · 目标平台与验收设备**
-Android 优先；验收机为一加 Ace 5（ColorOS / Android 15），minSdk 26、compileSdk/targetSdk 35，仅 `arm64-v8a`，包名 `com.wisp.app`，中文界面，Material 3 跟随系统深浅色。iOS 后置，不进入 v0.1.0。
-原因：作者主力机与个人使用场景；单 ABI 控包体与构建时间。被否决：同时支持多 ABI（包体翻倍、收益为 0）。
-
-**D-02 · 2026-12-23 · Accepted · 代理内核选用 sing-box `libbox`**
-原因：官方同时提供 Android AAR 与 iOS xcframework，`PlatformInterface` 双端一致；协议集合（SS/VMess/VLESS+Reality/Trojan/Hysteria2/TUIC/WireGuard 等）与规则引擎（rule_set、selector/urltest）由内核提供，MVP 无需自研协议与路由层。
-被否决：mihomo（iOS 无现成封装，双端复用弱）；Xray-core（无移动端库形态与策略组/rule_set 抽象，MVP 工作量更大）；Rust 自研内核（1–2 年且需长期追协议，与单人目标冲突）。
-代价：GPL-3.0 传染性（接受，见 D-10）；libbox 版本升级需跟 schema（用 D-04 隔离）。
-
-**D-03 · 2026-12-23 · Accepted · UI 用 Kotlin + Compose 原生，不做跨端 UI**
-原因：单人 + AI 开发，Android 系统集成（VpnService、磁贴、通知、分应用、保活引导）密集用原生 API；iOS 的 NE 扩展本身必须 Swift 且不能跑跨端 UI；UI 共享的收益在 Wisp 场景为负。
-被否决：Flutter（NE 割裂、包体与桥接成本）；KMP + Compose Multiplatform（iOS 侧仍需 Swift 壳且学习成本高，v0.1.0 无收益）。
-
-**D-04 · 2026-12-23 · Accepted · 自有 IR（WispConfig v1）+ 编译器生成 sing-box JSON**
-IR 为稳定模型（节点/策略组/规则/规则集/DNS），运行时才由 `Compiler` 编译为 sing-box JSON 写入 `filesDir/work/`；IR 不持久化任何 sing-box 私有字段。
-原因：sing-box 配置 schema 随版本变动（1.11/1.12 起多处字段/弃用项调整）；用户数据、导出备份、体检报告不应被内核格式绑架；UI 需要语义化模型（组/成员/目标）。与早期口头讨论"直接以 sing-box JSON 为 IR"的差异**已知并有意为之**。
-被否决：直接存 sing-box JSON（schema 变动污染用户数据，UI 编辑困难）。
-代价：Compiler 需要跟随内核 schema 维护 + golden 测试（CONTRACT §9）。
-
-**D-05 · 2026-12-23 · Proposed · libbox 版本锁定**
-P1 第 1 天锁定 sing-box 最新 stable 版本，记入 `gradle/libs.versions.toml`，并在 CONTRACT 附录 A 回填实际 API 映射；升级内核需新增 ADR。
-原因：libbox API 签名跨版本变动较大，先锁后补文档比先写死错误签名更安全。风险：P1 首日阻塞，需第一时间验证。
-
-**D-06 · 2026-12-23 · Accepted · MVP 策略组只做 select 与 url-test**
-fallback / load-balance 推迟到 Backlog（B-01）；Clash 的 fallback 导入降级为 select、load-balance 降级为 url-test 并告警。
-原因：sing-box 原生策略类型为 selector/urltest；模拟 fallback（严格按顺序故障切换）与 load-balance 需自研调度或改内核，超出 MVP；降级不阻断导入。
-
-**D-07 · 2026-12-23 · Accepted · "直连"模式 = 停止内核并断开 VPN**
-不是"隧道内全部 direct 出站"。
-原因：零开销、无 fake-ip/DNS 副作用、语义直观（用户说直连就是不要代理）；实现与断开连接一条路径。
-配套：直连 → 规则/全局时，若设置 `auto_reconnect=true`（默认）则自动重连。
-
-**D-08 · 2026-12-23 · Accepted · 规则资源在导入/更新时预下载缓存，编译只引用本地文件**
-GEOIP/GEOSITE 用 sing-box 官方 rule-set 仓库 `.srs`；Clash rule-provider 拉取后编译为本地 sing-box source rule_set。下载失败降级跳过规则并告警（`W-IMPORT-501`/`W-COMPILE-001`）。
-原因：连接时零外网依赖、行为确定、可离线验证；失败不阻断是可用性底线（FR-07/F-09）。
-被否决：运行时由内核直接拉远程 rule_set（连接依赖外网、失败不可见、测试不确定）。
-
-**D-09 · 2026-12-23 · Accepted · 本地明文存储 + `allowBackup=false`；无遥测**
-Profile、节点凭据、订阅 URL 存应用私有目录明文；依赖 Android 沙箱；关闭系统备份，避免凭据进云备份。
-原因：个人工具，无账号/云同步（PRD §2）；加密需用户口令机制，超出 MVP。风险：root/调试环境可读。
-
-**D-10 · 2026-12-23 · Accepted · 全项目 GPL-3.0，不引入 GPL 不兼容依赖**
-认证、合规与内核（sing-box GPL-3.0）一致；发布 APK 时同步提供对应 git tag 源码与构建说明。
-约束：后续叠加依赖前必须核对许可证（Apache-2.0/MIT/BSD 可，GPLv3 兼容）。
-
-**D-11 · 2026-12-23 · Accepted · 双模块结构：`:core`（纯 JVM）+ `:app`（Android）**
-`:core` 承载 IR、解析、校验、编译（纯 Kotlin/JVM，无 Android、无 libbox 依赖）；`:app` 承载 UI/服务/`CoreBridge`/存储。
-原因：让核心逻辑在没有模拟器的环境可单测、可 CI、AI 可独立迭代；边界清楚避免 Android 依赖渗入。
-被否决：单模块（测试必须跑 Android 仪器化，慢且脆）；拆更多模块（单人无收益）。
-
-**D-12 · 2026-12-23 · Accepted · 不引入 DI 框架、Room 等重框架**
-手动构造 `AppContainer` 注入；持久化用 JSON 文件 + DataStore Preferences；序列化用 kotlinx.serialization。
-原因：减少注解处理器/KSP 与构建复杂度；数据模型小；AI 改动面可控。被否决：Hilt + Room（收益不抵复杂度）。
-
-**D-13 · 2026-12-23 · Accepted · 测试金字塔：`:core` JVM 单测 + golden 夹具为主，真机手测兜底**
-逻辑层全部 JVM 单测；转换/编译用 golden 夹具（CONTRACT §9）；端到端用本机 sing-box 测试服务端 + Android 模拟器（`10.0.2.2`）；真机只做 AC-01~12 验收。
-原因：真机/模拟器噪声大，单人 + AI 必须在 JVM 层锁定行为。
-
-**D-14 · 2026-12-23 · Accepted · 发布与冻结规则**
-MVP 期间只删不加；AC-01~12 全过 + 单测/CI 通过即冻结 `v0.1.0`（PRD §6）；语义化版本，之后每版最多做 1–2 项 Backlog 或修缺陷。
-原因：单人项目最常见死法是范围膨胀；冻结线是唯一刹车。
-
-**D-15 · 2026-12-23 · Proposed · 本地 git 身份**
-仓库内 `user.name = wisp-dev`、`user.email = wisp@localhost`（仅本仓库，不动全局配置），提交按阶段单 commit（基线：`docs: P0 specification baseline`）。
-状态：P1 开工前可被用户覆盖。
+以后只有影响架构、持久化兼容性或用户行为的决策才补记录；日常实现细节和测试结果不写在这里。
