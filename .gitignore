@@ -1,0 +1,20 @@
+# local secrets / test material
+.local/
+*.local.json
+*.local.yaml
+
+# Android / Gradle
+.gradle/
+build/
+**/build/
+local.properties
+*.iml
+.idea/
+captures/
+*.jks
+*.keystore
+
+# Node / tooling
+node_modules/
+.DS_Store
+Thumbs.db
