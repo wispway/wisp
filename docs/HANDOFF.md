@@ -48,13 +48,32 @@
     - 转永久与清理：域名临时项点 `转永久` **0.65s** 后临时存储清空、`policy.json` 对应 `profileId` 下新增精确 `DOMAIN` 个人规则（`enabled=true`），再经个人规则编辑弹层「删除规则」确认删除后 `policy.json` 恢复无该规则（个人规则 `policy.json` 与临时规则分文件存储）。个人规则行位置确认在 `临时例外` 卡片下方。
     - 会话边界与限时到期：会话项（`sessionId=vpn-3`、`expiresAtMs` 为 null）在手动断开 VPN 后由 `endTemporarySession()` 清空（`items=[]`），重连正常。`1 分钟` 限时 `临时代理` 生效期间业务 `4/4` 走 `.11`，无任何手动操作下自然到期——存储在绝对到期后 **3.33s** 内自动清理（1.5s 轮询 + `applyCandidate` 内核重载），活动 `configuration.json` 同步移除临时规则，业务恢复直连 `4/4 OK src_ips={'127.0.0.1': 4}`。
   - 未测/限制：跨配置隔离（`activeFor(profileId)`、`clearForProfile`、协调器 `ctx.profileId` 校验、规则页只显示当前配置）与进程重启后仅保留限时项由 JVM 单测覆盖（未再做多配置来回切换实机以免拉长联调）；带 `port` 的临时项仅来自规则模型/单测（UI 详情按域名或 IP 建规则不带端口），其「转永久禁用/返回 null」已由单测与模型约束保证。API 26 实机未测。
-- [ ] **阶段 D 统一打磨与终验**（五页/弹层深浅色、小屏大字、API 26 降级说明、动画 1× 与 0 反向连点、帧耗时对比、录屏、arm64 release 覆盖包）
+- [x] **阶段 D 统一打磨与终验（已完成并本地提交）**：
+  - 统一打磨与 lint 修复（改动保持小而准，不改变功能语义）：
+    1. `ui/SheetHost.kt` `SheetRow` 右侧 `value` 由 `fillMaxWidth(0.64f)` 改为 `widthIn(max = 210.dp)`：短 value 只占自然宽度，不再把「源地址（含端口）」等标题挤压换行；长 value 封顶换行。内层滚动改为 `verticalScroll(remember(current.id) { ScrollState(0) })`：修复 `controller.replace`（连接详情 → 新建临时例外）沿用上一弹层滚动偏移导致新弹层顶部标题与 `×` 被卷出屏幕的问题，实测替换后标题、`精确匹配` 与关闭按钮同屏可见。
+    2. `ui/glass/LiquidGlass.kt`：light `SOLID` 降级 `fallback` 由半透明白改为全不透明 `Color(0xFFFFFFFF)`（dark 本为不透明），确保 API 26–30 / 低内存下降级层零透出；`BLUR` 分支补 SDK 31 守卫修 lint `NewApi`。
+    3. `data/LogStore.kt`：去级别前缀前先剥 ANSI 色码，再剥 `TRACE/DEBUG/INFO/WARN/ERROR` 前缀后脱敏——修复 libbox 真实日志 `\u001B[36mINFO\u001B[0m[…]` 去重失效。实机日志残留重复前缀数为 **0**；补 `AppLogicTest` 两条 ANSI 断言。
+    4. `feature/connections/ConnectionsLogsScreen.kt`：日志级别筛选默认 `info+`（`LogStore.LEVEL_INFO`，符合 FR-14/15，避免 TRACE/DEBUG 刷屏）；`保存文本` 与 `分享` 间加 `16.dp` 间距；级别列宽 `38.dp → 44.dp` 容纳 `DEBUG/TRACE`；连接来源应用标签由 `produceState` 改为 `LaunchedEffect` 赋值以修 lint `ProduceStateDoesNotAssignValue`。
+    5. lint 权限修复：`AndroidManifest.xml` 在 `ACCESS_FINE_LOCATION` 前补 `ACCESS_COARSE_LOCATION`；`NetworkPolicySheets.kt` 定位授权改用 `RequestMultiplePermissions()` 同时申请精确定位与粗略定位（符合 Android 12+ 单独请求 FINE 不弹窗限制）；`CrossProfileSearchContent.kt` 目录加载由 `produceState` 改为 `LaunchedEffect` 赋值修 lint。
+  - 自动化与回归：`./gradlew.bat --offline :core:test :app:testDebugUnitTest :app:lintDebug -PwispEmulator` **BUILD SUCCESSFUL**（单测 **225 项全过**，lint **0 error**，27 warning 与基线量级相当）；`./gradlew.bat --offline :app:assembleRelease` 成功。
+  - 五页与弹层核对（`emulator-5554`，截图归档于 `.local/v04-shots/stageD/`，打包见下方 zip）：首页、代理、规则、连接、设置五页深浅色均实装核对，蓝白/冷灰/炭黑体系无绿色，玻璃底栏下层滚动文字模糊不可辨认，浮层正文实底清晰；`SchemeSheet`（规则分流）、`GroupStrategySheet`、跨订阅搜索与 `跨订阅切换确认`、`连接详情`（`源地址（含端口）` 单行正常）、`新建临时例外`（替换后顶部标题与 `×` 齐全）深浅色正常且 Back 可关闭弹层；连接筛选空态（`没有匹配的活动连接`）与跨订阅搜索空态（`全部配置中都没有匹配…的节点`）文案正常；设置页滚到底最后一行（`查看当前生效策略与规则`）完整露在玻璃底栏上方（底部 padding `96.dp`）。桌面自适应圆图标与 QS 磁贴均显示正常；Manifest 含 `<monochrome>`、`TileService` 与原生启动页主题。日志 `info+` 默认选中，`error` 筛选与级别显示正常。
+  - 小屏大字与动画 1× / 0 反向连点：`font_scale=1.3` + `density=500` 下五页底栏标签均完整显示为 5 个且中心间距均匀（189px）无重叠，`规则分流` 弹层大字换行不遮 `×`；测后已 `wm density/size reset`、`font_scale` 恢复 1.0。官方脚本 `python scripts/check-toggle.py emulator-5554` 输出 **PASS**（1× 开关、快速反向连点、同进程、原设置恢复）；另自测在动画 1.0 与 0.0 下设置开关各 15+12 次快速连点奇偶状态正确、底栏各 60 次快速反向切换进程不变；测后动画比例恢复 1×（`window=1`、`animator=1`），`离开直连时自动连接` 恢复原值 `true`。
+  - 性能与内存（同一模拟器、同场景、动画 1×、VPN 断开排除网络抖动，debug 对 debug；数据存 `.local/v04-lab/d_frame_results.json`）：
+    - v0.4.0 debug 冷启动 `[3515, 3419, 3519, 3500]ms`（均值约 3.49s）；规则页 3 轮滚动 `frames=1171/1199/1198`，`janky=5.64/5.0/5.34%`，`p50=17/9/9ms`、`p90=18ms`、`p95=18–20ms`、`p99=29/27/28ms`。
+    - v0.3.0 基线 debug（worktree 对 `d136d4e` 构建，验证 `app`/`core` 与 `08c19bd` 一致）冷启动 `[2740, 2738, 2756, 2642]ms`（均值约 2.72s）；同手势 3 轮滚动 `frames=1179/1172/1172`，`janky=2.71/2.65/2.56%`，`p50=10/10/9ms`、`p90=17/19/17ms`、`p95=18/21/18ms`、`p99=23/24/19ms`。
+    - 客观差异说明：液态玻璃录制/模糊使模拟器上规则页滚动 janky 由约 2.6% 升至约 5.3%（p90 仍约 18ms，接近 60Hz 帧预算），冷启动由约 2.72s 增至约 3.49s；30 笔业务负载下运行进程 PSS = **173,507 KB（约 169.4 MiB，目标 ≤300MB）**。24s 滚动与按压录屏见 `Wisp-0.4.0-scroll-press.mp4`。
+  - 未测/限制：本机 SDK 仅有 API 34 系统镜像，**无 API 26 实机/模拟器**；API 26–30 恒走 `SOLID` 由 `LiquidGlassTest` 单测覆盖与代码路径核对（不采样背景层、画不透明底色）保证。**arm64 release 在 x86_64 模拟器上覆盖安装成功，但启动时 native bridge 转译 arm64 `libbox` 抛 `SIGILL (Fatal signal 4)` 进程退出**，故 release 包的实机联网/VPN/深色运行表现未能验证（此前日志中的 `biz_ok=4` 为无 VPN 时直连宿主机 NAT 的回包，不计作 release 代理证据）；必须在 arm64 真机上复验 release 覆盖安装后的运行与联网。阶段 C/D 的域名直连实验还观察到本实验室 sing-box 直连出站解析部分泛域名到回环不可达及多次 `applyReload` 后 Fake-IP 缓存需手动重连刷新的现象，均记录为环境观察而非已证明的内核分流错误。已用 `-PwispEmulator` 重新构建与最终源码一致的 debug 包覆盖回模拟器并确认正常前台运行（`.ui.MainActivity`，动画 1×）。
 
-## 下一会话从这里开始
+## v0.4.0 候选交付包（待独立审计，未推送、未打标签）
 
-1. 先读 [PRD §3.6](PRD.md)、[CONTRACT §11](CONTRACT.md) 和 [ARCH §1](ARCH.md)。其余按需读，已有功能见 PRD §3.5、CONTRACT §10。保留用户已有改动，不提交测试数据、订阅或密钥。
-2. 先定原创标志、图标与五页共用的排版、材质和动效，再按 A 切网恢复及网络策略 → B 节点故障转移、优选和跨订阅查找 → C 真实连接详情及临时例外 → D 实装统一打磨推进。别把功能塞进单个文件或把 UI 留到最后。没有新增底栏页。
-3. 每阶段自行跑对应测试并本地提交，更新此处的完成项、验证、未测项和下一步。单节点用户不提供额外节点、订阅或 ADB；用本地多节点、模拟器和服务端记录验证。完成全版后给出可覆盖安装的 arm64 APK（构建号 > 4）、测试结果、实装截图和录屏，交回审计，不推送、不打 v0.4.0 标签。
+- 本地提交链：`9559f87`（基座）→ `d18738a`（A）→ `2f7021c`（B）→ `b5b7a17`（C）→ 阶段 D 与终验提交（见 `git log -1`）。基于标签 `v0.3.0`（`d136d4e`，代码基线 `08c19bd`）。**未 push，未打 `v0.4.0` 标签。**
+- APK 文件（本机 `.local/deliverables/` 与 `.local/candidates/`，不入库）：
+  - `Wisp-0.4.0-arm64-v8a.apk`（源 `app/build/outputs/apk/release/app-release.apk`），**38,127,912 字节（36.36 MiB < 50MB）**。
+  - SHA-256：`2caa6323167e552205a8b6104691a462d55188bfaf284bc3202b4847d97f901c`。
+  - `apksigner verify` 通过（rc=0），v2 签名证书 SHA-256 `2661cd01fa0b0e794c776f682b5d271d995a117a6edc7a0932d9f4bd078d5c26`（与 v0.3.0 完全一致）。
+  - 包名 `com.wisp.app`，`versionName='0.4.0'`、`versionCode=5`（>4），`native-code: 'arm64-v8a'`（仅此 ABI）。
+  - 模拟器实测 `adb install -r`（不卸载）返回 `Success`，覆盖安装后 `files/profiles` 下 `配置 1/2/3` 与 `index.json` 完整保留（覆盖保留数据通过；模拟器 native bridge 运行限制见上文阶段 D 未测项，请在 arm64 真机直接覆盖安装验证）。
+- 附件（同目录，不入库）：`Wisp-0.4.0-scroll-press.mp4`（24s 滚动与按压录屏，5,786,372 字节，动画 1×）、`Wisp-0.4.0-screenshots.zip`（42 张实装截图，9,107,105 字节）、`verify-summary.json`（静态核验与覆盖安装记录；其中 `release_vpn_connected=false`、`release_cold_ms=[null,null,null]` 即上述模拟器转译 SIGILL 限制的真实记录）。
 
 ## v0.3.0 修复包
 

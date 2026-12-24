@@ -69,7 +69,7 @@ fun WifiSchemeSheet(
     var editingSsid by remember { mutableStateOf<String?>(null) }
     var manualSsid by remember { mutableStateOf("") }
 
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         permTick++
         graph.controller.recoveryCoordinator?.notifyNetworkOrPermissionChanged()
     }
@@ -122,7 +122,7 @@ fun WifiSchemeSheet(
                 Spacer(Modifier.height(12.dp))
                 PrimaryButton(
                     text = "授权读取 Wi-Fi 名称",
-                    onClick = { launcher.launch(Manifest.permission.ACCESS_FINE_LOCATION) },
+                    onClick = { launcher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) },
                 )
             }
         }

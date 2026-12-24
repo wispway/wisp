@@ -16,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -51,8 +52,9 @@ fun CrossProfileSearchContent(
     val c = LocalWispColors.current
     val index by graph.repository.index.collectAsStateWithLifecycle()
 
-    val catalog by produceState<List<CrossProfileEntry>>(initialValue = emptyList(), index.profiles, currentConfig.id) {
-        value = withContext(Dispatchers.IO) {
+    var catalog by remember { androidx.compose.runtime.mutableStateOf<List<CrossProfileEntry>>(emptyList()) }
+    androidx.compose.runtime.LaunchedEffect(index.profiles, currentConfig.id) {
+        catalog = withContext(Dispatchers.IO) {
             index.profiles.mapNotNull { summary ->
                 if (summary.id == currentConfig.id) {
                     CrossProfileEntry(summary.id, summary.name, currentConfig, isCurrent = true)

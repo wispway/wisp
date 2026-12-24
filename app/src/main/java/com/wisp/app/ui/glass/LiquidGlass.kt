@@ -91,7 +91,7 @@ fun rememberLiquidGlassStyle(): LiquidGlassStyle {
         } else {
             LiquidGlassStyle(
                 tint = Color(0x93FFFFFF),
-                fallback = Color(0xF2FFFFFF),
+                fallback = Color(0xFFFFFFFF),
                 highlightTop = Color(0xD9FFFFFF),
                 highlightBottom = Color(0x2EFFFFFF),
                 shadowTint = Color(0x1410263D),
@@ -344,7 +344,9 @@ private class LiquidGlassNode(
                 GlassTier.REFRACT -> if (Build.VERSION.SDK_INT >= 33) {
                     createLensBlurEffect(originX, originY, nodeSize.width, nodeSize.height, radiusPx, refractPx, blurPx)
                 } else null
-                GlassTier.BLUR -> AndroidRenderEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP)
+                GlassTier.BLUR -> if (Build.VERSION.SDK_INT >= 31) {
+                    AndroidRenderEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP)
+                } else null
                 GlassTier.SOLID -> null
             }
             cachedComposeEffect = androidEffect?.asComposeRenderEffect()

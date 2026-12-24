@@ -439,8 +439,9 @@ private fun FlowSheet(
         SheetRow(title = "开始时间", value = formatTime(current.createdAtMs))
         RowDivider(Modifier.padding(horizontal = 20.dp))
         val pm = context.packageManager
-        val appLabel by produceState(initialValue = "未知", current.packageNames) {
-            value = if (current.packageNames.isEmpty()) "未知" else kotlinx.coroutines.withContext(Dispatchers.IO) {
+        var appLabel by remember(current.packageNames) { mutableStateOf("未知") }
+        LaunchedEffect(current.packageNames) {
+            appLabel = if (current.packageNames.isEmpty()) "未知" else kotlinx.coroutines.withContext(Dispatchers.IO) {
                 current.packageNames.joinToString("、") { pkg ->
                     runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
                 }
@@ -602,7 +603,7 @@ private fun LogsTab(graph: AppGraph) {
     val logs by graph.logStore.lines.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var levelFilter by remember { mutableStateOf<Int?>(null) }
+    var levelFilter by remember { mutableStateOf<Int?>(LogStore.LEVEL_INFO) }
     var keyword by remember { mutableStateOf("") }
     var privacyAction by remember { mutableStateOf<String?>(null) }
     var pendingSaveText by remember { mutableStateOf<String?>(null) }
@@ -683,6 +684,7 @@ private fun LogsTab(graph: AppGraph) {
         com.wisp.app.ui.RowAction("清空", { graph.controller.clearLogs() }, enabled = logs.isNotEmpty())
         Spacer(Modifier.weight(1f))
         com.wisp.app.ui.RowAction("保存文本", { privacyAction = "save" }, enabled = filtered.isNotEmpty())
+        Spacer(Modifier.width(16.dp))
         com.wisp.app.ui.RowAction("分享", { privacyAction = "share" }, enabled = filtered.isNotEmpty())
     }
     Text(
@@ -749,7 +751,7 @@ private fun LogRow(line: LogLine) {
             line.levelName.uppercase(java.util.Locale.US),
             style = WispType.mono.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
             color = color,
-            modifier = Modifier.width(38.dp),
+            modifier = Modifier.width(44.dp),
         )
         Text(
             line.message,

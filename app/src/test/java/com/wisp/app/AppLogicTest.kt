@@ -86,6 +86,14 @@ class AppLogicTest {
             ),
         )
         assertEquals("[0036] dns: exchange example.com", store.lines.value.first().message)
+        store.addCore(
+            listOf(
+                com.wisp.app.corebridge.CoreLogLine(level = 5, message = "\u001B[35mTRACE\u001B[0m[0288] connection: closed", timestampMs = 2L),
+                com.wisp.app.corebridge.CoreLogLine(level = 4, message = "\u001B[36mINFO\u001B[0m [0099] router: matched", timestampMs = 3L),
+            ),
+        )
+        assertEquals("[0288] connection: closed", store.lines.value.drop(1).first().message)
+        assertEquals("[0099] router: matched", store.lines.value[2].message)
         store.add(4, "已保存配置：测试")
         assertEquals("已保存配置：测试", store.lines.value.last().message)
     }

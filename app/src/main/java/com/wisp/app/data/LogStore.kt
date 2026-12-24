@@ -71,10 +71,13 @@ class LogStore {
         )
     }
 
-    private fun cleanMessage(message: String): String =
-        Redactor.sanitize(CORE_LEVEL_PREFIX.replace(message, "")).trimStart()
+    private fun cleanMessage(message: String): String {
+        val noAnsi = CORE_ANSI.replace(message, "")
+        return Redactor.sanitize(CORE_LEVEL_PREFIX.replace(noAnsi, "")).trimStart()
+    }
 
-    private val CORE_LEVEL_PREFIX = Regex("^(?:DEBUG|INFO|WARN|ERROR)(?=\\[)")
+    private val CORE_ANSI = Regex("\\u001B\\[[0-9;]*m")
+    private val CORE_LEVEL_PREFIX = Regex("^(?:TRACE|DEBUG|INFO|WARN|ERROR)\\s*(?=\\[)", RegexOption.IGNORE_CASE)
 
     private fun append(newLines: List<LogLine>) {
         synchronized(lock) {
