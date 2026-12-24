@@ -3,8 +3,10 @@ package com.wisp.app
 import android.app.Application
 import android.util.Log
 import com.wisp.app.corebridge.CoreBridge
+import com.wisp.app.corebridge.KernelProbeTransport
 import com.wisp.app.data.ConnectionStore
 import com.wisp.app.data.LogStore
+import com.wisp.app.data.NodeProbe
 import com.wisp.app.data.ProfileRepository
 import com.wisp.app.data.ProfileStore
 import com.wisp.app.data.ResourceService
@@ -28,7 +30,9 @@ class AppGraph(val app: Application) {
     val bridge = CoreBridge(app)
     val logStore = LogStore()
     val connections = ConnectionStore()
-    val speedTester = SpeedTester(scope, trigger = bridge::urlTest)
+    val probeTransport = KernelProbeTransport(bridge) { settingsStore.current().probeSecret.ifBlank { "wisp-local-probe" } }
+    val nodeProbe = NodeProbe(probeTransport)
+    val speedTester = SpeedTester(scope, nodeProbe)
     val notifications = ConnectionNotification(app)
     val repository = ProfileRepository(
         store = store,
@@ -55,6 +59,7 @@ class AppGraph(val app: Application) {
         controller.start()
         scope.launch(Dispatchers.IO) {
             try {
+                runCatching { settingsStore.ensureProbeSecret() }
                 runCatching { bridge.ensureSetup() }
                     .onFailure { logStore.add(LogStore.LEVEL_WARN, "内核初始化失败：${it.message}") }
                 repository.initialize()

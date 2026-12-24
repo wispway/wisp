@@ -32,14 +32,14 @@ data class AppSettings(
     val fakeIpOverride: Boolean? = null,
     val bootConnect: Boolean = false,
     val autoReconnect: Boolean = true,
-    val speedtestUrl: String = DEFAULT_SPEEDTEST_URL,
+    /** Legacy `speedtest_url` preference is intentionally not read anymore (v0.3.0). */
+    val probeSecret: String = "",
     val logLevel: String = "info",
     val startNotice: String? = null,
     /** null = follow the system appearance; true/false = explicit override. */
     val darkTheme: Boolean? = null,
 ) {
     companion object {
-        const val DEFAULT_SPEEDTEST_URL = "https://www.gstatic.com/generate_204"
         const val MODE_RULE = "rule"
         const val MODE_GLOBAL = "global"
         const val MODE_DIRECT = "direct"
@@ -64,7 +64,7 @@ class SettingsStore(context: Context) {
         val fakeIpOverride = intPreferencesKey("fake_ip_override")
         val bootConnect = booleanPreferencesKey("boot_connect")
         val autoReconnect = booleanPreferencesKey("auto_reconnect")
-        val speedtestUrl = stringPreferencesKey("speedtest_url")
+        val probeSecret = stringPreferencesKey("probe_secret")
         val logLevel = stringPreferencesKey("log_level")
         val startNotice = stringPreferencesKey("start_notice")
         val darkTheme = intPreferencesKey("dark_theme")
@@ -92,7 +92,7 @@ class SettingsStore(context: Context) {
             },
             bootConnect = p[Keys.bootConnect] ?: false,
             autoReconnect = p[Keys.autoReconnect] ?: true,
-            speedtestUrl = p[Keys.speedtestUrl]?.takeIf { it.isNotBlank() } ?: AppSettings.DEFAULT_SPEEDTEST_URL,
+            probeSecret = p[Keys.probeSecret]?.takeIf { it.isNotBlank() }.orEmpty(),
             logLevel = p[Keys.logLevel] ?: "info",
             startNotice = p[Keys.startNotice]?.takeIf { it.isNotBlank() },
             darkTheme = when (dark) {
@@ -172,7 +172,19 @@ class SettingsStore(context: Context) {
 
     suspend fun setAutoReconnect(enabled: Boolean) = appContext.wispDataStore.edit { it[Keys.autoReconnect] = enabled }
 
-    suspend fun setSpeedtestUrl(url: String) = appContext.wispDataStore.edit { it[Keys.speedtestUrl] = url }
+    /** Creates the loopback probe credential once per install; it never leaves app-private storage. */
+    suspend fun ensureProbeSecret(): String {
+        if (current().probeSecret.isNotEmpty()) return current().probeSecret
+        return appContext.wispDataStore.edit { p ->
+            if (p[Keys.probeSecret].isNullOrBlank()) {
+                val bytes = ByteArray(18)
+                java.security.SecureRandom().nextBytes(bytes)
+                p[Keys.probeSecret] = bytes.joinToString("") { "%02x".format(it) }
+            }
+        }.let { readSecret() }
+    }
+
+    private suspend fun readSecret(): String = appContext.wispDataStore.data.let { ds -> ds.first()[Keys.probeSecret].orEmpty() }
 
     suspend fun setLogLevel(level: String) = appContext.wispDataStore.edit { it[Keys.logLevel] = level }
 

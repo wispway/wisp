@@ -58,7 +58,7 @@ object WispJsonImporter {
         if (errors.isNotEmpty()) {
             return ParseOutcome.fail(errors, warnings)
         }
-        return ParseOutcome.success(copy, warnings, com.wisp.core.convert.Normalizer.buildResourceNeeds(copy))
+        return ParseOutcome.success(copy, warnings, com.wisp.core.convert.Normalizer.buildResourceNeeds(copy), explicitMatch = true)
     }
 
     private fun sanitizeError(message: String?): String {

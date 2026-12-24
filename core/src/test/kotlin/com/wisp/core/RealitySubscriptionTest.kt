@@ -64,7 +64,7 @@ class RealitySubscriptionTest {
         val tls = root.getValue("outbounds").jsonArray.first { it.jsonObject["type"] == JsonPrimitive("vless") }.jsonObject.getValue("tls").jsonObject
         assertEquals(JsonPrimitive("0012"), tls.getValue("reality").jsonObject["short_id"])
         assertEquals(JsonPrimitive("chrome"), tls.getValue("utls").jsonObject["fingerprint"])
-        assertEquals(JsonPrimitive("gvisor"), root.getValue("inbounds").jsonArray.single().jsonObject["stack"])
+        assertEquals(JsonPrimitive("gvisor"), root.getValue("inbounds").jsonArray.first { it.jsonObject["type"] == JsonPrimitive("tun") }.jsonObject["stack"])
         assertEquals(JsonPrimitive("dns-remote"), root.getValue("dns").jsonObject["final"])
     }
 
@@ -83,8 +83,8 @@ class RealitySubscriptionTest {
         fun route(mode: ProxyMode) = Json.parseToJsonElement(Compiler.compile(cfg, mode, EffectiveSettings(),
             resources = ResourceSnapshot(geoipFiles = mapOf("cn" to byteArrayOf(1)))).configJson).jsonObject.getValue("route").jsonObject
         fun actions(mode: ProxyMode) = route(mode).getValue("rules").jsonArray.map { it.jsonObject.getValue("action").jsonPrimitive.content }
-        assertEquals(listOf("sniff", "hijack-dns", "route", "reject", "route", "resolve", "route", "route"), actions(ProxyMode.RULE))
-        assertEquals(listOf("sniff", "hijack-dns"), actions(ProxyMode.GLOBAL))
+        assertEquals(listOf("route", "route", "route", "route", "sniff", "hijack-dns", "route", "reject", "route", "resolve", "route", "route"), actions(ProxyMode.RULE))
+        assertEquals(listOf("route", "route", "route", "route", "sniff", "hijack-dns"), actions(ProxyMode.GLOBAL))
         assertEquals(JsonPrimitive(cfg.defaultProxy), route(ProxyMode.GLOBAL)["final"])
     }
 

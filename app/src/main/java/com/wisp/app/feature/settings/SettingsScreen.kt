@@ -87,7 +87,6 @@ import com.wisp.app.ui.WispType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** Settings page (docs/preview views.js 设置): 网络 / 连接 / 外观 + 诊断 / 关于. */
 @Composable
@@ -197,16 +196,6 @@ fun SettingsScreen(
 
         GroupTitle("诊断与关于", Modifier.padding(start = 0.dp, top = 0.dp))
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 16.dp)) {
-            WispRow(
-                title = "测速地址",
-                value = com.wisp.app.data.hostOfUrl(settings.speedtestUrl) ?: "自定义",
-                onClick = {
-                    sheets.open(SheetSpec("settings-speed") { ctl ->
-                        SpeedtestSheet(graph = graph, settings = settings, controller = ctl)
-                    })
-                },
-            )
-            RowDivider(Modifier.padding(horizontal = 20.dp))
             WispRow(
                 title = "日志级别",
                 value = settings.logLevel,
@@ -404,49 +393,6 @@ private fun BackgroundSheet(controller: SheetController) {
         }, color = c.accent)
     }
     SheetHint("部分系统需要手动允许自启动；Wisp 不会尝试绕过系统限制。")
-}
-
-@Composable
-private fun SpeedtestSheet(graph: com.wisp.app.AppGraph, settings: AppSettings, controller: SheetController) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val c = LocalWispColors.current
-    var url by remember(settings.speedtestUrl) { mutableStateOf(settings.speedtestUrl) }
-    SheetHeader(title = "测速地址", controller = controller)
-    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-        OutlinedTextField(
-            value = url,
-            onValueChange = { url = it },
-            label = { Text("测速地址（留空恢复默认）") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-            colors = settingsFieldColors(),
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "重连后用于未指定测速地址的自动优选组。单节点测速可能使用内核默认地址。",
-            style = WispType.caption,
-            color = c.mid,
-            lineHeight = 20.sp,
-        )
-    }
-    PrimaryButton(
-        text = "保存测速地址",
-        onClick = {
-            val v = url.trim().ifEmpty { AppSettings.DEFAULT_SPEEDTEST_URL }
-            if (v.toHttpUrlOrNull() == null) {
-                Toast.makeText(context, "请填写有效的 HTTP 或 HTTPS 测速地址", Toast.LENGTH_SHORT).show()
-                return@PrimaryButton
-            }
-            scope.launch {
-                graph.settingsStore.setSpeedtestUrl(v)
-                graph.controller.reapplySettings()
-                Toast.makeText(context, "测速地址已保存", Toast.LENGTH_SHORT).show()
-                controller.close()
-            }
-        },
-        modifier = Modifier.padding(top = 16.dp),
-    )
 }
 
 @Composable

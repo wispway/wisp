@@ -132,17 +132,14 @@ private fun ConnectionsTab(graph: AppGraph, state: RunState, sheets: SheetContro
     val nodeId: String? = remember(cfg, state.groups, settings.savedSelections) {
         cfg?.let { DefaultProxyResolver.view(it, state.groups, settings.savedSelections[it.id].orEmpty()).selectedNodeId }
     }
-    val delayMs = latencyFor(state, speed, nodeId)
-    val testing = nodeId != null && speed[nodeId] is SpeedState.Testing
     ActivityCard(
         traffic = traffic,
         elapsedMs = state.startedAtMs?.let { (now - it).coerceAtLeast(0) } ?: 0L,
         connections = total,
-        delayMs = delayMs,
-        testing = testing,
+        latency = nodeId?.let { speed[it] },
         showStrip = false,
         onOpenConnections = null,
-        testFailed = nodeId != null && speed[nodeId] is SpeedState.Failed,
+        live = live,
         onTestLatency = nodeId?.let { id -> { graph.controller.testNodes(listOf(id)) } },
     )
     if (list.isEmpty()) {

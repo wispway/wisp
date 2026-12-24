@@ -35,13 +35,12 @@ fun ActivityCard(
     traffic: TrafficSnapshot,
     elapsedMs: Long,
     connections: Int,
-    delayMs: Int?,
-    testing: Boolean,
+    latency: SpeedState?,
     showStrip: Boolean,
     modifier: Modifier = Modifier,
     onOpenConnections: (() -> Unit)? = null,
     onTestLatency: (() -> Unit)? = null,
-    testFailed: Boolean = false,
+    live: Boolean = true,
 ) {
     val c = LocalWispColors.current
     val pad = LocalPageHorizontalPadding.current
@@ -106,20 +105,19 @@ fun ActivityCard(
                 Text(connections.toString(), style = WispType.stat, color = c.ink)
             }
             if (onTestLatency != null) {
-                Pressable(
-                    onClick = onTestLatency,
-                    enabled = !testing,
-                    modifier = Modifier.weight(0.95f).heightIn(min = 48.dp),
-                ) {
-                    Column {
-                        LatencyLabel()
-                        LatencyValue(delayMs, testing, if (testFailed) "失败" else "测速")
-                    }
+                Column(Modifier.weight(0.95f), horizontalAlignment = Alignment.Start) {
+                    StatLabel("延迟")
+                    LatencySlot(state = latency, live = live, onTest = onTestLatency)
                 }
             } else {
                 Column(Modifier.weight(0.95f)) {
                     StatLabel("延迟")
-                    LatencyValue(delayMs, testing, "—")
+                    when (latency) {
+                        is SpeedState.Success -> Text("${latency.delayMs} ms", style = WispType.stat, color = c.ink)
+                        is SpeedState.Testing -> Text("测速中", style = WispType.duration.copy(fontSize = 15.sp), color = c.mid)
+                        is SpeedState.Failed -> Text("失败", style = WispType.duration.copy(fontSize = 15.sp), color = c.warn)
+                        else -> Text("—", style = WispType.stat, color = c.mid)
+                    }
                 }
             }
         }
@@ -130,29 +128,6 @@ fun ActivityCard(
 private fun StatLabel(text: String) {
     val c = LocalWispColors.current
     Text(text, style = WispType.caption, color = c.mid, lineHeight = 20.sp)
-}
-
-@Composable
-private fun LatencyLabel() {
-    val c = LocalWispColors.current
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-        Text("延迟", style = WispType.caption, color = c.mid, lineHeight = 20.sp)
-        Icon(WispIcons.Refresh, contentDescription = "测试当前节点延迟", tint = c.accent, modifier = Modifier.size(16.dp))
-    }
-}
-
-@Composable
-private fun LatencyValue(delayMs: Int?, testing: Boolean, fallback: String) {
-    val c = LocalWispColors.current
-    when {
-        testing -> Text("测速中", style = WispType.duration.copy(fontSize = 15.sp), color = c.mid)
-        delayMs != null && delayMs > 0 -> Row(verticalAlignment = Alignment.Bottom) {
-            Text(delayMs.toString(), style = WispType.stat, color = c.ink)
-            Spacer(Modifier.width(3.dp))
-            Text("ms", style = WispType.caption.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold), color = c.ink)
-        }
-        else -> Text(fallback, style = WispType.duration.copy(fontSize = 15.sp), color = c.mid)
-    }
 }
 
 @Composable
@@ -185,6 +160,6 @@ private fun RateColumn(
     }
 }
 
-/** Delay of a node for display: manual test result first, then kernel url-test history. */
+/** Manual test result for a node; kernel history is not mixed into manual latency state. */
 fun latencyFor(state: com.wisp.app.service.RunState, speed: Map<String, SpeedState>, tag: String?): Int? =
-    delayForNode(tag, state.outbounds, state.groups, tag?.let { speed[it] })
+    (tag?.let { speed[it] } as? SpeedState.Success)?.delayMs

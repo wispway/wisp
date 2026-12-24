@@ -5,7 +5,9 @@ import com.google.zxing.qrcode.QRCodeWriter
 import com.wisp.app.corebridge.CoreGroupItem
 import com.wisp.app.corebridge.CoreStatus
 import com.wisp.app.data.SpeedState
+import com.wisp.app.data.NodeProbeClient
 import com.wisp.app.data.SpeedTester
+import com.wisp.app.data.TestTarget
 import com.wisp.app.data.ProfileSummary
 import com.wisp.app.data.SubscriptionUserinfo
 import com.wisp.app.data.TrafficSampler
@@ -42,12 +44,11 @@ import org.junit.Test
 class ReleaseRegressionTest {
     @Test
     fun latencyRequiresFreshResultsAndClearsOnReconnect() = runBlocking {
-        lateinit var tester: SpeedTester
-        tester = SpeedTester(this) { tag ->
-            tester.onOutbounds(listOf(CoreGroupItem(tag, "vless", System.currentTimeMillis() / 1000L, 43)))
+        val probe = object : NodeProbeClient {
+            override suspend fun testNode(nodeId: String, targets: List<TestTarget>, timeoutMs: Long): Int = 43
         }
+        val tester = SpeedTester(this, probe)
         tester.beginSession()
-        tester.onOutbounds(listOf(CoreGroupItem("n", "vless", 1L, 19)))
         tester.testNodes(listOf("n"))
         val measured = withTimeout(2_000L) { tester.results.first { it["n"] is SpeedState.Success } }
         assertEquals(43, (measured["n"] as SpeedState.Success).delayMs)

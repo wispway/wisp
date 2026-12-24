@@ -69,9 +69,10 @@ class RuntimeRegressionTest {
 
     @Test fun timeoutDoesNotReuseOldMeasurement() = runBlocking {
         val item = CoreGroupItem("n", "vless", System.currentTimeMillis() / 1000, 24)
-        lateinit var tester: SpeedTester
-        tester = SpeedTester(this, timeoutMs = 150) { tester.onOutbounds(listOf(item)) }
-        tester.onOutbounds(listOf(item))
+        val probe = object : NodeProbeClient {
+            override suspend fun testNode(nodeId: String, targets: List<TestTarget>, timeoutMs: Long): Int? = null
+        }
+        val tester = SpeedTester(this, probe)
         tester.testNodes(listOf("n"))
         withTimeout(2500) { tester.results.first { it["n"] == SpeedState.Failed } }
         assertNull(delayForNode("n", listOf(item), emptyList(), tester.results.value["n"]))
@@ -82,16 +83,18 @@ class RuntimeRegressionTest {
         val peak = AtomicInteger()
         val calls = AtomicInteger()
         val ready = CompletableDeferred<Unit>()
-        lateinit var tester: SpeedTester
-        tester = SpeedTester(this) { tag ->
-            calls.incrementAndGet()
-            val count = inflight.incrementAndGet()
-            peak.updateAndGet { maxOf(it, count) }
-            if (count == 4) ready.complete(Unit)
-            ready.await()
-            inflight.decrementAndGet()
-            tester.onOutbounds(listOf(CoreGroupItem(tag, "vless", System.currentTimeMillis() / 1000, 30)))
+        val probe = object : NodeProbeClient {
+            override suspend fun testNode(nodeId: String, targets: List<TestTarget>, timeoutMs: Long): Int {
+                calls.incrementAndGet()
+                val count = inflight.incrementAndGet()
+                peak.updateAndGet { maxOf(it, count) }
+                if (count == 4) ready.complete(Unit)
+                ready.await()
+                inflight.decrementAndGet()
+                return 30
+            }
         }
+        val tester = SpeedTester(this, probe)
         val ids = (1..9).map { "n$it" }
         tester.testNodes(ids + ids)
         withTimeout(3000) { tester.results.first { m -> ids.all { m[it] is SpeedState.Success } } }
@@ -102,24 +105,28 @@ class RuntimeRegressionTest {
     }
 
     @Test fun endedSessionCannotClearTheNewTestForSameTag() = runBlocking {
-        val first = CompletableDeferred<Unit>()
+        val firstStarted = CompletableDeferred<Unit>()
         val second = CompletableDeferred<Unit>()
         val calls = AtomicInteger()
-        val tester = SpeedTester(this) {
-            if (calls.incrementAndGet() == 1) {
-                first.complete(Unit)
-                awaitCancellation()
-            } else second.complete(Unit)
+        val probe = object : NodeProbeClient {
+            override suspend fun testNode(nodeId: String, targets: List<TestTarget>, timeoutMs: Long): Int {
+                if (calls.incrementAndGet() == 1) {
+                    firstStarted.complete(Unit)
+                    awaitCancellation()
+                }
+                second.complete(Unit)
+                return 42
+            }
         }
+        val tester = SpeedTester(this, probe)
         withTimeout(3000) {
             tester.testNodes(listOf("n"))
-            first.await()
+            firstStarted.await()
             tester.beginSession()
             tester.testNodes(listOf("n"))
             second.await()
-            tester.testNodes(listOf("n"))
-            tester.onOutbounds(listOf(CoreGroupItem("n", "vless", System.currentTimeMillis() / 1000, 42)))
-            tester.results.first { it["n"] is SpeedState.Success }
+            val done = tester.results.first { it["n"] is SpeedState.Success }
+            assertEquals(42, (done["n"] as SpeedState.Success).delayMs)
         }
         assertEquals(2, calls.get())
     }

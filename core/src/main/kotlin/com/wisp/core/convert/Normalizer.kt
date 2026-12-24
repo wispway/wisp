@@ -175,8 +175,9 @@ object Normalizer {
             defaultProxy = gDefault.id
         }
 
-        // Step 3: MATCH fallback only when missing.
-        if (rules.none { it.type == RuleTypes.MATCH }) {
+        // Step 3: MATCH fallback only when missing. Record whether the input itself had a valid MATCH.
+        val userMatch = rules.any { it.type == RuleTypes.MATCH }
+        if (!userMatch) {
             rules += Rule(type = RuleTypes.MATCH, target = defaultProxy)
             warnings += Diagnostic(Codes.W_IMPORT_MATCH_ADDED, "rules", "缺少兜底规则，已补 MATCH → 默认代理")
         }
@@ -205,7 +206,7 @@ object Normalizer {
             return ParseOutcome.fail(errors, warnings)
         }
         val needs = buildResourceNeeds(config)
-        return ParseOutcome.success(config, warnings.distinctBy { it.code to it.where }, needs)
+        return ParseOutcome.success(config, warnings.distinctBy { it.code to it.where }, needs, explicitMatch = userMatch)
     }
 
     fun buildResourceNeeds(config: WispConfig): List<ResourceNeed> {

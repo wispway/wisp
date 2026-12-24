@@ -132,6 +132,7 @@ fun WispApp(graph: AppGraph) {
                 config = config,
                 summary = summary,
                 settings = settings,
+                sheets = sheetController,
                 onOpenProfiles = { tab = 1 },
                 onOpenConnections = { tab = 3 },
                 onOpenProxy = { groups -> proxySection = if (groups) 1 else 0; tab = 2 },

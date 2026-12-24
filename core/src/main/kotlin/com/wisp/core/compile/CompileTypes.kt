@@ -19,8 +19,9 @@ data class EffectiveSettings(
     val perAppMode: PerAppMode = PerAppMode.ALL,
     val allowPackages: List<String> = emptyList(),
     val disallowPackages: List<String> = emptyList(),
-    val speedtestUrl: String = "https://www.gstatic.com/generate_204",
     val logLevel: String = "info",
+    /** Per-install credential for the loopback probe listeners (ProbeSpec). */
+    val probeSecret: String = "wisp-local-probe",
 )
 
 /**

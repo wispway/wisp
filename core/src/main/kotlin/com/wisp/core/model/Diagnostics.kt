@@ -77,6 +77,8 @@ data class ParseOutcome(
     val warnings: List<Diagnostic>,
     val errors: List<Diagnostic>,
     val resourceNeeds: List<ResourceNeed> = emptyList(),
+    /** True when the input itself provided a valid MATCH rule (not auto-completed). */
+    val explicitMatch: Boolean = false,
 ) {
     val ok: Boolean get() = config != null && errors.isEmpty()
 
@@ -84,8 +86,8 @@ data class ParseOutcome(
         fun fail(errors: List<Diagnostic>, warnings: List<Diagnostic> = emptyList()) =
             ParseOutcome(null, warnings, errors)
 
-        fun success(config: WispConfig, warnings: List<Diagnostic>, needs: List<ResourceNeed>) =
-            ParseOutcome(config, warnings, emptyList(), needs)
+        fun success(config: WispConfig, warnings: List<Diagnostic>, needs: List<ResourceNeed>, explicitMatch: Boolean = false) =
+            ParseOutcome(config, warnings, emptyList(), needs, explicitMatch)
     }
 }
 

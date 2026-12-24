@@ -31,8 +31,8 @@ object SettingsResolver {
             perAppMode = settings.perAppMode,
             allowPackages = if (settings.perAppMode == PerAppMode.ALLOW) allow else emptyList(),
             disallowPackages = if (settings.perAppMode == PerAppMode.DISALLOW) disallow else emptyList(),
-            speedtestUrl = settings.speedtestUrl,
             logLevel = settings.logLevel,
+            probeSecret = settings.probeSecret.ifBlank { "wisp-local-probe" },
         )
     }
 

@@ -2,6 +2,7 @@ package com.wisp.app.corebridge
 
 import android.content.Context
 import com.wisp.app.BuildConfig
+import com.wisp.core.compile.ProbeSpec
 import io.nekohasekai.libbox.CommandClient
 import io.nekohasekai.libbox.CommandClientHandler
 import io.nekohasekai.libbox.CommandClientOptions
@@ -182,9 +183,10 @@ class CoreBridge(private val context: Context) {
         }
     }
 
-    suspend fun urlTest(outboundTag: String) {
+    /** Selects [nodeTag] on one hidden probe selector so the next probe request really uses it. */
+    suspend fun selectProbeNode(slot: Int, nodeTag: String) {
         withContext(Dispatchers.IO) {
-            activeClient().urlTest(outboundTag)
+            activeClient().selectOutbound(ProbeSpec.selectorTag(slot), nodeTag)
         }
     }
 
@@ -255,7 +257,8 @@ class CoreBridge(private val context: Context) {
                     items = items,
                 )
             }
-            if (active()) listener?.onGroups(groups)
+            val visible = groups.filterNot { ProbeSpec.isInternalTag(it.tag) }
+            if (active()) listener?.onGroups(visible)
         }
 
         override fun writeOutbounds(message: OutboundGroupItemIterator) {
@@ -270,7 +273,8 @@ class CoreBridge(private val context: Context) {
                     urlTestDelay = item.getURLTestDelay(),
                 )
             }
-            if (active()) listener?.onOutbounds(items)
+            val visible = items.filterNot { ProbeSpec.isInternalTag(it.tag) }
+            if (active()) listener?.onOutbounds(visible)
         }
 
         override fun writeLogs(messageList: LogIterator) {
@@ -297,6 +301,7 @@ class CoreBridge(private val context: Context) {
                 val iterator = connections.iterator()
                 while (iterator.hasNext()) {
                     val c = iterator.next() ?: continue
+                    if (ProbeSpec.isInternalTag(c.getInbound() ?: "")) continue
                     val chain = mutableListOf<String>()
                     val chainIterator = c.chain()
                     if (chainIterator != null) {

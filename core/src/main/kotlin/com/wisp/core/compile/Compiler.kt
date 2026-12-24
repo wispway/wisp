@@ -36,6 +36,7 @@ object Compiler {
     const val DNS_REMOTE = "dns-remote"
     const val DNS_FAKEIP = "dns-fakeip"
     const val GEOSITE_CN_TAG = "geosite-cn"
+    const val DEFAULT_URLTEST_URL = "https://www.gstatic.com/generate_204"
     private const val FAKEIP_RANGE = "198.18.0.0/15"
 
     fun compile(
@@ -139,12 +140,30 @@ object Compiler {
         }
         for (node in config.nodes) outbounds += compileNode(node)
         for (group in config.groups) outbounds += compileGroup(group, config, settings, selections)
+        // Internal probe selectors: one hidden selector per concurrent probe slot so a manual
+        // speed test can target a single node without changing the user's selection.
+        val probeSecret = settings.probeSecret.ifBlank { "wisp-local-probe" }
+        for (slot in 0 until ProbeSpec.SLOT_COUNT) {
+            outbounds += buildJsonObject {
+                put("type", "selector")
+                put("tag", ProbeSpec.selectorTag(slot))
+                putJsonArray("outbounds") { config.nodes.forEach { add(JsonPrimitive(it.id)) } }
+                config.nodes.firstOrNull()?.let { put("default", it.id) }
+            }
+        }
 
         // DNS.
         val dns = compileDns(config, ruleMode, settings, dnsDirectException, defaultProxyTag)
 
-        // Route actions.
+        // Route actions. Probe traffic is matched first so no business rule can reroute it.
         val routeRules = mutableListOf<JsonObject>()
+        for (slot in 0 until ProbeSpec.SLOT_COUNT) {
+            routeRules += buildJsonObject {
+                putJsonArray("inbound") { add(JsonPrimitive(ProbeSpec.inboundTag(slot))) }
+                put("action", "route")
+                put("outbound", ProbeSpec.selectorTag(slot))
+            }
+        }
         routeRules += buildJsonObject { put("action", "sniff") }
         routeRules += buildJsonObject {
             put("protocol", "dns")
@@ -171,7 +190,23 @@ object Compiler {
                 }
             }
             put("dns", dns)
-            put("inbounds", buildJsonArray { add(tun) })
+            put("inbounds", buildJsonArray {
+                add(tun)
+                for (slot in 0 until ProbeSpec.SLOT_COUNT) {
+                    add(buildJsonObject {
+                        put("type", "socks")
+                        put("tag", ProbeSpec.inboundTag(slot))
+                        put("listen", "127.0.0.1")
+                        put("listen_port", ProbeSpec.port(slot))
+                        putJsonArray("users") {
+                            add(buildJsonObject {
+                                put("username", ProbeSpec.USERNAME)
+                                put("password", probeSecret)
+                            })
+                        }
+                    })
+                }
+            })
             put("outbounds", JsonArray(outbounds))
             put("route", buildJsonObject {
                 put("rules", JsonArray(routeRules))
@@ -382,7 +417,7 @@ object Compiler {
             }
             put("default", chosen)
         } else {
-            put("url", group.url?.takeIf { it.isNotBlank() } ?: settings.speedtestUrl)
+            put("url", group.url?.takeIf { it.isNotBlank() } ?: Compiler.DEFAULT_URLTEST_URL)
             put("interval", "${group.intervalSec}s")
             put("tolerance", group.toleranceMs)
         }

@@ -38,6 +38,7 @@ import com.wisp.core.model.GroupType
 import com.wisp.core.model.ImportReport
 import com.wisp.core.model.Reserved
 import com.wisp.core.model.Targets
+import com.wisp.core.policy.Scheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -275,6 +276,18 @@ class RunController(
 
     fun selectProfile(id: String) {
         scope.launch { handleSelectProfile(id) }
+    }
+
+    /** Rule-mode scheme is stored per profile; a connected session applies it like other policy edits. */
+    fun setScheme(scheme: String) {
+        scope.launch {
+            val id = repository.index.value.currentId ?: return@launch
+            val normalized = Scheme.normalize(scheme)
+            if (repository.setScheme(id, normalized)) {
+                logStore.add(LogStore.LEVEL_INFO, "规则分流已切换为${Scheme.label(normalized)}")
+                if (_state.value.phase == ConnPhase.CONNECTED) reapplySettings()
+            }
+        }
     }
 
     fun selectGroupMember(groupId: String, memberId: String) {
@@ -1143,7 +1156,6 @@ class RunController(
     override fun onOutbounds(items: List<CoreGroupItem>) {
         if (active == null) return
         _state.update { it.copy(outbounds = items) }
-        speedTester.onOutbounds(items)
     }
 
     override fun onConnections(connections: List<CoreConnection>) {

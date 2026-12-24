@@ -1,7 +1,6 @@
 package com.wisp.app.data
 
-import com.wisp.app.corebridge.CoreGroupItem
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -11,7 +10,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withTimeoutOrNull
 
 sealed interface SpeedState {
     data object Untested : SpeedState
@@ -21,41 +19,32 @@ sealed interface SpeedState {
 }
 
 /**
- * Node latency tests through the running kernel (CONTRACT §5). At most 4 concurrent tests,
- * 5 s per node, results are correlated by kernel URLTest history timestamp and never reused
- * across sessions or failed/timeout tests.
+ * Manual latency tests shared by home, the node list and "test all" (CONTRACT §10 A).
+ * Every test sends a real HTTP request through the tested node via the kernel probe slot;
+ * targets are tried in a fixed order and only the first valid response counts. At most 4
+ * tests run at once, stale results from a previous session are discarded and the user's
+ * manual selection is never touched.
  */
 class SpeedTester(
     private val scope: CoroutineScope,
-    private val timeoutMs: Long = 5_000L,
-    private val trigger: suspend (String) -> Unit,
+    private val probe: NodeProbeClient,
+    private val targets: List<TestTarget> = NodeProbe.SPEED_TARGETS,
+    private val perAttemptTimeoutMs: Long = 5_000L,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val _results = MutableStateFlow<Map<String, SpeedState>>(emptyMap())
     val results: StateFlow<Map<String, SpeedState>> = _results.asStateFlow()
 
     private val lock = Any()
-    private var items: List<CoreGroupItem> = emptyList()
     private var epoch = 0L
-    private val waiters = mutableListOf<Waiter>()
-    private val testing = mutableSetOf<String>()
     private val jobs = mutableListOf<Job>()
-    private val semaphore = Semaphore(4)
-
-    private class Waiter(
-        val tag: String,
-        val baselineTime: Long,
-        val baselineDelay: Int,
-        val startSec: Long,
-        val deferred: CompletableDeferred<Int>,
-    )
+    private val testing = mutableSetOf<String>()
+    private val semaphore = Semaphore(MAX_CONCURRENCY)
 
     fun beginSession() {
         val oldJobs: List<Job>
         synchronized(lock) {
             epoch++
-            waiters.forEach { it.deferred.complete(-1) }
-            waiters.clear()
-            items = emptyList()
             testing.clear()
             oldJobs = jobs.toList()
             jobs.clear()
@@ -66,74 +55,57 @@ class SpeedTester(
 
     fun endSession() = beginSession()
 
-    fun onOutbounds(newItems: List<CoreGroupItem>) {
-        synchronized(lock) {
-            items = newItems
-            val iterator = waiters.iterator()
-            while (iterator.hasNext()) {
-                val waiter = iterator.next()
-                val item = newItems.firstOrNull { it.tag == waiter.tag } ?: continue
-                if (item.urlTestDelay <= 0) continue
-                val newer = item.urlTestTime > waiter.baselineTime && item.urlTestTime >= waiter.startSec
-                val sameSecondChanged = item.urlTestTime == waiter.baselineTime &&
-                    item.urlTestTime >= waiter.startSec && item.urlTestDelay != waiter.baselineDelay
-                if (newer || sameSecondChanged) {
-                    waiter.deferred.complete(item.urlTestDelay)
-                    iterator.remove()
-                }
-            }
-        }
-    }
-
     fun testNodes(nodeIds: List<String>) {
-        val unique = nodeIds.distinct()
-        for (tag in unique) {
-            startOne(tag)
-        }
+        for (tag in nodeIds.distinct()) startOne(tag)
     }
 
+    /** Testing state for a node without starting a duplicate test. */
     private fun startOne(tag: String) {
-        val job: Job
+        val currentEpoch: Long
         synchronized(lock) {
             if (!testing.add(tag)) return
-            val currentEpoch = epoch
+            currentEpoch = epoch
             setResultLocked(tag, SpeedState.Testing, currentEpoch)
-            job = scope.launch(Dispatchers.IO) {
-                semaphore.withPermit {
-                    // A queued node can receive automatic measurements while other nodes run.
-                    val waiter = synchronized(lock) {
-                        if (currentEpoch != epoch) return@withPermit
-                        val old = items.firstOrNull { it.tag == tag }
-                        Waiter(tag, old?.urlTestTime ?: -1L, old?.urlTestDelay ?: -1,
-                            System.currentTimeMillis() / 1000, CompletableDeferred()).also { waiters += it }
-                    }
-                    val delay = runCatching {
-                        withTimeoutOrNull(timeoutMs) {
-                            trigger(tag)
-                            waiter.deferred.await()
-                        }
-                    }.getOrNull()
-                    synchronized(lock) {
-                        if (currentEpoch == epoch) {
-                            waiters.remove(waiter)
-                            testing.remove(tag)
-                            val state = if (delay != null && delay > 0) {
-                                SpeedState.Success(delay, System.currentTimeMillis())
-                            } else SpeedState.Failed
-                            setResultLocked(tag, state, currentEpoch)
-                        }
+        }
+        val job = scope.launch(Dispatchers.IO) {
+            try {
+                val delay = semaphore.withPermit {
+                    if (!isCurrent(currentEpoch)) return@withPermit null
+                    probe.testNode(tag, targets, perAttemptTimeoutMs)
+                }
+                synchronized(lock) {
+                    if (currentEpoch != epoch) return@synchronized
+                    testing.remove(tag)
+                    val state = if (delay != null && delay > 0) SpeedState.Success(delay, clock()) else SpeedState.Failed
+                    setResultLocked(tag, state, currentEpoch)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                synchronized(lock) {
+                    if (currentEpoch == epoch) {
+                        testing.remove(tag)
+                        setResultLocked(tag, SpeedState.Failed, currentEpoch)
                     }
                 }
             }
+        }
+        synchronized(lock) {
             jobs += job
             if (jobs.size > 64) jobs.removeAll { it.isCompleted }
         }
     }
+
+    private fun isCurrent(forEpoch: Long): Boolean = synchronized(lock) { forEpoch == epoch }
 
     private fun setResultLocked(tag: String, state: SpeedState, forEpoch: Long) {
         if (forEpoch != epoch) return
         val map = _results.value.toMutableMap()
         map[tag] = state
         _results.value = map
+    }
+
+    companion object {
+        const val MAX_CONCURRENCY = 4
     }
 }

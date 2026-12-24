@@ -2,6 +2,8 @@ package com.wisp.app.ui
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.unit.dp
@@ -53,4 +55,61 @@ object WispIcons {
 
     private const val BACK = "M360-240 120-480l240-240q12-12 28-12t28 12q12 12 11.5 28.5T416-664l-156 156h440q17 0 28.5 11.5T740-468q0 17-11.5 28.5T700-428H260l156 156q12 12 11.5 28.5T416-216q-12 12-28 12t-28-12Z"
     val Back: ImageVector by lazy { icon("Back", BACK) }
+
+    // ---- Hand-drawn 24dp outline glyphs of the same rounded family ----
+    private fun strokeIcon(name: String, vararg paths: String): ImageVector =
+        ImageVector.Builder(name = name, defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
+            .apply {
+                paths.forEach { data ->
+                    addPath(
+                        pathData = addPathNodes(data),
+                        fill = null,
+                        stroke = SolidColor(Color.Black),
+                        strokeLineWidth = 1.8f,
+                        strokeLineCap = StrokeCap.Round,
+                        strokeLineJoin = StrokeJoin.Round,
+                    )
+                }
+            }
+            .build()
+
+    private fun fillIcon(name: String, path: String): ImageVector =
+        ImageVector.Builder(name = name, defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
+            .addPath(pathData = addPathNodes(path), fill = SolidColor(Color.Black))
+            .build()
+
+    val Gauge: ImageVector by lazy {
+        strokeIcon(
+            "Gauge",
+            "M4.5 16.5a8 8 0 1 1 15 0",
+            "M12 13l3.7-3.7",
+        )
+    }
+    val Search: ImageVector by lazy {
+        strokeIcon("Search", "M10.5 4.5a6 6 0 1 0 0 12 6 6 0 0 0 0-12Z", "M15 15l4.6 4.6")
+    }
+    val More: ImageVector by lazy {
+        strokeIcon("More", "M5 12h.01", "M12 12h.01", "M19 12h.01")
+    }
+    val Star: ImageVector by lazy {
+        fillIcon("Star", "M12 3.4l2.7 5.4 6 .9-4.3 4.2 1 6-5.4-2.8L6.6 19.9l1-6L3.3 9.7l6-.9L12 3.4Z")
+    }
+    val StarOutline: ImageVector by lazy {
+        strokeIcon("StarOutline", "M12 3.8l2.5 5.1 5.6.8-4.1 4 1 5.6L12 16.7 7 19.3l1-5.6-4.1-4 5.6-.8L12 3.8Z")
+    }
+    val Pin: ImageVector by lazy {
+        strokeIcon("Pin", "M9 4h6l-1 5 3 3H7l3-3-1-5Z", "M12 12v8")
+    }
+    val Edit: ImageVector by lazy {
+        strokeIcon("Edit", "M4 20h4L19 9l-4-4L4 16v4Z", "M14 6l4 4")
+    }
+    val Trash: ImageVector by lazy {
+        strokeIcon("Trash", "M5 7h14", "M9 7V4h6v3", "M7 7l1 13h8l1-13", "M10 11v6", "M14 11v6")
+    }
+    val Copy: ImageVector by lazy {
+        strokeIcon("Copy", "M9 9h10v11H9z", "M5 15V4h10")
+    }
+    val PlusSmall: ImageVector by lazy {
+        strokeIcon("PlusSmall", "M12 5v14", "M5 12h14")
+    }
 }

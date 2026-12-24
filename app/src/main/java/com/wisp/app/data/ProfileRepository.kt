@@ -14,6 +14,7 @@ import com.wisp.core.model.ProfileSource
 import com.wisp.core.model.ResourceKind
 import com.wisp.core.model.WispConfig
 import com.wisp.core.model.WispJson
+import com.wisp.core.policy.Scheme
 import com.wisp.core.parse.ClashImporter
 import com.wisp.core.parse.ProfileParser
 import com.wisp.core.parse.WispJsonImporter
@@ -60,6 +61,8 @@ data class PreparedProfile(
     val resourceRetry: Boolean = false,
     /** True when the subscription was fetched now; replaces any stored userinfo (even with null). */
     val refreshUserinfo: Boolean = false,
+    /** Initial rule-mode scheme for a new profile; existing profiles keep theirs. */
+    val scheme: String? = null,
 )
 
 sealed class PrepareOutcome {
@@ -188,6 +191,8 @@ class ProfileRepository(
         fetchedAt: String? = null,
         userinfo: SubscriptionUserinfo? = null,
         refreshUserinfo: Boolean = false,
+        fixedScheme: String? = null,
+        preserveScheme: Boolean = false,
     ): PrepareOutcome {
         val format = ProfileParser.detect(text)
         var providerWarnings: List<Diagnostic> = emptyList()
@@ -211,6 +216,7 @@ class ProfileRepository(
             }
         }
         if (config.name != name) config = config.copy(name = name)
+        val scheme = if (preserveScheme) fixedScheme else if (outcome.explicitMatch) Scheme.ORIGINAL else Scheme.SMART
 
         // Referenced rule sets can change even when the subscription itself is byte-identical.
         val resolved = resources.resolve(outcome.resourceNeeds, previousManifest)
@@ -219,7 +225,7 @@ class ProfileRepository(
             return PrepareOutcome.Unchanged(profileId, fetchedAt, userinfo, refreshUserinfo, warnings)
         }
 
-        return checkAndStage(config, profileId, resolved, warnings, userinfo, refreshUserinfo)
+        return checkAndStage(config, profileId, resolved, warnings, userinfo, refreshUserinfo, scheme = scheme)
     }
 
     private suspend fun checkAndStage(
@@ -230,6 +236,7 @@ class ProfileRepository(
         userinfo: SubscriptionUserinfo? = null,
         refreshUserinfo: Boolean = false,
         resourceRetry: Boolean = false,
+        scheme: String? = null,
     ): PrepareOutcome {
         val settings = settingsStore.current()
         // Validate the profile independently of a temporarily empty device allowlist.
@@ -276,6 +283,7 @@ class ProfileRepository(
                 userinfo = userinfo,
                 refreshUserinfo = refreshUserinfo,
                 resourceRetry = resourceRetry,
+                scheme = scheme,
             ),
         )
     }
@@ -305,6 +313,7 @@ class ProfileRepository(
         prepareLocked(
             text, profileId, name, sourceUrl, emptyList(),
             userinfo = userinfo, refreshUserinfo = refreshUserinfo,
+            fixedScheme = null, preserveScheme = false,
         )
     }
 
@@ -318,11 +327,13 @@ class ProfileRepository(
         fetchedAt: String? = null,
         userinfo: SubscriptionUserinfo? = null,
         refreshUserinfo: Boolean = false,
+        fixedScheme: String? = null,
+        preserveScheme: Boolean = false,
     ): PrepareOutcome {
         return withContext(Dispatchers.Default) {
             parseAndResolve(
                 text, profileId, name, sourceUrl, previousManifest,
-                previousConfig, fetchedAt, userinfo, refreshUserinfo,
+                previousConfig, fetchedAt, userinfo, refreshUserinfo, fixedScheme, preserveScheme,
             )
         }
     }
@@ -363,6 +374,7 @@ class ProfileRepository(
             text, id, name, summary.sourceUrl, previousManifest,
             previousConfig = previousConfig, fetchedAt = fetchedAt,
             userinfo = userinfo, refreshUserinfo = refreshUserinfo,
+            fixedScheme = summary.scheme, preserveScheme = true,
         )
     }
 
@@ -390,7 +402,7 @@ class ProfileRepository(
             return@withLock PrepareOutcome.Unchanged(id, null, null, false, warnings)
         }
         withContext(Dispatchers.Default) {
-            checkAndStage(config, id, resolved, warnings, resourceRetry = true)
+            checkAndStage(config, id, resolved, warnings, resourceRetry = true, scheme = summary.scheme)
         }
     }
 
@@ -420,6 +432,7 @@ class ProfileRepository(
                 lastSuccessAt = lastSuccessAt,
                 resourceWarnings = prepared.warnings.resourceWarnings(),
                 userinfo = userinfo,
+                scheme = if (prepared.scheme != null) prepared.scheme else existing?.scheme,
             )
             val others = index.profiles.filter { it.id != prepared.profileId }
             val newProfiles = (others + summary).sortedBy { it.id }
@@ -506,6 +519,17 @@ class ProfileRepository(
             store.writeIndex(index.copy(profiles = newProfiles))
             _index.value = store.readIndex()
             if (_index.value.currentId == id) _currentConfig.value = config.copy(name = name)
+            true
+        }
+    }
+
+    suspend fun setScheme(profileId: String, scheme: String): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val index = store.readIndex()
+            if (index.profiles.none { it.id == profileId }) return@withLock false
+            val updated = index.profiles.map { if (it.id == profileId) it.copy(scheme = scheme) else it }
+            store.writeIndex(index.copy(profiles = updated))
+            _index.value = store.readIndex()
             true
         }
     }

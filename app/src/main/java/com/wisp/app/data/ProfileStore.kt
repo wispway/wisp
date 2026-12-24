@@ -32,6 +32,8 @@ data class ProfileSummary(
     val userinfo: SubscriptionUserinfo? = null,
     /** Only category and location are needed to show and retry unresolved resources. */
     val resourceWarnings: List<Diagnostic> = emptyList(),
+    /** Rule-mode scheme (smart/original/proxy_only). null = profile created before v0.3.0 → original. */
+    val scheme: String? = null,
 )
 
 @Serializable
