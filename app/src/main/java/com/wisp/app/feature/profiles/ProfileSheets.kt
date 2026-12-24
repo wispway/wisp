@@ -1,0 +1,354 @@
+package com.wisp.app.feature.profiles
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.wisp.app.data.ProfileSummary
+import com.wisp.app.feature.home.ImportOptions
+import com.wisp.app.service.ImportOutcome
+import com.wisp.app.ui.LaterButton
+import com.wisp.app.ui.LocalWispColors
+import com.wisp.app.ui.Panel
+import com.wisp.app.ui.Pressable
+import com.wisp.app.ui.PrimaryButton
+import com.wisp.app.ui.RowDivider
+import com.wisp.app.ui.SheetController
+import com.wisp.app.ui.SheetHeader
+import com.wisp.app.ui.SheetHint
+import com.wisp.app.ui.SheetPanel
+import com.wisp.app.ui.SheetRow
+import com.wisp.app.ui.WispType
+import com.wisp.app.ui.relativeTime
+
+enum class ImportKind { ADD, SCAN, PHOTO, URL, PASTE, FILE }
+
+/** "添加配置" sheet: the five import entry points (docs/preview sheets.js add). */
+@Composable
+fun AddProfileSheet(controller: SheetController, onPick: (ImportKind) -> Unit) {
+    SheetHeader(title = "添加配置", controller = controller)
+    SheetPanel {
+        ImportOptions { pick ->
+            val kind = when (pick) {
+                com.wisp.app.feature.home.HomeImport.SCAN -> ImportKind.SCAN
+                com.wisp.app.feature.home.HomeImport.PHOTO -> ImportKind.PHOTO
+                com.wisp.app.feature.home.HomeImport.URL -> ImportKind.URL
+                com.wisp.app.feature.home.HomeImport.PASTE -> ImportKind.PASTE
+                com.wisp.app.feature.home.HomeImport.FILE -> ImportKind.FILE
+                com.wisp.app.feature.home.HomeImport.ADD -> ImportKind.ADD
+            }
+            onPick(kind)
+        }
+    }
+    SheetHint("导入成功前不会改动现有配置；支持订阅地址、Clash YAML、分享链接与 Wisp JSON。")
+}
+
+/** Manual subscription URL entry. The download starts only after the redacted preview is confirmed. */
+@Composable
+fun UrlInputSheet(controller: SheetController, onConfirm: (String, String?) -> Unit) {
+    val c = LocalWispColors.current
+    var url by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    SheetHeader(title = "订阅地址", controller = controller)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+        OutlinedTextField(
+            value = url,
+            onValueChange = { url = it },
+            label = { Text("https://… 或 http://…") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            colors = wispFieldColors(),
+        )
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = { Text("显示名称（可选）") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            colors = wispFieldColors(),
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            if (url.trimStart().startsWith("http://", ignoreCase = true))
+                "HTTP 会明文传输订阅地址和节点信息，建议改用 HTTPS。"
+            else "订阅地址仅保存在应用私有目录，不会自动打开网页。",
+            style = WispType.caption,
+            color = c.mid,
+            lineHeight = 20.sp,
+        )
+    }
+    PrimaryButton(
+        text = "下一步",
+        enabled = url.isNotBlank() && url.trim().let { it.startsWith("http://", true) || it.startsWith("https://", true) },
+        onClick = { onConfirm(url.trim(), name.trim().takeIf { it.isNotEmpty() }) },
+        modifier = Modifier.padding(top = 16.dp),
+    )
+}
+
+/** Confirmation before any subscription is fetched or pasted content is imported (PRD §3.3 C). */
+@Composable
+fun ImportPreviewSheet(
+    controller: SheetController,
+    sourceTitle: String,
+    typeTitle: String,
+    summary: String,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+) {
+    val c = LocalWispColors.current
+    SheetHeader(title = sourceTitle, controller = controller)
+    SheetPanel {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 15.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(typeTitle, style = WispType.bodyStrong.copy(fontWeight = FontWeight.SemiBold, fontSize = 17.sp), color = c.ink)
+                Spacer(Modifier.height(4.dp))
+                Text(summary, style = WispType.caption, color = c.mid, maxLines = 3)
+            }
+        }
+    }
+    PrimaryButton(text = confirmLabel, onClick = onConfirm, modifier = Modifier.padding(top = 16.dp))
+}
+
+@Composable
+private fun wispFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedTextColor = LocalWispColors.current.ink,
+    unfocusedTextColor = LocalWispColors.current.ink,
+    focusedContainerColor = LocalWispColors.current.panel,
+    unfocusedContainerColor = LocalWispColors.current.panel,
+    focusedBorderColor = LocalWispColors.current.accent,
+    unfocusedBorderColor = LocalWispColors.current.edge,
+    focusedLabelColor = LocalWispColors.current.accent,
+    unfocusedLabelColor = LocalWispColors.current.mid,
+    cursorColor = LocalWispColors.current.accent,
+)
+
+/** Simplified import result (docs/preview sheets.js report, PRD §3.3 C). */
+@Composable
+fun ImportResultSheet(
+    controller: SheetController,
+    outcome: ImportOutcome,
+    onHome: () -> Unit,
+    onSetCurrent: () -> Unit,
+) {
+    val c = LocalWispColors.current
+    val report = outcome.report
+    val counts = report.counts
+    val title = when {
+        !outcome.ok -> "导入未成功"
+        outcome.unchanged -> "订阅无变化"
+        counts != null -> "已导入 ${counts.nodes} 个节点"
+        else -> "导入完成"
+    }
+    SheetHeader(title = title, controller = controller)
+    if (outcome.profileName != null) {
+        Text(
+            "${outcome.profileName} · ${if (outcome.isCurrent) "当前配置" else "未切换配置"}",
+            style = WispType.body,
+            color = c.mid,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+        )
+    }
+    if (!outcome.ok) {
+        val first = report.errors.firstOrNull()
+        Panel(modifier = Modifier.padding(top = 12.dp)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp)) {
+                Text(first?.message?.let { com.wisp.app.data.Redactor.sanitize(it) } ?: "配置未导入", style = WispType.bodyStrong, color = c.warn)
+                if (first != null && first.code.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text("错误码 ${first.code}", style = WispType.caption, color = c.mid)
+                }
+            }
+        }
+    }
+    if (outcome.resourceIssues.isNotEmpty()) {
+        val dns = outcome.resourceIssues.firstOrNull { it.isDomesticDns }
+        Panel(modifier = Modifier.padding(top = 12.dp)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp)) {
+                Text(
+                    when {
+                        dns != null && dns.reusedCache -> "国内域名列表更新失败，已沿用缓存"
+                        dns != null -> "国内域名列表下载失败"
+                        else -> "部分资源未下载"
+                    },
+                    style = WispType.bodyStrong.copy(fontWeight = FontWeight.SemiBold),
+                    color = c.ink,
+                )
+                outcome.resourceIssues.forEach { issue ->
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        if (issue.reusedCache) "${issue.label} · 已沿用本机缓存" else "${issue.label} · ${issue.impact}",
+                        style = WispType.label,
+                        color = c.mid,
+                        lineHeight = 22.sp,
+                    )
+                }
+            }
+        }
+    }
+    if (outcome.ok) {
+        var expanded by remember { mutableStateOf(false) }
+        val c2 = LocalWispColors.current
+        Pressable(
+            onClick = { expanded = !expanded },
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            stateDescription = if (expanded) "已展开" else "已折叠",
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("导入详情", style = WispType.label, color = c2.mid, modifier = Modifier.weight(1f))
+                androidx.compose.material3.Icon(
+                    if (expanded) com.wisp.app.ui.WispIcons.Up else com.wisp.app.ui.WispIcons.Down,
+                    contentDescription = null,
+                    tint = c2.quiet,
+                    modifier = Modifier.height(20.dp),
+                )
+            }
+        }
+        if (expanded) {
+            Column(Modifier.padding(horizontal = 4.dp)) {
+                if (counts != null) {
+                    Text(
+                        "${counts.nodes} 个节点 · ${counts.groups} 个策略组 · ${counts.rules} 条规则 · ${counts.ruleSets} 个规则集",
+                        style = WispType.label,
+                        color = c2.mid,
+                    )
+                }
+                if (outcome.autoAddedGroups || outcome.autoAddedMatch) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "已自动添加默认代理组和兜底规则（MATCH）。",
+                        style = WispType.label,
+                        color = c2.mid,
+                    )
+                }
+                outcome.resourceIssues.forEach { issue ->
+                    Spacer(Modifier.height(4.dp))
+                    Text("${issue.label} · ${if (issue.reusedCache) "已沿用缓存" else "不可用"}", style = WispType.caption, color = c2.mid)
+                }
+            }
+        }
+    }
+    if (outcome.ok) {
+        Spacer(Modifier.height(8.dp))
+        if (outcome.isCurrent) {
+            PrimaryButton(text = "返回首页", onClick = {
+                controller.close()
+                onHome()
+            }, modifier = Modifier.padding(top = 8.dp))
+        } else {
+            PrimaryButton(text = "设为当前配置", onClick = {
+                controller.close()
+                onSetCurrent()
+            }, modifier = Modifier.padding(top = 8.dp))
+            LaterButton(text = "暂不切换", onClick = { controller.close() })
+        }
+    } else {
+        LaterButton(text = "关闭", onClick = { controller.close() })
+    }
+}
+
+/** Profile detail / management sheet: rename, export, share, local replace, delete. */
+@Composable
+fun ProfileDetailSheet(
+    controller: SheetController,
+    profile: ProfileSummary,
+    onRename: () -> Unit,
+    onExport: () -> Unit,
+    onShare: () -> Unit,
+    onReplaceLocal: (() -> Unit)?,
+    onDelete: () -> Unit,
+) {
+    val c = LocalWispColors.current
+    val isSubscription = !profile.sourceUrl.isNullOrBlank()
+    SheetHeader(title = profile.name, subtitle = "${if (isSubscription) "订阅" else "本地"} · ${profile.nodes} 个节点", controller = controller)
+    SheetPanel {
+        SheetRow(title = "最后成功时间", value = relativeTime(profile.lastSuccessAt ?: profile.updatedAt))
+        RowDivider(Modifier.padding(horizontal = 20.dp))
+        SheetRow(title = "重命名", onClick = { controller.close(); onRename() })
+        RowDivider(Modifier.padding(horizontal = 20.dp))
+        SheetRow(title = "导出配置", onClick = { controller.close(); onExport() })
+        RowDivider(Modifier.padding(horizontal = 20.dp))
+        SheetRow(title = "分享配置", onClick = { controller.close(); onShare() })
+        if (onReplaceLocal != null) {
+            RowDivider(Modifier.padding(horizontal = 20.dp))
+            SheetRow(title = "更新本地内容", subtitle = "选择文件或粘贴新的内容覆盖", onClick = { controller.close(); onReplaceLocal() })
+        }
+        RowDivider(Modifier.padding(horizontal = 20.dp))
+        SheetRow(title = "删除配置", titleColor = c.red, onClick = { controller.close(); onDelete() })
+    }
+    SheetHint("导出文件包含节点凭据与可能带令牌的资源地址，不含原订阅地址。")
+}
+
+/** Local profile update: pick a replacement file or paste new content. */
+@Composable
+fun LocalReplaceSheet(controller: SheetController, onFile: () -> Unit, onPaste: () -> Unit) {
+    SheetHeader(title = "更新本地配置", controller = controller)
+    SheetPanel {
+        SheetRow(title = "选择文件", subtitle = "Clash YAML / 分享链接 / Wisp JSON", onClick = { controller.close(); onFile() })
+        RowDivider(Modifier.padding(horizontal = 20.dp))
+        SheetRow(title = "粘贴内容", onClick = { controller.close(); onPaste() })
+    }
+    SheetHint("失败时旧版本保持不变；内容相同不会重启正在运行的连接。")
+}
+
+/** Multiline paste sheet used for importing content and replacing a local profile. */
+@Composable
+fun PasteSheet(
+    controller: SheetController,
+    title: String,
+    confirmLabel: String,
+    onConfirm: (String, String?) -> Unit,
+) {
+    val c = LocalWispColors.current
+    var text by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    SheetHeader(title = title, controller = controller)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = { Text("显示名称（可选）") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            colors = wispFieldColors(),
+        )
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = text,
+            onValueChange = { text = it },
+            label = { Text("Clash YAML / 分享链接 / Wisp JSON") },
+            modifier = Modifier.fillMaxWidth().height(200.dp),
+            colors = wispFieldColors(),
+        )
+        Spacer(Modifier.height(8.dp))
+        Text("内容只用于本次导入，不会上传。", style = WispType.caption, color = c.mid)
+    }
+    PrimaryButton(
+        text = confirmLabel,
+        enabled = text.isNotBlank(),
+        onClick = { onConfirm(text, name.trim().takeIf { it.isNotEmpty() }) },
+        modifier = Modifier.padding(top = 16.dp),
+    )
+}

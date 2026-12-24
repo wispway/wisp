@@ -35,6 +35,8 @@ data class AppSettings(
     val speedtestUrl: String = DEFAULT_SPEEDTEST_URL,
     val logLevel: String = "info",
     val startNotice: String? = null,
+    /** null = follow the system appearance; true/false = explicit override. */
+    val darkTheme: Boolean? = null,
 ) {
     companion object {
         const val DEFAULT_SPEEDTEST_URL = "https://www.gstatic.com/generate_204"
@@ -65,6 +67,7 @@ class SettingsStore(context: Context) {
         val speedtestUrl = stringPreferencesKey("speedtest_url")
         val logLevel = stringPreferencesKey("log_level")
         val startNotice = stringPreferencesKey("start_notice")
+        val darkTheme = intPreferencesKey("dark_theme")
     }
 
     val flow: Flow<AppSettings> = appContext.wispDataStore.data.map { p ->
@@ -72,6 +75,7 @@ class SettingsStore(context: Context) {
             json.decodeFromString<Map<String, Map<String, String>>>(p[Keys.savedSelections] ?: "{}")
         }.getOrDefault(emptyMap())
         val fake = p[Keys.fakeIpOverride] ?: -1
+        val dark = p[Keys.darkTheme] ?: -1
         AppSettings(
             mode = normalizeMode(p[Keys.mode]) ?: AppSettings.MODE_RULE,
             lastProxyMode = normalizeProxyMode(p[Keys.lastProxyMode]) ?: AppSettings.MODE_RULE,
@@ -91,6 +95,11 @@ class SettingsStore(context: Context) {
             speedtestUrl = p[Keys.speedtestUrl]?.takeIf { it.isNotBlank() } ?: AppSettings.DEFAULT_SPEEDTEST_URL,
             logLevel = p[Keys.logLevel] ?: "info",
             startNotice = p[Keys.startNotice]?.takeIf { it.isNotBlank() },
+            darkTheme = when (dark) {
+                0 -> false
+                1 -> true
+                else -> null
+            },
         )
     }
 
@@ -166,6 +175,10 @@ class SettingsStore(context: Context) {
     suspend fun setSpeedtestUrl(url: String) = appContext.wispDataStore.edit { it[Keys.speedtestUrl] = url }
 
     suspend fun setLogLevel(level: String) = appContext.wispDataStore.edit { it[Keys.logLevel] = level }
+
+    suspend fun setDarkTheme(dark: Boolean?) = appContext.wispDataStore.edit {
+        if (dark == null) it.remove(Keys.darkTheme) else it[Keys.darkTheme] = if (dark) 1 else 0
+    }
 
     suspend fun setStartNotice(text: String?) = appContext.wispDataStore.edit {
         if (text.isNullOrBlank()) it.remove(Keys.startNotice) else it[Keys.startNotice] = text

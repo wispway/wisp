@@ -121,9 +121,10 @@ object WispType {
     val mono = base.copy(fontSize = 13.sp, fontFamily = FontFamily.Monospace, lineHeight = 19.sp)
 }
 
+/** [darkOverride] null follows the system; true/false pins the appearance from Settings. */
 @Composable
-fun WispTheme(content: @Composable () -> Unit) {
-    val dark = isSystemInDarkTheme()
+fun WispTheme(darkOverride: Boolean? = null, content: @Composable () -> Unit) {
+    val dark = darkOverride ?: isSystemInDarkTheme()
     val colors = if (dark) DarkWispColors else LightWispColors
     val scheme = if (dark) {
         darkColorScheme(

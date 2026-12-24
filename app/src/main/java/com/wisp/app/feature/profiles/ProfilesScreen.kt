@@ -1,48 +1,83 @@
 package com.wisp.app.feature.profiles
 
-import com.wisp.app.ui.*
-
-import androidx.compose.runtime.saveable.rememberSaveable
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.wisp.app.AppGraph
 import com.wisp.app.data.ProfileIndex
 import com.wisp.app.data.ProfileSummary
+import com.wisp.app.data.Redactor
 import com.wisp.app.data.SubFetchException
+import com.wisp.app.feature.home.ImportOptions
+import com.wisp.app.service.ConnPhase
+import com.wisp.app.service.ImportOutcome
+import com.wisp.app.service.ImportOutcomeMapper
+import com.wisp.app.service.ResourceIssue
 import com.wisp.app.service.RunState
+import com.wisp.app.ui.GroupTitle
+import com.wisp.app.ui.IconTool
+import com.wisp.app.ui.IssueRow
+import com.wisp.app.ui.LocalWispColors
+import com.wisp.app.ui.Panel
+import com.wisp.app.ui.Pressable
+import com.wisp.app.ui.RowAction
+import com.wisp.app.ui.RowDivider
+import com.wisp.app.ui.SheetController
+import com.wisp.app.ui.SheetHeader
+import com.wisp.app.ui.SheetHint
+import com.wisp.app.ui.SheetPanel
+import com.wisp.app.ui.SheetSpec
+import com.wisp.app.ui.SmallSpinner
+import com.wisp.app.ui.WispAlert
+import com.wisp.app.ui.WispIcons
+import com.wisp.app.ui.WispPage
+import com.wisp.app.ui.WispType
+import com.wisp.app.ui.expireLabel
+import com.wisp.app.ui.formatTrafficAmount
+import com.wisp.app.ui.relativeTime
+import com.wisp.app.ui.suggestedExportName
+import com.wisp.app.ui.writeTextToUri
+import com.wisp.app.ui.readTextFromUri
+import com.wisp.app.ui.fileNameFromUri
+import com.wisp.app.ui.shareTextFile
 import com.wisp.core.model.Codes
 import com.wisp.core.model.Diagnostic
 import com.wisp.core.model.ImportReport
@@ -50,36 +85,62 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class ImportKind { URL, PASTE }
-private enum class ExportAction { SAVE, SHARE }
-
+/**
+ * Profiles page (PRD §3.3 C, docs/preview light1). One card per profile with quota, issue rows,
+ * last-success time and the subscription update action; all management lives in sheets.
+ */
 @Composable
 fun ProfilesScreen(
     graph: AppGraph,
     index: ProfileIndex,
     state: RunState,
+    sheets: SheetController,
+    pendingImport: ImportKind?,
+    onPendingImportConsumed: () -> Unit,
     onOpenHome: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val c = LocalWispColors.current
     var busy by remember { mutableStateOf<String?>(null) }
-    var reportTitle by remember { mutableStateOf<String?>(null) }
-    var report by remember { mutableStateOf<ImportReport?>(null) }
-    var importKind by remember { mutableStateOf<ImportKind?>(null) }
+    var replaceTargetId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingExportId by rememberSaveable { mutableStateOf<String?>(null) }
-    var updateById by rememberSaveable { mutableStateOf<String?>(null) }
     var renameTarget by remember { mutableStateOf<ProfileSummary?>(null) }
     var deleteTarget by remember { mutableStateOf<ProfileSummary?>(null) }
-    var exportTarget by remember { mutableStateOf<Pair<ProfileSummary, ExportAction>?>(null) }
-    var notice by remember { mutableStateOf<String?>(null) }
-    var showLocalUpdateChoice by remember { mutableStateOf(false) }
-    var updateChoiceTarget by remember { mutableStateOf<ProfileSummary?>(null) }
-    var localUpdatePaste by remember { mutableStateOf<String?>(null) }
-    var localUpdatePasteText by remember { mutableStateOf("") }
+    var exportTarget by remember { mutableStateOf<Pair<ProfileSummary, Boolean>?>(null) }
 
-    fun toast(msg: String) {
-        notice = msg
-        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+    fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+
+    fun openResult(profileId: String?, outcome: ImportOutcome, title: String? = null) {
+        val summary = profileId?.let { id -> index.profiles.firstOrNull { it.id == id } }
+        val current = profileId != null && profileId == index.currentId
+        val enriched = outcome.copy(
+            profileName = summary?.name ?: outcome.profileName,
+            isCurrent = current,
+            isSubscription = !summary?.sourceUrl.isNullOrBlank(),
+        )
+        val specId = "import-result-${System.nanoTime()}"
+        sheets.open(SheetSpec(specId) { ctl ->
+            if (title != null) {
+                SheetHeader(title = title, controller = ctl)
+                ImportResultBody(ctl, enriched, onHome = onOpenHome, onSetCurrent = {
+                    profileId?.let { graph.controller.selectProfile(it) }
+                })
+            } else {
+                ImportResultSheet(
+                    controller = ctl,
+                    outcome = enriched,
+                    onHome = onOpenHome,
+                    onSetCurrent = { profileId?.let { graph.controller.selectProfile(it) } },
+                )
+            }
+        })
+    }
+
+    fun finishImport(profileId: String?, report: ImportReport) {
+        val outcome = ImportOutcomeMapper.map(report)
+        val stored = profileId ?: report.profileId
+        openResult(stored, outcome)
     }
 
     val importFileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -89,37 +150,33 @@ fun ProfilesScreen(
                 val text = readTextFromUri(context, uri)
                 if (text.isNullOrBlank()) {
                     busy = null
-                    reportTitle = "导入文件"
-                    report = ImportReport(ok = false, errors = listOf(Diagnostic(Codes.E_IMPORT_001, "file", "文件为空或无法读取")))
+                    openResult(null, ImportOutcomeMapper.map(ImportReport(false, errors = listOf(Diagnostic(Codes.E_IMPORT_001, "file", "文件为空或无法读取")))))
                 } else {
-                    val fallback = fileNameFromUri(context, uri)
-                    val r = graph.controller.importProfile(text, fallback?.substringBeforeLast('.')?.takeIf { it.isNotBlank() }, null)
+                    val fallback = fileNameFromUri(context, uri)?.substringBeforeLast('.')?.takeIf { it.isNotBlank() }
+                    val r = withContext(Dispatchers.IO) { graph.controller.importProfile(text, fallback, null) }
                     busy = null
-                    reportTitle = "导入文件"
-                    report = r
+                    finishImport(null, r)
                 }
             }
         }
     }
     val updateFileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        val id = updateById
+        val id = replaceTargetId
+        replaceTargetId = null
         if (uri != null && id != null) {
             scope.launch {
                 busy = "正在读取替换文件…"
                 val text = readTextFromUri(context, uri)
                 if (text.isNullOrBlank()) {
                     busy = null
-                    reportTitle = "更新配置"
-                    report = ImportReport(ok = false, profileId = id, errors = listOf(Diagnostic(Codes.E_IMPORT_001, "file", "文件为空或无法读取")))
+                    openResult(id, ImportOutcomeMapper.map(ImportReport(false, profileId = id, errors = listOf(Diagnostic(Codes.E_IMPORT_001, "file", "文件为空或无法读取")))))
                 } else {
                     val r = withContext(Dispatchers.IO) { graph.controller.updateProfile(id, text) }
                     busy = null
-                    reportTitle = "更新配置"
-                    report = r
+                    openResult(id, ImportOutcomeMapper.map(r))
                 }
             }
         }
-        updateById = null
     }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         val id = pendingExportId
@@ -127,461 +184,517 @@ fun ProfilesScreen(
         if (uri != null && id != null) {
             scope.launch {
                 val json = graph.repository.exportConfig(id)
-                if (json == null) {
-                    toast("导出失败：配置内容不可读")
-                } else {
-                    val ok = writeTextToUri(context, uri, json)
-                    toast(if (ok) "已保存导出文件" else "写入导出文件失败")
-                }
+                if (json == null) toast("导出失败：配置内容不可读")
+                else toast(if (writeTextToUri(context, uri, json)) "已保存导出文件" else "写入导出文件失败")
             }
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(vertical = 8.dp),
+    fun startImport(kind: ImportKind) {
+        when (kind) {
+            ImportKind.ADD -> sheets.open(SheetSpec("add-profile") { ctl ->
+                AddProfileSheet(ctl) { pick ->
+                    ctl.close()
+                    startImport(pick)
+                }
+            })
+            ImportKind.URL -> sheets.open(SheetSpec("import-url") { ctl ->
+                UrlInputSheet(ctl) { url, name ->
+                    ctl.replace(SheetSpec("import-url-preview") { p ->
+                        ImportPreviewSheet(
+                            controller = p,
+                            sourceTitle = "订阅地址",
+                            typeTitle = name ?: hostOf(url),
+                            summary = redactUrl(url),
+                            confirmLabel = "确认并下载",
+                            onConfirm = {
+                                p.close()
+                                scope.launch {
+                                    busy = "正在下载订阅…"
+                                    val r = try {
+                                        val text = withContext(Dispatchers.IO) { graph.http.fetchSubscription(url) }
+                                        withContext(Dispatchers.IO) { graph.controller.importProfile(text, name, url) }
+                                    } catch (e: SubFetchException) {
+                                        ImportReport(false, errors = listOf(Diagnostic(e.code, "subscription", e.message ?: "订阅下载失败")))
+                                    } catch (t: Throwable) {
+                                        ImportReport(false, errors = listOf(Diagnostic(Codes.E_SUB_005, "subscription", "订阅下载失败")))
+                                    }
+                                    busy = null
+                                    finishImport(null, r)
+                                }
+                            },
+                        )
+                    })
+                }
+            })
+            ImportKind.PASTE -> sheets.open(SheetSpec("import-paste") { ctl ->
+                PasteSheet(ctl, title = "从剪贴板导入", confirmLabel = "导入") { text, name ->
+                    ctl.close()
+                    scope.launch {
+                        busy = "正在解析并检查配置…"
+                        val r = withContext(Dispatchers.IO) { graph.controller.importProfile(text, name, null) }
+                        busy = null
+                        finishImport(null, r)
+                    }
+                }
+            })
+            ImportKind.FILE -> {
+                runCatching {
+                    importFileLauncher.launch(arrayOf("application/json", "text/plain", "application/x-yaml", "text/yaml", "*/*"))
+                }.onFailure { toast("无法打开系统文件选择器") }
+            }
+            ImportKind.SCAN, ImportKind.PHOTO -> {
+                // Phase C replaces this with the local QR scanner / image decoder.
+                startImport(ImportKind.ADD)
+            }
+        }
+    }
+
+    LaunchedEffect(pendingImport) {
+        val kind = pendingImport ?: return@LaunchedEffect
+        onPendingImportConsumed()
+        startImport(kind)
+    }
+
+    WispPage(
+        title = "配置",
+        actions = {
+            IconTool(WispIcons.Scan, "扫描二维码", onClick = { startImport(ImportKind.SCAN) })
+            IconTool(WispIcons.Plus, "添加配置", onClick = { startImport(ImportKind.ADD) })
+        },
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text("配置管理", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            if (busy != null) Row(verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(modifier = Modifier.height(18.dp), strokeWidth = 2.dp)
-                Spacer(Modifier.height(4.dp))
-                Text(" $busy", style = MaterialTheme.typography.labelSmall)
+        if (busy != null) {
+            Panel(modifier = Modifier.padding(bottom = 12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SmallSpinner()
+                    Spacer(Modifier.width(10.dp))
+                    Text(busy ?: "", style = WispType.label, color = c.mid)
+                }
             }
         }
-
-        SectionCard("新增配置") {
-            Text(
-                "支持 Clash YAML（订阅 / 文件 / 粘贴）、逐行分享链接（VMess、VLESS、Trojan、Shadowsocks、Hysteria2、TUIC）和 Wisp JSON。导入成功前不会改动现有配置。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { importKind = ImportKind.URL }, modifier = Modifier.weight(1f), enabled = busy == null) { Text("订阅 URL") }
-                OutlinedButton(
-                    onClick = {
-                        runCatching { importFileLauncher.launch(arrayOf("application/json", "text/plain", "application/x-yaml", "text/yaml", "*/*")) }
-                    },
-                    modifier = Modifier.weight(1f),
-                    enabled = busy == null,
-                ) { Text("本地文件") }
-                OutlinedButton(onClick = { importKind = ImportKind.PASTE }, modifier = Modifier.weight(1f), enabled = busy == null) { Text("粘贴") }
-            }
-        }
-
         if (index.profiles.isEmpty()) {
-            SectionCard {
-                Text("还没有配置", style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(4.dp))
-                Text("导入一份订阅、分享链接或本地文件后即可连接。", style = MaterialTheme.typography.bodySmall)
+            GroupTitle("添加配置", Modifier.padding(top = 0.dp))
+            Panel(padding = PaddingValues(0.dp)) {
+                ImportOptions { pick ->
+                    val kind = when (pick) {
+                        com.wisp.app.feature.home.HomeImport.SCAN -> ImportKind.SCAN
+                        com.wisp.app.feature.home.HomeImport.PHOTO -> ImportKind.PHOTO
+                        com.wisp.app.feature.home.HomeImport.URL -> ImportKind.URL
+                        com.wisp.app.feature.home.HomeImport.PASTE -> ImportKind.PASTE
+                        com.wisp.app.feature.home.HomeImport.FILE -> ImportKind.FILE
+                        com.wisp.app.feature.home.HomeImport.ADD -> ImportKind.ADD
+                    }
+                    startImport(kind)
+                }
             }
+            HintText("导入成功前不会改动现有配置；支持订阅地址、Clash YAML、分享链接与 Wisp JSON。")
+            return@WispPage
         }
-
-        index.profiles.sortedWith(compareByDescending<ProfileSummary> { it.id == index.currentId }.thenBy { it.name }).forEach { p ->
+        val sorted = index.profiles.sortedWith(
+            compareByDescending<ProfileSummary> { it.id == index.currentId }.thenBy { it.name },
+        )
+        sorted.forEach { p ->
+            val update = state.update?.takeIf { it.profileId == p.id }
+            val issues = remember(p.id, update, state.runtimeWarnings, state.runningProfileId) {
+                if (update?.issues?.isNotEmpty() == true) update.issues
+                else if (state.runningProfileId == p.id && state.runtimeWarnings.isNotEmpty()) {
+                    ImportOutcomeMapper.map(ImportReport(true, warnings = state.runtimeWarnings)).resourceIssues
+                } else emptyList()
+            }
             ProfileCard(
                 profile = p,
                 isCurrent = p.id == index.currentId,
-                connected = state.phase != com.wisp.app.service.ConnPhase.DISCONNECTED && state.runningProfileId == p.id,
-                busy = busy != null,
+                busy = busy != null || update?.busy == true,
+                update = update,
+                issues = issues,
                 onSelect = { graph.controller.selectProfile(p.id) },
-                onUpdate = {
-                    if (p.sourceUrl != null) {
-                        scope.launch {
-                            busy = "正在更新订阅…"
-                            val r = withContext(Dispatchers.IO) { graph.controller.updateProfile(p.id, null) }
-                            busy = null
-                            reportTitle = "更新订阅"
-                            report = r
-                        }
-                    } else {
-                        updateById = p.id
-                        showLocalUpdateChoice = true
-                        updateChoiceTarget = p
-                    }
+                onUpdate = { scope.launch { graph.controller.updateProfileFromUi(p.id) } },
+                onShowIssues = {
+                    val specId = "issues-${p.id}"
+                    sheets.open(SheetSpec(specId) { ctl -> ResourceIssueSheet(ctl, p, issues, onRetry = {
+                        ctl.close()
+                        scope.launch { graph.controller.updateProfileFromUi(p.id) }
+                    }) })
                 },
-                onRename = { renameTarget = p },
-                onExport = { exportTarget = p to ExportAction.SAVE },
-                onShare = { exportTarget = p to ExportAction.SHARE },
-                onDelete = { deleteTarget = p },
+                onManage = {
+                    sheets.open(SheetSpec("profile-detail-${p.id}") { ctl ->
+                        ProfileDetailSheet(
+                            controller = ctl,
+                            profile = p,
+                            onRename = { renameTarget = p },
+                            onExport = { exportTarget = p to false },
+                            onShare = { exportTarget = p to true },
+                            onReplaceLocal = if (p.sourceUrl.isNullOrBlank()) {
+                                {
+                                    sheets.open(SheetSpec("local-replace-${p.id}") { rc ->
+                                        LocalReplaceSheet(
+                                            controller = rc,
+                                            onFile = {
+                                                replaceTargetId = p.id
+                                                runCatching {
+                                                    updateFileLauncher.launch(arrayOf("application/json", "text/plain", "application/x-yaml", "text/yaml", "*/*"))
+                                                }.onFailure { toast("无法打开系统文件选择器") }
+                                            },
+                                            onPaste = {
+                                                rc.replace(SheetSpec("local-replace-paste-${p.id}") { pc ->
+                                                    PasteSheet(pc, title = "粘贴替换内容", confirmLabel = "更新") { text, _ ->
+                                                        pc.close()
+                                                        scope.launch {
+                                                            busy = "正在更新配置…"
+                                                            val r = withContext(Dispatchers.IO) { graph.controller.updateProfile(p.id, text) }
+                                                            busy = null
+                                                            openResult(p.id, ImportOutcomeMapper.map(r))
+                                                        }
+                                                    }
+                                                })
+                                            },
+                                        )
+                                    })
+                                }
+                            } else null,
+                            onDelete = { deleteTarget = p },
+                        )
+                    })
+                },
             )
         }
-        Spacer(Modifier.height(16.dp))
-    }
-
-    // ---- dialogs
-    if (showLocalUpdateChoice && updateChoiceTarget != null) {
-        AlertDialog(
-            onDismissRequest = { showLocalUpdateChoice = false; updateById = null },
-            title = { Text("更新本地配置") },
-            text = {
-                Text("该配置来自本地文件或粘贴，没有订阅地址。请选择新的本地文件，或粘贴新的内容覆盖；失败时旧版本保持不变。")
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val id = updateChoiceTarget?.id
-                    showLocalUpdateChoice = false
-                    updateById = id
-                    runCatching { updateFileLauncher.launch(arrayOf("application/json", "text/plain", "application/x-yaml", "text/yaml", "*/*")) }
-                }) { Text("选择文件") }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = {
-                        val id = updateChoiceTarget?.id
-                        showLocalUpdateChoice = false
-                        updateById = id
-                        localUpdatePasteText = ""
-                        localUpdatePaste = id
-                    }) { Text("粘贴内容") }
-                    TextButton(onClick = { showLocalUpdateChoice = false; updateById = null }) { Text("取消") }
-                }
-            },
-        )
-    }
-
-    localUpdatePaste?.let { id ->
-        AlertDialog(
-            onDismissRequest = { localUpdatePaste = null; updateById = null },
-            title = { Text("粘贴替换内容") },
-            text = {
-                OutlinedTextField(
-                    value = localUpdatePasteText,
-                    onValueChange = { localUpdatePasteText = it },
-                    label = { Text("Clash YAML / 分享链接 / Wisp JSON") },
-                    modifier = Modifier.fillMaxWidth().height(220.dp),
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val text = localUpdatePasteText
-                    localUpdatePaste = null
-                    if (text.isNotBlank()) {
-                        scope.launch {
-                            busy = "正在更新配置…"
-                            val r = withContext(Dispatchers.IO) { graph.controller.updateProfile(id, text) }
-                            busy = null
-                            reportTitle = "更新配置"
-                            report = r
-                        }
-                    }
-                }) { Text("更新") }
-            },
-            dismissButton = { TextButton(onClick = { localUpdatePaste = null; updateById = null }) { Text("取消") } },
-        )
-    }
-
-    importKind?.let { kind ->
-        ImportDialog(
-            kind = kind,
-            onDismiss = { importKind = null },
-            onImportUrl = { url, name ->
-                importKind = null
-                scope.launch {
-                    busy = "正在下载订阅…"
-                    val r = try {
-                        val text = withContext(Dispatchers.IO) { graph.http.fetchSubscription(url) }
-                        graph.controller.importProfile(text, name, url)
-                    } catch (e: SubFetchException) {
-                        ImportReport(ok = false, errors = listOf(Diagnostic(e.code, "subscription", e.message ?: "订阅下载失败")))
-                    } catch (t: Throwable) {
-                        ImportReport(ok = false, errors = listOf(Diagnostic(Codes.E_SUB_005, "subscription", "订阅下载失败")))
-                    }
-                    busy = null
-                    reportTitle = "导入订阅"
-                    report = r
-                }
-            },
-            onImportText = { text, name ->
-                importKind = null
-                scope.launch {
-                    busy = "正在解析并检查配置…"
-                    val r = withContext(Dispatchers.IO) { graph.controller.importProfile(text, name, null) }
-                    busy = null
-                    reportTitle = "导入内容"
-                    report = r
-                }
-            },
-        )
-    }
-
-    report?.let { r ->
-        ReportDialog(title = reportTitle ?: "导入报告", report = r, onDismiss = { report = null })
+        Spacer(Modifier.height(8.dp))
     }
 
     renameTarget?.let { p ->
-        var name by remember(p.id) { mutableStateOf(p.name) }
-        AlertDialog(
-            onDismissRequest = { renameTarget = null },
-            title = { Text("重命名配置") },
-            text = { OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("显示名称") }, singleLine = true) },
-            confirmButton = {
-                TextButton(onClick = {
-                    val newName = name
-                    renameTarget = null
-                    if (newName.isNotBlank()) {
-                        scope.launch {
-                            if (!runCatching { graph.controller.renameProfile(p.id, newName) }.getOrDefault(false)) {
-                                toast("重命名失败，请重试")
-                            }
+        RenameDialog(
+            initial = p.name,
+            onDismiss = { renameTarget = null },
+            onSave = { newName ->
+                renameTarget = null
+                if (newName.isNotBlank()) {
+                    scope.launch {
+                        if (!runCatching { graph.controller.renameProfile(p.id, newName) }.getOrDefault(false)) {
+                            toast("重命名失败，请重试")
                         }
                     }
-                }) { Text("保存") }
+                }
             },
-            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("取消") } },
         )
     }
 
     deleteTarget?.let { p ->
-        AlertDialog(
-            onDismissRequest = { deleteTarget = null },
-            title = { Text("删除配置") },
-            text = {
-                Text(
-                    if (p.id == index.currentId) "删除当前配置会先断开连接，再选中下一份配置（不会自动连接另一份）；如果没有其他配置则回到空状态。此操作不可撤销。"
-                    else "确认删除「${p.name}」？此操作不可撤销。",
-                )
+        WispAlert(
+            title = "删除配置",
+            message = if (p.id == index.currentId)
+                "删除当前配置会先断开连接，再选中下一份配置（不会自动连接另一份）；如果没有其他配置则回到空状态。此操作不可撤销。"
+            else "确认删除「${p.name}」？此操作不可撤销。",
+            confirmText = "删除",
+            danger = true,
+            onConfirm = {
+                deleteTarget = null
+                scope.launch {
+                    busy = "正在删除配置…"
+                    val result = runCatching { graph.controller.deleteProfile(p.id) }
+                    busy = null
+                    if (result.isSuccess) toast("配置已删除") else toast("删除失败，请重试")
+                }
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    deleteTarget = null
-                    scope.launch {
-                        busy = "正在删除配置…"
-                        val result = runCatching { graph.controller.deleteProfile(p.id) }
-                        busy = null
-                        toast(if (result.isSuccess) "配置已删除" else "删除失败，请重试")
-                    }
-                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("取消") } },
+            onDismiss = { deleteTarget = null },
         )
     }
 
-    exportTarget?.let { (p, action) ->
-        AlertDialog(
-            onDismissRequest = { exportTarget = null },
-            title = { Text(if (action == ExportAction.SAVE) "导出配置" else "分享配置") },
-            text = {
-                Text("导出文件包含节点凭据，以及可能带令牌的资源地址；不会包含原订阅地址。请妥善保管，仅在可信位置保存或分享。")
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    exportTarget = null
-                    if (action == ExportAction.SAVE) {
-                        pendingExportId = p.id
-                        runCatching { exportLauncher.launch(suggestedExportName(p.name)) }.onFailure {
-                            pendingExportId = null
-                            toast("无法打开系统保存界面")
-                        }
-                    } else {
-                        scope.launch {
-                            val json = graph.repository.exportConfig(p.id)
-                            if (json == null || !shareTextFile(context, graph.repository.exportsDir(), suggestedExportName(p.name), json, "application/json")) {
-                                toast("无法分享配置，请尝试导出文件")
-                            }
+    exportTarget?.let { (p, share) ->
+        WispAlert(
+            title = if (share) "分享配置" else "导出配置",
+            message = "导出文件包含节点凭据，以及可能带令牌的资源地址；不会包含原订阅地址。请妥善保管，仅在可信位置保存或分享。",
+            confirmText = if (share) "继续分享" else "继续导出",
+            onConfirm = {
+                exportTarget = null
+                if (!share) {
+                    pendingExportId = p.id
+                    runCatching { exportLauncher.launch(suggestedExportName(p.name)) }.onFailure {
+                        pendingExportId = null
+                        toast("无法打开系统保存界面")
+                    }
+                } else {
+                    scope.launch {
+                        val json = graph.repository.exportConfig(p.id)
+                        if (json == null || !shareTextFile(context, graph.repository.exportsDir(), suggestedExportName(p.name), json, "application/json")) {
+                            toast("无法分享配置，请尝试导出文件")
                         }
                     }
-                }) { Text(if (action == ExportAction.SAVE) "继续导出" else "继续分享") }
+                }
             },
-            dismissButton = { TextButton(onClick = { exportTarget = null }) { Text("取消") } },
+            onDismiss = { exportTarget = null },
         )
     }
+}
+
+@Composable
+private fun HintText(text: String) {
+    val c = LocalWispColors.current
+    Text(
+        text,
+        style = WispType.label,
+        color = c.mid,
+        lineHeight = 24.sp,
+        modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+    )
 }
 
 @Composable
 private fun ProfileCard(
     profile: ProfileSummary,
     isCurrent: Boolean,
-    connected: Boolean,
     busy: Boolean,
+    update: com.wisp.app.service.UpdateUi?,
+    issues: List<ResourceIssue>,
     onSelect: () -> Unit,
     onUpdate: () -> Unit,
-    onRename: () -> Unit,
-    onExport: () -> Unit,
-    onShare: () -> Unit,
-    onDelete: () -> Unit,
+    onShowIssues: () -> Unit,
+    onManage: () -> Unit,
 ) {
-    Card(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = if (isCurrent) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f) else MaterialTheme.colorScheme.surface,
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-    ) {
-        Column(Modifier.fillMaxWidth().padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                Text(profile.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                if (isCurrent) {
-                    Text(
-                        if (connected) "● 运行中" else "● 当前",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
+    val c = LocalWispColors.current
+    val isSubscription = !profile.sourceUrl.isNullOrBlank()
+    val userinfo = profile.userinfo
+    val failed = update?.ok == false
+    Panel(modifier = Modifier.padding(bottom = 16.dp), padding = PaddingValues(0.dp)) {
+        // header: name + source line, current badge / set-current action (tapping the text opens management)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    role = Role.Button,
+                    onClick = onManage,
+                )
+                .semantics { contentDescription = "${profile.name}，管理配置" }
+                .padding(horizontal = 20.dp, vertical = 15.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(profile.name, style = WispType.bodyStrong.copy(fontWeight = FontWeight.SemiBold, fontSize = 17.sp), color = c.ink, maxLines = 2)
+                Spacer(Modifier.height(4.dp))
+                Text("${if (isSubscription) "订阅" else "本地"} · ${profile.nodes} 个节点", style = WispType.caption, color = c.mid)
+            }
+            if (isCurrent) {
+                Text("使用中", style = WispType.label, color = c.accent, fontWeight = FontWeight.Medium)
+            } else {
+                RowAction("设为当前", onClick = onSelect, enabled = !busy)
+            }
+        }
+        // quota / expiry block (only when the server provided valid values)
+        if (userinfo != null && (userinfo.hasQuota || userinfo.hasExpire)) {
+            RowDivider(Modifier.padding(horizontal = 20.dp))
+            QuotaBlock(userinfo)
+        }
+        // resource issue row (e.g. geosite-cn missing)
+        if (issues.isNotEmpty()) {
+            RowDivider(Modifier.padding(horizontal = 20.dp))
+            val dns = issues.firstOrNull { it.isDomesticDns }
+            IssueRow(
+                text = when {
+                    dns != null && dns.reusedCache -> "国内域名列表已沿用缓存"
+                    dns != null -> "国内域名解析有变"
+                    issues.first().reusedCache -> "${issues.first().label} 已沿用缓存"
+                    else -> "部分资源缺失"
+                },
+                actionLabel = "查看",
+                onAction = onShowIssues,
+            )
+        }
+        // failed update row: reason stays in place, old config kept, retry offered
+        if (failed) {
+            RowDivider(Modifier.padding(horizontal = 20.dp))
+            IssueRow(
+                text = "${update?.error?.title ?: "更新失败"}，已保留原配置",
+                actionLabel = if (update?.busy == true) "更新中…" else "重试",
+                onAction = onUpdate,
+                busy = update?.busy == true,
+            )
+        }
+        RowDivider(Modifier.padding(horizontal = 20.dp))
+        if (isSubscription) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("上次更新", style = WispType.bodyStrong, color = c.ink)
+                    Spacer(Modifier.height(4.dp))
+                    Text(relativeTime(profile.lastSuccessAt ?: profile.updatedAt), style = WispType.caption, color = c.mid)
+                }
+                if (!failed) {
+                    RowAction(
+                        text = if (update?.busy == true) "更新中…" else if (update?.ok == true) "已更新" else "立即更新",
+                        onClick = onUpdate,
+                        enabled = !busy,
+                        busy = update?.busy == true,
                     )
                 }
             }
-            Spacer(Modifier.height(4.dp))
-            val sourceLabel = when (profile.sourceKind) {
-                "clash" -> "Clash"
-                "wisp" -> "Wisp JSON"
-                else -> "分享链接"
-            }
-            Text(
-                buildString {
-                    append(sourceLabel)
-                    profile.sourceHost?.let { host ->
-                        append("订阅 · ")
-                        append(if (profile.sourceUrl?.startsWith("http://", ignoreCase = true) == true) "HTTP 明文 · " else "HTTPS · ")
-                        append(host)
+        } else {
+            Pressable(
+                onClick = onManage,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("导入结果", style = WispType.bodyStrong, color = c.ink)
+                        Spacer(Modifier.height(4.dp))
+                        Text(relativeTime(profile.lastSuccessAt ?: profile.updatedAt), style = WispType.caption, color = c.mid)
                     }
-                    append(" · 更新于 ").append(profile.updatedAt.take(19).replace('T', ' '))
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "节点 ${profile.nodes} · 策略组 ${profile.groups} · 规则 ${profile.rules} · 规则集 ${profile.ruleSets}" +
-                    if (profile.warningCount > 0) " · 提示 ${profile.warningCount}" else "",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            if (!isCurrent) {
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(onClick = onSelect, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (isCurrent) "当前配置" else "设为当前配置")
+                    androidx.compose.material3.Icon(
+                        WispIcons.Right,
+                        contentDescription = null,
+                        tint = c.quiet.copy(alpha = 0.72f),
+                        modifier = Modifier.height(20.dp),
+                    )
                 }
-            }
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-                TextButton(onClick = onUpdate, enabled = !busy) { Text("更新") }
-                TextButton(onClick = onRename, enabled = !busy) { Text("重命名") }
-                TextButton(onClick = onExport, enabled = !busy) { Text("导出") }
-                TextButton(onClick = onShare, enabled = !busy) { Text("分享") }
-                TextButton(onClick = onDelete, enabled = !busy) { Text("删除", color = MaterialTheme.colorScheme.error) }
             }
         }
     }
 }
 
 @Composable
-private fun ImportDialog(
-    kind: ImportKind,
-    onDismiss: () -> Unit,
-    onImportUrl: (String, String?) -> Unit,
-    onImportText: (String, String?) -> Unit,
-) {
-    var url by remember { mutableStateOf("") }
-    var name by remember { mutableStateOf("") }
-    var text by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (kind == ImportKind.URL) "导入订阅 URL" else "粘贴配置内容") },
-        text = {
-            Column {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("显示名称（可选）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(8.dp))
-                if (kind == ImportKind.URL) {
-                    OutlinedTextField(
-                        value = url,
-                        onValueChange = { url = it },
-                        label = { Text("https://… 或 http://…") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(6.dp))
+private fun QuotaBlock(userinfo: com.wisp.app.data.SubscriptionUserinfo) {
+    val c = LocalWispColors.current
+    val used = userinfo.usedBytes
+    val total = userinfo.total
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (used != null && total != null && userinfo.exhausted) {
+                Text("已用尽", style = WispType.bodyStrong.copy(fontWeight = FontWeight.SemiBold, fontSize = 18.sp), color = c.warn)
+            } else if (used != null && total != null) {
+                val remaining = (total - used).coerceAtLeast(0L)
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text("剩余 ", style = WispType.body, color = c.ink)
                     Text(
-                        if (url.trimStart().startsWith("http://", ignoreCase = true))
-                            "HTTP 会明文传输订阅地址和节点信息，建议改用 HTTPS。"
-                        else "订阅地址仅保存在应用私有目录。",
-                        style = MaterialTheme.typography.labelSmall,
+                        formatTrafficAmount(remaining),
+                        style = WispType.bodyStrong.copy(fontWeight = FontWeight.Bold, fontSize = 21.sp),
+                        color = c.ink,
                     )
-                } else {
-                    OutlinedTextField(
-                        value = text,
-                        onValueChange = { text = it },
-                        label = { Text("Clash YAML / 分享链接 / Wisp JSON") },
-                        modifier = Modifier.fillMaxWidth().height(240.dp),
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text("只保留在本次导入，不会上传。", style = MaterialTheme.typography.labelSmall)
                 }
+            } else if (userinfo.hasExpire) {
+                Text("订阅流量", style = WispType.body, color = c.ink)
             }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = if (kind == ImportKind.URL) url.isNotBlank() else text.isNotBlank(),
-                onClick = {
-                    if (kind == ImportKind.URL) onImportUrl(url.trim(), name.trim().takeIf { it.isNotEmpty() })
-                    else onImportText(text, name.trim().takeIf { it.isNotEmpty() })
-                },
-            ) { Text("导入") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-    )
+            Spacer(Modifier.weight(1f))
+            if (userinfo.hasExpire) {
+                Text(expireLabel(userinfo.expireEpochSec!!), style = WispType.caption, color = c.mid)
+            }
+        }
+        if (used != null && total != null && total > 0L) {
+            Spacer(Modifier.height(12.dp))
+            val fraction = (used.toDouble() / total.toDouble()).coerceIn(0.0, 1.0).toFloat()
+            Box(
+                Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(10.dp)).background(c.track),
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth(fraction.coerceAtLeast(if (used > 0) 0.01f else 0f))
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(c.lineDown),
+                )
+            }
+            Spacer(Modifier.height(9.dp))
+            Text(
+                "已用 ${formatTrafficAmount(used)}，共 ${formatTrafficAmount(total)}",
+                style = WispType.caption,
+                color = c.mid,
+            )
+        }
+    }
+}
+
+/** Shows grouped resource issues with impact and (for subscriptions) a retry action. */
+@Composable
+private fun ResourceIssueSheet(
+    controller: SheetController,
+    profile: ProfileSummary,
+    issues: List<ResourceIssue>,
+    onRetry: () -> Unit,
+) {
+    val c = LocalWispColors.current
+    SheetHeader(title = "资源提示", subtitle = profile.name, controller = controller)
+    SheetPanel {
+        issues.forEachIndexed { i, issue ->
+            if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
+                Text(issue.label, style = WispType.bodyStrong, color = c.ink)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (issue.reusedCache) "本次更新失败，已沿用本机缓存；相关规则继续按缓存内容生效。" else issue.impact,
+                    style = WispType.label,
+                    color = c.mid,
+                    lineHeight = 22.sp,
+                )
+            }
+        }
+    }
+    if (!profile.sourceUrl.isNullOrBlank()) {
+        RowAction("重试下载", onClick = onRetry, modifier = Modifier.padding(top = 8.dp))
+    }
+    SheetHint("资源失败不会破坏已保存的配置；重试失败时仍保留原版本与缓存。")
+}
+
+/** Result body used when a custom title (e.g. local replace) is needed. */
+@Composable
+private fun ImportResultBody(
+    controller: SheetController,
+    outcome: ImportOutcome,
+    onHome: () -> Unit,
+    onSetCurrent: () -> Unit,
+) {
+    ImportResultSheet(controller = controller, outcome = outcome, onHome = onHome, onSetCurrent = onSetCurrent)
 }
 
 @Composable
-fun ReportDialog(title: String, report: ImportReport, onDismiss: () -> Unit) {
+private fun RenameDialog(initial: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    val c = LocalWispColors.current
+    var name by remember { mutableStateOf(initial) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (report.ok) "$title · 导入成功" else "$title · 未成功") },
+        containerColor = c.panel,
+        titleContentColor = c.ink,
+        shape = RoundedCornerShape(21.dp),
+        title = { Text("重命名配置", style = WispType.sheetTitle, color = c.ink) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                val counts = report.counts
-                if (report.ok && counts != null) {
-                    Text("实际保留数量", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(4.dp))
-                    Text("节点 ${counts.nodes} · 策略组 ${counts.groups} · 规则 ${counts.rules} · 规则集 ${counts.ruleSets}")
-                    Spacer(Modifier.height(6.dp))
-                    Text("解析成功不等于已经测通；请连接后确认实际出口。", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(8.dp))
-                }
-                if (report.errors.isNotEmpty()) {
-                    Text("失败（${report.errors.size}）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.error)
-                    Spacer(Modifier.height(4.dp))
-                    if (report.errors.size > 100) Text("仅展示前 100 条错误")
-                    report.errors.take(100).forEach { d ->
-                        Text(
-                            buildString {
-                                append(d.code)
-                                if (d.where.isNotBlank()) append(" @ ").append(com.wisp.app.data.Redactor.sanitize(d.where))
-                                if (d.message.isNotBlank()) append("：").append(com.wisp.app.data.Redactor.sanitize(d.message))
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(vertical = 2.dp),
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                }
-                if (report.warnings.isNotEmpty()) {
-                    Text("提示 / 降级 / 跳过（${report.warnings.size}）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Spacer(Modifier.height(4.dp))
-                    if (report.warnings.size > 100) Text("仅展示前 100 条提示")
-                    report.warnings.take(100).forEach { d ->
-                        val sev = if (d.severity == Diagnostic.SEV_ERROR) "失败" else "提示"
-                        Text(
-                            buildString {
-                                append("[$sev] ").append(d.code)
-                                if (d.where.isNotBlank()) append(" @ ").append(com.wisp.app.data.Redactor.sanitize(d.where))
-                                if (d.message.isNotBlank()) append("：").append(com.wisp.app.data.Redactor.sanitize(d.message))
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(vertical = 2.dp),
-                        )
-                    }
-                }
-            }
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("显示名称") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = c.ink,
+                    unfocusedTextColor = c.ink,
+                    focusedBorderColor = c.accent,
+                    unfocusedBorderColor = c.edge,
+                    focusedLabelColor = c.accent,
+                    unfocusedLabelColor = c.mid,
+                    cursorColor = c.accent,
+                ),
+            )
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+        confirmButton = {
+            TextButton(onClick = { onSave(name.trim()) }) { Text("保存", color = c.accent, fontWeight = FontWeight.SemiBold) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消", color = c.mid) } },
     )
 }
+
+private fun hostOf(url: String): String = com.wisp.app.data.hostOfUrl(url) ?: "订阅"
+
+/** Redacted summary: only scheme + host, never the path/query token. */
+private fun redactUrl(url: String): String = runCatching {
+    val u = okhttp3.HttpUrl.Companion.run { url.toHttpUrlOrNull() }
+    if (u == null) Redactor.sanitize(url) else "${u.scheme}://${u.host}"
+}.getOrDefault("订阅地址")
+
+/** Unused helper kept private to avoid leaking raw diagnostics text into UI. */
+@Suppress("unused")
+private fun sanitizeDiagnostic(d: Diagnostic): String = "${d.code} ${Redactor.sanitize(d.message)}"

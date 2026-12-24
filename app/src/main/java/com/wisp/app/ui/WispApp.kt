@@ -50,18 +50,12 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wisp.app.AppGraph
 import com.wisp.app.data.AppSettings
-import com.wisp.app.data.DefaultProxyResolver
-import com.wisp.app.data.DefaultProxyView
 import com.wisp.app.feature.connections.ConnectionsLogsScreen
 import com.wisp.app.feature.home.HomeImport
 import com.wisp.app.feature.home.HomeScreen
 import com.wisp.app.feature.profiles.ProfilesScreen
 import com.wisp.app.feature.proxy.ProxyScreen
 import com.wisp.app.feature.settings.SettingsScreen
-import com.wisp.app.service.ConnPhase
-import com.wisp.app.service.RunState
-import com.wisp.core.model.WispConfig
-import kotlinx.coroutines.launch
 
 private data class NavTab(val label: String, val icon: ImageVector)
 
@@ -125,6 +119,7 @@ fun WispApp(graph: AppGraph) {
     }
 
     val summary = index.profiles.firstOrNull { it.id == index.currentId }
+    var pendingImport by remember { mutableStateOf<com.wisp.app.feature.profiles.ImportKind?>(null) }
 
     Box(Modifier.fillMaxSize().background(LocalWispColors.current.paper)) {
         when (tab) {
@@ -143,11 +138,10 @@ fun WispApp(graph: AppGraph) {
                     if (cfg != null) {
                         sheetController.open(
                             SheetSpec("default-proxy") { ctl ->
-                                DefaultProxySheet(
+                                com.wisp.app.feature.proxy.DefaultProxyPicker(
                                     graph = graph,
                                     config = cfg,
                                     state = state,
-                                    settings = settings,
                                     controller = ctl,
                                 )
                             },
@@ -155,27 +149,38 @@ fun WispApp(graph: AppGraph) {
                     }
                 },
                 onImport = { kind ->
-                    // Phase C wires scan / photo / URL / paste / file with confirmation sheets.
-                    // Until then every entry opens the profiles tab where import lives.
-                    if (kind == HomeImport.ADD) tab = 1 else tab = 1
+                    pendingImport = when (kind) {
+                        HomeImport.SCAN -> com.wisp.app.feature.profiles.ImportKind.SCAN
+                        HomeImport.PHOTO -> com.wisp.app.feature.profiles.ImportKind.PHOTO
+                        HomeImport.URL -> com.wisp.app.feature.profiles.ImportKind.URL
+                        HomeImport.PASTE -> com.wisp.app.feature.profiles.ImportKind.PASTE
+                        HomeImport.FILE -> com.wisp.app.feature.profiles.ImportKind.FILE
+                        HomeImport.ADD -> com.wisp.app.feature.profiles.ImportKind.ADD
+                    }
+                    tab = 1
                 },
             )
             1 -> ProfilesScreen(
                 graph = graph,
                 index = index,
                 state = state,
+                sheets = sheetController,
+                pendingImport = pendingImport,
+                onPendingImportConsumed = { pendingImport = null },
                 onOpenHome = { tab = 0 },
             )
             2 -> ProxyScreen(
                 graph = graph,
                 config = config,
                 state = state,
+                sheets = sheetController,
             )
-            3 -> ConnectionsLogsScreen(graph = graph, state = state)
+            3 -> ConnectionsLogsScreen(graph = graph, state = state, sheets = sheetController)
             4 -> SettingsScreen(
                 graph = graph,
                 settings = settings,
                 state = state,
+                sheets = sheetController,
                 onOpenProxy = { tab = 2 },
             )
         }
@@ -264,72 +269,6 @@ private fun BottomBar(tab: Int, onSelect: (Int) -> Unit) {
                     )
                 }
             }
-        }
-    }
-}
-
-/** Quick picker for the active profile's default proxy: automatic group + direct node members. */
-@Composable
-private fun DefaultProxySheet(
-    graph: AppGraph,
-    config: WispConfig,
-    state: RunState,
-    settings: AppSettings,
-    controller: SheetController,
-) {
-    val c = LocalWispColors.current
-    val speed by graph.speedTester.results.collectAsStateWithLifecycle()
-    val live = state.phase == ConnPhase.CONNECTED
-    val view: DefaultProxyView = remember(config, state.groups, settings.savedSelections) {
-        DefaultProxyResolver.view(config, state.groups, settings.savedSelections[config.id].orEmpty())
-    }
-    val scope = rememberCoroutineScope()
-    // When the picker is open while connected, tapping a row tests it if it's a node? No: the row selects,
-    // latency is shown as a plain value; measuring lives on the proxy page and the home row.
-    SheetHeader(title = "默认代理", controller = controller)
-    SheetPanel {
-        val nodes = config.nodes.associateBy { it.id }
-        view.choices.forEachIndexed { i, choice ->
-            if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
-            val checked = view.selectedId == choice.id
-            val delayText = when {
-                !live -> null
-                choice.isAuto -> null
-                else -> {
-                    val d = latencyFor(state, speed, choice.id)
-                    val s = speed[choice.id]
-                    when {
-                        s is com.wisp.app.data.SpeedState.Testing -> "测速中"
-                        d != null && d > 0 -> "$d ms"
-                        s is com.wisp.app.data.SpeedState.Failed -> "失败"
-                        else -> "测速"
-                    }
-                }
-            }
-            SheetRow(
-                title = choice.name,
-                subtitle = if (choice.isAuto) "自动优选延迟最低的节点" else nodes[choice.id]?.let { nodeProtocolLabel(it) },
-                checked = checked,
-                onClick = {
-                    if (!checked) {
-                        scope.launch { graph.controller.selectGroupMember(view.groupId, choice.id) }
-                    }
-                    controller.close()
-                },
-                trailing = {
-                    if (delayText != null) {
-                        val isMeasure = delayText == "测速"
-                        Text(
-                            delayText,
-                            style = WispType.value,
-                            color = if (isMeasure) c.accent else if (delayText == "失败") c.warn else c.mid,
-                            fontWeight = if (isMeasure) FontWeight.Medium else FontWeight.Normal,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                },
-            )
         }
     }
 }

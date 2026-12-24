@@ -12,7 +12,7 @@ import androidx.compose.ui.unit.dp
  */
 object WispIcons {
     private fun icon(name: String, path: String): ImageVector =
-        ImageVector.Builder(name = name, defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 960f, viewportHeight = 960f)
+        ImageVector.Builder(name = name, defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 960f, viewportHeight = 960f, autoMirror = name == "Back")
             .addPath(pathData = addPathNodes(path), fill = SolidColor(Color.Black))
             .build()
 
@@ -47,4 +47,7 @@ object WispIcons {
     val Refresh: ImageVector by lazy { icon("Refresh", REFRESH) }
     val Moon: ImageVector by lazy { icon("Moon", MOON) }
     val Sun: ImageVector by lazy { icon("Sun", SUN) }
+
+    private const val BACK = "M360-240 120-480l240-240q12-12 28-12t28 12q12 12 11.5 28.5T416-664l-156 156h440q17 0 28.5 11.5T740-468q0 17-11.5 28.5T700-428H260l156 156q12 12 11.5 28.5T416-216q-12 12-28 12t-28-12Z"
+    val Back: ImageVector by lazy { icon("Back", BACK) }
 }

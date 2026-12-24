@@ -101,6 +101,7 @@ fun WispPage(
     actions: (@Composable RowScope.() -> Unit)? = null,
     backgroundTint: Boolean = false,
     contentPadding: PaddingValues = PaddingValues(bottom = 108.dp),
+    scrollState: androidx.compose.foundation.ScrollState = rememberScrollState(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = LocalWispColors.current
@@ -117,7 +118,7 @@ fun WispPage(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
                 .padding(contentPadding)
                 .padding(horizontal = pad),
         ) {
@@ -311,9 +312,9 @@ fun WispRow(
                 style = WispType.value,
                 color = valueColor,
                 textAlign = TextAlign.End,
-                maxLines = 3,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 230.dp),
+                modifier = Modifier.widthIn(max = 190.dp),
             )
         }
         trailing?.invoke()
@@ -673,43 +674,6 @@ fun formatTime(ms: Long): String {
  * Legacy grouped panel kept only while the remaining pages migrate to the v0.2 layout.
  * Renders with the same tokens as [Panel]; removed once every page uses the new rows.
  */
-@Composable
-fun SectionCard(title: String? = null, content: @Composable ColumnScope.() -> Unit) {
-    val c = LocalWispColors.current
-    val pad = LocalPageHorizontalPadding.current
-    if (!title.isNullOrBlank()) {
-        Text(
-            title,
-            style = WispType.groupLabel,
-            color = c.mid,
-            modifier = Modifier.padding(start = pad, end = pad, top = 16.dp, bottom = 8.dp),
-        )
-    }
-    Panel(padding = PaddingValues(horizontal = 0.dp)) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = pad, vertical = 12.dp), content = content)
-    }
-}
-
-/** Legacy two-column info line; subordinate text stays muted (PRD §3.4). */
-@Composable
-fun InfoRow(label: String, value: String, mono: Boolean = false) {
-    val c = LocalWispColors.current
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(label, style = WispType.label, color = c.mid, modifier = Modifier.weight(1f))
-        Text(
-            value,
-            style = if (mono) WispType.mono else WispType.value,
-            color = c.ink,
-            textAlign = TextAlign.End,
-            modifier = Modifier.weight(1.4f),
-        )
-    }
-}
-
-/** Localized right-to-left safety: phone UI is always LTR in Chinese. */
 @Composable
 fun LockLtr(content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr, content = content)

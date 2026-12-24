@@ -392,7 +392,8 @@ class RunController(
                         }
                         is PrepareOutcome.Unchanged -> {
                             repository.markUnchanged(id, outcome.fetchedAt, outcome.userinfo, outcome.refreshUserinfo)
-                            _state.update { it.copy(update = UpdateUi(profileId = id, busy = false, ok = true, unchanged = true)) }
+                            val issues = ImportOutcomeMapper.map(ImportReport(true, profileId = id, warnings = outcome.warnings)).resourceIssues
+                            _state.update { it.copy(update = UpdateUi(profileId = id, busy = false, ok = true, unchanged = true, issues = issues)) }
                             logStore.add(LogStore.LEVEL_INFO, "订阅内容无变化，已刷新状态")
                         }
                         is PrepareOutcome.Ready -> {
@@ -403,7 +404,8 @@ class RunController(
                                 withContext(NonCancellable) { repository.discardIfUncommitted(candidate) }
                             }
                             if (report.ok) {
-                                _state.update { it.copy(update = UpdateUi(profileId = id, busy = false, ok = true)) }
+                                val issues = ImportOutcomeMapper.map(report).resourceIssues
+                                _state.update { it.copy(update = UpdateUi(profileId = id, busy = false, ok = true, issues = issues)) }
                                 logStore.add(LogStore.LEVEL_INFO, "订阅已更新：${candidate.config.name}")
                             } else {
                                 val first = report.errors.firstOrNull()

@@ -31,6 +31,8 @@ import com.wisp.app.data.SpeedState
 import com.wisp.app.service.ConnPhase
 import com.wisp.app.service.RunState
 import com.wisp.app.ui.ActivityCard
+import com.wisp.app.ui.expireLabel
+import com.wisp.app.ui.formatTrafficAmount
 import com.wisp.app.ui.Chevron
 import com.wisp.app.ui.GroupTitle
 import com.wisp.app.ui.Panel
@@ -396,4 +398,24 @@ private fun SubscriptionPanel(
     }
 }
 
-private fun quotaLineOrSummary(summary: ProfileSummary): String = "上次更新 ${relativeTime(summary.updatedAt)}"
+/**
+ * Home subscription summary line (PRD §3.3 C, docs/preview views.js home):
+ * quota/remaining only when the server sent a valid `Subscription-Userinfo`; otherwise just the
+ * last successful time. Expired and exhausted states are shown explicitly; nothing is invented.
+ */
+@Composable
+private fun quotaLineOrSummary(summary: ProfileSummary): String {
+    val userinfo = summary.userinfo
+    if (userinfo != null) {
+        if (userinfo.hasQuota) {
+            if (userinfo.exhausted) return "流量已用尽"
+            val remaining = userinfo.remainingBytes
+            if (remaining != null) return "剩余 ${formatTrafficAmount(remaining)}"
+        }
+        if (userinfo.hasExpire) {
+            val expired = expireLabel(userinfo.expireEpochSec!!)
+            if (expired.startsWith("已于")) return "订阅已到期"
+        }
+    }
+    return "上次更新 ${relativeTime(summary.lastSuccessAt ?: summary.updatedAt)}"
+}

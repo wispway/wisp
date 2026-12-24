@@ -58,6 +58,8 @@ data class UpdateUi(
     /** Downloaded content produced no change; the running session was not restarted. */
     val unchanged: Boolean = false,
     val error: UiError? = null,
+    /** Grouped resource issues from the latest attempt (e.g. geosite-cn missing or cache reused). */
+    val issues: List<ResourceIssue> = emptyList(),
 )
 
 data class RunState(

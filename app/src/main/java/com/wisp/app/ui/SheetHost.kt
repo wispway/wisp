@@ -145,6 +145,7 @@ fun SheetRow(
     title: String,
     subtitle: String? = null,
     value: String? = null,
+    titleColor: androidx.compose.ui.graphics.Color = LocalWispColors.current.ink,
     checked: Boolean? = null,
     trailing: (@Composable RowScope.() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
@@ -177,7 +178,7 @@ fun SheetRow(
                 Spacer(Modifier.width(21.dp))
             }
         }
-        GrowText(title = title, subtitle = subtitle, modifier = Modifier.weight(1f), titleColor = c.ink)
+        GrowText(title = title, subtitle = subtitle, modifier = Modifier.weight(1f), titleColor = titleColor)
         if (value != null) {
             Text(value, style = WispType.value, color = c.mid, maxLines = 1)
         }
