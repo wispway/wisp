@@ -2,8 +2,9 @@
 
 个人自用的 Android 代理客户端，基于 sing-box。导入自己的订阅或一条分享链接即可选节点、连接；从策略组、活动连接和日志查看流量实际走向。
 
-- **开发入口**：[当前进度与下一步](docs/HANDOFF.md)。v0.4.0 从 [PRD §3.6](docs/PRD.md) 和 [CONTRACT §11](docs/CONTRACT.md) 开始，按阶段读对应章节。
-- **v0.3.0**：本地审计修复标签 `v0.3.0`（构建 4），修复开关闪退、方案切换和智能分流。模拟器验证范围与未测项见交接，不代表已用官方 UU 远程完成真机复验。
+- **开发入口**：[当前进度与下一步](docs/HANDOFF.md)。v0.5.0 从 [PRD §3.7](docs/PRD.md) 和 [CONTRACT §12](docs/CONTRACT.md) 开始，按阶段读对应章节。
+- **v0.4.0**：审计候选（构建 6），已修复切网误重载、节点回切和临时例外竞态；首页「全局路由」点选模式。跨配置连通性测试是下一版目标。
+- **v0.3.0**：本地审计修复标签 `v0.3.0`（构建 4），修复开关闪退、方案切换和智能分流。模拟器验证范围与未测项见 `git show v0.3.0:docs/HANDOFF.md`，不代表已用官方 UU 远程完成真机复验。
 - **v0.2.0**：已通过用户真机验收，本地标签 `v0.2.0`。[功能与界面基准](docs/PRD.md) §3.3–3.4 · [浏览器离线预览](docs/preview/index.html)（示例数据，不是安装包）。
 - **首版平台**：Android 8.0+（minSdk 26），仅 `arm64-v8a`，简体中文；最终验收机为一加 Ace 5（ColorOS / Android 15）。
 - **本地优先**：自备节点，不经营网络服务；无账号、遥测或第三方统计。真实订阅和节点凭据只放本地，不提交仓库。
@@ -43,7 +44,7 @@ bash scripts/fetch-libbox.sh
 adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 
-Windows PowerShell 用 `.\gradlew.bat` 代替 `./gradlew`。CI 执行相同的单测和 lint，打包 `:app:assembleDebug`。x86_64 模拟器用 `./gradlew -PwispEmulator :app:assembleDebug`，该参数不改变 release 的 ABI。候选包为 Android Debug 证书 v2 测试签名；上一版验收包与校验值见 `git show v0.2.0:docs/HANDOFF.md`。
+Windows PowerShell 用 `.\gradlew.bat` 代替 `./gradlew`。CI 执行相同的单测和 lint，打包 `:app:assembleDebug`。x86_64 模拟器用 `./gradlew -PwispEmulator :app:assembleDebug`，该参数不改变 release 的 ABI。候选包为 Android Debug 证书 v2 测试签名；当前候选包与校验值见 [交接](docs/HANDOFF.md)。
 
 ## AC-09 系统 DNS 查询检查方法
 
