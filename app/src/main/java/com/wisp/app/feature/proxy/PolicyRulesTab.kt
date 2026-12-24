@@ -71,13 +71,15 @@ import kotlinx.coroutines.launch
 @Composable
 fun PolicyDirtyPanel(graph: AppGraph, modifier: Modifier = Modifier) {
     val c = LocalWispColors.current
+    val state by graph.controller.state.collectAsStateWithLifecycle()
     Panel(padding = PaddingValues(0.dp), modifier = modifier) {
         Row(
             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 20.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                "策略已保存，当前连接仍按旧策略",
+                if (state.nodeDirty && !state.policyDirty) "节点参数已保存，当前连接仍按旧配置"
+                else "策略已保存，当前连接仍按旧策略",
                 style = WispType.label,
                 color = c.warn,
                 modifier = Modifier.weight(1f),
@@ -109,7 +111,7 @@ fun RulesSection(
     val ads = policyState.adSettings
     val live = state.phase == ConnPhase.CONNECTED
 
-    if (state.policyDirty && live) {
+    if ((state.policyDirty || state.nodeDirty) && live) {
         PolicyDirtyPanel(graph, Modifier.padding(bottom = 12.dp))
     }
 

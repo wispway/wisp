@@ -65,6 +65,11 @@
         </service>
 
         <service
+            android:name=".service.AutoUpdateJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <service
             android:name=".service.WispTileService"
             android:exported="true"
             android:icon="@drawable/ic_notification"

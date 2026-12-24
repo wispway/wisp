@@ -1,0 +1,452 @@
+package com.wisp.app
+
+import com.wisp.app.data.AppSettings
+import com.wisp.app.data.NodePref
+import com.wisp.app.data.NodePrefsStore
+import com.wisp.app.data.PrepareOutcome
+import com.wisp.app.data.ProfileRepository
+import com.wisp.app.data.ProfileStore
+import com.wisp.app.data.ResourceService
+import com.wisp.app.data.SelectionResult
+import com.wisp.app.data.SettingsPort
+import com.wisp.app.data.SettingsResolver
+import com.wisp.app.data.SubscriptionUserinfo
+import com.wisp.app.data.WispHttp
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.atomic.AtomicInteger
+
+class ProfileRepositoryMaintenanceTest {
+    @get:Rule val dir = TemporaryFolder()
+
+    private class FakeSettings : SettingsPort {
+        private val _flow = MutableStateFlow(AppSettings())
+        override val flow: Flow<AppSettings> = _flow
+        override suspend fun current(): AppSettings = _flow.value
+        override suspend fun replaceSelections(profileId: String, selections: Map<String, String>) {
+            val s = _flow.value
+            _flow.value = s.copy(savedSelections = s.savedSelections + (profileId to selections))
+        }
+        override suspend fun clearSelections(profileId: String) {
+            val s = _flow.value
+            _flow.value = s.copy(savedSelections = s.savedSelections - profileId)
+        }
+    }
+
+    /** Minimal loopback HTTP server using plain sockets (the android test classpath has no jdk.httpserver). */
+    private class SubServer : AutoCloseable {
+        private val socket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        @Volatile var body: String = ""
+        @Volatile var header: String? = null
+        val requests = AtomicInteger()
+        @Volatile private var running = true
+
+        init {
+            Thread {
+                while (running) {
+                    val client = try {
+                        socket.accept()
+                    } catch (_: Throwable) {
+                        break
+                    }
+                    try {
+                        client.use { s ->
+                            s.soTimeout = 5_000
+                            val input = s.getInputStream()
+                            val out = s.getOutputStream()
+                            val head = StringBuilder()
+                            val chunk = ByteArray(2048)
+                            while (!head.contains("\r\n\r\n")) {
+                                val n = input.read(chunk)
+                                if (n <= 0) break
+                                head.append(String(chunk, 0, n, Charsets.ISO_8859_1))
+                            }
+                            requests.incrementAndGet()
+                            val bytes = body.toByteArray(Charsets.UTF_8)
+                            val responseHead = buildString {
+                                append("HTTP/1.1 200 OK\r\n")
+                                append("Content-Type: text/plain; charset=utf-8\r\n")
+                                append("Content-Length: ${bytes.size}\r\n")
+                                append("Connection: close\r\n")
+                                header?.let { append("Subscription-Userinfo: $it\r\n") }
+                                append("\r\n")
+                            }
+                            out.write(responseHead.toByteArray(Charsets.ISO_8859_1))
+                            out.write(bytes)
+                            out.flush()
+                        }
+                    } catch (_: Throwable) {
+                        // client disconnected / timed out; keep serving
+                    }
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+        }
+
+        val url: String get() = "http://127.0.0.1:${socket.localPort}/sub"
+        override fun close() {
+            running = false
+            runCatching { socket.close() }
+        }
+    }
+
+    private class Env(val root: File) {
+        val store = ProfileStore(root)
+        val http = WispHttp()
+        val resources = ResourceService(store, http)
+        val settings = FakeSettings()
+        val policy = com.wisp.app.data.PolicyStore(root)
+        val nodePrefs = NodePrefsStore(root)
+        val repo = ProfileRepository(
+            store = store,
+            resources = resources,
+            http = http,
+            settingsStore = settings,
+            policyStore = policy,
+            nodePrefs = nodePrefs,
+            kernelCheck = { },
+        )
+        suspend fun init(): Env {
+            policy.initialize()
+            nodePrefs.initialize()
+            repo.initialize()
+            return this
+        }
+    }
+
+    private fun yaml(
+        nodeA: String = "香港 01",
+        nodeB: String = "日本 01",
+        rule: String = "DOMAIN-SUFFIX,old.example.com,DIRECT",
+        reverse: Boolean = false,
+    ): String {
+        val a = """
+  - name: $nodeA
+    type: vless
+    server: a.example.com
+    port: 443
+    uuid: 11111111-2222-3333-4444-555555555555
+    tls: true
+    servername: a.example.com
+    network: ws
+    ws-opts:
+      path: /a
+"""
+        val b = """
+  - name: $nodeB
+    type: vless
+    server: b.example.com
+    port: 443
+    uuid: 11111111-2222-3333-4444-555555555555
+    tls: true
+    servername: b.example.com
+    network: ws
+    ws-opts:
+      path: /b
+"""
+        val proxies = if (reverse) b + a else a + b
+        return "proxies:\n$proxies\nrules:\n  - $rule\n"
+    }
+
+    private fun userinfo(upload: Long, total: Long, expire: Long): SubscriptionUserinfo =
+        SubscriptionUserinfo(upload = upload, download = 0L, total = total, expireEpochSec = expire)
+
+    private fun infoHeader(upload: Long, total: Long, expire: Long) =
+        "upload=$upload; download=0; total=$total; expire=$expire"
+
+    private fun noSelection(config: com.wisp.core.model.WispConfig): SelectionResult =
+        SettingsResolver.cleanSelections(config, emptyMap())
+
+    private fun revisionsOf(root: File, profileId: String): Set<String> {
+        val dirs = File(root, "profiles/$profileId").listFiles()?.filter { it.isDirectory }?.map { it.name }?.toSet() ?: emptySet()
+        return dirs
+    }
+
+    @Test fun unchangedRulesOnlyPendingRestartAndApply() = runBlocking {
+        val sub = SubServer()
+        try {
+            val root = dir.root
+            val env = Env(root).init()
+            val expire = System.currentTimeMillis() / 1000L + 20L * 86_400L
+            val info1 = userinfo(100L, 10_000L, expire)
+            sub.body = yaml()
+            sub.header = infoHeader(100L, 10_000L, expire)
+
+            // ---- initial import
+            val first = env.repo.prepareNew(sub.body, "我的订阅", sub.url, info1, true)
+            assertTrue("initial import should be ready: $first", first is PrepareOutcome.Ready)
+            val prepared1 = (first as PrepareOutcome.Ready).prepared
+            val id = prepared1.profileId
+            assertTrue(prepared1.changes.isEmpty) // first import has no previous revision to diff
+            env.repo.promote(prepared1, noSelection(prepared1.config))
+            val rev1 = env.repo.index.value.profiles.single().revision
+            assertEquals(prepared1.revision, rev1)
+            assertNull(env.repo.index.value.profiles.single().lastChanges)
+            assertNotNull(env.repo.currentConfig.value)
+            val nodeIds = env.repo.currentConfig.value!!.nodes.associate { it.name to it.id }
+            assertTrue(nodeIds.keys.containsAll(listOf("香港 01", "日本 01")))
+
+            // ---- same content, new quota metadata: Unchanged refreshes quota/time only
+            val info2 = userinfo(200L, 10_000L, expire)
+            sub.header = infoHeader(200L, 10_000L, expire)
+            val unchanged = env.repo.prepareUpdate(id, null)
+            assertTrue("same content should be unchanged: $unchanged", unchanged is PrepareOutcome.Unchanged)
+            unchanged as PrepareOutcome.Unchanged
+            assertFalse(unchanged.clearsPending)
+            assertFalse(unchanged.pendingKept)
+            assertEquals(1, sub.requests.get())
+            env.repo.markUnchanged(unchanged)
+            val afterUnchanged = env.repo.index.value.profiles.single()
+            assertEquals(rev1, afterUnchanged.revision)
+            assertEquals(info2, afterUnchanged.userinfo)
+            assertNotNull(afterUnchanged.lastSuccessAt)
+            assertNull(afterUnchanged.lastChanges)
+            assertEquals(setOf(rev1), revisionsOf(root, id))
+
+            // ---- rules-only change is a real change; promote prunes the old revision
+            sub.body = yaml(rule = "DOMAIN-SUFFIX,new.example.com,DIRECT")
+            val info3 = userinfo(300L, 10_000L, expire)
+            sub.header = infoHeader(300L, 10_000L, expire)
+            val rulesOut = env.repo.prepareUpdate(id, null)
+            assertTrue("rule change should be ready: $rulesOut", rulesOut is PrepareOutcome.Ready)
+            val prepared2 = (rulesOut as PrepareOutcome.Ready).prepared
+            assertEquals(1, prepared2.changes.rulesAdded)
+            assertEquals(1, prepared2.changes.rulesRemoved)
+            assertEquals(0, prepared2.changes.nodesAdded + prepared2.changes.nodesRemoved + prepared2.changes.nodesChanged)
+            assertEquals(rev1, prepared2.baseRevision)
+            env.repo.promote(prepared2, noSelection(prepared2.config))
+            val rev2 = env.repo.index.value.profiles.single().revision
+            assertNotEquals(rev1, rev2)
+            val summary2 = env.repo.index.value.profiles.single()
+            assertEquals(prepared2.changes, summary2.lastChanges)
+            assertEquals(info3, summary2.userinfo)
+            assertTrue(env.repo.currentConfig.value!!.rules.any { it.value == "new.example.com" })
+            assertEquals(setOf(rev2), revisionsOf(root, id))
+
+            // ---- background update into pending (running revision untouched)
+            val info4 = userinfo(400L, 10_000L, expire)
+            sub.header = infoHeader(400L, 10_000L, expire)
+            sub.body = yaml(rule = "DOMAIN-SUFFIX,pending.example.com,DIRECT")
+            val pendingOut = env.repo.prepareUpdate(id, null)
+            assertTrue(pendingOut is PrepareOutcome.Ready)
+            val prepared3 = (pendingOut as PrepareOutcome.Ready).prepared
+            assertEquals(rev2, prepared3.baseRevision)
+            assertTrue("pending stage should succeed", env.repo.stagePending(prepared3))
+            val staged = env.repo.index.value.profiles.single()
+            assertEquals(rev2, staged.revision)
+            assertEquals(prepared3.revision, staged.pendingUpdate?.revision)
+            assertEquals(prepared3.changes, staged.pendingUpdate?.changes)
+            assertEquals(info4, staged.userinfo)
+            assertEquals(setOf(rev2, prepared3.revision), revisionsOf(root, id))
+            // Post-update cleanup must keep the staged pending revision, not treat it as abandoned.
+            env.repo.discardIfUncommitted(prepared3)
+            assertEquals(setOf(rev2, prepared3.revision), revisionsOf(root, id))
+            assertEquals(prepared3.revision, env.repo.index.value.profiles.single().pendingUpdate?.revision)
+            // Running/current config still uses the old rule.
+            assertTrue(env.repo.currentConfig.value!!.rules.any { it.value == "new.example.com" })
+            assertEquals("new.example.com", env.store.readConfig(id, rev2)!!.rules.first { it.type == "DOMAIN_SUFFIX" }.value)
+            // Base revision mismatch refuses to overwrite a moved current revision.
+            assertFalse(env.repo.stagePending(prepared3.copy(baseRevision = "stale-rev")))
+            assertEquals(prepared3.revision, env.repo.index.value.profiles.single().pendingUpdate?.revision)
+
+            // ---- newer pending replaces the single old pending and cleans its revision
+            sub.body = yaml(rule = "DOMAIN-SUFFIX,pending2.example.com,DIRECT")
+            val newerOut = env.repo.prepareUpdate(id, null)
+            assertTrue(newerOut is PrepareOutcome.Ready)
+            val prepared4 = (newerOut as PrepareOutcome.Ready).prepared
+            assertEquals(rev2, prepared4.baseRevision)
+            assertTrue(prepared4.changes.rulesAdded >= 1)
+            assertTrue(env.repo.stagePending(prepared4))
+            val staged2 = env.repo.index.value.profiles.single()
+            assertEquals(prepared4.revision, staged2.pendingUpdate?.revision)
+            assertEquals(setOf(rev2, prepared4.revision), revisionsOf(root, id))
+            // Dirty reading helper: only the newest pending is available.
+            assertEquals(prepared4.revision, env.repo.loadPending(id)?.pending?.revision)
+            assertEquals("pending2.example.com", env.repo.loadPending(id)?.config?.rules?.first { it.type == "DOMAIN_SUFFIX" }?.value)
+
+            // ---- source reverts to current content: pending is cleared, revision untouched
+            sub.body = yaml(rule = "DOMAIN-SUFFIX,new.example.com,DIRECT")
+            sub.header = infoHeader(500L, 10_000L, expire)
+            val revert = env.repo.prepareUpdate(id, null)
+            assertTrue("revert to current should be unchanged: $revert", revert is PrepareOutcome.Unchanged)
+            revert as PrepareOutcome.Unchanged
+            assertTrue(revert.clearsPending)
+            env.repo.markUnchanged(revert)
+            val cleared = env.repo.index.value.profiles.single()
+            assertNull(cleared.pendingUpdate)
+            assertEquals(rev2, cleared.revision)
+            assertEquals(userinfo(500L, 10_000L, expire), cleared.userinfo)
+            assertEquals(setOf(rev2), revisionsOf(root, id))
+
+            // ---- source equals pending: pending is kept, metadata refreshed
+            sub.body = yaml(rule = "DOMAIN-SUFFIX,pending2.example.com,DIRECT")
+            val stageAgainOut = env.repo.prepareUpdate(id, null)
+            assertTrue(stageAgainOut is PrepareOutcome.Ready)
+            val prepared5 = (stageAgainOut as PrepareOutcome.Ready).prepared
+            assertTrue(env.repo.stagePending(prepared5))
+            sub.header = infoHeader(600L, 10_000L, expire)
+            val kept = env.repo.prepareUpdate(id, null)
+            assertTrue("same as pending should be unchanged: $kept", kept is PrepareOutcome.Unchanged)
+            kept as PrepareOutcome.Unchanged
+            assertTrue(kept.pendingKept)
+            assertFalse(kept.clearsPending)
+            env.repo.markUnchanged(kept)
+            val stillPending = env.repo.index.value.profiles.single()
+            assertEquals(prepared5.revision, stillPending.pendingUpdate?.revision)
+            assertEquals(userinfo(600L, 10_000L, expire), stillPending.userinfo)
+            assertEquals(rev2, stillPending.revision)
+
+            // ---- promote pending applies atomically and prunes old revision
+            assertFalse(env.repo.promotePending(id, "wrong-revision"))
+            assertTrue(env.repo.promotePending(id, prepared5.revision))
+            val applied = env.repo.index.value.profiles.single()
+            assertEquals(prepared5.revision, applied.revision)
+            assertNull(applied.pendingUpdate)
+            assertEquals(prepared5.changes, applied.lastChanges)
+            assertEquals(setOf(prepared5.revision), revisionsOf(root, id))
+            assertTrue(env.repo.currentConfig.value!!.rules.any { it.value == "pending2.example.com" })
+            assertNull(env.repo.loadPending(id))
+
+            // ---- pending survives a process restart (new repository on same files)
+            sub.body = yaml(rule = "DOMAIN-SUFFIX,restart.example.com,DIRECT")
+            val restartOut = env.repo.prepareUpdate(id, null)
+            assertTrue(restartOut is PrepareOutcome.Ready)
+            val prepared6 = (restartOut as PrepareOutcome.Ready).prepared
+            assertTrue(env.repo.stagePending(prepared6))
+
+            val restarted = Env(root).init()
+            val afterRestart = restarted.repo.index.value.profiles.single()
+            assertEquals(prepared5.revision, afterRestart.revision)
+            assertEquals(prepared6.revision, afterRestart.pendingUpdate?.revision)
+            assertEquals("restart.example.com", restarted.repo.loadPending(id)?.config?.rules?.first { it.type == "DOMAIN_SUFFIX" }?.value)
+            // Running config is still the applied revision.
+            assertTrue(restarted.repo.currentConfig.value!!.rules.any { it.value == "pending2.example.com" })
+
+            // ---- interrupted cleanup (missing pending revision) is repaired on init
+            File(root, "profiles/$id/${prepared6.revision}").deleteRecursively()
+            val repaired = Env(root).init()
+            val afterRepair = repaired.repo.index.value.profiles.single()
+            assertNull(afterRepair.pendingUpdate)
+            assertEquals(prepared5.revision, afterRepair.revision)
+        } finally {
+            sub.close()
+        }
+    }
+
+    @Test fun pendingReferencesBothRevisionsAndFailureKeepsLastGood() = runBlocking {
+        val sub = SubServer()
+        try {
+            val root = dir.root
+            val env = Env(root).init()
+            sub.body = yaml()
+            val first = env.repo.prepareNew(sub.body, "订阅", sub.url, null, false) as PrepareOutcome.Ready
+            val id = first.prepared.profileId
+            env.repo.promote(first.prepared, noSelection(first.prepared.config))
+            val rev1 = env.repo.index.value.profiles.single().revision
+
+            // Network failure: old revision, index and last success stay untouched.
+            val before = env.repo.index.value.profiles.single()
+            sub.close()
+            val failOut = env.repo.prepareUpdate(id, null)
+            assertTrue("network failure should be Failed: $failOut", failOut is PrepareOutcome.Failed)
+            assertEquals(before, env.repo.index.value.profiles.single())
+            assertEquals(rev1, env.repo.index.value.profiles.single().revision)
+            assertNotNull(env.repo.loadCurrent())
+        } finally {
+            runCatching { sub.close() }
+        }
+    }
+
+    @Test fun nodePrefsSurviveSubscriptionUpdatesAndDeleteClearsLocalData() = runBlocking {
+        val sub = SubServer()
+        try {
+            val root = dir.root
+            val env = Env(root).init()
+            sub.body = yaml()
+            val first = env.repo.prepareNew(sub.body, "订阅", sub.url, null, false) as PrepareOutcome.Ready
+            val id = first.prepared.profileId
+            env.repo.promote(first.prepared, noSelection(first.prepared.config))
+            val nodes = env.repo.currentConfig.value!!.nodes
+            val hkId = nodes.first { it.name == "香港 01" }.id
+            val jpId = nodes.first { it.name == "日本 01" }.id
+
+            // Alias/notes are keyed by node id, so they survive reorder + rename in the source.
+            assertTrue(env.nodePrefs.setPref(id, hkId, NodePref(alias = "我的香港", favorite = true, pinned = true)))
+            env.repo.refreshEffective()
+            assertEquals("我的香港", env.repo.currentConfig.value!!.nodes.first { it.id == hkId }.name)
+
+            // Save selections to verify deletion clears per-profile device data.
+            env.settings.replaceSelections(id, mapOf("g_default" to jpId))
+
+            sub.body = yaml(nodeA = "香港 重新命名", nodeB = "日本 重新命名", reverse = true, rule = "DOMAIN-SUFFIX,renamed.example.com,DIRECT")
+            val upd = env.repo.prepareUpdate(id, null)
+            assertTrue(upd is PrepareOutcome.Ready)
+            val prepared = (upd as PrepareOutcome.Ready).prepared
+            assertEquals(prepared.config.nodes.first { it.id == hkId }.name, "香港 重新命名")
+            assertTrue("aliases must not leak into update diff config", prepared.changes.items.none { it.label.contains("我的香港") })
+            env.repo.promote(prepared, noSelection(prepared.config))
+            // Effective config still shows alias; raw stored revision keeps the subscription name.
+            assertEquals("我的香港", env.repo.currentConfig.value!!.nodes.first { it.id == hkId }.name)
+            val raw = env.store.readConfig(id, env.repo.index.value.profiles.single().revision)!!
+            assertEquals("香港 重新命名", raw.nodes.first { it.id == hkId }.name)
+            // Local order/nodes follow the new source order; prefs remain attached to ids.
+            assertTrue(env.nodePrefs.pref(id, hkId).favorite)
+            assertTrue(env.nodePrefs.pref(id, hkId).pinned)
+
+            // Changing only node prefs later still refreshes effective config without a new revision.
+            val revAfter = env.repo.index.value.profiles.single().revision
+            env.nodePrefs.setPref(id, hkId, NodePref(alias = "新别名"))
+            env.repo.refreshEffective()
+            assertEquals("新别名", env.repo.currentConfig.value!!.nodes.first { it.id == hkId }.name)
+            assertEquals(revAfter, env.repo.index.value.profiles.single().revision)
+
+            // Deleting the profile clears node prefs and selections, not unrelated profiles/data.
+            env.nodePrefs.setPref("other-profile", "n1", NodePref(alias = "保留"))
+            env.repo.deleteProfile(id)
+            assertTrue(env.repo.index.value.profiles.isEmpty())
+            assertNull(env.nodePrefs.state.value.profiles[id])
+            assertEquals("保留", env.nodePrefs.pref("other-profile", "n1").alias)
+            assertNull(env.settings.current().savedSelections[id])
+        } finally {
+            sub.close()
+        }
+    }
+
+    @Test fun updateFromReplacementTextIsImmediateAndRecordsChanges() = runBlocking {
+        val sub = SubServer()
+        try {
+            val env = Env(dir.root).init()
+            sub.body = yaml()
+            val first = env.repo.prepareNew(sub.body, "本地", null, null, false) as PrepareOutcome.Ready
+            val id = first.prepared.profileId
+            env.repo.promote(first.prepared, noSelection(first.prepared.config))
+            val replacement = yaml(rule = "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve")
+            val out = env.repo.prepareUpdate(id, replacement)
+            assertTrue(out is PrepareOutcome.Ready)
+            val prepared = (out as PrepareOutcome.Ready).prepared
+            assertTrue(prepared.changes.rulesAdded >= 1)
+            assertEquals(0, sub.requests.get()) // replacement text never hits the network
+            env.repo.promote(prepared, noSelection(prepared.config))
+            val summary = env.repo.index.value.profiles.single()
+            assertEquals(prepared.changes, summary.lastChanges)
+            assertTrue(env.repo.currentConfig.value!!.rules.any { it.type == "IP_CIDR" })
+        } finally {
+            sub.close()
+        }
+    }
+}

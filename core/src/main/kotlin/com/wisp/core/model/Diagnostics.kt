@@ -40,6 +40,8 @@ data class ImportReport(
     val counts: ImportCounts? = null,
     val warnings: List<Diagnostic> = emptyList(),
     val errors: List<Diagnostic> = emptyList(),
+    /** Added/removed/changed summary for updates; empty for new imports. */
+    val changes: ChangeSummary = ChangeSummary(),
 ) {
     companion object {
         fun failure(errors: List<Diagnostic>, warnings: List<Diagnostic> = emptyList()) =

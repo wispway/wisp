@@ -72,6 +72,7 @@ import com.wisp.app.ui.WispAlert
 import com.wisp.app.ui.WispIcons
 import com.wisp.app.ui.WispPage
 import com.wisp.app.ui.WispType
+import com.wisp.app.ui.changeSummaryText
 import com.wisp.app.ui.expireLabel
 import com.wisp.app.ui.formatTrafficAmount
 import com.wisp.app.ui.relativeTime
@@ -365,6 +366,7 @@ fun ProfilesScreen(
                 issues = issues,
                 onSelect = { graph.controller.selectProfile(p.id) },
                 onUpdate = { graph.controller.updateProfileFromUi(p.id) },
+                onApplyPending = { graph.controller.applyPending(p.id) },
                 onShowIssues = {
                     val specId = "issues-${p.id}"
                     sheets.open(SheetSpec(specId) { ctl -> ResourceIssueSheet(ctl, p, issues, onRetry = {
@@ -376,6 +378,7 @@ fun ProfilesScreen(
                     sheets.open(SheetSpec("profile-detail-${p.id}") { ctl ->
                         ProfileDetailSheet(
                             controller = ctl,
+                            graph = graph,
                             profile = p,
                             onRename = { renameTarget = p },
                             onExport = { exportTarget = p to false },
@@ -491,6 +494,7 @@ private fun ProfileCard(
     issues: List<ResourceIssue>,
     onSelect: () -> Unit,
     onUpdate: () -> Unit,
+    onApplyPending: () -> Unit,
     onShowIssues: () -> Unit,
     onManage: () -> Unit,
 ) {
@@ -530,6 +534,26 @@ private fun ProfileCard(
             RowDivider(Modifier.padding(horizontal = 20.dp))
             QuotaBlock(userinfo)
         }
+        profile.pendingUpdate?.let { pending ->
+            RowDivider(Modifier.padding(horizontal = 20.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("后台更新待应用", style = WispType.bodyStrong, color = c.ink)
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        changeSummaryText(pending.changes) + " · 下次连接生效",
+                        style = WispType.caption,
+                        color = c.mid,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                }
+                RowAction("应用", onClick = onApplyPending, enabled = !busy)
+            }
+        }
         // resource issue row (e.g. geosite-cn missing)
         if (issues.isNotEmpty() || retry?.busy == true || retry?.ok == false) {
             RowDivider(Modifier.padding(horizontal = 20.dp))
@@ -567,7 +591,7 @@ private fun ProfileCard(
                     text = when {
                         refresh?.busy == true -> "更新中…"
                         refresh?.ok == false -> "重试"
-                        refresh?.ok == true && !refresh.partial -> "已更新"
+                        refresh?.ok == true && !refresh.partial && !refresh.background -> "已更新"
                         else -> "立即更新"
                     },
                     onClick = onUpdate,

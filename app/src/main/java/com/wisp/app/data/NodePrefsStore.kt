@@ -1,0 +1,168 @@
+package com.wisp.app.data
+
+import com.wisp.core.model.Node
+import com.wisp.core.model.WispConfig
+import com.wisp.core.model.WispJson
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+
+/** Local connection-parameter override for a manually imported (non-subscription) node. */
+@Serializable
+data class LocalNodeEdit(
+    val server: String? = null,
+    val port: Int? = null,
+    val uuid: String? = null,
+    val password: String? = null,
+    val method: String? = null,
+    val sni: String? = null,
+    val realityPublicKey: String? = null,
+    val realityShortId: String? = null,
+    val wsPath: String? = null,
+    val wsHost: String? = null,
+) {
+    val isEmpty: Boolean
+        get() = server == null && port == null && uuid == null && password == null && method == null &&
+            sni == null && realityPublicKey == null && realityShortId == null && wsPath == null && wsHost == null
+}
+
+/** Device-local node markings; never written into subscription text or exported Wisp JSON. */
+@Serializable
+data class NodePref(
+    val alias: String? = null,
+    val favorite: Boolean = false,
+    val pinned: Boolean = false,
+    val edit: LocalNodeEdit? = null,
+) {
+    val isEmpty: Boolean get() = alias.isNullOrBlank() && !favorite && !pinned && (edit == null || edit.isEmpty)
+}
+
+@Serializable
+data class NodePrefsState(
+    val profiles: Map<String, Map<String, NodePref>> = emptyMap(),
+)
+
+/**
+ * Node aliases, favorites, pins and local parameter edits, keyed by profile id + node id.
+ * Node ids are content hashes, so overlays survive reorder and renames and never migrate by row.
+ */
+class NodePrefsStore(filesDir: File) {
+    private val dir = File(filesDir, "node_prefs")
+    private val file = File(dir, "node_prefs.json")
+    private val mutex = Mutex()
+    private val _state = MutableStateFlow(NodePrefsState())
+    val state: StateFlow<NodePrefsState> = _state.asStateFlow()
+
+    fun prefsFor(profileId: String): Map<String, NodePref> = _state.value.profiles[profileId].orEmpty()
+
+    fun pref(profileId: String, nodeId: String): NodePref = prefsFor(profileId)[nodeId] ?: NodePref()
+
+    suspend fun initialize() = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val loaded = runCatching {
+                if (file.isFile) WispJson.json.decodeFromString(NodePrefsState.serializer(), file.readText()) else NodePrefsState()
+            }.getOrElse { NodePrefsState() }
+            _state.value = loaded
+        }
+    }
+
+    private suspend fun mutate(transform: (NodePrefsState) -> NodePrefsState): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val next = transform(_state.value)
+            val ok = runCatching {
+                if (!dir.isDirectory) dir.mkdirs()
+                val tmp = File(dir, "node_prefs.json.tmp")
+                tmp.writeText(WispJson.json.encodeToString(NodePrefsState.serializer(), next))
+                if (file.exists()) file.delete()
+                if (!tmp.renameTo(file)) {
+                    tmp.copyTo(file, overwrite = true)
+                    tmp.delete()
+                }
+            }.isSuccess
+            if (ok) _state.value = next
+            ok
+        }
+    }
+
+    private fun normalizeEdit(edit: LocalNodeEdit?): LocalNodeEdit? {
+        if (edit == null) return null
+        val cleaned = edit.copy(
+            server = edit.server?.trim()?.takeIf { it.isNotEmpty() },
+            port = edit.port?.takeIf { it in 1..65535 },
+            uuid = edit.uuid?.trim()?.takeIf { it.isNotEmpty() },
+            password = edit.password?.takeIf { it.isNotEmpty() },
+            method = edit.method?.trim()?.takeIf { it.isNotEmpty() },
+            sni = edit.sni?.trim()?.takeIf { it.isNotEmpty() },
+            realityPublicKey = edit.realityPublicKey?.trim()?.takeIf { it.isNotEmpty() },
+            realityShortId = edit.realityShortId?.trim()?.takeIf { it.isNotEmpty() },
+            wsPath = edit.wsPath?.trim()?.takeIf { it.isNotEmpty() },
+            wsHost = edit.wsHost?.trim()?.takeIf { it.isNotEmpty() },
+        )
+        return cleaned.takeIf { !it.isEmpty }
+    }
+
+    suspend fun setPref(profileId: String, nodeId: String, pref: NodePref): Boolean = mutate { st ->
+        val current = st.profiles[profileId].orEmpty().toMutableMap()
+        val cleaned = pref.copy(alias = pref.alias?.trim()?.takeIf { it.isNotEmpty() }, edit = normalizeEdit(pref.edit))
+        if (cleaned.isEmpty) current.remove(nodeId) else current[nodeId] = cleaned
+        if (current.isEmpty()) st.copy(profiles = st.profiles - profileId)
+        else st.copy(profiles = st.profiles + (profileId to current))
+    }
+
+    suspend fun clearProfile(profileId: String): Boolean = mutate { st ->
+        if (profileId in st.profiles) st.copy(profiles = st.profiles - profileId) else st
+    }
+}
+
+/** Applies local alias + parameter overrides to a raw config without touching the stored source. */
+fun WispConfig.withNodePrefs(prefs: Map<String, NodePref>): WispConfig {
+    if (prefs.isEmpty() || nodes.isEmpty()) return this
+    val changed = nodes.map { node ->
+        val p = prefs[node.id] ?: return@map node
+        applyNodePref(node, p)
+    }
+    return copy(nodes = changed)
+}
+
+fun applyNodePref(node: Node, pref: NodePref): Node {
+    var n = node
+    val e = pref.edit
+    if (e != null) {
+        if (n.params.uuid != null && !e.uuid.isNullOrBlank()) n = n.copy(params = n.params.copy(uuid = e.uuid.trim()))
+        if (n.params.password != null && !e.password.isNullOrEmpty()) n = n.copy(params = n.params.copy(password = e.password))
+        if (n.params.method != null && !e.method.isNullOrBlank()) n = n.copy(params = n.params.copy(method = e.method.trim()))
+        val tls = n.tls
+        if (tls != null) {
+            val reality = tls.reality?.let { r ->
+                r.copy(
+                    publicKey = e.realityPublicKey?.trim()?.takeIf { it.isNotEmpty() } ?: r.publicKey,
+                    shortId = if (e.realityShortId != null) e.realityShortId.trim().ifEmpty { null } else r.shortId,
+                )
+            }
+            n = n.copy(tls = tls.copy(
+                sni = if (e.sni != null) e.sni.trim().ifEmpty { null } else tls.sni,
+                reality = reality,
+            ))
+        }
+        val tr = n.transport
+        if (tr != null) {
+            n = n.copy(transport = tr.copy(
+                path = if (e.wsPath != null) e.wsPath.trim().ifEmpty { null } else tr.path,
+                host = if (e.wsHost != null) e.wsHost.trim().ifEmpty { null } else tr.host,
+            ))
+        }
+        n = n.copy(
+            server = e.server?.trim()?.takeIf { it.isNotEmpty() } ?: n.server,
+            port = e.port?.takeIf { it in 1..65535 } ?: n.port,
+        )
+    }
+    val alias = pref.alias?.trim()?.takeIf { it.isNotEmpty() }
+    if (alias != null) n = n.copy(name = alias)
+    return n
+}

@@ -6,6 +6,7 @@ import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.ProxyMode
 import com.wisp.core.compile.ResourceSnapshot
 import com.wisp.core.convert.Normalizer
+import com.wisp.core.model.ChangeSummary
 import com.wisp.core.model.Codes
 import com.wisp.core.model.Diagnostic
 import com.wisp.core.model.ImportCounts
@@ -13,6 +14,7 @@ import com.wisp.core.model.ImportReport
 import com.wisp.core.model.ProfileSource
 import com.wisp.core.model.ResourceKind
 import com.wisp.core.model.WispConfig
+import com.wisp.core.model.ConfigDiff
 import com.wisp.core.model.WispJson
 import com.wisp.core.policy.AdSettings
 import com.wisp.core.policy.BundledPolicyData
@@ -79,6 +81,11 @@ data class PreparedProfile(
     val refreshUserinfo: Boolean = false,
     /** Initial rule-mode scheme for a new profile; existing profiles keep theirs. */
     val scheme: String? = null,
+    /** Node/group/rule changes compared with the currently applied revision. */
+    val changes: ChangeSummary = ChangeSummary(),
+    /** Current revision observed before preparing; staging aborts if it moved. */
+    val baseRevision: String? = null,
+    val fetchedAt: String? = null,
 )
 
 sealed class PrepareOutcome {
@@ -90,9 +97,20 @@ sealed class PrepareOutcome {
         val userinfo: SubscriptionUserinfo?,
         val refreshUserinfo: Boolean,
         val warnings: List<Diagnostic> = emptyList(),
+        /** Incoming matches the stored current revision: any pending update is stale. */
+        val clearsPending: Boolean = false,
+        /** Incoming matches the already staged pending revision: keep it, refresh metadata only. */
+        val pendingKept: Boolean = false,
     ) : PrepareOutcome()
     data class Failed(val errors: List<Diagnostic>, val warnings: List<Diagnostic> = emptyList()) : PrepareOutcome()
 }
+
+data class PendingPayload(
+    val profileId: String,
+    val config: WispConfig,
+    val manifest: List<CachedResource>,
+    val pending: PendingUpdate,
+)
 
 data class CurrentProfile(
     val summary: ProfileSummary,
@@ -109,8 +127,9 @@ class ProfileRepository(
     private val store: ProfileStore,
     private val resources: ResourceService,
     private val http: WispHttp,
-    private val settingsStore: SettingsStore,
+    private val settingsStore: SettingsPort,
     private val policyStore: PolicyStore,
+    private val nodePrefs: NodePrefsStore,
     private val kernelCheck: suspend (String) -> Unit,
 ) {
     private val mutex = Mutex()
@@ -121,6 +140,32 @@ class ProfileRepository(
 
     fun exportsDir() = store.exportsDir()
 
+    private fun effective(config: WispConfig): WispConfig = config.withNodePrefs(nodePrefs.prefsFor(config.id))
+
+    private fun cachedManifests(): List<List<CachedResource>> = _index.value.profiles.flatMap { p ->
+        listOfNotNull(p.revision, p.pendingUpdate?.revision).map { store.readManifest(p.id, it) }
+    }
+
+    private fun cleanupCaches() {
+        runCatching { store.cleanupUnreferencedCache(cachedManifests()) }
+    }
+
+    /** Drops a pending pointer whose revision is unreadable (crash/interrupted cleanup). */
+    private fun repairPending(index: ProfileIndex): ProfileIndex {
+        var changed = false
+        val fixed = index.profiles.map { p ->
+            val pending = p.pendingUpdate
+            if (pending != null && !store.revisionExists(p.id, pending.revision)) {
+                changed = true
+                p.copy(pendingUpdate = null)
+            } else p
+        }
+        if (!changed) return index
+        val next = index.copy(profiles = fixed)
+        runCatching { store.writeIndex(next) }
+        return next
+    }
+
     private fun error(code: String, where: String, message: String) =
         Diagnostic(code, where, Redactor.sanitize(message), Diagnostic.SEV_ERROR)
 
@@ -130,23 +175,20 @@ class ProfileRepository(
     suspend fun initialize() = withContext(Dispatchers.IO) {
         mutex.withLock {
             runCatching { store.cleanupOnStartup() }
-            val index = store.readIndex()
+            val index = repairPending(store.readIndex())
             _index.value = index
             _currentConfig.value = index.currentId?.let { id ->
-                index.profiles.firstOrNull { it.id == id }?.let { store.readConfig(id, it.revision) }
+                index.profiles.firstOrNull { it.id == id }?.let { store.readConfig(id, it.revision)?.let(::effective) }
             }
-            runCatching {
-                val manifests = index.profiles.map { store.readManifest(it.id, it.revision) }
-                store.cleanupUnreferencedCache(manifests)
-            }
+            cleanupCaches()
         }
     }
 
     suspend fun reloadState() = withContext(Dispatchers.IO) {
-        val index = store.readIndex()
+        val index = repairPending(store.readIndex())
         _index.value = index
         _currentConfig.value = index.currentId?.let { id ->
-            index.profiles.firstOrNull { it.id == id }?.let { store.readConfig(id, it.revision) }
+            index.profiles.firstOrNull { it.id == id }?.let { store.readConfig(id, it.revision)?.let(::effective) }
         }
     }
 
@@ -156,14 +198,14 @@ class ProfileRepository(
         val summary = index.profiles.firstOrNull { it.id == id } ?: return null
         val config = store.readConfig(id, summary.revision) ?: return null
         val manifest = store.readManifest(id, summary.revision)
-        return CurrentProfile(summary, config, manifest)
+        return CurrentProfile(summary, effective(config), manifest)
     }
 
     suspend fun loadProfile(id: String): CurrentProfile? = withContext(Dispatchers.IO) {
         val summary = _index.value.profiles.firstOrNull { it.id == id } ?: return@withContext null
         val config = store.readConfig(id, summary.revision) ?: return@withContext null
         val manifest = store.readManifest(id, summary.revision)
-        CurrentProfile(summary, config, manifest)
+        CurrentProfile(summary, effective(config), manifest)
     }
 
     suspend fun loadCurrent(): CurrentProfile? = withContext(Dispatchers.IO) { currentProfileSync() }
@@ -210,6 +252,10 @@ class ProfileRepository(
         refreshUserinfo: Boolean = false,
         fixedScheme: String? = null,
         preserveScheme: Boolean = false,
+        currentManifest: List<CachedResource> = previousManifest,
+        pendingConfig: WispConfig? = null,
+        pendingManifest: List<CachedResource> = emptyList(),
+        baseRevision: String? = null,
     ): PrepareOutcome {
         val format = ProfileParser.detect(text)
         var providerWarnings: List<Diagnostic> = emptyList()
@@ -242,11 +288,29 @@ class ProfileRepository(
         } else outcome.resourceNeeds
         val resolved = resources.resolve(needs, previousManifest)
         val warnings = (providerWarnings + outcome.warnings + resolved.warnings).toMutableList()
-        if (replacementEquivalent(previousConfig, config, fetchedAt) && resolved.entries.toSet() == previousManifest.toSet()) {
-            return PrepareOutcome.Unchanged(profileId, fetchedAt, userinfo, refreshUserinfo, warnings)
+        val sameAsCurrent = previousConfig != null &&
+            replacementEquivalent(previousConfig, config, fetchedAt) &&
+            resolved.entries.toSet() == currentManifest.toSet()
+        if (sameAsCurrent) {
+            return PrepareOutcome.Unchanged(
+                profileId, fetchedAt, userinfo, refreshUserinfo, warnings,
+                clearsPending = pendingConfig != null,
+            )
         }
-
-        return checkAndStage(config, profileId, resolved, warnings, userinfo, refreshUserinfo, scheme = scheme)
+        val sameAsPending = pendingConfig != null &&
+            replacementEquivalent(pendingConfig, config, fetchedAt) &&
+            resolved.entries.toSet() == pendingManifest.toSet()
+        if (sameAsPending) {
+            return PrepareOutcome.Unchanged(
+                profileId, fetchedAt, userinfo, refreshUserinfo, warnings,
+                pendingKept = true,
+            )
+        }
+        val changes = if (previousConfig != null) ConfigDiff.between(previousConfig, config) else ChangeSummary()
+        return checkAndStage(
+            config, profileId, resolved, warnings, userinfo, refreshUserinfo,
+            scheme = scheme, changes = changes, baseRevision = baseRevision, fetchedAt = fetchedAt,
+        )
     }
 
     private suspend fun checkAndStage(
@@ -258,6 +322,9 @@ class ProfileRepository(
         refreshUserinfo: Boolean = false,
         resourceRetry: Boolean = false,
         scheme: String? = null,
+        changes: ChangeSummary = ChangeSummary(),
+        baseRevision: String? = null,
+        fetchedAt: String? = null,
     ): PrepareOutcome {
         val settings = settingsStore.current()
         // Validate the profile independently of a temporarily empty device allowlist.
@@ -305,6 +372,9 @@ class ProfileRepository(
                 refreshUserinfo = refreshUserinfo,
                 resourceRetry = resourceRetry,
                 scheme = scheme,
+                changes = changes,
+                baseRevision = baseRevision,
+                fetchedAt = fetchedAt,
             ),
         )
     }
@@ -350,11 +420,16 @@ class ProfileRepository(
         refreshUserinfo: Boolean = false,
         fixedScheme: String? = null,
         preserveScheme: Boolean = false,
+        currentManifest: List<CachedResource> = previousManifest,
+        pendingConfig: WispConfig? = null,
+        pendingManifest: List<CachedResource> = emptyList(),
+        baseRevision: String? = null,
     ): PrepareOutcome {
         return withContext(Dispatchers.Default) {
             parseAndResolve(
                 text, profileId, name, sourceUrl, previousManifest,
                 previousConfig, fetchedAt, userinfo, refreshUserinfo, fixedScheme, preserveScheme,
+                currentManifest, pendingConfig, pendingManifest, baseRevision,
             )
         }
     }
@@ -366,6 +441,10 @@ class ProfileRepository(
         val previousConfig = withContext(Dispatchers.IO) { store.readConfig(id, summary.revision) }
             ?: return@withLock PrepareOutcome.Failed(listOf(error(Codes.E_APP_003, "profiles", "当前配置内容不可读")))
         val previousManifest = withContext(Dispatchers.IO) { store.readManifest(id, summary.revision) }
+        val pending = summary.pendingUpdate?.takeIf { withContext(Dispatchers.IO) { store.revisionExists(id, it.revision) } }
+        val pendingConfig = pending?.let { withContext(Dispatchers.IO) { store.readConfig(id, it.revision) } }
+        val pendingManifest = pending?.let { withContext(Dispatchers.IO) { store.readManifest(id, it.revision) } }.orEmpty()
+        val knownResources = (previousManifest + pendingManifest).distinct()
 
         var text: String
         var fetchedAt: String? = null
@@ -392,10 +471,13 @@ class ProfileRepository(
         }
         val name = ProfileStore.sanitizeName(summary.name, summary.name)
         prepareLocked(
-            text, id, name, summary.sourceUrl, previousManifest,
+            text, id, name, summary.sourceUrl, knownResources,
             previousConfig = previousConfig, fetchedAt = fetchedAt,
             userinfo = userinfo, refreshUserinfo = refreshUserinfo,
             fixedScheme = summary.scheme, preserveScheme = true,
+            currentManifest = previousManifest,
+            pendingConfig = pendingConfig, pendingManifest = pendingManifest,
+            baseRevision = summary.revision,
         )
     }
 
@@ -457,21 +539,20 @@ class ProfileRepository(
                 resourceWarnings = prepared.warnings.resourceWarnings(),
                 userinfo = userinfo,
                 scheme = if (prepared.scheme != null) prepared.scheme else existing?.scheme,
+                pendingUpdate = null,
+                lastChanges = if (prepared.resourceRetry) existing?.lastChanges else prepared.changes.takeIf { !it.isEmpty },
             )
             val others = index.profiles.filter { it.id != prepared.profileId }
             val newProfiles = (others + summary).sortedBy { it.id }
             val newCurrent = if (index.currentId == null || index.currentId == prepared.profileId) prepared.profileId else index.currentId
             store.writeIndex(index.copy(currentId = newCurrent, profiles = newProfiles))
-            runCatching { store.pruneRevisions(prepared.profileId, prepared.revision) }
+            runCatching { store.pruneRevisions(prepared.profileId, setOf(prepared.revision)) }
             if (selection.changed) {
                 runCatching { settingsStore.replaceSelections(prepared.profileId, selection.selections) }
             }
             _index.value = ProfileIndex(newCurrent, newProfiles)
-            if (newCurrent == prepared.profileId) _currentConfig.value = prepared.config
-            runCatching {
-                val manifests = _index.value.profiles.map { store.readManifest(it.id, it.revision) }
-                store.cleanupUnreferencedCache(manifests)
-            }
+            if (newCurrent == prepared.profileId) _currentConfig.value = effective(prepared.config)
+            cleanupCaches()
         }
     }
 
@@ -486,14 +567,24 @@ class ProfileRepository(
                 val id = outcome.profileId
                 if (index.profiles.none { it.id == id }) return@withLock
                 val newProfiles = index.profiles.map { p ->
-                    if (p.id != id) p else p.copy(
-                        lastSuccessAt = outcome.fetchedAt ?: p.lastSuccessAt,
-                        userinfo = if (outcome.refreshUserinfo) outcome.userinfo else p.userinfo,
-                        resourceWarnings = outcome.warnings.resourceWarnings(),
-                    )
+                    if (p.id != id) p else {
+                        val cleared = if (outcome.clearsPending) p.copy(pendingUpdate = null) else p
+                        cleared.copy(
+                            lastSuccessAt = outcome.fetchedAt ?: cleared.lastSuccessAt,
+                            userinfo = if (outcome.refreshUserinfo) outcome.userinfo else cleared.userinfo,
+                            resourceWarnings = if (outcome.pendingKept) cleared.resourceWarnings else outcome.warnings.resourceWarnings(),
+                        )
+                    }
                 }
                 store.writeIndex(index.copy(profiles = newProfiles))
                 _index.value = ProfileIndex(index.currentId, newProfiles)
+                if (outcome.clearsPending) {
+                    val p = newProfiles.firstOrNull { it.id == id }
+                    if (p != null) {
+                        runCatching { store.pruneRevisions(id, setOf(p.revision)) }
+                        cleanupCaches()
+                    }
+                }
             }
         }
 
@@ -501,9 +592,14 @@ class ProfileRepository(
         it.id == prepared.profileId && it.revision == prepared.revision
     }
 
+    private fun isReferenced(prepared: PreparedProfile): Boolean = _index.value.profiles.any {
+        it.id == prepared.profileId &&
+            (it.revision == prepared.revision || it.pendingUpdate?.revision == prepared.revision)
+    }
+
     suspend fun discardIfUncommitted(prepared: PreparedProfile) = withContext(Dispatchers.IO) {
         mutex.withLock {
-            if (!isCommitted(prepared)) store.deleteRevision(prepared.profileId, prepared.revision)
+            if (!isReferenced(prepared)) store.deleteRevision(prepared.profileId, prepared.revision)
         }
     }
 
@@ -520,14 +616,12 @@ class ProfileRepository(
             store.deleteProfile(id)
             runCatching { settingsStore.clearSelections(id) }
             runCatching { policyStore.clearProfile(id) }
+            runCatching { nodePrefs.clearProfile(id) }
             _index.value = store.readIndex()
             _currentConfig.value = newCurrent?.let { cid ->
-                remaining.firstOrNull { it.id == cid }?.let { store.readConfig(cid, it.revision) }
+                remaining.firstOrNull { it.id == cid }?.let { store.readConfig(cid, it.revision)?.let(::effective) }
             }
-            runCatching {
-                val manifests = _index.value.profiles.map { store.readManifest(it.id, it.revision) }
-                store.cleanupUnreferencedCache(manifests)
-            }
+            cleanupCaches()
             newCurrent
         }
     }
@@ -543,7 +637,7 @@ class ProfileRepository(
             val newProfiles = index.profiles.map { if (it.id == id) it.copy(name = name) else it }
             store.writeIndex(index.copy(profiles = newProfiles))
             _index.value = store.readIndex()
-            if (_index.value.currentId == id) _currentConfig.value = config.copy(name = name)
+            if (_index.value.currentId == id) _currentConfig.value = effective(config.copy(name = name))
             true
         }
     }
@@ -565,7 +659,7 @@ class ProfileRepository(
             check(index.profiles.any { it.id == id }) { "配置不存在" }
             if (index.currentId != id) store.writeIndex(index.copy(currentId = id))
             _index.value = store.readIndex()
-            _currentConfig.value = index.profiles.firstOrNull { it.id == id }?.let { store.readConfig(id, it.revision) }
+            _currentConfig.value = index.profiles.firstOrNull { it.id == id }?.let { store.readConfig(id, it.revision)?.let(::effective) }
         }
     }
 
@@ -573,6 +667,101 @@ class ProfileRepository(
         val summary = _index.value.profiles.firstOrNull { it.id == id } ?: return@withContext null
         val config = store.readConfig(id, summary.revision) ?: return@withContext null
         WispJsonImporter.export(config, stripSourceUrl = true)
+    }
+
+    /**
+     * Persists one validated background update for a running profile without touching the running
+     * revision or session. Only the latest pending revision is kept; its resources stay referenced.
+     */
+    suspend fun stagePending(prepared: PreparedProfile): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val index = _index.value
+            val summary = index.profiles.firstOrNull { it.id == prepared.profileId } ?: return@withLock false
+            if (prepared.baseRevision != null && summary.revision != prepared.baseRevision) return@withLock false
+            if (!store.revisionExists(prepared.profileId, prepared.revision)) return@withLock false
+            val pending = PendingUpdate(
+                revision = prepared.revision,
+                createdAt = Instant.now().toString(),
+                changes = prepared.changes,
+                warnings = prepared.warnings,
+                fetchedAt = prepared.fetchedAt,
+            )
+            val lastSuccessAt = prepared.fetchedAt ?: summary.lastSuccessAt
+            val userinfo = if (prepared.refreshUserinfo) prepared.userinfo else summary.userinfo
+            val updated = summary.copy(
+                pendingUpdate = pending,
+                lastSuccessAt = lastSuccessAt ?: summary.lastSuccessAt,
+                userinfo = userinfo,
+            )
+            val newProfiles = index.profiles.map { if (it.id == summary.id) updated else it }
+            store.writeIndex(index.copy(profiles = newProfiles))
+            runCatching { store.pruneRevisions(summary.id, setOf(summary.revision, prepared.revision)) }
+            _index.value = store.readIndex()
+            cleanupCaches()
+            true
+        }
+    }
+
+    /** Applies the staged revision after the caller re-validated it; clears pending atomically. */
+    suspend fun promotePending(profileId: String, expectedRevision: String): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val index = _index.value
+            val summary = index.profiles.firstOrNull { it.id == profileId } ?: return@withLock false
+            val pending = summary.pendingUpdate ?: return@withLock false
+            if (pending.revision != expectedRevision) return@withLock false
+            val config = store.readConfig(profileId, expectedRevision) ?: return@withLock false
+            val updated = summary.copy(
+                revision = expectedRevision,
+                updatedAt = config.updatedAt,
+                nodes = config.nodes.size,
+                groups = config.groups.size,
+                rules = config.rules.size,
+                ruleSets = config.ruleSets.size,
+                warningCount = pending.warnings.count { it.severity == Diagnostic.SEV_WARNING },
+                resourceWarnings = pending.warnings.resourceWarnings(),
+                pendingUpdate = null,
+                lastChanges = pending.changes.takeIf { !it.isEmpty } ?: summary.lastChanges,
+            )
+            val newProfiles = index.profiles.map { if (it.id == profileId) updated else it }
+            store.writeIndex(index.copy(profiles = newProfiles))
+            runCatching { store.pruneRevisions(profileId, setOf(expectedRevision)) }
+            _index.value = store.readIndex()
+            if (_index.value.currentId == profileId) _currentConfig.value = effective(config)
+            cleanupCaches()
+            true
+        }
+    }
+
+    suspend fun clearPending(profileId: String, revision: String? = null): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val index = _index.value
+            val summary = index.profiles.firstOrNull { it.id == profileId } ?: return@withLock false
+            val pending = summary.pendingUpdate ?: return@withLock false
+            if (revision != null && pending.revision != revision) return@withLock false
+            val newProfiles = index.profiles.map { if (it.id == profileId) it.copy(pendingUpdate = null) else it }
+            store.writeIndex(index.copy(profiles = newProfiles))
+            runCatching { store.pruneRevisions(profileId, setOf(summary.revision)) }
+            _index.value = store.readIndex()
+            cleanupCaches()
+            true
+        }
+    }
+
+    /** Reads the staged pending revision (raw config + manifest) if it still exists. */
+    suspend fun loadPending(profileId: String): PendingPayload? = withContext(Dispatchers.IO) {
+        val summary = _index.value.profiles.firstOrNull { it.id == profileId } ?: return@withContext null
+        val pending = summary.pendingUpdate ?: return@withContext null
+        val config = store.readConfig(profileId, pending.revision) ?: return@withContext null
+        val manifest = store.readManifest(profileId, pending.revision)
+        PendingPayload(profileId, config, manifest, pending)
+    }
+
+    /** Re-publishes the effective config after node prefs change (alias / local edit). */
+    suspend fun refreshEffective() = withContext(Dispatchers.IO) {
+        val index = _index.value
+        _currentConfig.value = index.currentId?.let { id ->
+            index.profiles.firstOrNull { it.id == id }?.let { store.readConfig(id, it.revision)?.let(::effective) }
+        }
     }
 
     /** Compiles a stored/prepared config against its resource manifest. */
@@ -623,7 +812,7 @@ class ProfileRepository(
         }
         val effectiveScheme = scheme ?: _index.value.profiles.firstOrNull { it.id == config.id }?.scheme
         val result: CompileResult = Compiler.compile(
-            config = config,
+            config = effective(config),
             mode = mode,
             settings = settings,
             selections = selections,
@@ -646,5 +835,6 @@ class ProfileRepository(
         counts = ImportCounts.of(prepared.config),
         warnings = prepared.warnings,
         errors = emptyList(),
+        changes = prepared.changes,
     )
 }

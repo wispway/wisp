@@ -6,6 +6,8 @@ import com.wisp.app.corebridge.CoreBridge
 import com.wisp.app.corebridge.KernelProbeTransport
 import com.wisp.app.data.ConnectionStore
 import com.wisp.app.data.LogStore
+import com.wisp.app.data.MaintenanceStore
+import com.wisp.app.data.NodePrefsStore
 import com.wisp.app.data.NodeProbe
 import com.wisp.app.data.PolicyStore
 import com.wisp.app.data.ProfileRepository
@@ -14,7 +16,9 @@ import com.wisp.app.data.ResourceService
 import com.wisp.app.data.SettingsStore
 import com.wisp.app.data.SpeedTester
 import com.wisp.app.data.WispHttp
+import com.wisp.app.service.AndroidAutoUpdateScheduler
 import com.wisp.app.service.ConnectionNotification
+import com.wisp.app.service.MaintenanceNotification
 import com.wisp.app.service.RunController
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -28,6 +32,8 @@ class AppGraph(val app: Application) {
     val settingsStore = SettingsStore(app)
     val policyStore = PolicyStore(app.filesDir)
     val store = ProfileStore(app.filesDir)
+    val maintenanceStore = MaintenanceStore(app.filesDir)
+    val nodePrefs = NodePrefsStore(app.filesDir)
     val resources = ResourceService(store, http)
     val bridge = CoreBridge(app)
     val logStore = LogStore()
@@ -36,12 +42,15 @@ class AppGraph(val app: Application) {
     val nodeProbe = NodeProbe(probeTransport)
     val speedTester = SpeedTester(scope, nodeProbe)
     val notifications = ConnectionNotification(app)
+    val maintenanceNotifications = MaintenanceNotification(app)
+    val autoUpdateScheduler = AndroidAutoUpdateScheduler(app)
     val repository = ProfileRepository(
         store = store,
         resources = resources,
         http = http,
         settingsStore = settingsStore,
         policyStore = policyStore,
+        nodePrefs = nodePrefs,
         kernelCheck = { json -> bridge.checkConfig(json) },
     )
     val controller = RunController(
@@ -54,19 +63,31 @@ class AppGraph(val app: Application) {
         connections = connections,
         speedTester = speedTester,
         notifications = notifications,
+        maintenanceStore = maintenanceStore,
+        nodePrefs = nodePrefs,
+        autoUpdateScheduler = autoUpdateScheduler,
+        maintenanceNotifications = maintenanceNotifications,
     )
     val ready = CompletableDeferred<Unit>()
 
     fun start() {
         notifications.createChannel()
+        maintenanceNotifications.createChannel()
         controller.start()
         scope.launch(Dispatchers.IO) {
             try {
                 runCatching { settingsStore.ensureProbeSecret() }
                 runCatching { policyStore.initialize() }
+                runCatching { maintenanceStore.initialize() }
+                runCatching { nodePrefs.initialize() }
                 runCatching { bridge.ensureSetup() }
                     .onFailure { logStore.add(LogStore.LEVEL_WARN, "内核初始化失败：${it.message}") }
                 repository.initialize()
+                // Re-assert existing plans (replaces jobs after boot/app update; cancels disabled ones).
+                maintenanceStore.state.value.auto.forEach { (id, prefs) ->
+                    if (prefs.jobId != 0) runCatching { autoUpdateScheduler.schedule(id, prefs) }
+                }
+                runCatching { controller.evaluateAllReminders() }
             } catch (t: Throwable) {
                 Log.w("Wisp", "init failed: ${t.javaClass.simpleName}")
                 logStore.add(LogStore.LEVEL_ERROR, "启动初始化失败：${t.message ?: t.javaClass.simpleName}")

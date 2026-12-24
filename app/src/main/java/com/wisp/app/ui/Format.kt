@@ -1,5 +1,7 @@
 package com.wisp.app.ui
 
+import com.wisp.core.model.ChangeItem
+import com.wisp.core.model.ChangeSummary
 import com.wisp.core.model.Node
 import com.wisp.core.model.NodeTypes
 import java.time.Instant
@@ -79,4 +81,38 @@ fun expireLabel(expireEpochSec: Long, nowMs: Long = System.currentTimeMillis()):
     val md = "${date.monthValue} 月 ${date.dayOfMonth} 日"
     val labeled = if (date.year != now.year) "${date.year} 年 $md" else md
     return if (!date.isAfter(now)) "已于 $labeled 到期" else "$labeled 到期"
+}
+
+/** Compact update change summary: only categories that actually changed, e.g. "节点 新增 1、修改 2；规则 删除 1". */
+fun changeSummaryText(changes: ChangeSummary): String {
+    val parts = mutableListOf<String>()
+    fun part(label: String, added: Int, removed: Int, changed: Int) {
+        val bits = mutableListOf<String>()
+        if (added > 0) bits += "新增 $added"
+        if (removed > 0) bits += "删除 $removed"
+        if (changed > 0) bits += "修改 $changed"
+        if (bits.isNotEmpty()) parts += "$label ${bits.joinToString("、")}"
+    }
+    part("节点", changes.nodesAdded, changes.nodesRemoved, changes.nodesChanged)
+    part("策略组", changes.groupsAdded, changes.groupsRemoved, changes.groupsChanged)
+    part("规则", changes.rulesAdded, changes.rulesRemoved, changes.rulesChanged)
+    part("规则集", changes.ruleSetsAdded, changes.ruleSetsRemoved, changes.ruleSetsChanged)
+    return if (parts.isEmpty()) "内容无变化" else parts.joinToString("；")
+}
+
+/** One line in the expanded change list, e.g. "新增节点 · 香港 01（vless）". Labels carry no credentials. */
+fun changeItemText(item: ChangeItem): String {
+    val verb = when (item.action) {
+        "removed" -> "删除"
+        "changed" -> "修改"
+        else -> "新增"
+    }
+    val kind = when (item.kind) {
+        "node" -> "节点"
+        "group" -> "策略组"
+        "rule" -> "规则"
+        "rule_set" -> "规则集"
+        else -> "项目"
+    }
+    return "$verb$kind · ${item.label}"
 }

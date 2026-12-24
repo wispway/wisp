@@ -1,5 +1,6 @@
 package com.wisp.app.data
 
+import com.wisp.core.model.ChangeSummary
 import com.wisp.core.model.Diagnostic
 import com.wisp.core.model.WispConfig
 import com.wisp.core.model.WispJson
@@ -34,6 +35,19 @@ data class ProfileSummary(
     val resourceWarnings: List<Diagnostic> = emptyList(),
     /** Rule-mode scheme (smart/original/proxy_only). null = profile created before v0.3.0 → original. */
     val scheme: String? = null,
+    /** Latest validated background update waiting to be applied; never more than one. */
+    val pendingUpdate: PendingUpdate? = null,
+    /** Add/remove/change summary of the last applied content update (never credentials/URLs). */
+    val lastChanges: ChangeSummary? = null,
+)
+
+@Serializable
+data class PendingUpdate(
+    val revision: String,
+    val createdAt: String,
+    val changes: ChangeSummary = ChangeSummary(),
+    val warnings: List<Diagnostic> = emptyList(),
+    val fetchedAt: String? = null,
 )
 
 @Serializable
@@ -186,10 +200,10 @@ class ProfileStore(val filesDir: File) {
         runCatching { profileDir(profileId).deleteRecursively() }
     }
 
-    fun pruneRevisions(profileId: String, keepRevision: String) {
+    fun pruneRevisions(profileId: String, keepRevisions: Set<String>) {
         val dir = profileDir(profileId)
         dir.listFiles()?.forEach { child ->
-            if (child.isDirectory && child.name != keepRevision) {
+            if (child.isDirectory && child.name !in keepRevisions) {
                 runCatching { child.deleteRecursively() }
             }
         }
@@ -198,12 +212,14 @@ class ProfileStore(val filesDir: File) {
     /** Removes unreferenced revision directories and stale work directories left by a crash/kill. */
     fun cleanupOnStartup() {
         val index = readIndex()
-        val referenced = index.profiles.associate { it.id to it.revision }
+        val referenced = index.profiles.associate { p ->
+            p.id to (listOfNotNull(p.revision, p.pendingUpdate?.revision).toSet())
+        }
         profilesDir.listFiles()?.forEach { child ->
             if (child.isDirectory) {
                 val keep = referenced[child.name]
                 child.listFiles()?.forEach { rev ->
-                    if (rev.isDirectory && rev.name != keep) runCatching { rev.deleteRecursively() }
+                    if (rev.isDirectory && (keep == null || rev.name !in keep)) runCatching { rev.deleteRecursively() }
                 }
                 if (!referenced.containsKey(child.name)) runCatching { child.deleteRecursively() }
             }

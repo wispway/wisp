@@ -255,20 +255,32 @@ private fun NodesSection(
 ) {
     val c = LocalWispColors.current
     val speed by graph.speedTester.results.collectAsStateWithLifecycle()
+    val nodePrefs by graph.nodePrefs.state.collectAsStateWithLifecycle()
+    val prefMap = nodePrefs.profiles[config.id].orEmpty()
     var query by rememberSaveable(config.id) { mutableStateOf("") }
     var searching by rememberSaveable(config.id) { mutableStateOf(false) }
     var sortMode by rememberSaveable(config.id) { mutableIntStateOf(0) } // 0 默认, 1 名称, 2 延迟
-    val shown = remember(config.nodes, query, sortMode, speed) {
+    val shown = remember(config.nodes, query, sortMode, speed, prefMap) {
         val q = query.trim()
         val filtered = if (q.isEmpty()) config.nodes else config.nodes.filter {
             it.name.contains(q, ignoreCase = true) || it.server.contains(q, ignoreCase = true) ||
                 it.type.contains(q, ignoreCase = true)
         }
-        when (sortMode) {
+        val ordered = when (sortMode) {
             1 -> filtered.sortedBy { it.name.lowercase() }
             2 -> filtered.sortedBy { (speed[it.id] as? SpeedState.Success)?.delayMs ?: Int.MAX_VALUE }
             else -> filtered
         }
+        // Pinned nodes always stay on top; favorites float first within the default order.
+        ordered.sortedWith(
+            compareBy<Node> { if (prefMap[it.id]?.pinned == true) 0 else 1 }
+                .thenBy { if (sortMode == 0 && prefMap[it.id]?.favorite == true) 0 else 1 },
+        )
+    }
+    val openDetail: (Node) -> Unit = { node ->
+        sheets.open(SheetSpec("node-${node.id}") { ctl ->
+            NodeDetailSheet(graph, config.id, node.id, ctl)
+        })
     }
     val choiceIds = remember(view.choices) { view.choices.map { it.id }.toSet() }
 
@@ -350,6 +362,7 @@ private fun NodesSection(
             val st = speed[node.id]
             val manualSelected = !view.isAuto && view.selectedId == node.id
             val selectable = node.id in choiceIds
+            val np = prefMap[node.id]
             Row(
                 modifier = Modifier.fillMaxWidth().heightIn(min = 57.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -358,7 +371,7 @@ private fun NodesSection(
                 Pressable(
                     onClick = {
                         if (selectable && !manualSelected) graph.controller.selectGroupMember(view.groupId, node.id)
-                        else sheets.showNode(node)
+                        else openDetail(node)
                     },
                     modifier = Modifier.weight(1f),
                     stateDescription = if (manualSelected) "已选中" else "未选中",
@@ -373,13 +386,24 @@ private fun NodesSection(
                             }
                         }
                         Column(Modifier.weight(1f)) {
-                            Text(
-                                node.name,
-                                style = WispType.bodyStrong.copy(fontWeight = if (manualSelected) FontWeight.SemiBold else FontWeight.Medium),
-                                color = c.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    node.name,
+                                    style = WispType.bodyStrong.copy(fontWeight = if (manualSelected) FontWeight.SemiBold else FontWeight.Medium),
+                                    color = c.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (np?.pinned == true) {
+                                    Spacer(Modifier.width(5.dp))
+                                    Icon(WispIcons.Pin, contentDescription = "已置顶", tint = c.accent, modifier = Modifier.size(15.dp))
+                                }
+                                if (np?.favorite == true) {
+                                    Spacer(Modifier.width(5.dp))
+                                    Icon(WispIcons.Star, contentDescription = "已收藏", tint = c.accent, modifier = Modifier.size(15.dp))
+                                }
+                            }
                             Spacer(Modifier.height(3.dp))
                             Text(nodeProtocolLabel(node), style = WispType.caption, color = c.mid, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
@@ -389,23 +413,17 @@ private fun NodesSection(
                     state = st,
                     live = live,
                     onTest = { graph.controller.testNodes(listOf(node.id)) },
-                    modifier = Modifier.padding(end = 8.dp),
+                    modifier = Modifier.padding(end = 0.dp),
+                )
+                IconTool(
+                    WispIcons.More,
+                    "节点操作",
+                    onClick = { openDetail(node) },
+                    tint = c.mid,
                 )
             }
         }
     }
-}
-
-private fun SheetController.showNode(node: Node) {
-    open(SheetSpec("node-${node.id}") { ctl ->
-        SheetHeader(title = "节点详情", controller = ctl)
-        SheetPanel {
-            InfoLine("名称", node.name)
-            InfoLine("协议", nodeProtocolLabel(node))
-            InfoLine("服务器", node.server)
-            InfoLine("端口", node.port.toString())
-        }
-    })
 }
 
 @Composable

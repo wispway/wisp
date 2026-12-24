@@ -6,7 +6,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -14,16 +17,23 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.wisp.app.AppGraph
+import com.wisp.app.data.AutoUpdatePrefs
+import com.wisp.app.data.PendingUpdate
 import com.wisp.app.data.ProfileSummary
 import com.wisp.app.feature.home.ImportOptions
 import com.wisp.app.service.ImportOutcome
+import com.wisp.app.ui.ChoiceChip
 import com.wisp.app.ui.LaterButton
+import com.wisp.app.ui.LocalPageHorizontalPadding
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.Panel
 import com.wisp.app.ui.Pressable
@@ -35,8 +45,14 @@ import com.wisp.app.ui.SheetHeader
 import com.wisp.app.ui.SheetHint
 import com.wisp.app.ui.SheetPanel
 import com.wisp.app.ui.SheetRow
+import com.wisp.app.ui.ToggleRow
+import com.wisp.app.ui.WispIcons
 import com.wisp.app.ui.WispType
+import com.wisp.app.ui.changeItemText
+import com.wisp.app.ui.changeSummaryText
 import com.wisp.app.ui.relativeTime
+import com.wisp.core.model.ChangeSummary
+import kotlinx.coroutines.launch
 
 enum class ImportKind { ADD, SCAN, PHOTO, URL, PASTE, FILE }
 
@@ -308,10 +324,14 @@ fun ImportResultSheet(
     }
 }
 
-/** Profile detail / management sheet: rename, export, share, local replace, delete. */
+/**
+ * Profile detail / management sheet: subscription maintenance (auto update + reminders),
+ * pending background update apply, last change summary, rename, export, share, local replace, delete.
+ */
 @Composable
 fun ProfileDetailSheet(
     controller: SheetController,
+    graph: AppGraph,
     profile: ProfileSummary,
     onRename: () -> Unit,
     onExport: () -> Unit,
@@ -320,11 +340,77 @@ fun ProfileDetailSheet(
     onDelete: () -> Unit,
 ) {
     val c = LocalWispColors.current
-    val isSubscription = !profile.sourceUrl.isNullOrBlank()
-    SheetHeader(title = profile.name, subtitle = "${if (isSubscription) "订阅" else "本地"} · ${profile.nodes} 个节点", controller = controller)
+    val scope = rememberCoroutineScope()
+    val index by graph.repository.index.collectAsStateWithLifecycle()
+    val live = index.profiles.firstOrNull { it.id == profile.id } ?: profile
+    val maintenance by graph.maintenanceStore.state.collectAsStateWithLifecycle()
+    val prefs = maintenance.auto[live.id] ?: AutoUpdatePrefs()
+    val isSubscription = !live.sourceUrl.isNullOrBlank()
+    SheetHeader(
+        title = live.name,
+        subtitle = "${if (isSubscription) "订阅" else "本地"} · ${live.nodes} 个节点",
+        controller = controller,
+    )
+    live.pendingUpdate?.let { pending ->
+        PendingUpdatePanel(controller, graph, live.id, pending)
+        Spacer(Modifier.height(12.dp))
+    }
+    if (live.pendingUpdate == null) {
+        live.lastChanges?.takeIf { !it.isEmpty }?.let { changes ->
+            ChangeSummaryBlock(title = "最近更新", changes = changes)
+            Spacer(Modifier.height(12.dp))
+        }
+    }
     SheetPanel {
-        SheetRow(title = "最后成功时间", value = relativeTime(profile.lastSuccessAt ?: profile.updatedAt))
-        RowDivider(Modifier.padding(horizontal = 20.dp))
+        SheetRow(title = "最后成功时间", value = relativeTime(live.lastSuccessAt ?: live.updatedAt))
+        if (isSubscription) {
+            RowDivider(Modifier.padding(horizontal = 20.dp))
+            ToggleRow(
+                title = "自动更新",
+                checked = prefs.enabled,
+                onChange = { on ->
+                    scope.launch { graph.controller.setAutoUpdate(live.id, prefs.copy(enabled = on)) }
+                },
+            )
+            if (prefs.enabled) {
+                RowDivider(Modifier.padding(horizontal = 20.dp))
+                AutoUpdateIntervalRow(
+                    selectedHours = prefs.intervalHours,
+                    onSelect = { hours ->
+                        scope.launch { graph.controller.setAutoUpdate(live.id, prefs.copy(intervalHours = hours)) }
+                    },
+                )
+                RowDivider(Modifier.padding(horizontal = 20.dp))
+                ToggleRow(
+                    title = "仅 Wi-Fi 更新",
+                    checked = prefs.wifiOnly,
+                    onChange = { on ->
+                        scope.launch { graph.controller.setAutoUpdate(live.id, prefs.copy(wifiOnly = on)) }
+                    },
+                )
+            }
+            RowDivider(Modifier.padding(horizontal = 20.dp))
+            ToggleRow(
+                title = "到期提醒",
+                subtitle = "提前 3 天",
+                checked = prefs.expiryReminder,
+                onChange = { on ->
+                    scope.launch { graph.controller.setAutoUpdate(live.id, prefs.copy(expiryReminder = on)) }
+                },
+            )
+            RowDivider(Modifier.padding(horizontal = 20.dp))
+            ToggleRow(
+                title = "流量提醒",
+                subtitle = "剩余不足 10%",
+                checked = prefs.lowQuotaReminder,
+                onChange = { on ->
+                    scope.launch { graph.controller.setAutoUpdate(live.id, prefs.copy(lowQuotaReminder = on)) }
+                },
+            )
+        }
+    }
+    Spacer(Modifier.height(12.dp))
+    SheetPanel {
         SheetRow(title = "重命名", onClick = { controller.close(); onRename() })
         RowDivider(Modifier.padding(horizontal = 20.dp))
         SheetRow(title = "导出配置", onClick = { controller.close(); onExport() })
@@ -338,6 +424,130 @@ fun ProfileDetailSheet(
         SheetRow(title = "删除配置", titleColor = c.red, onClick = { controller.close(); onDelete() })
     }
     SheetHint("导出文件包含节点凭据与可能带令牌的资源地址，不含原订阅地址。")
+}
+
+@Composable
+private fun AutoUpdateIntervalRow(selectedHours: Int, onSelect: (Int) -> Unit) {
+    val c = LocalWispColors.current
+    val pad = LocalPageHorizontalPadding.current
+    Column(Modifier.fillMaxWidth().padding(horizontal = pad, vertical = 10.dp)) {
+        Text("更新间隔", style = WispType.body, color = c.ink)
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AutoUpdatePrefs.INTERVALS.forEach { hours ->
+                ChoiceChip(
+                    text = "每 $hours 小时",
+                    selected = selectedHours == hours,
+                    onClick = { onSelect(hours) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PendingUpdatePanel(
+    controller: SheetController,
+    graph: AppGraph,
+    profileId: String,
+    pending: PendingUpdate,
+) {
+    val c = LocalWispColors.current
+    val pad = LocalPageHorizontalPadding.current
+    SheetPanel {
+        Column(Modifier.fillMaxWidth().padding(horizontal = pad, vertical = 14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("待应用更新", style = WispType.bodyStrong, color = c.ink, modifier = Modifier.weight(1f))
+                Text(relativeTime(pending.createdAt), style = WispType.caption, color = c.mid)
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(changeSummaryText(pending.changes), style = WispType.label, color = c.mid, lineHeight = 22.sp)
+            ChangeItemsToggle(pending.changes)
+            Spacer(Modifier.height(4.dp))
+            Text("下次连接前自动生效；立即应用会重新加载当前连接。", style = WispType.caption, color = c.mid, lineHeight = 20.sp)
+            Spacer(Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RowAction(
+                    text = "忽略",
+                    color = c.mid,
+                    onClick = {
+                        controller.close()
+                        graph.controller.discardPending(profileId)
+                    },
+                )
+                Spacer(Modifier.width(16.dp))
+                RowAction(
+                    text = "立即应用",
+                    onClick = {
+                        controller.close()
+                        graph.controller.applyPending(profileId)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChangeSummaryBlock(title: String, changes: ChangeSummary) {
+    val c = LocalWispColors.current
+    val pad = LocalPageHorizontalPadding.current
+    SheetPanel {
+        Column(Modifier.fillMaxWidth().padding(horizontal = pad, vertical = 14.dp)) {
+            Text(title, style = WispType.bodyStrong, color = c.ink)
+            Spacer(Modifier.height(4.dp))
+            Text(changeSummaryText(changes), style = WispType.label, color = c.mid, lineHeight = 22.sp)
+            ChangeItemsToggle(changes)
+        }
+    }
+}
+
+@Composable
+private fun ChangeItemsToggle(changes: ChangeSummary) {
+    if (changes.items.isEmpty()) return
+    val c = LocalWispColors.current
+    var expanded by remember(changes) { mutableStateOf(false) }
+    Pressable(
+        onClick = { expanded = !expanded },
+        modifier = Modifier.fillMaxWidth(),
+        stateDescription = if (expanded) "已展开" else "已折叠",
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                if (expanded) "收起明细" else "查看明细",
+                style = WispType.label,
+                color = c.accent,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                if (expanded) WispIcons.Up else WispIcons.Down,
+                contentDescription = null,
+                tint = c.accent,
+                modifier = Modifier.height(20.dp),
+            )
+        }
+    }
+    if (expanded) {
+        Column(
+            modifier = Modifier.padding(bottom = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            changes.items.forEach { item ->
+                Text(changeItemText(item), style = WispType.caption, color = c.mid, lineHeight = 20.sp)
+            }
+            val more = changes.total - changes.items.size
+            if (more > 0) {
+                Text("另有 $more 项变化未列出", style = WispType.caption, color = c.quiet)
+            }
+        }
+    }
 }
 
 /** Local profile update: pick a replacement file or paste new content. */

@@ -47,8 +47,16 @@ data class AppSettings(
     }
 }
 
+/** Narrow settings surface used by profile storage/update code (fakeable in JVM tests). */
+interface SettingsPort {
+    val flow: Flow<AppSettings>
+    suspend fun current(): AppSettings
+    suspend fun replaceSelections(profileId: String, selections: Map<String, String>)
+    suspend fun clearSelections(profileId: String)
+}
+
 /** Device-level preferences (CONTRACT §7.2). Profile-specific data stays in ProfileStore. */
-class SettingsStore(context: Context) {
+class SettingsStore(context: Context) : SettingsPort {
     private val appContext = context.applicationContext
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -70,7 +78,7 @@ class SettingsStore(context: Context) {
         val darkTheme = intPreferencesKey("dark_theme")
     }
 
-    val flow: Flow<AppSettings> = appContext.wispDataStore.data.map { p ->
+    override val flow: Flow<AppSettings> = appContext.wispDataStore.data.map { p ->
         val selections = runCatching {
             json.decodeFromString<Map<String, Map<String, String>>>(p[Keys.savedSelections] ?: "{}")
         }.getOrDefault(emptyMap())
@@ -103,7 +111,7 @@ class SettingsStore(context: Context) {
         )
     }
 
-    suspend fun current(): AppSettings = flow.first()
+    override suspend fun current(): AppSettings = flow.first()
 
     private fun normalizeMode(value: String?): String? = when (value) {
         AppSettings.MODE_RULE, AppSettings.MODE_GLOBAL, AppSettings.MODE_DIRECT -> value
@@ -139,7 +147,7 @@ class SettingsStore(context: Context) {
         }
     }
 
-    suspend fun replaceSelections(profileId: String, selections: Map<String, String>) {
+    override suspend fun replaceSelections(profileId: String, selections: Map<String, String>) {
         appContext.wispDataStore.edit { p ->
             val current = runCatching {
                 json.decodeFromString<Map<String, Map<String, String>>>(p[Keys.savedSelections] ?: "{}")
@@ -149,7 +157,7 @@ class SettingsStore(context: Context) {
         }
     }
 
-    suspend fun clearSelections(profileId: String) {
+    override suspend fun clearSelections(profileId: String) {
         appContext.wispDataStore.edit { p ->
             val current = runCatching {
                 json.decodeFromString<Map<String, Map<String, String>>>(p[Keys.savedSelections] ?: "{}")

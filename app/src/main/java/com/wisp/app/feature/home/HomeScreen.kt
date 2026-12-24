@@ -232,7 +232,7 @@ fun HomeScreen(
                 onRetryResources = { summary?.let { graph.controller.retryResourcesFromUi(it.id) } },
             )
         }
-        if (live && state.policyDirty) {
+        if (live && (state.policyDirty || state.nodeDirty)) {
             Spacer(Modifier.height(16.dp))
             PolicyDirtyPanel(graph)
         }
@@ -328,6 +328,7 @@ private fun ConfigRow(
     val interaction = remember { MutableInteractionSource() }
     val busy = update?.busy == true
     val failed = update?.ok == false
+    val pending = summary?.pendingUpdate != null
     val hasResourceIssue = summary != null && summary.activeResourceWarnings().isNotEmpty()
     Row(
         modifier = Modifier
@@ -349,6 +350,7 @@ private fun ConfigRow(
             val (line, color) = when {
                 failed -> (update?.failureText ?: "更新失败，已保留当前配置") to c.warn
                 busy -> "正在更新…" to c.mid
+                pending -> "后台更新待应用" to c.accent
                 hasResourceIssue -> "部分资源需要处理" to c.warn
                 else -> configSubline(summary, isSubscription) to c.mid
             }

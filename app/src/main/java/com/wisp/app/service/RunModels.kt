@@ -6,6 +6,7 @@ import com.wisp.app.corebridge.CoreGroupItem
 import com.wisp.app.corebridge.CoreStatus
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.ProxyMode
+import com.wisp.core.model.ChangeSummary
 import com.wisp.core.model.Codes
 import com.wisp.core.model.Diagnostic
 
@@ -63,6 +64,10 @@ data class UpdateUi(
     val resourceRetry: Boolean = false,
     val error: UiError? = null,
     val partial: Boolean = false,
+    /** Background (auto) update result: shown in profile details, never spins the manual button. */
+    val background: Boolean = false,
+    /** Add/remove/change summary of this update, compared with the previously applied revision. */
+    val changes: ChangeSummary? = null,
 ) {
     val failureText: String get() = when {
         error?.code == Codes.E_APP_004 -> "恢复失败，已断开连接"
@@ -96,6 +101,8 @@ data class RunState(
     val updates: Map<String, UpdateUi> = emptyMap(),
     /** True when policy edits were saved while connected and have not been reloaded yet. */
     val policyDirty: Boolean = false,
+    /** True when local node parameter edits were saved while connected and need a reload. */
+    val nodeDirty: Boolean = false,
 )
 
 data class ConnectionUi(
