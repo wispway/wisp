@@ -2,7 +2,7 @@
 
 个人自用的 Android 代理客户端，基于 sing-box。导入自己的订阅或一条分享链接即可选节点、连接；从策略组、活动连接和日志查看流量实际走向。
 
-- **开发入口**：[当前进度与下一步](docs/HANDOFF.md)。换会话也从这里继续。
+- **开发入口**：[当前进度与下一步](docs/HANDOFF.md)。v0.3.0 待开发，范围见 [PRD §3.5](docs/PRD.md)，验证见 [CONTRACT §10](docs/CONTRACT.md)。
 - **v0.2.0**：已通过用户真机验收，本地标签 `v0.2.0`。[功能与界面基准](docs/PRD.md) §3.3–3.4 · [浏览器离线预览](docs/preview/index.html)（示例数据，不是安装包）。
 - **首版平台**：Android 8.0+（minSdk 26），仅 `arm64-v8a`，简体中文；最终验收机为一加 Ace 5（ColorOS / Android 15）。
 - **本地优先**：自备节点，不经营网络服务；无账号、遥测或第三方统计。真实订阅和节点凭据只放本地，不提交仓库。
@@ -20,7 +20,7 @@
 | 文档 | 解决的问题 |
 | --- | --- |
 | [HANDOFF](docs/HANDOFF.md) | 现在从哪一步做起，做到什么程度交付 |
-| [PRD](docs/PRD.md) | 16 项功能、12 项验收场景、后续功能 |
+| [PRD](docs/PRD.md) | 当前迭代、界面基准和旧版验收场景 |
 | [ARCH](docs/ARCH.md) | 模块职责、Android 集成、数据流与自测 |
 | [CONTRACT](docs/CONTRACT.md) | 字段、导入转换、路由与 DNS、状态机、错误码、回归用例 |
 | [DECISIONS](docs/DECISIONS.md) | 已选方案、理由和需要实测确认的内核能力 |
@@ -42,7 +42,7 @@ bash scripts/fetch-libbox.sh
 adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 
-Windows PowerShell 用 `.\gradlew.bat` 代替 `./gradlew`。CI 执行相同的单测和 lint，打包 `:app:assembleDebug`。x86_64 模拟器用 `./gradlew -PwispEmulator :app:assembleDebug`，该参数不改变 release 的 ABI。候选包为 Android Debug 证书 v2 测试签名；已构建的验收包与校验值见 [交接](docs/HANDOFF.md)。
+Windows PowerShell 用 `.\gradlew.bat` 代替 `./gradlew`。CI 执行相同的单测和 lint，打包 `:app:assembleDebug`。x86_64 模拟器用 `./gradlew -PwispEmulator :app:assembleDebug`，该参数不改变 release 的 ABI。候选包为 Android Debug 证书 v2 测试签名；上一版验收包与校验值见 `git show v0.2.0:docs/HANDOFF.md`。
 
 ## AC-09 系统 DNS 查询检查方法
 
