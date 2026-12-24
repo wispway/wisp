@@ -2,6 +2,15 @@
 
 **2026-12-24｜从本地标签 `v0.3.0` 继续开发 v0.4.0。** 标签是本轮审计修复基线，不代表已发布或修复后真机全项通过。代码 `08c19bd`，未推送。上一轮测试与已知限制见 `git show 0d74d7c:docs/HANDOFF.md`。
 
+## v0.4.0 阶段进展（最新状态见本节）
+
+- [x] **品牌、图标与液态玻璃基座（阶段 0）**：原创标志主源 `docs/brand/wisp-logo.svg`（及单色源 `wisp-logo-monochrome.svg`），蓝渐变圆角方底 + 流光「W」+ 右上光点；全套自适应（含圆形）与 `<monochrome>` 图标、Android 12+ 原生启动页主题图标、通知白剪影图标、QS 磁贴图标。`WispIcons` 统一 24 viewport / 1.85dp 圆角笔画与配对实心图标（五底栏成对、返回/右箭头 `autoMirror`）。自研液态玻璃 `ui/glass/LiquidGlass.kt`（不引入外部模糊库）：`GlassSourceNode` 把真实背景子树录制进 `GraphicsLayer` 并通知玻璃节点 draw 失效（不触发重组）；`LiquidGlassNode` 按相交区域截取、AGSL SDF 圆角透镜边缘折射 + `RenderEffect` 模糊（API 33+ `REFRACT`，无色散绿色色边）、API 31–32 纯模糊（`BLUR`）、API 26–30 / 非硬件 canvas / 低内存设备实色降级（`SOLID`），叠加遮字 tint 与顶部高光描边，外圈 `.clip` 保证圆角不漏模糊。玻璃仅用于底栏、电源开关胶囊和浮层外壳（浮层内部正文仍 `c.paper` 实底）；底栏选中胶囊与分段选择器用 `graphicsLayer` 平移（不改测量尺寸、无负间距），按压反馈为 0.976 缩放 + 透明度过渡。
+- 基座验证（模拟器 `WispAudit34`，Android 14 / API 34 x86_64，`-PwispEmulator` debug 包）：`:core:test :app:testDebugUnitTest` 通过（含新增 `LiquidGlassTest` 分级与折射边界、`AppLogicTest` 日志前缀去重）。实装确认：浅色/深色首页与玻璃开关胶囊、玻璃底栏悬浮在滚动日志上（下层文字模糊且不可辨认，局部边缘折射可见，截图 `D` 阶段统一归档）、浮层玻璃外壳 + 实底正文、启动/冷连接成功、状态栏 VPN 钥匙旁 W 剪影图标可见、桌面圆遮罩自适应图标（蓝底 W + 光点）在 safe zone 内（光点最远半径约 30.2dp < 33dp）。`Panel` 边框恢复 `c.edge` 原低 alpha（修正此前误写 `copy(alpha=0.55f)` 导致的深框）；日志消息去掉重复的 `DEBUG/INFO` 前缀避免「DEBUG DEBUG[…]」。版本升至 `0.4.0 (5)`，HTTP/NodeProbe UA 动态取 `BuildConfig.VERSION_NAME`。
+- [ ] **阶段 A 切网恢复与按网络自动策略**（下一步）
+- [ ] **阶段 B 故障转移、自动优选与跨订阅查找**
+- [ ] **阶段 C 真实连接详情与临时例外**
+- [ ] **阶段 D 统一打磨与终验**（五页/弹层深浅色、小屏大字、API 26 降级说明、动画 1× 与 0 反向连点、帧耗时对比、录屏、arm64 release 覆盖包）
+
 ## 下一会话从这里开始
 
 1. 先读 [PRD §3.6](PRD.md)、[CONTRACT §11](CONTRACT.md) 和 [ARCH §1](ARCH.md)。其余按需读，已有功能见 PRD §3.5、CONTRACT §10。保留用户已有改动，不提交测试数据、订阅或密钥。

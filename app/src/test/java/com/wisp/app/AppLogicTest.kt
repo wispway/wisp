@@ -76,4 +76,17 @@ class AppLogicTest {
         assertTrue(res.warnings.any { "已移除" in it })
         assertTrue(res.warnings.any { "不是手选组" in it })
     }
+
+    @Test
+    fun logStoreStripsDuplicateCoreLevelPrefix() {
+        val store = LogStore()
+        store.addCore(
+            listOf(
+                com.wisp.app.corebridge.CoreLogLine(level = 4, message = "INFO[0036] dns: exchange example.com", timestampMs = 1L),
+            ),
+        )
+        assertEquals("[0036] dns: exchange example.com", store.lines.value.first().message)
+        store.add(4, "已保存配置：测试")
+        assertEquals("已保存配置：测试", store.lines.value.last().message)
+    }
 }

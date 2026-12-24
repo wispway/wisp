@@ -6,8 +6,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -44,7 +46,9 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -62,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wisp.app.AppGraph
 import com.wisp.app.WispApplication
+import com.wisp.app.ui.glass.liquidGlass
 
 @Composable
 fun rememberGraph(): AppGraph {
@@ -101,7 +106,7 @@ fun WispPage(
     modifier: Modifier = Modifier,
     actions: (@Composable RowScope.() -> Unit)? = null,
     backgroundTint: Boolean = false,
-    contentPadding: PaddingValues = PaddingValues(bottom = 96.dp),
+    contentPadding: PaddingValues = PaddingValues(bottom = 118.dp),
     scrollState: androidx.compose.foundation.ScrollState = rememberScrollState(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -178,7 +183,7 @@ private fun PageTint() {
     }
 }
 
-/** Solid content panel; lists and sheets never use blur (PRD §3.4). */
+/** Solid content panel; lists and body text stay crisp on opaque surfaces (PRD §3.4/§3.6). */
 @Composable
 fun Panel(
     modifier: Modifier = Modifier,
@@ -190,7 +195,8 @@ fun Panel(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(padding),
+            .padding(padding)
+            .border(1.dp, c.edge, shape),
         color = c.panel,
         shape = shape,
         shadowElevation = 0.dp,
@@ -225,7 +231,10 @@ fun RowDivider(modifier: Modifier = Modifier, indent: androidx.compose.ui.unit.D
     )
 }
 
-/** 48dp+ touch target that only dims while pressed; no ripple waves. */
+/**
+ * 48dp+ touch target with a bounded graphicsLayer press response (scale/dim only, never layout size).
+ * Pure draw transforms cannot produce negative spacing during rapid reversals or at 0x animations.
+ */
 @Composable
 fun Pressable(
     onClick: () -> Unit,
@@ -237,15 +246,32 @@ fun Pressable(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        if (pressed && enabled) 0.976f else 1f,
+        animationSpec = spring(stiffness = 680f, dampingRatio = 0.9f),
+        label = "pressScale",
+    )
+    val alpha by animateFloatAsState(
+        if (pressed && enabled) 0.8f else 1f,
+        animationSpec = spring(stiffness = 760f, dampingRatio = 1f),
+        label = "pressAlpha",
+    )
     val action = if (checked == null) {
         Modifier.clickable(interactionSource = interaction, indication = null, enabled = enabled, role = role, onClick = onClick)
     } else {
         Modifier.toggleable(checked, interaction, indication = null, enabled = enabled, role = role) { onClick() }
     }
     Box(
-        modifier = modifier.then(action).then(
-            if (stateDescription != null) Modifier.semantics { this.stateDescription = stateDescription } else Modifier,
-        ),
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                this.alpha = alpha
+            }
+            .then(action).then(
+                if (stateDescription != null) Modifier.semantics { this.stateDescription = stateDescription } else Modifier,
+            ),
         content = content,
     )
 }
@@ -295,7 +321,7 @@ fun WispRow(
                 enabled = enabled,
                 role = Role.Button,
                 onClick = onClick,
-            ),
+            ), // WispRow keeps layout-stable clicks
         )
     } else base
     Row(
@@ -404,17 +430,27 @@ fun PowerToggle(
             .heightIn(min = 48.dp)
             .semantics { this.role = Role.Switch },
     ) {
+        val glassState = com.wisp.app.ui.glass.LocalWispGlassState.current
+        val glassStyle = com.wisp.app.ui.glass.rememberLiquidGlassStyle()
+        val capsuleMod = if (glassState != null) {
+            Modifier.liquidGlass(glassState, cornerRadius = 25.dp, style = glassStyle, blurRadius = 16.dp, refraction = 9.dp)
+        } else {
+            Modifier.background(c.glass, RoundedCornerShape(25.dp)).border(1.dp, c.lip, RoundedCornerShape(25.dp))
+        }
         Row(
-            modifier = Modifier.heightIn(min = 48.dp).padding(start = 4.dp),
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .then(capsuleMod)
+                .padding(start = 13.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 status,
                 style = WispType.label,
-                fontWeight = FontWeight.Medium,
-                color = c.ink,
+                fontWeight = FontWeight.SemiBold,
+                color = if (checked) c.accent else c.ink,
                 maxLines = 1,
-                modifier = Modifier.padding(end = 11.dp),
+                modifier = Modifier.padding(end = 10.dp),
             )
             WispToggle(checked = checked)
         }
@@ -505,41 +541,57 @@ fun WispSegment(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(13.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(c.track)
             .padding(3.dp),
     ) {
-        val fraction = 1f / options.size.coerceAtLeast(1)
-        Row(Modifier.fillMaxWidth()) {
-            options.forEachIndexed { i, label ->
-                val active = i == selectedIndex
-                Pressable(
-                    onClick = { if (enabled) onSelect(i) },
-                    enabled = enabled,
-                    role = Role.Tab,
-                    stateDescription = if (active) "已选中" else "未选中",
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 40.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (active) c.selected else Color.Transparent),
-                ) {
-                    Box(Modifier.fillMaxWidth().heightIn(min = 40.dp), contentAlignment = Alignment.Center) {
-                        Text(
-                            label,
-                            style = WispType.label.copy(fontSize = 14.8.sp),
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                            color = c.ink,
-                            textAlign = TextAlign.Center,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+            val count = options.size.coerceAtLeast(1)
+        val boundedIndex = selectedIndex.coerceIn(0, count - 1)
+        val indexAnim by animateFloatAsState(
+            boundedIndex.toFloat(),
+            animationSpec = spring(stiffness = 620f, dampingRatio = 0.86f),
+            label = "segmentIndex",
+        )
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val cellWidth = maxWidth / count
+            Box(
+                Modifier
+                    .width(cellWidth)
+                    .heightIn(min = 40.dp)
+                    .graphicsLayer {
+                        translationX = indexAnim.coerceIn(0f, (count - 1).toFloat()) * size.width
+                    }
+                    .shadow(3.dp, RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(c.selected),
+            )
+            Row(Modifier.fillMaxWidth()) {
+                options.forEachIndexed { i, label ->
+                    val active = i == selectedIndex
+                    Pressable(
+                        onClick = { if (enabled) onSelect(i) },
+                        enabled = enabled,
+                        role = Role.Tab,
+                        stateDescription = if (active) "已选中" else "未选中",
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 40.dp),
+                    ) {
+                        Box(Modifier.fillMaxWidth().heightIn(min = 40.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                label,
+                                style = WispType.label.copy(fontSize = 14.8.sp),
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                color = c.ink,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
         }
-        // A 1px measure keeps the fraction referenced for future animated segments.
-        if (fraction < 0f) Spacer(Modifier.width(0.dp))
     }
 }
 

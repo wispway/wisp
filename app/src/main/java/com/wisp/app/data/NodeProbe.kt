@@ -227,7 +227,7 @@ class NodeProbe(
         val request = buildString {
             append(method).append(' ').append(path).append(" HTTP/1.1\r\n")
             append("Host: ").append(hostHeader).append("\r\n")
-            append("User-Agent: Wisp/0.3.0\r\n")
+            append("User-Agent: Wisp/${com.wisp.app.BuildConfig.VERSION_NAME}\r\n")
             append("Accept: ").append(accept.replace(Regex("[\\r\\n]"), " ")).append("\r\n")
             append("Accept-Encoding: identity\r\n")
             append("Connection: close\r\n")

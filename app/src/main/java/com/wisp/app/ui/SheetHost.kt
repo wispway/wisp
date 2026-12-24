@@ -2,6 +2,9 @@ package com.wisp.app.ui
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.graphicsLayer
+import com.wisp.app.ui.glass.liquidGlass
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -49,7 +52,13 @@ fun SheetHost(stack: List<SheetSpec>, controller: SheetController) {
     BackHandler(onBack = { controller.close() })
     var shown by remember(current.id) { mutableStateOf(false) }
     LaunchedEffect(current.id) { shown = true }
-    val progress by animateFloatAsState(if (shown) 1f else 0f, label = "sheet")
+    val progress by animateFloatAsState(
+        if (shown) 1f else 0f,
+        animationSpec = androidx.compose.animation.core.spring(stiffness = 520f, dampingRatio = 0.88f),
+        label = "sheet",
+    )
+    val glassState = com.wisp.app.ui.glass.LocalWispGlassState.current
+    val glassStyle = com.wisp.app.ui.glass.rememberLiquidGlassStyle()
     Box(
         Modifier
             .fillMaxSize()
@@ -63,24 +72,49 @@ fun SheetHost(stack: List<SheetSpec>, controller: SheetController) {
         Box(
             Modifier
                 .fillMaxSize()
-                .padding(top = 64.dp),
+                .padding(top = 56.dp, start = 8.dp, end = 8.dp, bottom = 10.dp)
+                .graphicsLayer {
+                    translationY = (1f - progress.coerceIn(0f, 1f)) * 180.dp.toPx()
+                },
             contentAlignment = Alignment.BottomCenter,
         ) {
+            // Glass shell rim around a solid, legible body: lists and text never sit on blur.
+            val shellMod = if (glassState != null) {
+                Modifier.liquidGlass(glassState, cornerRadius = 30.dp, style = glassStyle, blurRadius = 22.dp, refraction = 13.dp)
+            } else {
+                Modifier.background(c.glass, RoundedCornerShape(30.dp)).border(1.dp, c.lip, RoundedCornerShape(30.dp))
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(topStart = 29.dp, topEnd = 29.dp))
-                    .background(c.paper)
+                    .then(shellMod)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = { },
                     )
-                    .navigationBarsPadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 28.dp),
+                    .padding(6.dp),
             ) {
-                current.sheet(controller)
+                Box(
+                    Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .padding(top = 2.dp, bottom = 6.dp)
+                        .height(4.dp)
+                        .width(34.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(c.quiet.copy(alpha = 0.45f)),
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(c.paper)
+                        .navigationBarsPadding()
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 26.dp),
+                ) {
+                    current.sheet(controller)
+                }
             }
         }
     }

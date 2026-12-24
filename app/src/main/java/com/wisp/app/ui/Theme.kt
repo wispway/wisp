@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /** Design tokens from docs/preview/style.css (PRD §3.4). Blue / cool grey only, never green. */
@@ -82,7 +83,7 @@ val DarkWispColors = WispColors(
     panel = Color(0xFF1D1E24),
     edge = Color(0x1CECEDFF),
     track = Color(0xFF323339),
-    selected = Color(0xFF52545E),
+    selected = Color(0xFF353842),
     lineDown = Color(0xFF4098FF),
     lineUp = Color(0xFFFCA14E),
     warn = Color(0xFFFFB26B),
@@ -110,15 +111,25 @@ object WispType {
     val groupLabel = base.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium, lineHeight = 20.sp)
     val body = base.copy(fontSize = 16.sp, fontWeight = FontWeight.Normal, lineHeight = 24.sp)
     val bodyStrong = base.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium, lineHeight = 24.sp)
-    val value = base.copy(fontSize = 15.sp, fontWeight = FontWeight.Normal, lineHeight = 22.sp)
+    val value = base.copy(fontSize = 15.sp, fontWeight = FontWeight.Normal, lineHeight = 22.sp, fontFeatureSettings = "tnum")
     val label = base.copy(fontSize = 14.sp, fontWeight = FontWeight.Normal, lineHeight = 20.sp)
-    val caption = base.copy(fontSize = 13.sp, fontWeight = FontWeight.Normal, lineHeight = 19.sp)
+    val caption = base.copy(fontSize = 13.sp, fontWeight = FontWeight.Normal, lineHeight = 19.sp, fontFeatureSettings = "tnum")
     val nav = base.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium, lineHeight = 16.sp)
     val rate = base.copy(fontSize = 26.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.9).sp, lineHeight = 35.sp, fontFeatureSettings = "tnum")
     val unit = base.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.sp, fontFeatureSettings = "tnum")
     val stat = base.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp, lineHeight = 24.sp, fontFeatureSettings = "tnum")
     val duration = base.copy(fontSize = 17.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.sp, lineHeight = 24.sp, fontFeatureSettings = "tnum")
     val mono = base.copy(fontSize = 13.sp, fontFamily = FontFamily.Monospace, lineHeight = 19.sp)
+}
+
+/** Shared spacing and shape tokens so pages keep one rhythm at any font scale. */
+object WispSpace {
+    val xs = 4.dp
+    val sm = 8.dp
+    val md = 12.dp
+    val lg = 16.dp
+    val xl = 20.dp
+    val xxl = 24.dp
 }
 
 /** [darkOverride] null follows the system; true/false pins the appearance from Settings. */

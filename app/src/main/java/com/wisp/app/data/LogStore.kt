@@ -58,7 +58,7 @@ class LogStore {
     }
 
     fun add(level: Int, message: String) {
-        append(listOf(LogLine(0, level, logLevelName(level), Redactor.sanitize(message), System.currentTimeMillis())))
+        append(listOf(LogLine(0, level, logLevelName(level), cleanMessage(message), System.currentTimeMillis())))
     }
 
     fun addCore(lines: List<CoreLogLine>) {
@@ -66,10 +66,15 @@ class LogStore {
         val now = System.currentTimeMillis()
         append(
             lines.map { line ->
-                LogLine(0, line.level, logLevelName(line.level), Redactor.sanitize(line.message), line.timestampMs.takeIf { it > 0 } ?: now)
+                LogLine(0, line.level, logLevelName(line.level), cleanMessage(line.message), line.timestampMs.takeIf { it > 0 } ?: now)
             },
         )
     }
+
+    private fun cleanMessage(message: String): String =
+        Redactor.sanitize(CORE_LEVEL_PREFIX.replace(message, "")).trimStart()
+
+    private val CORE_LEVEL_PREFIX = Regex("^(?:DEBUG|INFO|WARN|ERROR)(?=\\[)")
 
     private fun append(newLines: List<LogLine>) {
         synchronized(lock) {

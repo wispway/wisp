@@ -45,7 +45,7 @@ class WispHttp {
             throw SubFetchException(Codes.E_SUB_005, "订阅地址必须以 http:// 或 https:// 开头")
         }
         try {
-            val request = Request.Builder().url(url).header("User-Agent", "Wisp/0.3.0").build()
+            val request = Request.Builder().url(url).header("User-Agent", "Wisp/${com.wisp.app.BuildConfig.VERSION_NAME}").build()
             subscriptionClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
                     throw SubFetchException(Codes.E_SUB_002, "订阅服务器返回 HTTP ${response.code}")
@@ -76,7 +76,7 @@ class WispHttp {
     suspend fun fetchResource(url: String): ByteArray? = withContext(Dispatchers.IO) {
         if (!url.startsWith("http://") && !url.startsWith("https://")) return@withContext null
         try {
-            val request = Request.Builder().url(url).header("User-Agent", "Wisp/0.3.0").build()
+            val request = Request.Builder().url(url).header("User-Agent", "Wisp/${com.wisp.app.BuildConfig.VERSION_NAME}").build()
             resourceClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@withContext null
                 val body = response.body ?: return@withContext null

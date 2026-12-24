@@ -60,7 +60,7 @@ class ConnectionNotification(private val context: Context) {
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .addAction(
-                android.R.drawable.ic_menu_close_clear_cancel,
+                R.drawable.ic_stat_close,
                 context.getString(R.string.action_disconnect),
                 disconnectIntent(),
             )
