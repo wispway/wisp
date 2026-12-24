@@ -283,11 +283,20 @@ class ProfileRepository(
         return a == b
     }
 
-    suspend fun prepareNew(text: String, requestedName: String?, sourceUrl: String?): PrepareOutcome = mutex.withLock {
+    suspend fun prepareNew(
+        text: String,
+        requestedName: String?,
+        sourceUrl: String?,
+        userinfo: SubscriptionUserinfo? = null,
+        refreshUserinfo: Boolean = false,
+    ): PrepareOutcome = mutex.withLock {
         val fallbackName = "配置 ${_index.value.profiles.size + 1}"
         val name = ProfileStore.sanitizeName(requestedName, fallbackName)
         val profileId = ProfileStore.newProfileId()
-        prepareLocked(text, profileId, name, sourceUrl, emptyList())
+        prepareLocked(
+            text, profileId, name, sourceUrl, emptyList(),
+            userinfo = userinfo, refreshUserinfo = refreshUserinfo,
+        )
     }
 
     private suspend fun prepareLocked(

@@ -46,6 +46,7 @@ import com.wisp.app.data.ProfileIndex
 import com.wisp.app.data.ProfileSummary
 import com.wisp.app.data.Redactor
 import com.wisp.app.data.SubFetchException
+import com.wisp.app.data.SubscriptionUserinfo
 import com.wisp.app.feature.home.ImportOptions
 import com.wisp.app.service.ConnPhase
 import com.wisp.app.service.ImportOutcome
@@ -82,6 +83,7 @@ import com.wisp.core.model.Codes
 import com.wisp.core.model.Diagnostic
 import com.wisp.core.model.ImportReport
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -169,8 +171,11 @@ fun ProfilesScreen(
                         scope.launch {
                             busy = "正在下载订阅…"
                             val r = try {
-                                val text = withContext(Dispatchers.IO) { graph.http.fetchSubscription(plan.rawUrl) }
-                                withContext(Dispatchers.IO) { graph.controller.importProfile(text, plan.name, plan.rawUrl) }
+                                val response = withContext(Dispatchers.IO) { graph.http.fetchSubscriptionWithHeader(plan.rawUrl) }
+                                val info = SubscriptionUserinfo.parse(response.userinfoHeader)
+                                withContext(Dispatchers.IO) {
+                                    graph.controller.importProfile(response.text, plan.name, plan.rawUrl, info, true)
+                                }
                             } catch (e: SubFetchException) {
                                 ImportReport(false, errors = listOf(Diagnostic(e.code, "subscription", e.message ?: "订阅下载失败")))
                             } catch (t: Throwable) {
@@ -276,8 +281,11 @@ fun ProfilesScreen(
                                 scope.launch {
                                     busy = "正在下载订阅…"
                                     val r = try {
-                                        val text = withContext(Dispatchers.IO) { graph.http.fetchSubscription(url) }
-                                        withContext(Dispatchers.IO) { graph.controller.importProfile(text, name, url) }
+                                        val response = withContext(Dispatchers.IO) { graph.http.fetchSubscriptionWithHeader(url) }
+                                        val info = SubscriptionUserinfo.parse(response.userinfoHeader)
+                                        withContext(Dispatchers.IO) {
+                                            graph.controller.importProfile(response.text, name, url, info, true)
+                                        }
                                     } catch (e: SubFetchException) {
                                         ImportReport(false, errors = listOf(Diagnostic(e.code, "subscription", e.message ?: "订阅下载失败")))
                                     } catch (t: Throwable) {
@@ -509,6 +517,17 @@ private fun ProfileCard(
     val isSubscription = !profile.sourceUrl.isNullOrBlank()
     val userinfo = profile.userinfo
     val failed = update?.ok == false
+    // "已更新" confirms a finished refresh briefly, then the action returns to "立即更新" (PRD §3.3 C).
+    var justUpdated by remember(profile.id) { mutableStateOf(false) }
+    LaunchedEffect(update?.ok, update?.busy) {
+        if (update?.ok == true && update?.busy == false) {
+            justUpdated = true
+            delay(2500)
+            justUpdated = false
+        } else if (update?.busy == true) {
+            justUpdated = false
+        }
+    }
     Panel(modifier = Modifier.padding(bottom = 16.dp), padding = PaddingValues(0.dp)) {
         // header: name + source line, current badge / set-current action (tapping the text opens management)
         Row(
@@ -578,7 +597,11 @@ private fun ProfileCard(
                 }
                 if (!failed) {
                     RowAction(
-                        text = if (update?.busy == true) "更新中…" else if (update?.ok == true) "已更新" else "立即更新",
+                        text = when {
+                            update?.busy == true -> "更新中…"
+                            justUpdated -> "已更新"
+                            else -> "立即更新"
+                        },
                         onClick = onUpdate,
                         enabled = !busy,
                         busy = update?.busy == true,

@@ -25,6 +25,7 @@ import com.wisp.app.data.ProfileSummary
 import com.wisp.app.data.Redactor
 import com.wisp.app.data.SettingsResolver
 import com.wisp.app.data.SettingsStore
+import com.wisp.app.data.SubscriptionUserinfo
 import com.wisp.app.data.SpeedTester
 import com.wisp.app.data.TrafficSampler
 import com.wisp.app.data.TrafficSnapshot
@@ -495,8 +496,14 @@ class RunController(
         }
     }
 
-    suspend fun importProfile(text: String, name: String?, sourceUrl: String?): ImportReport =
-        changeProfile { repository.prepareNew(text, name, sourceUrl) }
+    suspend fun importProfile(
+        text: String,
+        name: String?,
+        sourceUrl: String?,
+        userinfo: SubscriptionUserinfo? = null,
+        refreshUserinfo: Boolean = false,
+    ): ImportReport =
+        changeProfile { repository.prepareNew(text, name, sourceUrl, userinfo, refreshUserinfo) }
 
     private suspend fun changeProfile(prepare: suspend () -> PrepareOutcome): ImportReport =
         withContext(Dispatchers.Main.immediate) {
