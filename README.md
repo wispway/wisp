@@ -2,7 +2,7 @@
 
 个人自用的 Android 代理客户端，基于 sing-box。导入自己的订阅或一条分享链接即可选节点、连接；从策略组、活动连接和日志查看流量实际走向。
 
-- **开发入口**：[当前进度与下一步](docs/HANDOFF.md)。v0.3.0 待开发，范围见 [PRD §3.5](docs/PRD.md)，验证见 [CONTRACT §10](docs/CONTRACT.md)。
+- **开发入口**：[当前进度与下一步](docs/HANDOFF.md)。v0.3.0 已完成本地审计与修复，待真机验收，范围见 [PRD §3.5](docs/PRD.md)，验证见 [CONTRACT §10](docs/CONTRACT.md)。
 - **v0.2.0**：已通过用户真机验收，本地标签 `v0.2.0`。[功能与界面基准](docs/PRD.md) §3.3–3.4 · [浏览器离线预览](docs/preview/index.html)（示例数据，不是安装包）。
 - **首版平台**：Android 8.0+（minSdk 26），仅 `arm64-v8a`，简体中文；最终验收机为一加 Ace 5（ColorOS / Android 15）。
 - **本地优先**：自备节点，不经营网络服务；无账号、遥测或第三方统计。真实订阅和节点凭据只放本地，不提交仓库。

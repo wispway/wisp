@@ -85,7 +85,7 @@
 
 **设计依据**（公开资料，不是三款客户端真机实测）：[Surge](https://nssurge.com/surge-ios-6) 的活动数据和分层信息、[Shadowrocket](https://apps.apple.com/us/app/shadowrocket/id932747118) 的开关与短列表、[Quantumult X](https://apps.apple.com/us/app/quantumult-x/id1443988620) 的状态与统计分区，以及其[远程资源配置示例](https://github.com/crossutility/Quantumult-X/blob/master/sample.conf)。Wisp 保留 Android 操作方式，新增单节点直测、按影响分级的导入反馈。原型图标取自 [Material Symbols Rounded](https://github.com/google/material-design-icons)，[许可](preview/MaterialSymbols.LICENSE)。
 
-### 3.5 v0.3.0 · 智能分流与日常维护（待开发）
+### 3.5 v0.3.0 · 智能分流与日常维护（待真机验收）
 
 **交付目标**：只导入一条节点，也能用规则模式日常上网；遇到例外，从一条连接直接改走向。主界面比 v0.2.0 更简洁，想深入时能查原因、改策略、恢复默认。以下均为本版范围，不是候选菜单。行为细节和对应测试见 [CONTRACT §10](CONTRACT.md)。
 
