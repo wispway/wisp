@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,7 +22,6 @@ import androidx.compose.ui.unit.sp
 import com.wisp.app.data.TrafficHistory
 import com.wisp.app.data.TrafficSnapshot
 import com.wisp.app.data.SpeedState
-import com.wisp.app.service.formatDuration
 
 /**
  * Live network activity card shared by home and the connections page (PRD §3.3).
@@ -40,6 +38,7 @@ fun ActivityCard(
     modifier: Modifier = Modifier,
     onOpenConnections: (() -> Unit)? = null,
     onTestLatency: (() -> Unit)? = null,
+    canTestLatency: Boolean = true,
 ) {
     val c = LocalWispColors.current
     val pad = LocalPageHorizontalPadding.current
@@ -106,7 +105,7 @@ fun ActivityCard(
             if (onTestLatency != null) {
                 Column(Modifier.weight(0.95f), horizontalAlignment = Alignment.Start) {
                     StatLabel("延迟")
-                    LatencySlot(state = latency, onTest = onTestLatency)
+                    LatencySlot(state = latency, onTest = onTestLatency, enabled = canTestLatency)
                 }
             } else {
                 Column(Modifier.weight(0.95f)) {

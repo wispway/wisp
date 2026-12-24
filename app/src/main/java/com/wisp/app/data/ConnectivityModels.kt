@@ -33,9 +33,17 @@ data class ProbeCatalog(
     val sources: List<ProbeSourceGroup>,
     val capturedAtMs: Long,
 ) {
-    val entries: List<ProbeCatalogEntry> by lazy(LazyThreadSafetyMode.NONE) { sources.flatMap { it.entries } }
-    val entryKeys: Set<ProbeNodeKey> by lazy(LazyThreadSafetyMode.NONE) { entries.map { it.key }.toSet() }
-    val subscriptions: List<ProbeSourceGroup> by lazy(LazyThreadSafetyMode.NONE) { sources.filter { it.isSubscription } }
+    val entries: List<ProbeCatalogEntry> by lazy { sources.flatMap { it.entries } }
+    val entryKeys: Set<ProbeNodeKey> by lazy { entries.map { it.key }.toSet() }
+    val subscriptions: List<ProbeSourceGroup> by lazy { sources.filter { it.isSubscription } }
+
+    private val bySource by lazy { sources.associate { src -> src.profileId to src.entries.associateBy { it.key.nodeId } } }
+
+    // Never serialize or hash every node on the UI thread for each arriving latency.
+    fun keyFor(profileId: String, node: Node): ProbeNodeKey? {
+        val entry = bySource[profileId]?.get(node.id) ?: return null
+        return entry.key.takeIf { entry.node == node || entry.node.copy(name = node.name) == node }
+    }
 
     fun outboundsFor(keys: Set<ProbeNodeKey>): List<ProbeOutboundSpec> = entries
         .filter { it.key in keys }
@@ -72,6 +80,7 @@ data class ConnectivityUiState(
     val addresses: Map<String, AddressCheckState> = emptyMap(),
     val running: Boolean = false,
     val runId: Long = 0L,
+    val preparing: Boolean = false,
     val lastFinishedAtMs: Long? = null,
     val lastRunCancelled: Boolean = false,
     val probeError: String? = null,
@@ -92,9 +101,7 @@ data class ConnectivityUiState(
                     is SpeedState.Failed -> {
                         completed++; failures++; testedAny = true
                     }
-                    is SpeedState.Cancelled -> {
-                        completed++; testedAny = true
-                    }
+                    is SpeedState.Cancelled -> Unit
                     is SpeedState.Testing -> {
                         testedAny = true
                     }
@@ -112,7 +119,7 @@ data class ConnectivityUiState(
         }
 
     fun stateFor(profileId: String, node: Node): SpeedState =
-        results[ProbeNodeKey(profileId, node.id, nodeParamHash(node))] ?: SpeedState.Untested
+        catalog.keyFor(profileId, node)?.let { results[it] } ?: SpeedState.Untested
 
     /** Convenience map for legacy row widgets keyed by node id within one profile. */
     fun statesByNodeId(profileId: String, nodes: List<Node>): Map<String, SpeedState> =

@@ -33,7 +33,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.ScrollState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -82,9 +81,7 @@ fun SheetHost(stack: List<SheetSpec>, controller: SheetController) {
 
     val current = renderedSpec ?: return
     val c = LocalWispColors.current
-    if (target != null) {
-        BackHandler(onBack = { controller.close() })
-    }
+    BackHandler { if (target != null) controller.close() }
     val glassState = com.wisp.app.ui.glass.LocalWispGlassState.current
     val glassStyle = com.wisp.app.ui.glass.rememberLiquidGlassStyle()
     Box(
@@ -144,12 +141,21 @@ fun SheetHost(stack: List<SheetSpec>, controller: SheetController) {
                         .clip(RoundedCornerShape(24.dp))
                         .background(c.paper)
                         .navigationBarsPadding()
-                        .verticalScroll(remember(current.id) { ScrollState(0) })
+                        .then(
+                            if (current.scrollsOwnContent) Modifier
+                            else Modifier.verticalScroll(remember(current.id) { ScrollState(0) }),
+                        )
                         .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 26.dp),
                 ) {
-                    current.sheet(controller)
+                    androidx.compose.runtime.key(current.id) { current.sheet(controller) }
                 }
             }
+        }
+        // The outgoing sheet remains drawn, but must not accept a second tap on a stale action.
+        if (target !== current) {
+            Box(Modifier.matchParentSize().clickable(
+                interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {},
+            ))
         }
     }
 }
@@ -254,7 +260,7 @@ fun SheetRow(
                 style = WispType.value,
                 color = c.mid,
                 textAlign = androidx.compose.ui.text.style.TextAlign.End,
-                modifier = Modifier.widthIn(max = 210.dp),
+                modifier = Modifier.widthIn(max = rowValueWidth()),
             )
         }
         trailing?.invoke(this)

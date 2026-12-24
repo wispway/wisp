@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -42,6 +41,7 @@ import com.wisp.app.ui.Panel
 import com.wisp.app.ui.Pressable
 import com.wisp.app.ui.RowAction
 import com.wisp.app.ui.RowDivider
+import com.wisp.app.ui.SchemeSheet
 import com.wisp.app.ui.SheetController
 import com.wisp.app.ui.SheetHeader
 import com.wisp.app.ui.SheetPanel
@@ -52,17 +52,15 @@ import com.wisp.app.ui.WispIcons
 import com.wisp.app.ui.WispRow
 import com.wisp.app.ui.WispToggle
 import com.wisp.app.ui.WispType
-import com.wisp.app.ui.formatTime
 import com.wisp.core.compile.PerAppMode
 import com.wisp.core.compile.ProxyMode
-import com.wisp.core.model.Codes
 import com.wisp.core.model.WispConfig
 import com.wisp.core.policy.AdSettings
 import com.wisp.core.policy.BundledPolicyData
+import com.wisp.core.policy.EffectivePolicy
 import com.wisp.core.policy.PolicyEngine
 import com.wisp.core.policy.PolicyQuery
 import com.wisp.core.policy.PolicyQueryInput
-import com.wisp.core.policy.PolicyTargets
 import com.wisp.core.policy.ProfilePolicy
 import com.wisp.core.policy.Scheme
 import kotlinx.coroutines.launch
@@ -104,115 +102,163 @@ fun RulesSection(
     val c = LocalWispColors.current
     val scope = rememberCoroutineScope()
     val index by graph.repository.index.collectAsStateWithLifecycle()
-    val scheme = Scheme.normalize(state.appliedPolicy?.scheme ?: index.profiles.firstOrNull { it.id == profileId }?.scheme)
+    val live = state.phase == ConnPhase.CONNECTED && state.runningProfileId == profileId
+    val applied = state.appliedPolicy.takeIf { live }
+    val scheme = Scheme.normalize(applied?.scheme ?: index.profiles.firstOrNull { it.id == profileId }?.scheme)
     val policyState by graph.policyStore.state.collectAsStateWithLifecycle()
     val policy = policyState.profiles[profileId] ?: ProfilePolicy()
     val ads = policyState.adSettings
-    val live = state.phase == ConnPhase.CONNECTED
     val supported = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q
 
     if ((state.policyDirty || state.nodeDirty) && live) {
         PolicyDirtyPanel(graph, Modifier.padding(bottom = 12.dp))
     }
 
-    PolicyQueryPanel(
-        graph = graph,
-        config = config,
-        profileId = profileId,
-        scheme = scheme,
-        policy = policy,
-        ads = ads,
-        state = state,
-        settings = settings,
-        sheets = sheets,
-    )
+    var queryVisible by rememberSaveable(profileId) { mutableStateOf(false) }
+    val effectivePolicy = applied ?: remember(config, scheme, policy, ads) {
+        PolicyEngine.build(config, scheme, policy, ads)
+    }
+    Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 4.dp)) {
+        WispRow(
+            title = "分流方案",
+            value = Scheme.label(scheme) + if (live && state.recovery.appliedOverrideScheme != null) " · 自动" else "",
+            onClick = {
+                sheets.open(SheetSpec("proxy-scheme") { ctl ->
+                    SchemeSheet(scheme, reload = live && state.activeMode == ProxyMode.RULE, onSelect = { chosen ->
+                        ctl.close()
+                        graph.controller.setScheme(profileId, chosen)
+                    }, controller = ctl)
+                })
+            },
+        )
+        RowDivider(Modifier.padding(horizontal = 20.dp))
+        WispRow(
+            title = "其他流量",
+            value = PolicyEngine.targetLabel(config, effectivePolicy.finalTarget),
+            chevron = false,
+        )
+        RowDivider(Modifier.padding(horizontal = 20.dp))
+        WispRow(
+            title = "规则详情",
+            onClick = {
+                sheets.open(SheetSpec("rule-detail-$profileId") { ctl ->
+                    RulesDetailSheet(
+                        config = config,
+                        scheme = scheme,
+                        effectivePolicy = effectivePolicy,
+                        ads = ads,
+                        state = state,
+                        settings = settings,
+                        controller = ctl,
+                    )
+                })
+            },
+        )
+        RowDivider(Modifier.padding(horizontal = 20.dp))
+        WispRow(
+            title = "查询走向", chevron = false,
+            trailing = {
+                androidx.compose.material3.Icon(if (queryVisible) WispIcons.Close else WispIcons.Search,
+                    contentDescription = if (queryVisible) "收起查询" else null, tint = c.accent)
+            },
+            onClick = { queryVisible = !queryVisible },
+        )
+        if (queryVisible) {
+            PolicyQueryPanel(
+                graph = graph,
+                config = config,
+                profileId = profileId,
+                scheme = scheme,
+                policy = policy,
+                ads = ads,
+                state = state,
+                settings = settings,
+                sheets = sheets,
+            )
+        }
+    }
 
     // ---- temporary exceptions (after ad layer, before personal rules)
     com.wisp.app.feature.connections.TemporaryRuleListPanel(graph, profileId, config)
 
-    // ---- personal rules
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        GroupTitle("个人规则 · ${policy.personalRules.size}", Modifier.weight(1f))
-        IconTool(
-            WispIcons.PlusSmall,
-            "新增个人规则",
-            onClick = {
-                sheets.open(SheetSpec("rule-new-$profileId") { ctl ->
-                    PersonalRuleSheet(graph, profileId, config, ctl)
-                })
-            },
-            tint = c.accent,
-        )
+    val addRule = {
+        sheets.open(SheetSpec("rule-new-$profileId") { ctl -> PersonalRuleSheet(graph, profileId, config, ctl) })
     }
-    Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 4.dp)) {
-        if (policy.personalRules.isEmpty()) {
-            Text(
-                "暂无个人规则",
-                style = WispType.label,
-                color = c.mid,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+    if (policy.personalRules.isEmpty()) {
+        Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(top = 12.dp)) {
+            WispRow(
+                title = "添加个人规则", titleColor = c.accent, chevron = false,
+                trailing = { androidx.compose.material3.Icon(WispIcons.PlusSmall, contentDescription = null, tint = c.accent) },
+                onClick = addRule,
             )
         }
-        policy.personalRules.forEachIndexed { i, rule ->
-            if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 57.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Pressable(
-                    onClick = {
-                        sheets.open(SheetSpec("rule-edit-${rule.id}") { ctl ->
-                            PersonalRuleSheet(graph, profileId, config, ctl, existingId = rule.id)
-                        })
-                    },
-                    modifier = Modifier.weight(1f),
+    } else {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            GroupTitle("个人规则 · ${policy.personalRules.size}", Modifier.weight(1f))
+            IconTool(WispIcons.PlusSmall, "新增个人规则", onClick = addRule, tint = c.accent)
+        }
+        Panel(padding = PaddingValues(0.dp)) {
+            policy.personalRules.forEachIndexed { i, rule ->
+                if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 57.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 57.dp).padding(start = 20.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    Pressable(
+                        onClick = {
+                            sheets.open(SheetSpec("rule-edit-${rule.id}") { ctl ->
+                                PersonalRuleSheet(graph, profileId, config, ctl, existingId = rule.id)
+                            })
+                        },
+                        modifier = Modifier.weight(1f),
                     ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                rule.value,
-                                style = WispType.body,
-                                color = if (rule.enabled) c.ink else c.mid,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(Modifier.height(3.dp))
-                            Text(
-                                buildString {
-                                    append(personalTypeLabel(rule.type))
-                                    append(" · ")
-                                    append(policyTargetLabel(config, rule.target))
-                                    if (!rule.enabled) append(" · 已停用")
-                                },
-                                style = WispType.caption,
-                                color = if (rule.enabled) c.mid else c.quiet,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-                Pressable(
-                    onClick = {
-                        scope.launch {
-                            if (graph.policyStore.upsertPersonalRule(profileId, rule.copy(enabled = !rule.enabled))) {
-                                graph.controller.markPolicyChanged()
+                        Row(
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 57.dp).padding(start = 20.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    rule.value,
+                                    style = WispType.body,
+                                    color = if (rule.enabled) c.ink else c.mid,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    buildString {
+                                        append(personalTypeLabel(rule.type))
+                                        append(" · ")
+                                        append(policyTargetLabel(config, rule.target))
+                                        if (!rule.enabled) append(" · 已停用")
+                                    },
+                                    style = WispType.caption,
+                                    color = if (rule.enabled) c.mid else c.quiet,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
-                    },
-                    role = Role.Switch,
-                    checked = rule.enabled,
-                    stateDescription = if (rule.enabled) "已启用" else "已停用",
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Box(
-                        Modifier.heightIn(min = 48.dp).padding(start = 6.dp, end = 14.dp),
-                        contentAlignment = Alignment.Center,
+                    }
+                    Pressable(
+                        onClick = {
+                            scope.launch {
+                                if (graph.policyStore.upsertPersonalRule(profileId, rule.copy(enabled = !rule.enabled))) {
+                                    graph.controller.markPolicyChanged()
+                                }
+                            }
+                        },
+                        role = Role.Switch,
+                        checked = rule.enabled,
+                        stateDescription = if (rule.enabled) "已启用" else "已停用",
+                        modifier = Modifier.heightIn(min = 48.dp),
                     ) {
-                        WispToggle(checked = rule.enabled)
+                        Box(
+                            Modifier.heightIn(min = 48.dp).padding(start = 6.dp, end = 14.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            WispToggle(checked = rule.enabled)
+                        }
                     }
                 }
             }
@@ -220,12 +266,11 @@ fun RulesSection(
     }
 
     // ---- ad blocking
-    GroupTitle("过滤与分应用")
-    Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 4.dp)) {
+    Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(top = 16.dp, bottom = 4.dp)) {
         val adBuiltin = remember { BundledPolicyData.data.adDomains.size }
         ToggleRow(
             title = "广告拦截",
-            subtitle = if (adBuiltin > 0) "内置 $adBuiltin 条广告域名" else "内置广告域名数据不可用",
+            subtitle = if (adBuiltin == 0) "内置名单不可用" else null,
             checked = ads.enabled,
             onChange = { on ->
                 scope.launch {
@@ -235,8 +280,8 @@ fun RulesSection(
         )
         RowDivider(Modifier.padding(horizontal = 20.dp))
         WispRow(
-            title = "自定义名单",
-            value = "${ads.blockDomains.size} 拦截 · ${ads.allowDomains.size} 放行",
+            title = "广告名单",
+            value = (ads.blockDomains.size + ads.allowDomains.size).takeIf { it > 0 }?.let { "$it 条自定义" },
             onClick = {
                 sheets.open(SheetSpec("ad-block") { ctl -> AdBlockSheet(graph, ctl) })
             },
@@ -248,43 +293,12 @@ fun RulesSection(
             chevron = supported,
             value = when {
                 !supported -> "需要 Android 10 及以上"
-                policy.appPolicies.isEmpty() -> "全部跟随规则"
+                policy.appPolicies.isEmpty() -> "跟随规则"
                 else -> "${policy.appPolicies.size} 个例外"
             },
             onClick = {
                 sheets.open(SheetSpec("app-policy-$profileId") { ctl ->
                     AppPolicySheet(graph, profileId, config, scheme, ctl)
-                })
-            },
-        )
-    }
-
-    // ---- fallback and details
-    val effectivePolicy = remember(config, scheme, policy, ads) {
-        PolicyEngine.build(config, scheme, policy, ads)
-    }
-    GroupTitle("规则与详情")
-    Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 4.dp)) {
-        WispRow(
-            title = "其他流量",
-            value = PolicyEngine.targetLabel(config, effectivePolicy.finalTarget),
-            chevron = false,
-        )
-        RowDivider(Modifier.padding(horizontal = 20.dp))
-        WispRow(
-            title = "规则详情",
-            value = Scheme.label(scheme),
-            onClick = {
-                sheets.open(SheetSpec("rule-detail-$profileId") { ctl ->
-                    RulesDetailSheet(
-                        config = config,
-                        scheme = scheme,
-                        policy = policy,
-                        ads = ads,
-                        state = state,
-                        settings = settings,
-                        controller = ctl,
-                    )
                 })
             },
         )
@@ -333,73 +347,67 @@ private fun PolicyQueryPanel(
         )
     }
 
-    Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 4.dp)) {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it; expanded = false },
-                placeholder = { Text("查询域名或 IP 的预计走向", style = WispType.label, color = c.quiet) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = ruleFieldColors(),
-            )
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val appChipText = "应用：${queryAppLabel.ifEmpty { "不指定" }}".let {
-                    if (it.length > 12) it.take(11) + "…" else it
-                }
-                ChoiceChip(
-                    text = appChipText,
-                    selected = queryApp.isNotEmpty(),
-                    onClick = {
-                        sheets.open(SheetSpec("query-app") { ctl ->
-                            AppPickerSheet(graph, ctl) { app ->
-                                queryApp = app?.packageName.orEmpty()
-                                queryAppLabel = app?.label.orEmpty()
-                            }
-                        })
-                    },
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                Spacer(Modifier.weight(1f))
-                if (result != null && result.conditions.isNotEmpty()) {
-                    RowAction(if (expanded) "收起" else "详情", { expanded = !expanded })
-                }
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it; expanded = false },
+            placeholder = { Text("域名或 IP", style = WispType.label, color = c.quiet) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            colors = ruleFieldColors(),
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val appChipText = "应用：${queryAppLabel.ifEmpty { "不指定" }}".let {
+                if (it.length > 12) it.take(11) + "…" else it
             }
-            if (query.isNotBlank() && result != null) {
-                Spacer(Modifier.height(8.dp))
-                val queryError = result.error
-                if (queryError != null) {
-                    Text(queryError, style = WispType.label, color = c.warn)
-                } else {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (live) "当前预计" else if (mode == ProxyMode.DIRECT) "当前模式" else "下次连接", style = WispType.caption, color = c.mid)
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            result.targetLabel,
-                            style = WispType.bodyStrong,
-                            color = c.accent,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                    }
-                    Spacer(Modifier.height(3.dp))
-                    Text(if (result.conditional) "参考：${result.source}" else "命中：${result.source}", style = WispType.caption, color = c.mid)
-                    if (result.conditional && !expanded) {
-                        Spacer(Modifier.height(2.dp))
-                        Text("结果取决于实际条件", style = WispType.caption, color = c.warn)
-                    }
-                    if (expanded) {
-                        result.conditions.forEach { note ->
-                            Spacer(Modifier.height(4.dp))
-                            Text("· $note", style = WispType.caption, color = if (result.conditional) c.warn else c.mid, lineHeight = 19.sp)
+            ChoiceChip(
+                text = appChipText,
+                selected = queryApp.isNotEmpty(),
+                onClick = {
+                    sheets.open(SheetSpec("query-app") { ctl ->
+                        AppPickerSheet(graph, ctl) { app ->
+                            queryApp = app?.packageName.orEmpty()
+                            queryAppLabel = app?.label.orEmpty()
                         }
+                    })
+                },
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Spacer(Modifier.weight(1f))
+            if (result != null && result.conditions.isNotEmpty()) {
+                RowAction(if (expanded) "收起" else "详情", { expanded = !expanded })
+            }
+        }
+        if (query.isNotBlank() && result != null) {
+            Spacer(Modifier.height(8.dp))
+            val queryError = result.error
+            if (queryError != null) {
+                Text(queryError, style = WispType.label, color = c.warn)
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (live) "当前预计" else if (mode == ProxyMode.DIRECT) "当前模式" else "下次连接", style = WispType.caption, color = c.mid)
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        result.targetLabel,
+                        style = WispType.bodyStrong,
+                        color = c.accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+                Spacer(Modifier.height(3.dp))
+                Text(if (result.conditional) "参考：${result.source}" else "命中：${result.source}", style = WispType.caption, color = c.mid)
+                if (expanded) {
+                    result.conditions.forEach { note ->
+                        Spacer(Modifier.height(4.dp))
+                        Text("· $note", style = WispType.caption, color = if (result.conditional) c.warn else c.mid, lineHeight = 19.sp)
                     }
                 }
             }
@@ -411,19 +419,16 @@ private fun PolicyQueryPanel(
 private fun RulesDetailSheet(
     config: WispConfig,
     scheme: String,
-    policy: ProfilePolicy,
+    effectivePolicy: EffectivePolicy,
     ads: AdSettings,
     state: RunState,
     settings: AppSettings,
     controller: SheetController,
 ) {
     val c = LocalWispColors.current
-    val effectivePolicy = remember(config, scheme, policy, ads) {
-        PolicyEngine.build(config, scheme, policy, ads)
-    }
-    val defaultName = config.groups.firstOrNull { it.id == config.defaultProxy }?.name
-        ?: config.nodes.firstOrNull { it.id == config.defaultProxy }?.name
-        ?: config.defaultProxy
+    val defaultName = com.wisp.app.data.DefaultProxyResolver.view(
+        config, state.groups, settings.savedSelections[config.id].orEmpty(),
+    ).label
     val dns = state.appliedEffective ?: state.desiredEffective
     val metadata = remember { BundledPolicyData.metadata }
 
@@ -432,8 +437,10 @@ private fun RulesDetailSheet(
         SheetRow(title = "当前方案", value = Scheme.label(scheme))
         RowDivider(Modifier.padding(horizontal = 20.dp))
         SheetRow(title = "其他流量", value = PolicyEngine.targetLabel(config, effectivePolicy.finalTarget))
-        RowDivider(Modifier.padding(horizontal = 20.dp))
-        SheetRow(title = "默认代理", value = defaultName)
+        if (defaultName != "默认代理") {
+            RowDivider(Modifier.padding(horizontal = 20.dp))
+            SheetRow(title = "默认代理", value = defaultName)
+        }
         RowDivider(Modifier.padding(horizontal = 20.dp))
         SheetRow(
             title = "原配置规则",

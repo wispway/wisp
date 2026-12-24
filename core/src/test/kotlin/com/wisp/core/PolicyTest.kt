@@ -543,6 +543,8 @@ class PolicyTest {
         assertEquals("直连", PolicyEngine.targetLabel(cfg, PolicyEngine.targetForRaw(cfg, "DIRECT")))
         assertEquals("拒绝", PolicyEngine.targetLabel(cfg, PolicyEngine.targetForRaw(cfg, "REJECT")))
         assertEquals("默认代理 · 默认组", PolicyEngine.targetLabel(cfg, PolicyEngine.targetForRaw(cfg, PolicyTargets.PROXY)))
+        val generated = cfg.copy(groups = cfg.groups.map { if (it.id == cfg.defaultProxy) it.copy(name = "默认代理") else it })
+        assertEquals("默认代理", PolicyEngine.targetLabel(generated, PolicyEngine.targetForRaw(generated, PolicyTargets.PROXY)))
         assertEquals("日本二", PolicyEngine.targetLabel(cfg, PolicyEngine.targetForRaw(cfg, PolicyTargets.node("n2"))))
         assertEquals("自动组", PolicyEngine.targetLabel(cfg, PolicyEngine.targetForRaw(cfg, PolicyTargets.group("g_auto"))))
         assertEquals("默认代理 · 默认组", PolicyEngine.targetLabel(cfg, PolicyEngine.targetForRaw(cfg, PolicyTargets.node("gone"))))

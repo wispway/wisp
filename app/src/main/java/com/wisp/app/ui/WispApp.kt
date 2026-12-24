@@ -7,7 +7,6 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -206,7 +205,6 @@ fun WispApp(graph: AppGraph) {
                         settings = settings,
                         state = state,
                         sheets = sheetController,
-                        onOpenProxy = { proxySection = 2; tab = 2 },
                     )
                 }
             }

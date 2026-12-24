@@ -3,7 +3,6 @@ package com.wisp.app.feature.connections
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -27,7 +26,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.produceState
 import kotlinx.coroutines.Dispatchers
 import com.wisp.core.compile.ProxyMode
 import com.wisp.core.model.Targets
@@ -48,7 +46,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,11 +56,9 @@ import com.wisp.app.data.AppSettings
 import com.wisp.app.data.DefaultProxyResolver
 import com.wisp.app.data.LogLine
 import com.wisp.app.data.LogStore
-import com.wisp.app.data.SpeedState
 import com.wisp.app.service.ConnPhase
 import com.wisp.app.service.ConnectionUi
 import com.wisp.app.service.RunState
-import com.wisp.app.service.UpdateUi
 import com.wisp.app.feature.proxy.PersonalRuleSheet
 import com.wisp.app.feature.proxy.ruleDraftForDestination
 import com.wisp.app.service.formatBytes
@@ -77,7 +72,6 @@ import com.wisp.app.ui.RowAction
 import com.wisp.app.ui.RowDivider
 import com.wisp.app.ui.SheetController
 import com.wisp.app.ui.WispIcons
-import com.wisp.app.ui.WispRow
 import com.wisp.app.ui.SheetHeader
 import com.wisp.app.ui.SheetHint
 import com.wisp.app.ui.SheetPanel
@@ -85,13 +79,11 @@ import com.wisp.app.ui.SheetRow
 import com.wisp.app.ui.SheetSpec
 import com.wisp.app.ui.WispAlert
 import com.wisp.app.ui.WispPage
-import com.wisp.app.ui.WispSegment
 import com.wisp.app.ui.ChoiceChip
 import com.wisp.app.ui.WispType
 import com.wisp.app.ui.formatDurationHms
 import com.wisp.app.ui.formatTime
 import com.wisp.app.ui.kernelTargetName
-import com.wisp.app.ui.latencyFor
 import com.wisp.app.ui.pressFeedback
 import com.wisp.app.ui.shareTextFile
 import com.wisp.app.ui.writeTextToUri
@@ -124,7 +116,7 @@ fun ConnectionsLogsScreen(
     }
     val live = state.phase == ConnPhase.CONNECTED
     val anims = com.wisp.app.ui.LocalWispAnimationsEnabled.current
-    WispPage(title = "连接") {
+    WispPage(title = "连接", actions = { RowAction("日志", { showLogs = true }) }) {
         androidx.compose.animation.AnimatedVisibility(
             visible = live,
             enter = if (anims) {
@@ -147,9 +139,6 @@ fun ConnectionsLogsScreen(
         }
         GroupTitle("流量统计", Modifier.padding(start = 0.dp, top = 0.dp))
         UsageTab(graph)
-        Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(top = 8.dp)) {
-            WispRow(title = "日志", onClick = { showLogs = true })
-        }
         if (live) {
             ActiveConnectionsList(graph, state, sheets)
         }
@@ -262,6 +251,7 @@ private fun LiveTrafficCard(graph: AppGraph, state: RunState) {
         latency = latencyNode?.let { connectivity.stateFor(latencyProfileId ?: it.id, it) },
         showStrip = false,
         onOpenConnections = null,
+        canTestLatency = !connectivity.running,
         onTestLatency = nodeId?.let { id ->
             latencyProfileId?.let { pid -> { graph.connectivityTester.testNode(pid, id) } }
         },
@@ -275,11 +265,6 @@ private fun ActiveConnectionsList(graph: AppGraph, state: RunState, sheets: Shee
     val cfg = config
     val list by graph.connections.connections.collectAsStateWithLifecycle()
     val total by graph.connections.total.collectAsStateWithLifecycle()
-    GroupTitle("活动连接" + if (list.isNotEmpty()) " · ${list.size}" else "", Modifier.padding(start = 0.dp, top = 16.dp))
-    if (list.isEmpty()) {
-        HintText("暂无活动连接")
-        return
-    }
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableIntStateOf(0) }
     val shown = remember(list, query, filter, config) {
@@ -290,6 +275,15 @@ private fun ActiveConnectionsList(graph: AppGraph, state: RunState, sheets: Shee
                     conn.rule.contains(q, ignoreCase = true) ||
                     resolveOutboundName(config, conn).contains(q, ignoreCase = true))
         }
+    }
+    GroupTitle("活动连接" + when {
+        list.isEmpty() -> ""
+        shown.size == list.size -> " · ${list.size}"
+        else -> " · ${shown.size}/${list.size}"
+    })
+    if (list.isEmpty() && query.isEmpty() && filter == 0) {
+        HintText("暂无活动连接")
+        return
     }
     OutlinedTextField(
         value = query,
@@ -317,12 +311,8 @@ private fun ActiveConnectionsList(graph: AppGraph, state: RunState, sheets: Shee
             ChoiceChip(text = label, selected = filter == value, onClick = { filter = value })
         }
     }
-    GroupTitle(
-        "活动连接 · ${shown.size}" + if (shown.size != list.size) " / ${list.size}" else "",
-        Modifier.padding(start = 0.dp, top = 8.dp),
-    )
     if (shown.isEmpty()) {
-        HintText("没有匹配的活动连接")
+        HintText(if (list.isEmpty()) "暂无活动连接" else "没有匹配的活动连接")
         return
     }
     Panel(padding = PaddingValues(0.dp)) {

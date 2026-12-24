@@ -2,6 +2,7 @@ package com.wisp.app.ui
 
 import com.wisp.app.data.AddressCheckState
 import com.wisp.app.data.ConnectivityUiState
+import com.wisp.app.data.SpeedState
 
 /** Pure display model for the home "连通性测试" row so gauge → progress → result never changes layout. */
 data class ConnectivityRowDisplay(
@@ -16,38 +17,30 @@ data class ConnectivityRowDisplay(
 
 fun connectivityRowDisplay(state: ConnectivityUiState): ConnectivityRowDisplay {
     val s = state.summary
-    return when {
-        state.running -> ConnectivityRowDisplay(
-            kind = ConnectivityRowDisplay.Kind.RUNNING,
-            text = "${s.completed}/${s.total}",
-            running = true,
-            contentDescription = "正在连通性测试，已完成 ${s.completed}/${s.total}，点击查看明细",
-        )
-        s.total == 0 -> ConnectivityRowDisplay(
-            kind = ConnectivityRowDisplay.Kind.UNTESTED,
-            text = null,
-            running = false,
-            contentDescription = "连通性测试，点击查看全部来源明细",
-        )
-        s.completed == s.total -> ConnectivityRowDisplay(
-            kind = ConnectivityRowDisplay.Kind.COMPLETED,
-            text = "${s.ok}/${s.total} 可用",
-            running = false,
-            contentDescription = "连通性测试 ${s.ok}/${s.total} 可用，点击查看明细",
-        )
-        s.completed > 0 -> ConnectivityRowDisplay(
-            kind = ConnectivityRowDisplay.Kind.PARTIAL,
-            text = "${s.completed}/${s.total} 已测",
-            running = false,
-            contentDescription = "已测 ${s.completed}/${s.total} 个节点，点击查看明细",
-        )
-        else -> ConnectivityRowDisplay(
-            kind = ConnectivityRowDisplay.Kind.UNTESTED,
-            text = null,
-            running = false,
-            contentDescription = "连通性测试未开始，点击查看明细",
-        )
+    val text = when {
+        state.preparing -> "准备中"
+        state.running && s.completed == s.total && state.addresses.values.any { it is AddressCheckState.Checking } -> "检查订阅中"
+        state.running -> "${s.completed}/${s.total}"
+        state.probeError != null -> "测试异常"
+        state.lastRunCancelled && s.completed == 0 -> "已取消"
+        s.completed == 0 -> null
+        s.completed < s.total -> "${s.completed}/${s.total} 已测"
+        s.total == 1 -> when (val result = state.results[state.catalog.entries.single().key]) {
+            is SpeedState.Success -> "${result.delayMs} ms"
+            else -> "失败"
+        }
+        else -> "${s.ok}/${s.total} 可用"
     }
+    val kind = when {
+        state.running -> ConnectivityRowDisplay.Kind.RUNNING
+        text == null -> ConnectivityRowDisplay.Kind.UNTESTED
+        s.total > 0 && s.completed == s.total && state.probeError == null -> ConnectivityRowDisplay.Kind.COMPLETED
+        else -> ConnectivityRowDisplay.Kind.PARTIAL
+    }
+    return ConnectivityRowDisplay(
+        kind, text, state.running,
+        if (text == null) "测试全部节点" else "连通性测试 $text，查看明细",
+    )
 }
 
 fun addressCheckLabel(st: AddressCheckState?): String = when (st) {

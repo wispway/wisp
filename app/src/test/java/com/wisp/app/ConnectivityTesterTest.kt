@@ -407,6 +407,133 @@ class ConnectivityTesterTest {
         assertTrue(session.releaseCount.get() >= 1)
     }
 
+    @Test
+    fun tappingFinishedNodeCannotInterruptAllOrStrandAddressCheck() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val cat = catalogOf(summary("a", "A", "https://example.org/sub") to cfg("a", node("one"), node("two", 2000)))
+        val tester = ConnectivityTester(
+            backgroundScope, { cat }, FakeProbe { if (it == cat.entries.last().outboundTag) gate.await(); 50 },
+            FakeSession(), { gate.await(); null }, ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        tester.testAll()
+        testScheduler.runCurrent()
+        assertEquals(1, tester.ui.value.summary.ok)
+        assertFalse(tester.testNode("a", "one"))
+        gate.complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals(2, tester.ui.value.summary.ok)
+        assertEquals(AddressCheckState.Reachable, tester.ui.value.addresses["a"])
+    }
+
+    @Test
+    fun removedOrReplacedSourceCannotReceiveLateAddressResult() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val a = summary("a", "A", "https://example.org/old")
+        val b = summary("b", "B", "https://example.org/b")
+        val cfgA = cfg("a", node("n"))
+        var cat = catalogOf(a to cfgA, b to cfg("b", node("n")))
+        val tester = ConnectivityTester(
+            backgroundScope, { cat }, FakeProbe(), FakeSession(), { gate.await(); null },
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        tester.testAll()
+        testScheduler.runCurrent()
+        assertEquals(2, tester.ui.value.addresses.size)
+        cat = catalogOf(a.copy(sourceUrl = "https://example.org/new") to cfgA)
+        tester.refreshCatalog()
+        gate.complete(Unit)
+        testScheduler.runCurrent()
+        assertTrue(tester.ui.value.addresses.isEmpty())
+        assertEquals(1, tester.ui.value.summary.ok)
+    }
+
+    @Test
+    fun newNetworkInvalidatesFinishedChecksAndPartialResults() = runTest {
+        val cat = catalogOf(summary("a", "A", "https://example.org/sub") to cfg("a", node("n")))
+        val tester = ConnectivityTester(
+            backgroundScope, { cat }, FakeProbe(), FakeSession(), { null },
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        tester.onNetworkChanged("wifi")
+        tester.testAll()
+        testScheduler.runCurrent()
+        tester.onNetworkChanged("wifi")
+        assertEquals(1, tester.ui.value.summary.ok)
+        tester.onNetworkChanged("mobile")
+        assertTrue(tester.ui.value.results.isEmpty())
+        assertTrue(tester.ui.value.addresses.isEmpty())
+        assertNull(tester.ui.value.lastFinishedAtMs)
+    }
+
+    @Test
+    fun cancelledProbeReleasesExactlyOnceEvenIfItsResultArrivesLate() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val cat = catalogOf(summary("a", "A") to cfg("a", node("n")))
+        val session = FakeSession()
+        val tester = ConnectivityTester(
+            backgroundScope, { cat }, FakeProbe { withContext(NonCancellable) { gate.await() }; 55 },
+            session, { null }, ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        tester.testAll()
+        testScheduler.runCurrent()
+        tester.cancel()
+        testScheduler.runCurrent()
+        gate.complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals(1, session.releaseCount.get())
+    }
+
+    @Test
+    fun largeCatalogBatchesAfterDedupAndKeepsEverySourceRow() = runTest {
+        val nodes = (1..205).map { node("n$it", 3000 + it) }
+        val cat = catalogOf(
+            summary("a", "A") to cfg("a", *nodes.toTypedArray()),
+            summary("b", "B") to cfg("b", nodes.last().copy(name = "alias")),
+        )
+        val session = FakeSession()
+        val probe = FakeProbe()
+        val tester = ConnectivityTester(
+            backgroundScope, { cat }, probe, session, { null }, ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        tester.testAll()
+        testScheduler.runCurrent()
+        assertTrue(session.configured.size > 1)
+        assertEquals(205, probe.calls.size)
+        assertEquals(206, tester.ui.value.summary.ok)
+        assertEquals(1, session.releaseCount.get())
+        assertTrue(tester.ui.value.stateFor("a", nodes.first().copy(name = "alias")) is SpeedState.Success)
+        assertEquals(SpeedState.Untested, tester.ui.value.stateFor("a", nodes.first().copy(port = 9999)))
+    }
+
+    @Test
+    fun anotherRunOwnsTheSessionWhenOldWorkFinallyReturns() = runTest {
+        val old = CompletableDeferred<Unit>()
+        val new = CompletableDeferred<Unit>()
+        val cat = catalogOf(summary("a", "A") to cfg("a", node("n")))
+        val session = FakeSession()
+        val probe = FakeProbe {
+            if (session.configured.size == 1) { withContext(NonCancellable) { old.await() }; 100 }
+            else { new.await(); 50 }
+        }
+        val tester = ConnectivityTester(
+            backgroundScope, { cat }, probe, session, { null }, ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        tester.testAll()
+        testScheduler.runCurrent()
+        tester.cancel()
+        tester.testAll()
+        testScheduler.runCurrent()
+        val released = session.releaseCount.get()
+        old.complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals(released, session.releaseCount.get())
+        assertTrue(tester.ui.value.running)
+        new.complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals(50, (tester.ui.value.results.values.single() as SpeedState.Success).delayMs)
+        assertEquals(released + 1, session.releaseCount.get())
+    }
+
     private object ProbeKeyLookup {
         fun find(st: com.wisp.app.data.ConnectivityUiState, profileId: String, nodeId: String) =
             st.catalog.entries.firstOrNull { it.key.profileId == profileId && it.key.nodeId == nodeId }?.key

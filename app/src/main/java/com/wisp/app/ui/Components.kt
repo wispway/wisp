@@ -79,10 +79,15 @@ val LocalScrollToTop = staticCompositionLocalOf { {} }
 
 /** A bottom sheet route. [id] is stable for keying; [sheet] draws the content. */
 @Immutable
-data class SheetSpec(val id: String, val sheet: @Composable (SheetController) -> Unit)
+data class SheetSpec(
+    val id: String,
+    val scrollsOwnContent: Boolean = false,
+    val sheet: @Composable (SheetController) -> Unit,
+)
 
 class SheetController(private val stack: MutableList<SheetSpec>, private val onChange: () -> Unit) {
     fun open(spec: SheetSpec) {
+        if (stack.lastOrNull()?.id == spec.id) return
         stack.add(spec)
         onChange()
     }
@@ -303,6 +308,11 @@ fun GrowText(
     }
 }
 
+/** Leave room for the label and disclosure mark even on narrow screens. */
+@Composable
+internal fun rowValueWidth() = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp * 0.43f).dp
+    .coerceAtMost(190.dp)
+
 /** Standard row: title, optional subtitle, optional trailing content and a chevron. */
 @Composable
 fun WispRow(
@@ -335,7 +345,7 @@ fun WispRow(
                 textAlign = TextAlign.End,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 190.dp),
+                modifier = Modifier.widthIn(max = rowValueWidth()),
             )
         }
         trailing?.invoke()

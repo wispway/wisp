@@ -87,6 +87,6 @@ class SubscriptionAddressCheckTest {
         assertTrue(reason != null)
         assertFalse(reason!!.contains("abc"))
         assertFalse(reason.contains("/secret-path"))
-        assertTrue(reason.length < 80)
+        assertEquals("无法连接订阅服务器", reason)
     }
 }

@@ -9,6 +9,8 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 import java.util.concurrent.TimeUnit
 
 class SubFetchException(val code: String, message: String) : Exception(message)
@@ -72,7 +74,7 @@ class WispHttp {
         } catch (e: InterruptedIOException) {
             throw SubFetchException(Codes.E_SUB_001, "订阅请求超时")
         } catch (e: IOException) {
-            throw SubFetchException(Codes.E_SUB_005, "网络或读取失败：${e.javaClass.simpleName}")
+            throw SubFetchException(Codes.E_SUB_005, subscriptionFailure(e))
         } catch (e: IllegalArgumentException) {
             throw SubFetchException(Codes.E_SUB_005, "订阅地址无效")
         }
@@ -104,13 +106,19 @@ class WispHttp {
                 "地址连接超时"
             } catch (e: IllegalArgumentException) {
                 "订阅地址无效"
-            } catch (e: Throwable) {
-                if (!continuation.isCancelled) "网络连接失败（${e.javaClass.simpleName}）" else null
+            } catch (e: IOException) {
+                subscriptionFailure(e)
             }
             if (continuation.isActive) {
                 continuation.resumeWith(Result.success(outcome))
             }
         }
+    }
+
+    private fun subscriptionFailure(e: IOException) = when (e) {
+        is UnknownHostException -> "域名解析失败"
+        is SSLException -> "安全连接失败"
+        else -> "无法连接订阅服务器"
     }
 
     /** Downloads a resource with the 8 s single-request timeout. Never throws; returns null on any failure. */

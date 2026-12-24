@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,7 +26,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wisp.app.AppGraph
 import com.wisp.app.data.AppSettings
@@ -153,6 +151,7 @@ fun HomeScreen(
                 latency = selectedNode?.let { connectivity.stateFor(config.id, it) },
                 showStrip = true,
                 onOpenConnections = onOpenConnections,
+                canTestLatency = !connectivity.running,
                 onTestLatency = nodeId?.let { id -> { graph.connectivityTester.testNode(config.id, id) } },
             )
         }
@@ -209,7 +208,7 @@ fun HomeScreen(
                 connectivity = connectivity,
                 onTestAll = { graph.connectivityTester.testAll() },
                 onOpenDetails = {
-                    sheets.open(SheetSpec("home-connectivity") { ctl ->
+                    sheets.open(SheetSpec("home-connectivity", scrollsOwnContent = true) { ctl ->
                         ConnectivityDetailSheet(graph, ctl)
                     })
                 },
@@ -227,10 +226,7 @@ fun HomeScreen(
     }
 }
 
-/**
- * Home row: tapping the title tests every imported source in place; tapping the progress/result slot
- * opens the grouped detail sheet (PRD §3.7 A). Value slot keeps a stable min width across states.
- */
+/** Before a result exists the whole row, including the gauge, starts the same test. */
 @Composable
 private fun ConnectivityTestRow(
     connectivity: com.wisp.app.data.ConnectivityUiState,
@@ -239,46 +235,42 @@ private fun ConnectivityTestRow(
 ) {
     val c = LocalWispColors.current
     val display = com.wisp.app.ui.connectivityRowDisplay(connectivity)
-    val valueMinWidth = 96.dp
-    Row(Modifier.fillMaxWidth().heightIn(min = 57.dp), verticalAlignment = Alignment.CenterVertically) {
-        Pressable(onClick = onTestAll, modifier = Modifier.weight(1f)) {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 57.dp).padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
+    val addressFailed = connectivity.addresses.values.any { it is com.wisp.app.data.AddressCheckState.Failed }
+    val showIssue = !display.running && (addressFailed || connectivity.probeError != null)
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 57.dp)
+            .pressFeedback(if (display.running) onOpenDetails else onTestAll)
+            .padding(start = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("连通性测试", style = WispType.bodyStrong, color = c.ink, modifier = Modifier.weight(1f))
+        if (display.text == null) {
+            Icon(WispIcons.Gauge, contentDescription = null, tint = c.accent,
+                modifier = Modifier.padding(end = 20.dp).size(22.dp))
+        } else {
+            Pressable(
+                onClick = onOpenDetails,
+                modifier = Modifier.heightIn(min = 57.dp).semantics {
+                    contentDescription = display.contentDescription + if (addressFailed) "，订阅地址异常" else ""
+                },
             ) {
-                Text("连通性测试", style = WispType.bodyStrong, color = c.ink, maxLines = 1)
-            }
-        }
-        Pressable(
-            onClick = onOpenDetails,
-            modifier = Modifier
-                .heightIn(min = 57.dp)
-                .semantics { contentDescription = display.contentDescription },
-        ) {
-            Row(
-                Modifier.heightIn(min = 57.dp).padding(start = 8.dp, end = 20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.widthIn(min = valueMinWidth), contentAlignment = Alignment.CenterEnd) {
-                    if (display.text != null) {
-                        Text(
-                            display.text,
-                            style = WispType.value.copy(fontWeight = FontWeight.Medium),
-                            color = if (display.running) c.accent else c.ink,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    } else {
-                        Icon(
-                            WispIcons.Gauge,
-                            contentDescription = null,
-                            tint = c.accent,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
+                Row(
+                    Modifier.heightIn(min = 57.dp).padding(start = 8.dp, end = 20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        display.text,
+                        style = WispType.value.copy(fontWeight = FontWeight.Medium),
+                        color = when {
+                            display.running -> c.accent
+                            showIssue || display.text == "失败" -> c.warn
+                            else -> c.ink
+                        },
+                        maxLines = 1, softWrap = false,
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Chevron()
                 }
-                Spacer(Modifier.width(4.dp))
-                Chevron()
             }
         }
     }
@@ -387,20 +379,22 @@ private fun configSubline(summary: ProfileSummary?, isSubscription: Boolean): St
     }
     val whenText = relativeTime(summary.lastSuccessAt ?: summary.updatedAt)
     if (parts.isEmpty()) return if (isSubscription) "更新于 $whenText" else "本地配置 · $whenText"
-    return "$whenText · ${parts.joinToString(" · ")}"
+    return "${parts.first()} · $whenText"
 }
 
 @Composable
 private fun ErrorPanel(title: String, hint: String, detail: String, dismiss: () -> Unit) {
     val c = LocalWispColors.current
+    var expanded by remember(title, detail) { androidx.compose.runtime.mutableStateOf(false) }
     Panel(padding = PaddingValues(0.dp)) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(title, style = WispType.bodyStrong, color = c.warn, modifier = Modifier.weight(1f))
-                com.wisp.app.ui.RowAction("知道了", dismiss)
+                if (detail.isNotBlank()) com.wisp.app.ui.RowAction(if (expanded) "收起" else "详情", { expanded = !expanded })
+                com.wisp.app.ui.CloseButton(dismiss)
             }
-            Text(hint, style = WispType.label, color = c.mid, lineHeight = 22.sp)
-            if (detail.isNotBlank()) {
+            if (hint.isNotBlank() && hint != title) Text(hint, style = WispType.label, color = c.mid)
+            if (expanded) {
                 Spacer(Modifier.height(4.dp))
                 Text(detail, style = WispType.caption, color = c.mid)
             }

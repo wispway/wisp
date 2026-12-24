@@ -366,7 +366,7 @@ object PolicyEngine {
                 c.groups.firstOrNull { it.id == c.defaultProxy }?.name
                     ?: c.nodes.firstOrNull { it.id == c.defaultProxy }?.name
             }
-            if (name.isNullOrBlank()) "默认代理" else "默认代理 · $name"
+            if (name.isNullOrBlank() || name.trim() == "默认代理") "默认代理" else "默认代理 · $name"
         }
         PolicyTargetKind.NODE -> config?.nodes?.firstOrNull { it.id == target.tag }?.name ?: (target.tag ?: "未知节点")
         PolicyTargetKind.GROUP -> config?.groups?.firstOrNull { it.id == target.tag }?.name ?: (target.tag ?: "未知策略组")

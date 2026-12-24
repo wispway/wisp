@@ -57,13 +57,13 @@ fun RoutingSheet(graph: AppGraph, profileId: String, controller: SheetController
 fun SchemeSheet(current: String, reload: Boolean, onSelect: (String) -> Unit, controller: SheetController) {
     SheetHeader(
         title = "规则分流", controller = controller,
-        subtitle = if (reload) "切换将重新加载规则，现有连接可能中断" else null,
+        subtitle = if (reload) "切换可能中断当前连接" else null,
     )
     SheetPanel {
         val entries = listOf(
-            Scheme.SMART to "本地网络和国内目标直连，其余走默认代理",
-            Scheme.ORIGINAL to "按订阅自带规则和兜底决定",
-            Scheme.PROXY_ONLY to "只代理规则指定的流量，其余直连",
+            Scheme.SMART to "局域网、国内直连，其余代理",
+            Scheme.ORIGINAL to "沿用配置中的规则和默认去向",
+            Scheme.PROXY_ONLY to "仅代理指定流量，其余直连",
         )
         entries.forEachIndexed { i, (value, desc) ->
             if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))

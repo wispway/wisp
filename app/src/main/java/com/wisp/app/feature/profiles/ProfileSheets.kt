@@ -36,6 +36,7 @@ import com.wisp.app.ui.LocalPageHorizontalPadding
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.Panel
 import com.wisp.app.ui.Pressable
+import com.wisp.app.ui.WispRow
 import com.wisp.app.ui.PrimaryButton
 import com.wisp.app.ui.RowAction
 import com.wisp.app.ui.RowDivider
@@ -72,7 +73,6 @@ fun AddProfileSheet(controller: SheetController, onPick: (ImportKind) -> Unit) {
             onPick(kind)
         }
     }
-    SheetHint("导入成功前不会改动现有配置；支持订阅地址、Clash YAML、分享链接与 Wisp JSON。")
 }
 
 /** Manual subscription URL entry. The download starts only after the redacted preview is confirmed. */
@@ -100,15 +100,10 @@ fun UrlInputSheet(controller: SheetController, onConfirm: (String, String?) -> U
             modifier = Modifier.fillMaxWidth(),
             colors = wispFieldColors(),
         )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            if (url.trimStart().startsWith("http://", ignoreCase = true))
-                "HTTP 会明文传输订阅地址和节点信息，建议改用 HTTPS。"
-            else "订阅地址仅保存在应用私有目录，不会自动打开网页。",
-            style = WispType.caption,
-            color = c.mid,
-            lineHeight = 20.sp,
-        )
+        if (url.trimStart().startsWith("http://", ignoreCase = true)) {
+            Text("HTTP 会明文传输地址和节点信息，建议使用 HTTPS。", style = WispType.caption,
+                color = c.warn, modifier = Modifier.padding(top = 8.dp))
+        }
     }
     PrimaryButton(
         text = "下一步",
@@ -368,7 +363,7 @@ fun ProfileDetailSheet(
         }
     }
     SheetPanel {
-        SheetRow(title = "最后成功时间", value = relativeTime(live.lastSuccessAt ?: live.updatedAt))
+        SheetRow(title = if (isSubscription) "上次更新" else "上次导入", value = relativeTime(live.lastSuccessAt ?: live.updatedAt))
         if (isSubscription) {
             RowDivider(Modifier.padding(horizontal = 20.dp))
             ToggleRow(
@@ -424,23 +419,26 @@ fun ProfileDetailSheet(
         SheetRow(title = "分享配置", onClick = { controller.close(); onShare() })
         if (onReplaceLocal != null) {
             RowDivider(Modifier.padding(horizontal = 20.dp))
-            SheetRow(title = "更新本地内容", subtitle = "选择文件或粘贴新的内容覆盖", onClick = { controller.close(); onReplaceLocal() })
+            SheetRow(title = "替换本地配置", onClick = { controller.close(); onReplaceLocal() })
         }
         RowDivider(Modifier.padding(horizontal = 20.dp))
         SheetRow(title = "删除配置", titleColor = c.red, onClick = { controller.close(); onDelete() })
     }
-    SheetHint("导出文件包含节点凭据与可能带令牌的资源地址，不含原订阅地址。")
 }
 
 @Composable
 private fun AutoUpdateIntervalRow(selectedHours: Int, onSelect: (Int) -> Unit) {
-    AutoUpdatePrefs.INTERVALS.forEachIndexed { index, hours ->
-        if (index > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
-        SheetRow(
-            title = "每 $hours 小时",
-            checked = selectedHours == hours,
-            onClick = { onSelect(hours) },
-        )
+    var expanded by remember { mutableStateOf(false) }
+    WispRow(
+        title = "更新间隔", value = "$selectedHours 小时", chevron = !expanded,
+        onClick = { expanded = !expanded },
+    )
+    if (expanded) AutoUpdatePrefs.INTERVALS.forEach { hours ->
+        RowDivider(Modifier.padding(horizontal = 20.dp))
+        SheetRow(title = "每 $hours 小时", checked = selectedHours == hours, onClick = {
+            expanded = false
+            if (selectedHours != hours) onSelect(hours)
+        })
     }
 }
 
@@ -614,5 +612,4 @@ fun InvalidPreviewSheet(controller: SheetController, sourceTitle: String, typeTi
         }
     }
     LaterButton(text = "关闭", onClick = { controller.close() }, modifier = Modifier.padding(top = 8.dp))
-    SheetHint("Wisp 不会自动打开未知链接或网页。")
 }

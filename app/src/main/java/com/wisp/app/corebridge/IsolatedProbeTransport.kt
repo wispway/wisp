@@ -51,9 +51,7 @@ class IsolatedProbeTransport(
 
     private val configureMutex = Mutex()
     private val stateLock = Any()
-    private var connectedSignal: CompletableDeferred<Messenger> = CompletableDeferred()
-    private var serviceMessenger: Messenger? = null
-    private var bound = false
+    private var binding: ProbeBinding? = null
     private var configuredSignature: String? = null
     private val requestSeq = AtomicInteger(1)
     private val pending = ConcurrentHashMap<Int, CompletableDeferred<Bundle>>()
@@ -66,34 +64,33 @@ class IsolatedProbeTransport(
     }
     private val replyMessenger = Messenger(replyHandler)
 
-    private val connection = object : ServiceConnection {
+    // Each bind owns its callbacks: a late disconnect must not invalidate a subsequent run.
+    private inner class ProbeBinding : ServiceConnection {
+        val ready = CompletableDeferred<Messenger>()
+        var messenger: Messenger? = null
+
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            val messenger = service?.let { Messenger(it) }
+            if (service == null) return unbindInternal(this)
             synchronized(stateLock) {
-                if (messenger == null) {
-                    if (!connectedSignal.isCompleted) connectedSignal.completeExceptionally(IllegalStateException("探测服务连接为空"))
-                } else {
-                    serviceMessenger = messenger
-                    if (!connectedSignal.isCompleted) connectedSignal.complete(messenger)
-                }
+                if (binding !== this) return
+                val remote = Messenger(service)
+                messenger = remote
+                ready.complete(remote)
             }
         }
 
-        override fun onServiceDisconnected(name: ComponentName?) {
-            synchronized(stateLock) {
-                serviceMessenger = null
-                configuredSignature = null
-                bound = false
-                if (!connectedSignal.isCompleted) connectedSignal.completeExceptionally(IllegalStateException("独立探测服务已断开"))
-            }
-            failPending("独立探测服务已断开")
-        }
+        // Android retains an auto-create binding even when the remote process dies.
+        override fun onServiceDisconnected(name: ComponentName?) = unbindInternal(this)
+        override fun onBindingDied(name: ComponentName?) = unbindInternal(this)
+        override fun onNullBinding(name: ComponentName?) = unbindInternal(this)
     }
 
     override suspend fun <T> withNode(nodeId: String, block: suspend (ProbeEndpoint) -> T): T {
         val slot = slots.receive()
         try {
-            val messenger = ensureBound()
+            val messenger = synchronized(stateLock) {
+                binding?.messenger?.takeIf { configuredSignature != null }
+            } ?: throw IllegalStateException("独立探测服务已断开")
             val ok = request(
                 messenger = messenger,
                 what = ProbeIpc.MSG_SELECT,
@@ -132,7 +129,10 @@ class IsolatedProbeTransport(
                 val detail = reply.getString(ProbeIpc.KEY_ERROR)?.let { Redactor.sanitize(it).take(120) }
                 throw IllegalStateException(detail ?: "独立探测内核启动失败")
             }
-            synchronized(stateLock) { configuredSignature = signature }
+            synchronized(stateLock) {
+                check(binding?.messenger === messenger) { "独立探测服务已断开" }
+                configuredSignature = signature
+            }
         }
     }
 
@@ -140,7 +140,7 @@ class IsolatedProbeTransport(
         configureMutex.withLock {
             val messenger = synchronized(stateLock) {
                 configuredSignature = null
-                serviceMessenger.takeIf { bound }
+                binding?.messenger
             }
             if (messenger != null) {
                 runCatching { request(messenger, ProbeIpc.MSG_RESET, RESET_TIMEOUT_MS) {} }
@@ -149,15 +149,18 @@ class IsolatedProbeTransport(
     }
 
     override suspend fun release() {
-        reset()
-        unbindInternal()
+        try {
+            reset()
+        } finally {
+            unbindInternal()
+        }
     }
 
     /** Tears down the probe service and lets the OS reclaim its process memory. */
     fun closeNow() {
         synchronized(stateLock) { configuredSignature = null }
         scope.launch(Dispatchers.IO) {
-            val messenger = synchronized(stateLock) { serviceMessenger }
+            val messenger = synchronized(stateLock) { binding?.messenger }
             if (messenger != null) {
                 runCatching { messenger.send(Message.obtain(null, ProbeIpc.MSG_SHUTDOWN)) }
             }
@@ -167,17 +170,18 @@ class IsolatedProbeTransport(
 
     private suspend fun ensureBound(): Messenger {
         val signal = synchronized(stateLock) {
-            serviceMessenger?.let { return it }
-            if (!bound) {
-                connectedSignal = CompletableDeferred()
+            val active = binding ?: ProbeBinding().also { connection ->
                 val intent = Intent(appContext, ProbeHostService::class.java)
                 val started = runCatching {
                     appContext.bindService(intent, connection, Context.BIND_AUTO_CREATE)
                 }.getOrDefault(false)
-                if (!started) throw IllegalStateException("无法绑定独立探测服务")
-                bound = true
+                if (!started) {
+                    runCatching { appContext.unbindService(connection) }
+                    throw IllegalStateException("无法绑定独立探测服务")
+                }
+                binding = connection
             }
-            connectedSignal
+            active.ready
         }
         return withTimeoutOrNull(BIND_TIMEOUT_MS) { signal.await() }
             ?: throw IllegalStateException("独立探测服务连接超时")
@@ -191,7 +195,6 @@ class IsolatedProbeTransport(
     ): Bundle {
         val id = requestSeq.getAndIncrement()
         val deferred = CompletableDeferred<Bundle>()
-        pending[id] = deferred
         val bundle = Bundle().apply(fill)
         val message = Message.obtain(null, what).apply {
             arg1 = id
@@ -199,6 +202,10 @@ class IsolatedProbeTransport(
             replyTo = replyMessenger
         }
         try {
+            synchronized(stateLock) {
+                check(binding?.messenger === messenger) { "独立探测服务已断开" }
+                pending[id] = deferred
+            }
             messenger.send(message)
             return withTimeoutOrNull(timeoutMs) { deferred.await() }
                 ?: throw IllegalStateException("独立探测请求超时")
@@ -207,20 +214,18 @@ class IsolatedProbeTransport(
         }
     }
 
-    private fun unbindInternal() {
-        val shouldUnbind = synchronized(stateLock) {
-            val was = bound
-            bound = false
-            serviceMessenger = null
-            was
+    private fun unbindInternal(expected: ProbeBinding? = null) {
+        val connection = synchronized(stateLock) {
+            val active = binding ?: return
+            if (expected != null && expected !== active) return
+            binding = null
+            configuredSignature = null
+            val error = IllegalStateException("独立探测会话已结束")
+            active.ready.completeExceptionally(error)
+            for (id in pending.keys.toList()) pending.remove(id)?.completeExceptionally(error)
+            active
         }
-        if (shouldUnbind) runCatching { appContext.unbindService(connection) }
-        failPending("独立探测会话已结束")
-    }
-
-    private fun failPending(message: String) {
-        val ids = pending.keys.toList()
-        for (id in ids) pending.remove(id)?.completeExceptionally(IllegalStateException(message))
+        runCatching { appContext.unbindService(connection) }
     }
 
     companion object {

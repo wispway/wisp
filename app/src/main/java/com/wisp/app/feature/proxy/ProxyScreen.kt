@@ -51,12 +51,11 @@ import com.wisp.app.service.RunState
 import com.wisp.app.ui.Chevron
 import com.wisp.app.ui.IconTool
 import com.wisp.app.ui.LatencySlot
-import com.wisp.app.ui.SchemeSheet
+import com.wisp.app.ui.WispRow
 import com.wisp.app.ui.GroupTitle
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.Panel
 import com.wisp.app.ui.Pressable
-import com.wisp.app.ui.RowAction
 import com.wisp.app.ui.RowDivider
 import com.wisp.app.ui.SheetController
 import com.wisp.app.ui.SheetHeader
@@ -67,19 +66,13 @@ import com.wisp.app.ui.WispIcons
 import com.wisp.app.ui.WispPage
 import com.wisp.app.ui.WispSegment
 import com.wisp.app.ui.WispType
-import com.wisp.app.ui.delayForNode
 import com.wisp.app.ui.kernelTargetName
 import com.wisp.app.ui.pressFeedback
-import com.wisp.app.ui.latencyFor
 import com.wisp.app.ui.nodeProtocolLabel
 import com.wisp.app.ui.resolveFromGroup
-import com.wisp.app.data.hostOfUrl
-import com.wisp.core.compile.ProxyMode
 import com.wisp.core.model.Node
 import com.wisp.core.model.GroupType
-import com.wisp.core.model.RuleTypes
 import com.wisp.core.model.WispConfig
-import com.wisp.core.policy.Scheme
 
 /**
  * Proxy page (PRD §3.3 A/B, docs/preview light2):
@@ -103,77 +96,14 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
         return
     }
     var segment by rememberSaveable(config.id) { mutableIntStateOf(initialSection) } // 0 节点, 1 策略组, 2 规则
-    val connectivity by graph.connectivityTester.ui.collectAsStateWithLifecycle()
     val settings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = AppSettings())
     val index by graph.repository.index.collectAsStateWithLifecycle()
     val profileId = index.currentId ?: config.id
-    val summary = index.profiles.firstOrNull { it.id == config.id }
-    val live = state.phase == ConnPhase.CONNECTED
     val view: DefaultProxyView = remember(config, state.groups, settings.savedSelections) {
         DefaultProxyResolver.view(config, state.groups, settings.savedSelections[config.id].orEmpty())
     }
 
     WispPage(title = "代理") {
-        Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 16.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 57.dp)
-                    .pressFeedback(
-                        role = Role.Button,
-                        onClick = {
-                            when {
-                                view.canQuickPick -> sheets.open(SheetSpec("proxy-pick-${view.groupId}") { ctl ->
-                                    DefaultProxyPicker(graph, config, state, ctl, view)
-                                })
-                                view.singleNodeId != null -> sheets.open(SheetSpec("proxy-pick-${view.groupId}") { ctl ->
-                                    DefaultProxyPicker(graph, config, state, ctl, view)
-                                })
-                                else -> segment = 1
-                            }
-                        },
-                    )
-                    .padding(horizontal = 20.dp, vertical = 13.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("默认代理", style = WispType.bodyStrong, color = c.ink)
-                Spacer(Modifier.width(12.dp))
-                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                    Text(view.label, style = WispType.value, color = c.mid, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false))
-                    Spacer(Modifier.width(6.dp))
-                    Chevron()
-                }
-            }
-            val scheme = Scheme.normalize(state.appliedPolicy?.scheme ?: summary?.scheme)
-            RowDivider(Modifier.padding(horizontal = 20.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 57.dp)
-                    .pressFeedback(
-                        role = Role.Button,
-                        onClick = {
-                            sheets.open(SheetSpec("proxy-scheme") { ctl ->
-                                SchemeSheet(
-                                    current = scheme,
-                                    reload = live && state.activeMode == ProxyMode.RULE,
-                                    onSelect = { chosen -> ctl.close(); graph.controller.setScheme(config.id, chosen) },
-                                    controller = ctl,
-                                )
-                            })
-                        },
-                    )
-                    .padding(horizontal = 20.dp, vertical = 13.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("分流", style = WispType.bodyStrong, color = c.ink, modifier = Modifier.weight(1f))
-                Text(Scheme.label(scheme), style = WispType.value, color = c.mid)
-                Spacer(Modifier.width(6.dp))
-                Chevron()
-            }
-        }
-
         val showGroupsTab = remember(config.groups, config.nodes.size) { shouldShowGroupsTab(config) }
         val tabs = remember(showGroupsTab) {
             buildList {
@@ -190,6 +120,15 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
             modifier = Modifier.padding(bottom = 10.dp),
         )
 
+        if (tabs[selectedTabIdx].first == 0 && view.singleNodeId == null) {
+            Panel(padding = PaddingValues(0.dp)) {
+                WispRow(title = "默认代理", value = view.label, onClick = {
+                    if (view.canQuickPick) sheets.open(SheetSpec("proxy-pick-${view.groupId}") { ctl ->
+                        DefaultProxyPicker(graph, config, state, ctl, view)
+                    }) else segment = 1
+                })
+            }
+        }
         when (segment) {
             1 -> if (showGroupsTab) GroupsSection(graph, config, state, sheets) else NodesSection(graph, config, state, view, sheets)
             2 -> RulesSection(
@@ -241,6 +180,7 @@ fun DefaultProxyPicker(
                 },
                 trailing = if (node != null) ({
                     LatencySlot(
+                        enabled = !connectivity.running,
                         state = connectivity.stateFor(config.id, node),
                         onTest = { graph.connectivityTester.testNode(config.id, node.id) },
                     )
@@ -320,7 +260,7 @@ private fun NodesSection(
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text(if (crossSearch) "搜索全部订阅的节点名称、协议或服务器" else "搜索名称、协议或服务器", style = WispType.label, color = c.quiet) },
+            placeholder = { Text("名称、协议或服务器", style = WispType.label, color = c.quiet) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
             shape = RoundedCornerShape(14.dp),
@@ -432,6 +372,7 @@ private fun NodesSection(
                     }
                 }
                 LatencySlot(
+                    enabled = !connectivity.running,
                     state = st,
                     onTest = { graph.connectivityTester.testNode(config.id, node.id) },
                     modifier = Modifier.padding(end = 0.dp),

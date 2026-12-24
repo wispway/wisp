@@ -1,6 +1,5 @@
 package com.wisp.app.feature.connections
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -42,7 +41,6 @@ import com.wisp.core.model.RuleTypes
 import com.wisp.core.model.Targets
 import com.wisp.core.model.WispConfig
 import com.wisp.core.policy.PolicyTargets
-import com.wisp.core.policy.TemporaryException
 import com.wisp.core.policy.TemporaryRules
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -188,7 +186,8 @@ fun TemporaryRuleListPanel(
     val scope = rememberCoroutineScope()
     val rawItems by graph.temporaryRuleStore.items.collectAsStateWithLifecycle()
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(rawItems) {
+        if (rawItems.isEmpty()) return@LaunchedEffect
         while (true) {
             now = System.currentTimeMillis()
             delay(2_000L)
@@ -205,20 +204,8 @@ fun TemporaryRuleListPanel(
                 (onlyValue == null || item.value.equals(onlyValue, ignoreCase = true))
         }
     }
-    if (active.isEmpty() && onlyValue != null) return
-
-    if (showTitle) {
-        GroupTitle("临时例外 · ${active.size}", modifier = modifier.padding(start = 0.dp, top = 14.dp, bottom = 6.dp))
-    }
-    if (active.isEmpty()) {
-        Text(
-            "当前没有生效中的临时例外。可在「连接 → 活动连接」点开一条连接后临时改一次。",
-            style = WispType.caption,
-            color = c.mid,
-            modifier = modifier.padding(horizontal = 4.dp, vertical = 4.dp),
-        )
-        return
-    }
+    if (active.isEmpty()) return
+    if (showTitle) GroupTitle("临时例外 · ${active.size}", modifier)
     Panel(padding = androidx.compose.foundation.layout.PaddingValues(0.dp), modifier = modifier.padding(top = 4.dp)) {
         active.forEachIndexed { idx, item ->
             if (idx > 0) RowDivider(Modifier.padding(horizontal = 20.dp))

@@ -4,9 +4,6 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -15,7 +12,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,7 +47,6 @@ import com.wisp.app.data.SubFetchException
 import com.wisp.app.data.SubscriptionUserinfo
 import com.wisp.app.data.activeResourceWarnings
 import com.wisp.app.feature.home.ImportOptions
-import com.wisp.app.service.ConnPhase
 import com.wisp.app.service.ImportOutcome
 import com.wisp.app.service.ImportOutcomeMapper
 import com.wisp.app.service.ResourceIssue
@@ -61,7 +56,6 @@ import com.wisp.app.ui.IconTool
 import com.wisp.app.ui.IssueRow
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.Panel
-import com.wisp.app.ui.Pressable
 import com.wisp.app.ui.RowAction
 import com.wisp.app.ui.RowDivider
 import com.wisp.app.ui.SheetController
@@ -478,7 +472,7 @@ fun ProfilesScreen(
         WispAlert(
             title = "删除配置",
             message = if (p.id == index.currentId)
-                "删除当前配置会先断开连接，再选中下一份配置（不会自动连接另一份）；如果没有其他配置则回到空状态。此操作不可撤销。"
+                "将断开连接并删除「${p.name}」，不会自动连接其他配置。此操作不可撤销。"
             else "确认删除「${p.name}」？此操作不可撤销。",
             confirmText = "删除",
             danger = true,
@@ -493,7 +487,7 @@ fun ProfilesScreen(
     exportTarget?.let { (p, share) ->
         WispAlert(
             title = if (share) "分享配置" else "导出配置",
-            message = "导出文件包含节点凭据，以及可能带令牌的资源地址；不会包含原订阅地址。请妥善保管，仅在可信位置保存或分享。",
+            message = "文件含节点凭据和可能带令牌的资源地址，不含原订阅地址。请仅在可信位置保存或分享。",
             confirmText = if (share) "继续分享" else "继续导出",
             onConfirm = {
                 exportTarget = null
@@ -536,24 +530,41 @@ private fun ProfileCard(
     val retry = update?.takeIf { it.resourceRetry }
     val refresh = update?.takeUnless { it.resourceRetry }
     Column(Modifier.fillMaxWidth()) {
-        // header: name + source line, current badge / set-current action (tapping the text opens management)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .pressFeedback(role = Role.Button, onClick = onManage)
                 .semantics { contentDescription = "${profile.name}，管理配置" }
-                .padding(horizontal = 20.dp, vertical = 15.dp),
+                .padding(start = 20.dp, end = if (isSubscription) 8.dp else 20.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text(profile.name, style = WispType.bodyStrong.copy(fontWeight = FontWeight.SemiBold, fontSize = 17.sp), color = c.ink, maxLines = 2)
+                Text(profile.name, style = WispType.bodyStrong, color = c.ink, maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 Spacer(Modifier.height(4.dp))
-                Text("${if (isSubscription) "订阅" else "本地"} · ${profile.nodes} 个节点", style = WispType.caption, color = c.mid)
+                val source = if (isSubscription) "订阅" else "本地"
+                val updated = relativeTime(profile.lastSuccessAt ?: profile.updatedAt)
+                Text("$source · ${profile.nodes} 个节点 · $updated", style = WispType.caption, color = c.mid)
+                if (isSubscription && refresh?.ok == false) {
+                    Text(refresh.failureText, style = WispType.caption, color = c.warn)
+                }
             }
+            Spacer(Modifier.width(8.dp))
             if (isCurrent) {
-                Text("使用中", style = WispType.label, color = c.accent, fontWeight = FontWeight.Medium)
+                androidx.compose.material3.Icon(WispIcons.Check, contentDescription = "使用中",
+                    tint = c.accent, modifier = Modifier.size(21.dp))
             } else {
-                RowAction("设为当前", onClick = onSelect, enabled = !busy)
+                RowAction("切换", onClick = onSelect, enabled = !busy)
+            }
+            if (isSubscription) {
+                Spacer(Modifier.width(6.dp))
+                if (refresh?.busy == true) {
+                    Box(Modifier.size(48.dp).semantics { contentDescription = "正在更新订阅" }, contentAlignment = Alignment.Center) {
+                        SmallSpinner(color = c.accent, size = 18.dp)
+                    }
+                } else {
+                    IconTool(WispIcons.Refresh, if (refresh?.ok == false) "重试更新" else "更新订阅", onUpdate, enabled = !busy)
+                }
             }
         }
         // quota / expiry block (only when the server provided valid values)
@@ -598,50 +609,6 @@ private fun ProfileCard(
                 busy = retry?.busy == true,
                 onAction = onShowIssues,
             )
-        }
-        RowDivider(Modifier.padding(horizontal = 20.dp))
-        if (isSubscription) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    if (refresh?.ok == false) {
-                        Text(refresh.failureText, style = WispType.label, color = c.warn)
-                        Spacer(Modifier.height(3.dp))
-                    }
-                    Text(relativeTime(profile.lastSuccessAt ?: profile.updatedAt), style = WispType.label, color = c.mid)
-                }
-                if (refresh?.busy == true) {
-                    Box(Modifier.size(48.dp).semantics { contentDescription = "正在更新订阅" }, contentAlignment = Alignment.Center) {
-                        SmallSpinner(color = c.accent, size = 18.dp)
-                    }
-                } else {
-                    IconTool(WispIcons.Refresh, if (refresh?.ok == false) "重试更新" else "更新订阅", onUpdate, enabled = !busy)
-                }
-            }
-        } else {
-            Pressable(
-                onClick = onManage,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("导入结果", style = WispType.bodyStrong, color = c.ink)
-                        Spacer(Modifier.height(4.dp))
-                        Text(relativeTime(profile.lastSuccessAt ?: profile.updatedAt), style = WispType.caption, color = c.mid)
-                    }
-                    androidx.compose.material3.Icon(
-                        WispIcons.Right,
-                        contentDescription = null,
-                        tint = c.quiet.copy(alpha = 0.72f),
-                        modifier = Modifier.height(20.dp),
-                    )
-                }
-            }
         }
     }
 }

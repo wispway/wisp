@@ -33,6 +33,7 @@ fun LatencySlot(
     state: SpeedState?,
     onTest: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val c = LocalWispColors.current
     val testing = state is SpeedState.Testing
@@ -45,13 +46,13 @@ fun LatencySlot(
     }
     Pressable(
         onClick = onTest,
-        enabled = !testing,
+        enabled = enabled && !testing,
         role = Role.Button,
         modifier = modifier
             .heightIn(min = 48.dp)
             .widthIn(min = 64.dp)
             .semantics {
-                contentDescription = label
+                contentDescription = if (enabled) label else label.substringBefore("，")
                 stateDescription = when (state) {
                     is SpeedState.Testing -> "测速中"
                     is SpeedState.Success -> "已测速"
@@ -96,7 +97,7 @@ fun LatencySlot(
                 else -> Icon(
                     WispIcons.Gauge,
                     contentDescription = null,
-                    tint = c.accent,
+                    tint = if (enabled) c.accent else c.quiet,
                     modifier = Modifier.size(21.dp),
                 )
             }

@@ -9,7 +9,6 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.asStateFlow
@@ -64,143 +63,88 @@ class ConnectivityTester(
     private val addressSemaphore = Semaphore(2)
     private val lifecycleMutex = Mutex()
 
-    private var epoch = 0L
-    private var runSeq = 0L
-    private var activeRunId = 0L
+    private val catalogMutex = Mutex()
+    private var sessionOwner: Long? = null // guarded by lifecycleMutex
     private var activeJob: Job? = null
-    private var startingRunId: Long? = null
-    private val keyTokens = HashMap<ProbeNodeKey, Long>()
-    private val addressTokens = HashMap<String, Long>()
-    private val addressUrls = HashMap<String, String>()
     private var lastNetworkId: String? = networkEnv?.current()?.networkId
     private var started = false
 
-    /** Starts catalog watching and underlying-network change observation. Idempotent. */
     fun start() {
-        val shouldStart = synchronized(lock) {
-            if (started) false else {
-                started = true
-                true
-            }
+        synchronized(lock) {
+            if (started) return
+            started = true
         }
-        if (!shouldStart) return
-        networkEnv?.registerCallback { onNetworkCallback() }
-        scope.launch {
-            runCatching { refreshCatalog() }
-        }
+        networkEnv?.registerCallback { onNetworkChanged(networkEnv.current()?.networkId) }
+        scope.launch(ioDispatcher) { refreshCatalog() }
         if (catalogChanges != null) {
-            scope.launch {
-                catalogChanges
-                    .map { Unit }
-                    .debounce(CATALOG_DEBOUNCE_MS)
-                    .collectLatest { runCatching { refreshCatalog() } }
+            scope.launch(ioDispatcher) {
+                catalogChanges.map { Unit }.debounce(CATALOG_DEBOUNCE_MS).collectLatest { refreshCatalog() }
             }
         }
     }
 
-    /** Loads a fresh catalog snapshot; preserves results that still match exact parameter keys. */
+    // Serialize reads *and* publication: a slow startup refresh must not replace a newer run snapshot.
     suspend fun refreshCatalog() {
-        val fresh = try {
-            withContext(ioDispatcher) { catalogProvider() }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Throwable) {
-            return
-        }
-        synchronized(lock) {
-            applyCatalogLocked(fresh)
+        catalogMutex.withLock {
+            val fresh = loadCatalog() ?: return
+            synchronized(lock) { applyCatalogLocked(fresh) }
         }
     }
 
-    /** Tests every node of every imported source plus subscription URL reachability. */
-    fun testAll(): Boolean = requestRun(RunRequest.All, ignoreIfBusy = true)
+    private suspend fun loadCatalog(): ProbeCatalog? = try {
+        withContext(ioDispatcher) { catalogProvider() }
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (_: Exception) {
+        null
+    }
 
-    /** Retries failed nodes (and failed subscription URLs) only. */
-    fun retryFailed(): Boolean = requestRun(RunRequest.FailedOnly, ignoreIfBusy = true)
+    private fun applyCatalogLocked(fresh: ProbeCatalog) {
+        val prev = _ui.value
+        val old = prev.catalog.sources.associateBy { it.profileId }
+        val unchanged = fresh.sources.filter { source ->
+            val before = old[source.profileId]
+            before != null && source.revision == before.revision && source.sourceUrl == before.sourceUrl
+        }.mapTo(hashSetOf()) { it.profileId }
+        _ui.value = prev.copy(
+            catalog = fresh,
+            // Finished node results are tied to effective parameters, not subscription metadata.
+            results = prev.results.filter { (key, state) ->
+                key in fresh.entryKeys && (state !is SpeedState.Testing || key.profileId in unchanged)
+            },
+            addresses = prev.addresses.filterKeys { it in unchanged },
+        )
+    }
 
-    /** Tests all (or selected) nodes of one profile without switching to that profile. */
+    fun testAll(): Boolean = requestRun(RunRequest.All)
+    fun retryFailed(): Boolean = requestRun(RunRequest.FailedOnly)
     fun testProfile(profileId: String, nodeIds: List<String>? = null): Boolean =
-        requestRun(RunRequest.ByProfile(profileId, nodeIds?.toSet()), ignoreIfBusy = true)
+        requestRun(RunRequest.ByProfile(profileId, nodeIds?.toSet()))
+    fun testNode(profileId: String, nodeId: String): Boolean = testProfile(profileId, listOf(nodeId))
 
-    /** Single-node test; reuses an already-running test of the same entry instead of duplicating it. */
-    fun testNode(profileId: String, nodeId: String): Boolean {
-        val current = _ui.value
-        val alreadyTesting = current.catalog.entries.any { entry ->
-            entry.key.profileId == profileId && entry.key.nodeId == nodeId &&
-                current.results[entry.key] is SpeedState.Testing
-        }
-        if (alreadyTesting) return false
-        return requestRun(RunRequest.ByProfile(profileId, setOf(nodeId)), ignoreIfBusy = false)
-    }
+    fun cancel() = stopRun(networkChanged = false)
+    fun onNetworkChanged(networkId: String? = null) = stopRun(networkChanged = true, networkId = networkId)
 
-    /** Cancels in-flight work immediately; late results are blocked by epoch and key tokens. */
-    fun cancel() {
+    private fun stopRun(networkChanged: Boolean, networkId: String? = null) {
         val job: Job?
+        val runId: Long
         synchronized(lock) {
-            if (!runningLocked() && startingRunId == null) return
-            epoch++
-            startingRunId = null
+            val state = _ui.value
+            if (networkChanged) {
+                if (lastNetworkId == networkId) return
+                lastNetworkId = networkId
+            } else if (!state.running) return
             job = activeJob
             activeJob = null
-            keyTokens.clear()
-            addressTokens.clear()
-            val nextResults = _ui.value.results.mapValues { (_, st) ->
-                if (st is SpeedState.Testing) SpeedState.Cancelled else st
-            }
-            val nextAddresses = _ui.value.addresses.mapValues { (_, st) ->
-                if (st is AddressCheckState.Checking) AddressCheckState.Cancelled else st
-            }
-            _ui.value = _ui.value.copy(
-                results = nextResults,
-                addresses = nextAddresses,
-                running = false,
-                lastRunCancelled = true,
-            )
+            runId = state.runId
+            _ui.value = if (networkChanged) {
+                // Even a completed delay on Wi-Fi says nothing about the new mobile network.
+                ConnectivityUiState(catalog = state.catalog, runId = runId, lastRunCancelled = state.running)
+            } else state.finished(cancelled = true)
         }
         job?.cancel()
-        releaseSessionInBackground()
+        if (job != null) scope.launch(ioDispatcher) { releaseSession(runId) }
     }
-
-    /** Test/host hook for underlying network switch: blocks old writes and stops in-flight probes. */
-    fun onNetworkChanged(networkId: String? = null) {
-        val resolvedId = if (networkId != null) networkId else networkEnv?.current()?.networkId
-        val job: Job?
-        synchronized(lock) {
-            if (resolvedId != null && resolvedId == lastNetworkId && networkId != null) return
-            lastNetworkId = resolvedId
-            if (!runningLocked() && startingRunId == null) return
-            epoch++
-            startingRunId = null
-            job = activeJob
-            activeJob = null
-            keyTokens.clear()
-            addressTokens.clear()
-            val nextResults = _ui.value.results.mapValues { (_, st) ->
-                if (st is SpeedState.Testing) SpeedState.Cancelled else st
-            }
-            val nextAddresses = _ui.value.addresses.mapValues { (_, st) ->
-                if (st is AddressCheckState.Checking) AddressCheckState.Cancelled else st
-            }
-            _ui.value = _ui.value.copy(
-                results = nextResults,
-                addresses = nextAddresses,
-                running = false,
-                lastRunCancelled = true,
-            )
-        }
-        job?.cancel()
-        releaseSessionInBackground()
-    }
-
-    private fun onNetworkCallback() {
-        val id = networkEnv?.current()?.networkId
-        synchronized(lock) {
-            if (id == lastNetworkId) return
-        }
-        onNetworkChanged(id)
-    }
-
-    private fun runningLocked(): Boolean = _ui.value.running
 
     private sealed interface RunRequest {
         data object All : RunRequest
@@ -208,283 +152,187 @@ class ConnectivityTester(
         data class ByProfile(val profileId: String, val nodeIds: Set<String>?) : RunRequest
     }
 
-    private fun requestRun(request: RunRequest, ignoreIfBusy: Boolean): Boolean {
-        val job: Job
-        val jobEpoch: Long
-        val myRunId: Long
-        synchronized(lock) {
-            if ((runningLocked() || startingRunId != null) && ignoreIfBusy) return false
-            // Supersede any in-flight run cleanly.
-            activeJob?.cancel()
-            activeJob = null
-            keyTokens.clear()
-            addressTokens.clear()
-            epoch++
-            jobEpoch = epoch
-            runSeq++
-            myRunId = runSeq
-            startingRunId = myRunId
-            // Publish busy synchronously so callers/UI observing right after testAll() never see a false idle gap.
-            _ui.value = _ui.value.copy(running = true, runId = myRunId, lastRunCancelled = false, probeError = null)
-            val lazyJob = scope.launch(ioDispatcher, start = CoroutineStart.LAZY) {
-                executeRun(myRunId, jobEpoch, request)
-            }
-            activeJob = lazyJob
-            job = lazyJob
+    private fun requestRun(request: RunRequest): Boolean {
+        val job = synchronized(lock) {
+            val prev = _ui.value
+            if (prev.running) return false
+            val id = prev.runId + 1
+            val task = scope.launch(ioDispatcher, start = CoroutineStart.LAZY) { executeRun(id, request) }
+            activeJob = task
+            _ui.value = prev.copy(
+                running = true, runId = id, lastRunCancelled = false, probeError = null,
+                preparing = true,
+                results = if (request == RunRequest.All) emptyMap() else prev.results,
+                addresses = if (request == RunRequest.All) emptyMap() else prev.addresses,
+            )
+            task
         }
         job.start()
         return true
     }
 
-    private fun applyCatalogLocked(fresh: ProbeCatalog) {
-        val prev = _ui.value
-        val keys = fresh.entryKeys
-        val prunedResults = prev.results.filterKeys { it in keys }
-        val subscriptions = fresh.subscriptions.associateBy { it.profileId }
-        val prunedAddresses = prev.addresses.filterKeys { id -> subscriptions.containsKey(id) }.toMutableMap()
-        val removed = addressUrls.keys.filter { it !in subscriptions.keys }
-        removed.forEach { addressUrls.remove(it) }
-        for ((id, source) in subscriptions) {
-            val url = source.sourceUrl.orEmpty()
-            if (addressUrls[id] != url) {
-                addressUrls[id] = url
-                prunedAddresses.remove(id)
+    private fun current(id: Long): Boolean = _ui.value.let { it.running && it.runId == id }
+
+    private class RunPlan(val entries: List<ProbeCatalogEntry>, val addresses: List<ProbeSourceGroup>)
+
+    private suspend fun prepare(id: Long, request: RunRequest): RunPlan? = catalogMutex.withLock {
+        val catalog = loadCatalog()
+        synchronized(lock) {
+            if (!current(id)) return null
+            if (catalog == null) {
+                _ui.value = _ui.value.copy(probeError = "无法读取配置")
+                return null
             }
+            applyCatalogLocked(catalog)
+            val prev = _ui.value
+            val entries = when (request) {
+                RunRequest.All -> catalog.entries
+                RunRequest.FailedOnly -> catalog.entries.filter { prev.results[it.key] is SpeedState.Failed }
+                is RunRequest.ByProfile -> catalog.entries.filter { e ->
+                    e.key.profileId == request.profileId && (request.nodeIds == null || e.key.nodeId in request.nodeIds)
+                }
+            }
+            val sources = when (request) {
+                RunRequest.All -> catalog.subscriptions
+                RunRequest.FailedOnly -> catalog.subscriptions.filter { prev.addresses[it.profileId] is AddressCheckState.Failed }
+                is RunRequest.ByProfile -> emptyList()
+            }
+            _ui.value = prev.copy(
+                preparing = false,
+                results = prev.results + entries.associate { it.key to SpeedState.Testing },
+                addresses = prev.addresses + sources.associate { it.profileId to AddressCheckState.Checking },
+            )
+            RunPlan(entries, sources)
         }
-        _ui.value = prev.copy(catalog = fresh, results = prunedResults, addresses = prunedAddresses)
     }
+
+    private suspend fun executeRun(id: Long, request: RunRequest) {
+        var completed = false
+        try {
+            val plan = prepare(id, request) ?: return
+            coroutineScope {
+                for (source in plan.addresses) launch { addressSemaphore.withPermit { checkAddress(id, source) } }
+                // Keep the Messenger payload and number of simultaneous native outbounds bounded.
+                val groups = plan.entries.groupBy { it.connectionHash }.values
+                for (batch in groups.chunked(MAX_OUTBOUNDS)) {
+                    if (!current(id)) break
+                    testBatch(id, batch)
+                }
+            }
+            completed = true
+        } finally {
+            synchronized(lock) {
+                if (current(id)) {
+                    activeJob = null
+                    _ui.value = _ui.value.finished(cancelled = !completed && _ui.value.probeError == null)
+                }
+            }
+            withContext(NonCancellable) { releaseSession(id) }
+        }
+    }
+
+    private fun ConnectivityUiState.finished(cancelled: Boolean) = copy(
+        running = false, preparing = false, lastRunCancelled = cancelled,
+        lastFinishedAtMs = if (!cancelled && probeError == null) clock() else lastFinishedAtMs,
+        results = results.mapValues { (_, st) -> if (st is SpeedState.Testing) SpeedState.Cancelled else st },
+        addresses = addresses.mapValues { (_, st) -> if (st is AddressCheckState.Checking) AddressCheckState.Cancelled else st },
+    )
 
     private class AddressOutcome(val reason: String?)
 
-    private suspend fun executeRun(myRunId: Long, runEpoch: Long, request: RunRequest) {
-        var finishedNormally = false
-        try {
-            val catalog = try {
-                withContext(ioDispatcher) { catalogProvider() }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                null
+    private suspend fun checkAddress(id: Long, source: ProbeSourceGroup) {
+        val key = source.profileId
+        if (!current(id) || _ui.value.addresses[key] !is AddressCheckState.Checking) return
+        val outcome = try {
+            withTimeoutOrNull(ADDRESS_CHECK_TIMEOUT_MS) {
+                AddressOutcome(addressChecker(source.sourceUrl.orEmpty()))
+            } ?: AddressOutcome("检查超时")
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            AddressOutcome("网络连接失败")
+        }
+        val result = outcome.reason?.let { AddressCheckState.Failed(sanitizeAddressReason(it)) }
+            ?: AddressCheckState.Reachable
+        synchronized(lock) {
+            val state = _ui.value
+            if (current(id) && state.addresses[key] is AddressCheckState.Checking) {
+                _ui.value = state.copy(addresses = state.addresses + (key to result))
             }
-            if (catalog == null) {
-                synchronized(lock) {
-                    if (epoch == runEpoch && startingRunId == myRunId) {
-                        startingRunId = null
-                        _ui.value = _ui.value.copy(running = false, probeError = "读取配置列表失败，请重试")
-                    }
-                }
-                return
-            }
+        }
+    }
 
-            val plan: RunPlan = synchronized(lock) {
-                if (epoch != runEpoch || startingRunId != myRunId) return@synchronized null
-                applyCatalogLocked(catalog)
-                val prevResults = _ui.value.results
-                val targetKeys: Set<ProbeNodeKey> = when (request) {
-                    is RunRequest.All -> catalog.entryKeys
-                    is RunRequest.FailedOnly -> prevResults.filter { (k, st) ->
-                        k in catalog.entryKeys && st is SpeedState.Failed
-                    }.keys
-                    is RunRequest.ByProfile -> catalog.entries.filter { e ->
-                        e.key.profileId == request.profileId &&
-                            (request.nodeIds == null || e.key.nodeId in request.nodeIds)
-                    }.map { it.key }.toSet()
+    private suspend fun testBatch(id: Long, batch: List<List<ProbeCatalogEntry>>) {
+        val outbounds = batch.map { group -> group.first().let { ProbeOutboundSpec(it.outboundTag, it.node) } }
+        val signature = sha256Hex(batch.joinToString("|") { it.first().connectionHash })
+        val configured = try {
+            withTimeoutOrNull(CONFIGURE_TIMEOUT_MS) {
+                lifecycleMutex.withLock {
+                    if (!current(id)) return@withLock false
+                    sessionOwner = id
+                    session.reset()
+                    session.configure(outbounds, signature)
+                    true
                 }
-                val addressSources: List<ProbeSourceGroup> = when (request) {
-                    is RunRequest.All -> catalog.subscriptions.filter { !it.sourceUrl.isNullOrBlank() }
-                    is RunRequest.FailedOnly -> catalog.subscriptions.filter {
-                        !it.sourceUrl.isNullOrBlank() && _ui.value.addresses[it.profileId] is AddressCheckState.Failed
-                    }
-                    is RunRequest.ByProfile -> emptyList()
-                }
-
-                if (targetKeys.isEmpty() && addressSources.isEmpty()) {
-                    startingRunId = null
-                    _ui.value = _ui.value.copy(running = false, lastRunCancelled = false)
-                    return@synchronized null
-                }
-
-                val nextResults = _ui.value.results.toMutableMap()
-                // Any superseded Testing rows not part of this run stop spinning immediately.
-                for ((k, st) in nextResults.toMap()) {
-                    if (st is SpeedState.Testing && k !in targetKeys) nextResults[k] = SpeedState.Cancelled
-                }
-                keyTokens.clear()
-                for (key in targetKeys) {
-                    nextResults[key] = SpeedState.Testing
-                    keyTokens[key] = myRunId
-                }
-                val nextAddresses = _ui.value.addresses.toMutableMap()
-                addressTokens.clear()
-                for (source in addressSources) {
-                    nextAddresses[source.profileId] = AddressCheckState.Checking
-                    addressTokens[source.profileId] = myRunId
-                    addressUrls[source.profileId] = source.sourceUrl.orEmpty()
-                }
-                startingRunId = null
-                activeRunId = myRunId
-                _ui.value = _ui.value.copy(
-                    catalog = catalog,
-                    results = nextResults,
-                    addresses = nextAddresses,
-                    running = true,
-                    runId = myRunId,
-                    lastRunCancelled = false,
-                    probeError = null,
-                )
-                RunPlan(targetKeys, addressSources)
-            } ?: return
-
-            coroutineScope {
-                val addressJobs = plan.addressSources.map { source ->
-                    launch {
-                        addressSemaphore.withPermit {
-                            val outcome = try {
-                                withTimeoutOrNull(ADDRESS_CHECK_TIMEOUT_MS) {
-                                    AddressOutcome(addressChecker(source.sourceUrl.orEmpty()))
-                                } ?: AddressOutcome("检查超时")
-                            } catch (ce: CancellationException) {
-                                throw ce
-                            } catch (_: Throwable) {
-                                AddressOutcome("网络连接失败")
-                            }
-                            synchronized(lock) {
-                                if (epoch == runEpoch && addressTokens[source.profileId] == myRunId) {
-                                    val map = _ui.value.addresses.toMutableMap()
-                                    map[source.profileId] = if (outcome.reason == null) {
-                                        AddressCheckState.Reachable
-                                    } else {
-                                        AddressCheckState.Failed(sanitizeAddressReason(outcome.reason))
-                                    }
-                                    _ui.value = _ui.value.copy(addresses = map)
-                                    addressTokens.remove(source.profileId)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (plan.targetKeys.isNotEmpty()) {
-                    val grouped = catalog.entries.filter { it.key in plan.targetKeys }.groupBy { it.connectionHash }
-                    val outbounds = grouped.values.map { group ->
-                        val first = group.first()
-                        ProbeOutboundSpec(first.outboundTag, first.node)
-                    }
-                    val signature = sha256Hex(outbounds.joinToString("|") { it.tag + ":" + it.node.type + ":" + it.node.server + ":" + it.node.port } +
-                        "#" + sha256Hex(outbounds.joinToString(";") { nodeParamHash(it.node) }))
-
-                    val configured: Boolean = try {
-                        withTimeoutOrNull(CONFIGURE_TIMEOUT_MS) {
-                            lifecycleMutex.withLock {
-                                session.reset()
-                                session.configure(outbounds, signature)
-                                true
-                            }
-                        } ?: false
+            } ?: false
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            false
+        }
+        if (!configured) {
+            publish(id, batch.flatten(), SpeedState.Failed, "测试服务启动失败")
+            return
+        }
+        coroutineScope {
+            for (group in batch) launch {
+                semaphore.withPermit {
+                    if (!current(id) || group.none { _ui.value.results[it.key] is SpeedState.Testing }) return@withPermit
+                    val delay = try {
+                        probe.testNode(group.first().outboundTag, NodeProbe.SPEED_TARGETS, perAttemptTimeoutMs)
                     } catch (ce: CancellationException) {
                         throw ce
-                    } catch (_: Throwable) {
-                        false
+                    } catch (_: Exception) {
+                        null
                     }
-
-                    if (!configured) {
-                        synchronized(lock) {
-                            if (epoch == runEpoch) {
-                                val map = _ui.value.results.toMutableMap()
-                                for (key in plan.targetKeys) {
-                                    if (map[key] is SpeedState.Testing) map[key] = SpeedState.Failed
-                                    keyTokens.remove(key)
-                                }
-                                _ui.value = _ui.value.copy(results = map, probeError = "独立探测内核启动失败，可重试")
-                            }
-                        }
-                    } else {
-                        val jobs = grouped.values.map { group ->
-                            async(ioDispatcher) {
-                                semaphore.withPermit {
-                                    if (!isRunCurrent(runEpoch)) return@withPermit
-                                    val delayMs = try {
-                                        probe.testNode(group.first().outboundTag, NodeProbe.SPEED_TARGETS, perAttemptTimeoutMs)
-                                    } catch (ce: CancellationException) {
-                                        throw ce
-                                    } catch (_: Throwable) {
-                                        null
-                                    }
-                                    synchronized(lock) {
-                                        if (epoch == runEpoch && _ui.value.running) {
-                                            val map = _ui.value.results.toMutableMap()
-                                            val state: SpeedState = if (delayMs != null && delayMs > 0) {
-                                                SpeedState.Success(delayMs, clock())
-                                            } else {
-                                                SpeedState.Failed
-                                            }
-                                            for (entry in group) {
-                                                if (entry.key !in plan.targetKeys || keyTokens[entry.key] != myRunId) continue
-                                                if (entry.key !in _ui.value.catalog.entryKeys) continue
-                                                map[entry.key] = state
-                                                keyTokens.remove(entry.key)
-                                            }
-                                            _ui.value = _ui.value.copy(results = map)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        jobs.forEach { it.await() }
-                    }
-                }
-                addressJobs.forEach { it.join() }
-            }
-            finishedNormally = true
-        } finally {
-            var shouldRelease = false
-            synchronized(lock) {
-                if (epoch == runEpoch && activeRunId == myRunId) {
-                    val map = _ui.value.results.toMutableMap()
-                    map.forEach { (k, v) -> if (v is SpeedState.Testing && keyTokens[k] == myRunId) map[k] = SpeedState.Cancelled }
-                    keyTokens.entries.removeAll { it.value == myRunId }
-                    _ui.value = _ui.value.copy(
-                        results = map,
-                        running = false,
-                        lastRunCancelled = _ui.value.lastRunCancelled || !finishedNormally,
-                        lastFinishedAtMs = if (finishedNormally) clock() else _ui.value.lastFinishedAtMs,
-                    )
-                    shouldRelease = true
-                } else if (!runningLocked() && startingRunId == null) {
-                    // Cancelled/superseded runs also clean up once lifecycleMutex is free; new runs
-                    // re-configure under lifecycleMutex, so ordering cannot clobber a newer session.
-                    shouldRelease = true
-                }
-            }
-            if (shouldRelease) {
-                withContext(NonCancellable) {
-                    lifecycleMutex.withLock {
-                        withTimeoutOrNull(SESSION_RELEASE_TIMEOUT_MS) { runCatching { session.release() } }
-                    }
+                    val result = if (delay != null && delay > 0) SpeedState.Success(delay, clock()) else SpeedState.Failed
+                    publish(id, group, result)
                 }
             }
         }
     }
 
-    private class RunPlan(val targetKeys: Set<ProbeNodeKey>, val addressSources: List<ProbeSourceGroup>)
+    private fun publish(id: Long, entries: List<ProbeCatalogEntry>, result: SpeedState, error: String? = null) {
+        synchronized(lock) {
+            if (!current(id)) return
+            val state = _ui.value
+            // A refresh removes invalidated slots. Re-adding the same id cannot resurrect them.
+            val valid = entries.filter { state.results[it.key] is SpeedState.Testing }
+            if (valid.isEmpty()) return
+            _ui.value = state.copy(
+                results = state.results + valid.associate { it.key to result },
+                probeError = error ?: state.probeError,
+            )
+        }
+    }
 
-    private fun isRunCurrent(runEpoch: Long): Boolean = synchronized(lock) { epoch == runEpoch }
+    private suspend fun releaseSession(id: Long) {
+        lifecycleMutex.withLock {
+            // Cancellation and finally may arrive in either order, even after a new configure.
+            if (sessionOwner != id) return
+            sessionOwner = null
+            runCatching { withTimeoutOrNull(SESSION_RELEASE_TIMEOUT_MS) { session.release() } }
+        }
+    }
 
     private fun sanitizeAddressReason(raw: String): String {
         val cleaned = Redactor.sanitize(raw).replace(Regex("(?i)https?://\\S*"), "订阅地址").trim()
         return cleaned.ifBlank { "地址不可达" }.take(80)
     }
 
-    private fun releaseSessionInBackground() {
-        scope.launch(ioDispatcher) {
-            lifecycleMutex.withLock {
-                withTimeoutOrNull(SESSION_RELEASE_TIMEOUT_MS) { runCatching { session.release() } }
-            }
-        }
-    }
-
     companion object {
         private const val ProbeSlotLimit = 4
+        private const val MAX_OUTBOUNDS = 96
         private const val ADDRESS_CHECK_TIMEOUT_MS = 8_000L
         private const val CONFIGURE_TIMEOUT_MS = 30_000L
         private const val SESSION_RELEASE_TIMEOUT_MS = 8_000L

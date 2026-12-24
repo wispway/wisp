@@ -73,4 +73,20 @@ class ConnectivityPresentationTest {
         assertEquals("不可达", addressCheckLabel(AddressCheckState.Failed("HTTP 403")))
         assertEquals("已取消", addressCheckLabel(AddressCheckState.Cancelled))
     }
+
+    @Test
+    fun cancelledRowsAreNotFailedOrTestedAndSingleNodeHasARealResult() {
+        val cat = catalog(3)
+        val cancelled = cat.entries.associate { it.key to SpeedState.Cancelled }
+        val state = ConnectivityUiState(catalog = cat, results = cancelled, lastRunCancelled = true)
+        assertEquals(0, state.summary.completed)
+        assertFalse(state.summary.hasFailures)
+        assertEquals("已取消", connectivityRowDisplay(state).text)
+        val partial = state.copy(results = cancelled + (keyed(cat, 0) to SpeedState.Success(84, 1L)))
+        assertEquals("1/3 已测", connectivityRowDisplay(partial).text)
+        val single = catalog(1)
+        val done = ConnectivityUiState(catalog = single, results = mapOf(keyed(single, 0) to SpeedState.Success(84, 1L)))
+        assertEquals("84 ms", connectivityRowDisplay(done).text)
+        assertEquals("失败", connectivityRowDisplay(done.copy(results = mapOf(keyed(single, 0) to SpeedState.Failed))).text)
+    }
 }
