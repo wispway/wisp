@@ -72,6 +72,7 @@ import com.wisp.app.ui.latencyFor
 import com.wisp.app.ui.nodeProtocolLabel
 import com.wisp.app.ui.resolveFromGroup
 import com.wisp.app.data.hostOfUrl
+import com.wisp.core.compile.ProxyMode
 import com.wisp.core.model.Node
 import com.wisp.core.model.GroupType
 import com.wisp.core.model.RuleTypes
@@ -158,7 +159,8 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
                             sheets.open(SheetSpec("proxy-scheme") { ctl ->
                                 SchemeSheet(
                                     current = scheme,
-                                    onSelect = { chosen -> ctl.close(); graph.controller.setScheme(chosen) },
+                                    reload = live && state.activeMode == ProxyMode.RULE,
+                                    onSelect = { chosen -> ctl.close(); graph.controller.setScheme(config.id, chosen) },
                                     controller = ctl,
                                 )
                             })

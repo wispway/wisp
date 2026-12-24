@@ -23,6 +23,8 @@ data class EffectiveSettings(
     val logLevel: String = "info",
     /** Per-install credential for the loopback probe listeners (ProbeSpec). */
     val probeSecret: String = "wisp-local-probe",
+    /** Connection ownership is separate from VPN include/exclude lists. */
+    val appRoutingSupported: Boolean = true,
 )
 
 /**

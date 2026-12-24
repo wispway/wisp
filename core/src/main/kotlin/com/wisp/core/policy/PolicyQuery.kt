@@ -80,7 +80,7 @@ object PolicyQuery {
         if (ip != null && settings.fakeIp && isFakeIp(ip)) {
             return PolicyQueryResult(error = "虚拟 IP 无法判断走向，请查询原域名")
         }
-        val effective = appliedPolicy ?: PolicyEngine.build(config, scheme, policy, adSettings, data)
+        val effective = appliedPolicy ?: PolicyEngine.build(config, scheme, policy, adSettings, data, settings.appRoutingSupported)
 
         // 1. Ad layer: allow list only skips this layer; then custom reject, then built-in reject.
         val ad = effective.adFilter
@@ -109,7 +109,11 @@ object PolicyQuery {
             when (cond) {
                 is PolicyCondition.AppPackage -> {
                     if (app == null) {
-                        if (!appNoteAdded) {
+                        // With no app selected, show the ordinary destination route. A bundled
+                        // app exception should not turn every unrelated lookup into a warning.
+                        if (entry.layer == PolicyLayer.SCHEME) {
+                            notes += "未指定应用：不含智能分流内置的应用例外"
+                        } else if (!appNoteAdded) {
                             conditions += "未指定应用：应用策略未参与判断"
                             appNoteAdded = true
                         }
@@ -147,6 +151,13 @@ object PolicyQuery {
                     conditions += "规则集「${cond.id}」依赖已生效资源，无法离线判定"
                     continue
                 }
+                PolicyCondition.LocalNetwork -> {
+                    if (!isIp) {
+                        if (resolved) conditions += "实际解析若命中本地网络则直连"
+                        continue
+                    }
+                    matched = PolicyCondition.LocalNetwork.prefixes.any { it.contains(ip!!) }
+                }
                 PolicyCondition.BundledDomesticDomains -> {
                     if (isIp) continue
                     if (!effective.domesticDomainsAvailable) continue
@@ -155,7 +166,7 @@ object PolicyQuery {
                 PolicyCondition.BundledDomesticIps -> {
                     if (!effective.domesticIpsAvailable) continue
                     if (!isIp) {
-                        if (resolved) conditions += "域名已触发解析，若得到国内 IP 则直连"
+                        if (resolved || !settings.fakeIp) conditions += "实际连接若使用国内 IP 则直连"
                         continue
                     }
                     matched = data.domesticIps.any { it.contains(ip!!) }

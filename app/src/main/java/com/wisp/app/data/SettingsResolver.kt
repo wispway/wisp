@@ -1,5 +1,6 @@
 package com.wisp.app.data
 
+import android.os.Build
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.PerAppMode
 import com.wisp.core.model.GroupType
@@ -25,6 +26,7 @@ object SettingsResolver {
             .filter { it.isNotBlank() && it != selfPackage && (packageFilter == null || packageFilter(it)) }
             .toList()
         return EffectiveSettings(
+            appRoutingSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q,
             fakeIp = settings.fakeIpOverride ?: config.dns.fakeIp,
             directDns = settings.dnsDirect ?: config.dns.directDns,
             remoteDoh = settings.dnsRemote ?: config.dns.remoteDoh,

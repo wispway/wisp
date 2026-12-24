@@ -157,6 +157,10 @@ fun HomeScreen(
             )
         }
 
+        if (live && (state.policyDirty || state.nodeDirty)) {
+            Spacer(Modifier.height(16.dp))
+            PolicyDirtyPanel(graph)
+        }
         state.error?.let { err ->
             Spacer(Modifier.height(12.dp))
             ErrorPanel(
@@ -204,9 +208,10 @@ fun HomeScreen(
                         sheets.open(SheetSpec("home-scheme") { ctl ->
                             SchemeSheet(
                                 current = scheme,
+                                reload = live && state.activeMode == ProxyMode.RULE,
                                 onSelect = { chosen ->
                                     ctl.close()
-                                    graph.controller.setScheme(chosen)
+                                    graph.controller.setScheme(config.id, chosen)
                                 },
                                 controller = ctl,
                             )
@@ -231,10 +236,6 @@ fun HomeScreen(
                 onRefresh = { summary?.let { graph.controller.updateProfileFromUi(it.id) } },
                 onRetryResources = { summary?.let { graph.controller.retryResourcesFromUi(it.id) } },
             )
-        }
-        if (live && (state.policyDirty || state.nodeDirty)) {
-            Spacer(Modifier.height(16.dp))
-            PolicyDirtyPanel(graph)
         }
     }
 }

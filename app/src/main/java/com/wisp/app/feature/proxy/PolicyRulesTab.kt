@@ -109,6 +109,7 @@ fun RulesSection(
     val policy = policyState.profiles[profileId] ?: ProfilePolicy()
     val ads = policyState.adSettings
     val live = state.phase == ConnPhase.CONNECTED
+    val supported = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q
 
     if ((state.policyDirty || state.nodeDirty) && live) {
         PolicyDirtyPanel(graph, Modifier.padding(bottom = 12.dp))
@@ -200,6 +201,7 @@ fun RulesSection(
                         }
                     },
                     role = Role.Switch,
+                    checked = rule.enabled,
                     stateDescription = if (rule.enabled) "已启用" else "已停用",
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
@@ -239,10 +241,16 @@ fun RulesSection(
         RowDivider(Modifier.padding(horizontal = 20.dp))
         WispRow(
             title = "分应用策略",
-            value = if (policy.appPolicies.isEmpty()) "全部跟随规则" else "${policy.appPolicies.size} 个例外",
+            enabled = supported,
+            chevron = supported,
+            value = when {
+                !supported -> "需要 Android 10 及以上"
+                policy.appPolicies.isEmpty() -> "全部跟随规则"
+                else -> "${policy.appPolicies.size} 个例外"
+            },
             onClick = {
                 sheets.open(SheetSpec("app-policy-$profileId") { ctl ->
-                    AppPolicySheet(graph, profileId, config, ctl)
+                    AppPolicySheet(graph, profileId, config, scheme, ctl)
                 })
             },
         )
@@ -538,7 +546,12 @@ private fun RulesDetailSheet(
                     else -> info.file
                 },
                 subtitle = info.license,
-                value = "${info.entries} 条",
+                value = when (info.file) {
+                    "domestic_domains.txt" -> BundledPolicyData.data.domesticDomains.size
+                    "domestic_ips.txt" -> BundledPolicyData.data.domesticIps.size
+                    "ad_domains.txt" -> BundledPolicyData.data.adDomains.size
+                    else -> 0
+                }.let { if (it > 0) "$it 条" else "不可用" },
             )
         }
         if (state.runtimeWarnings.isNotEmpty()) {

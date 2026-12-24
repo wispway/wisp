@@ -795,7 +795,8 @@ class ProfileRepository(
         settings: EffectiveSettings,
         selections: Map<String, String>,
         slot: RuntimeSlot = RuntimeSlot.FIRST,
-    ): CompiledRuntime = compileWith(config, manifest, mode, settings, selections, slot)
+        scheme: String? = null,
+    ): CompiledRuntime = compileWith(config, manifest, mode, settings, selections, slot, scheme = scheme)
 
     /** Only for an inactive slot: never overwrite the current service's rules or cache. */
     suspend fun writeRuntimeFiles(compiled: CompiledRuntime) = withContext(Dispatchers.IO) {

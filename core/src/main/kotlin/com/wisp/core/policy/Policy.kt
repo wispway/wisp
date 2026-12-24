@@ -4,11 +4,11 @@ import kotlinx.serialization.Serializable
 
 /** Rule-mode routing scheme chosen per profile (PRD §3.5 B). */
 object Scheme {
-    /** Domestic domains/IPs direct, everything else through the default proxy. */
+    /** Local networks, domestic destinations and supported domestic apps direct; otherwise proxy. */
     const val SMART = "smart"
     /** The subscription's own rules and MATCH. */
     const val ORIGINAL = "original"
-    /** Everything through the default proxy (except personal rules/ads). */
+    /** Only explicitly selected traffic uses a proxy. */
     const val PROXY_ONLY = "proxy_only"
 
     fun normalize(value: String?): String = when (value) {

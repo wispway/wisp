@@ -8,13 +8,16 @@ import com.wisp.core.policy.Scheme
 
 /** Rule-mode scheme chooser shared by home and proxy pages: exactly three schemes. */
 @Composable
-fun SchemeSheet(current: String, onSelect: (String) -> Unit, controller: SheetController) {
-    SheetHeader(title = "规则分流", controller = controller)
+fun SchemeSheet(current: String, reload: Boolean, onSelect: (String) -> Unit, controller: SheetController) {
+    SheetHeader(
+        title = "规则分流", controller = controller,
+        subtitle = if (reload) "切换将重新加载规则，现有连接可能中断" else null,
+    )
     SheetPanel {
         val entries = listOf(
-            Scheme.SMART to "国内域名与 IP 直连，其余走默认代理",
+            Scheme.SMART to "本地网络和国内目标直连，其余走默认代理",
             Scheme.ORIGINAL to "按订阅自带规则和兜底决定",
-            Scheme.PROXY_ONLY to "除个人规则外都走默认代理",
+            Scheme.PROXY_ONLY to "只代理规则指定的流量，其余直连",
         )
         entries.forEachIndexed { i, (value, desc) ->
             if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))

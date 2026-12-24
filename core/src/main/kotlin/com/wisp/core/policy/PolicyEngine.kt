@@ -18,6 +18,13 @@ sealed interface PolicyCondition {
     data class GeoSite(val code: String) : PolicyCondition
     data class RuleSet(val id: String) : PolicyCondition
     data class AppPackage(val packageName: String) : PolicyCondition
+    data object LocalNetwork : PolicyCondition {
+        // Deliberately exclude carrier NAT, documentation ranges and Fake-IP space.
+        val prefixes = listOf(
+            "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "127.0.0.0/8",
+            "fc00::/7", "fe80::/10", "::1/128",
+        ).map { requireNotNull(IpPrefix.parse(it)) }
+    }
     data object BundledDomesticDomains : PolicyCondition
     data object BundledDomesticIps : PolicyCondition
 }
@@ -74,12 +81,17 @@ data class EffectivePolicy(
 )
 
 object PolicyEngine {
+    // P2P relays and region checks need the same egress as the domestic control plane.
+    // Match the exact Android package, never a vendor prefix or every UDP connection.
+    val smartDirectApps = mapOf("com.netease.uuremote" to "UU 远程")
+
     fun build(
         config: WispConfig,
         scheme: String?,
         policy: ProfilePolicy = ProfilePolicy(),
         adSettings: AdSettings = AdSettings(),
         data: PolicyData = BundledPolicyData.data,
+        appRoutingSupported: Boolean = true,
     ): EffectivePolicy {
         val normalizedScheme = Scheme.normalize(scheme)
         val warnings = mutableListOf<Diagnostic>()
@@ -157,7 +169,8 @@ object PolicyEngine {
         }
 
         // 2. App overrides (sorted for deterministic configs).
-        policy.appPolicies.entries
+        val overrides = if (appRoutingSupported) policy.appPolicies else emptyMap()
+        overrides.entries
             .filter { it.value.isNotBlank() && it.value != APP_FOLLOW }
             .sortedBy { it.key }
             .forEach { (pkg, target) ->
@@ -176,6 +189,18 @@ object PolicyEngine {
         val finalTarget: PolicyTarget
         when (normalizedScheme) {
             Scheme.SMART -> {
+                if (appRoutingSupported) {
+                    for ((pkg, name) in smartDirectApps) {
+                        if (!overrides[pkg].isNullOrBlank() && overrides[pkg] != APP_FOLLOW) continue
+                        entries += PolicyEntry(
+                            PolicyLayer.SCHEME, PolicyCondition.AppPackage(pkg), PolicyTarget.DIRECT,
+                            "智能分流 · $name",
+                        )
+                    }
+                }
+                entries += PolicyEntry(
+                    PolicyLayer.SCHEME, PolicyCondition.LocalNetwork, PolicyTarget.DIRECT, "智能分流 · 本地网络",
+                )
                 val domainsOk = data.hasDomesticDomains
                 val ipsOk = data.hasDomesticIps
                 if (domainsOk) {
@@ -190,10 +215,14 @@ object PolicyEngine {
                         "智能分流 · 国内 IP",
                     )
                 }
-                if (!domainsOk && !ipsOk) {
+                if (!domainsOk || !ipsOk) {
+                    val missing = when {
+                        domainsOk -> "国内 IP 数据"
+                        ipsOk -> "国内域名数据"
+                        else -> "国内分流数据"
+                    }
                     warnings += Diagnostic(
-                        Codes.W_POLICY_DATA_MISSING, "policy.smart",
-                        "国内分流数据不可用，智能分流下全部流量按默认代理处理",
+                        Codes.W_POLICY_DATA_MISSING, "policy.smart", "${missing}不可用，未识别的流量按默认代理处理",
                     )
                 }
                 finalTarget = PolicyTarget.PROXY

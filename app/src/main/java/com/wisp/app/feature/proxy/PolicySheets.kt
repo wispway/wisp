@@ -48,6 +48,8 @@ import com.wisp.app.ui.WispAlert
 import com.wisp.app.ui.WispType
 import com.wisp.core.model.WispConfig
 import com.wisp.core.policy.BundledPolicyData
+import com.wisp.core.policy.PolicyEngine
+import com.wisp.core.policy.Scheme
 import com.wisp.core.policy.PolicyTargets
 import com.wisp.core.policy.ProfilePolicy
 import kotlinx.coroutines.Dispatchers
@@ -154,7 +156,7 @@ private fun appPolicyLabel(config: WispConfig?, raw: String?): String {
  * policy only; tap to choose follow/direct/default proxy/node/group; search and exceptions filter.
  */
 @Composable
-fun AppPolicySheet(graph: AppGraph, profileId: String, config: WispConfig?, controller: SheetController) {
+fun AppPolicySheet(graph: AppGraph, profileId: String, config: WispConfig?, scheme: String, controller: SheetController) {
     val context = LocalContext.current
     val c = LocalWispColors.current
     val scope = rememberCoroutineScope()
@@ -187,6 +189,7 @@ fun AppPolicySheet(graph: AppGraph, profileId: String, config: WispConfig?, cont
     }
     val options = remember(config) { policyTargetOptions(config, includeFollow = true, includeReject = false) }
 
+    fun smartDirect(pkg: String) = scheme == Scheme.SMART && pkg in PolicyEngine.smartDirectApps
     SheetHeader(title = "分应用策略", controller = controller)
     if (pickingPkg.isNotEmpty()) {
         val app = all.firstOrNull { it.packageName == pickingPkg }
@@ -206,7 +209,7 @@ fun AppPolicySheet(graph: AppGraph, profileId: String, config: WispConfig?, cont
                 }
                 SheetRow(
                     title = option.label,
-                    subtitle = option.sub,
+                    subtitle = if (option.raw == "FOLLOW" && smartDirect(pickingPkg)) "智能分流 · 直连" else option.sub,
                     checked = current == option.raw,
                     onClick = {
                         scope.launch {
@@ -278,7 +281,9 @@ fun AppPolicySheet(graph: AppGraph, profileId: String, config: WispConfig?, cont
                         if (idx > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
                         SheetRow(
                             title = app.label,
-                            value = appPolicyLabel(config, policy.appPolicies[app.packageName]),
+                            value = if (smartDirect(app.packageName) && app.packageName !in policy.appPolicies) {
+                                "智能分流 · 直连"
+                            } else appPolicyLabel(config, policy.appPolicies[app.packageName]),
                             onClick = { pickingPkg = app.packageName },
                         )
                     }

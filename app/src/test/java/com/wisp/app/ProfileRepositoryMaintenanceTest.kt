@@ -502,4 +502,21 @@ class ProfileRepositoryMaintenanceTest {
         assertEquals(Scheme.ORIGINAL, scheme(yaml())) // valid domain rule, no explicit MATCH
         assertEquals(Scheme.ORIGINAL, scheme(yaml(rule = "MATCH,DIRECT")))
     }
+
+    @Test fun switchingSchemeCompilesACandidateWithoutReplacingSavedRules() = runBlocking {
+        val repo = Env(dir.root).init().repo
+        val first = (repo.prepareNew(yaml(), "测试", null) as PrepareOutcome.Ready).prepared
+        repo.promote(first, noSelection(first.config))
+        val profile = requireNotNull(repo.loadCurrent())
+        suspend fun plan(scheme: String? = null) = repo.compileRuntime(
+            profile.config, profile.manifest, com.wisp.core.compile.ProxyMode.RULE,
+            com.wisp.core.compile.EffectiveSettings(), emptyMap(), scheme = scheme,
+        ).appliedPolicy!!.scheme
+        assertEquals(Scheme.ORIGINAL, plan())
+        assertEquals(Scheme.SMART, plan(Scheme.SMART))
+        assertEquals(Scheme.ORIGINAL, plan())
+        assertTrue(repo.setScheme(profile.config.id, Scheme.SMART))
+        assertEquals(Scheme.SMART, plan())
+        assertEquals(Scheme.SMART, Env(dir.root).init().repo.loadCurrent()!!.summary.scheme)
+    }
 }

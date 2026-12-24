@@ -125,8 +125,8 @@ class PolicyTest {
         val rules = businessRules(root)
         // Smart ignores subscription rules: the original suite does not appear.
         assertTrue(rules.none { it["domain_suffix"] != null })
-        assertTrue(rules.any { it.getValue("rule_set").jsonArray.single() == JsonPrimitive(Compiler.POLICY_DOMESTIC_DOMAINS_TAG) && it["outbound"] == JsonPrimitive("direct") })
-        assertTrue(rules.any { it.getValue("rule_set").jsonArray.single() == JsonPrimitive(Compiler.POLICY_DOMESTIC_IPS_TAG) && it["outbound"] == JsonPrimitive("direct") })
+        assertTrue(rules.any { it["rule_set"]?.jsonArray?.single() == JsonPrimitive(Compiler.POLICY_DOMESTIC_DOMAINS_TAG) && it["outbound"] == JsonPrimitive("direct") })
+        assertTrue(rules.any { it["rule_set"]?.jsonArray?.single() == JsonPrimitive(Compiler.POLICY_DOMESTIC_IPS_TAG) && it["outbound"] == JsonPrimitive("direct") })
         val ruleSets = route.getValue("rule_set").jsonArray.map { it.jsonObject }
         val domains = ruleSets.single { it["tag"] == JsonPrimitive(Compiler.POLICY_DOMESTIC_DOMAINS_TAG) }
         assertEquals(JsonPrimitive("source"), domains["format"])

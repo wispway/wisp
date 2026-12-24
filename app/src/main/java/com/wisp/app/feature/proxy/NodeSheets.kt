@@ -125,7 +125,7 @@ fun NodeDetailSheet(
             title = "收藏",
             checked = pref.favorite,
             onChange = { on ->
-                scope.launch { graph.controller.saveNodePref(profileId, nodeId, pref.copy(favorite = on)) }
+                scope.launch { graph.controller.saveNodePref(profileId, nodeId) { it.copy(favorite = on) } }
             },
         )
         RowDivider(Modifier.padding(horizontal = 20.dp))
@@ -133,7 +133,7 @@ fun NodeDetailSheet(
             title = "置顶",
             checked = pref.pinned,
             onChange = { on ->
-                scope.launch { graph.controller.saveNodePref(profileId, nodeId, pref.copy(pinned = on)) }
+                scope.launch { graph.controller.saveNodePref(profileId, nodeId) { it.copy(pinned = on) } }
             },
         )
     }
@@ -152,7 +152,7 @@ fun NodeDetailSheet(
             onSave = { value ->
                 aliasDialog = false
                 scope.launch {
-                    graph.controller.saveNodePref(profileId, nodeId, pref.copy(alias = value))
+                    graph.controller.saveNodePref(profileId, nodeId) { it.copy(alias = value) }
                 }
             },
         )
@@ -207,14 +207,12 @@ fun NodeEditSheet(
     val c = LocalWispColors.current
     val scope = rememberCoroutineScope()
     val config by graph.repository.currentConfig.collectAsStateWithLifecycle()
-    val prefsState by graph.nodePrefs.state.collectAsStateWithLifecycle()
     val live: Node? = config?.takeIf { it.id == profileId }?.nodes?.firstOrNull { it.id == nodeId }
     if (live == null) {
         SheetHeader(title = "编辑节点参数", controller = controller)
         SheetPanel { SheetRow(title = "节点已不存在") }
         return
     }
-    val pref = prefsState.profiles[profileId]?.get(nodeId) ?: NodePref()
     val tls = live.tls
     val reality = tls?.reality
     val transport = live.transport
@@ -276,11 +274,9 @@ fun NodeEditSheet(
                 wsHost = if (showTransport) wsHost.trim().ifEmpty { null } else null,
             )
             scope.launch {
-                val saved = graph.controller.saveNodePref(
-                    profileId,
-                    nodeId,
-                    pref.copy(edit = edit.takeIf { !it.isEmpty }),
-                )
+                val saved = graph.controller.saveNodePref(profileId, nodeId) { current ->
+                    current.copy(edit = edit.takeIf { !it.isEmpty })
+                }
                 if (saved) controller.close()
             }
         },

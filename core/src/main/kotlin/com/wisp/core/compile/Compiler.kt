@@ -95,7 +95,7 @@ object Compiler {
         }
 
         val effective: EffectivePolicy? = if (ruleMode) {
-            PolicyEngine.build(config, scheme, policy, adSettings, policyData).also { warnings += it.warnings }
+            PolicyEngine.build(config, scheme, policy, adSettings, policyData, settings.appRoutingSupported).also { warnings += it.warnings }
         } else null
         var useDomesticDomainsSet = false
         var useDomesticIpsSet = false
@@ -145,6 +145,7 @@ object Compiler {
                     is PolicyCondition.DomainKeyword -> mapOf("domain_keyword" to listOf(cond.value))
                     is PolicyCondition.IpCidr -> mapOf("ip_cidr" to listOf(cond.value))
                     is PolicyCondition.AppPackage -> mapOf("package_name" to listOf(cond.packageName))
+                    PolicyCondition.LocalNetwork -> mapOf("ip_cidr" to PolicyCondition.LocalNetwork.prefixes.map { it.text })
                     PolicyCondition.BundledDomesticDomains -> {
                         if (!effective.domesticDomainsAvailable) {
                             warnings += Diagnostic(

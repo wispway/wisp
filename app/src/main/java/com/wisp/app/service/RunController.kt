@@ -340,25 +340,47 @@ class RunController(
         scope.launch { handleSelectProfile(id) }
     }
 
-    /**
-     * Rule-mode scheme is stored per profile. A running session keeps its compiled rules until the
-     * user explicitly reloads, so [RunState.policyDirty] is raised instead of silently reconnecting.
-     */
-    fun setScheme(scheme: String) {
+    /** Activate the new scheme before publishing it. Keep the previous one if reload fails. */
+    fun setScheme(profileId: String, scheme: String) {
+        val normalized = Scheme.normalize(scheme)
         scope.launch {
-            val id = repository.index.value.currentId ?: return@launch
-            val normalized = Scheme.normalize(scheme)
-            if (repository.setScheme(id, normalized)) {
-                logStore.add(LogStore.LEVEL_INFO, "规则分流已保存为${Scheme.label(normalized)}")
-                markPolicyChanged()
+            gate.withLock {
+                val index = repository.index.value
+                if (index.currentId != profileId) return@withLock
+                val saved = index.profiles.firstOrNull { it.id == profileId } ?: return@withLock
+                val session = active?.takeIf {
+                    it.mode == ProxyMode.RULE && it.profile.config.id == profileId &&
+                        isEpochCurrent(it.epoch) && _state.value.phase == ConnPhase.CONNECTED
+                }
+                if (Scheme.normalize(saved.scheme) == normalized &&
+                    (session == null || session.compiled.appliedPolicy?.scheme == normalized)
+                ) return@withLock
+                try {
+                    if (session != null) {
+                        reloadSettingsLocked(session, normalized)
+                    } else {
+                        check(repository.setScheme(profileId, normalized))
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    _state.update { it.copy(banner = "未能切换分流方案") }
+                    logStore.add(LogStore.LEVEL_WARN, "未能切换分流方案：${Redactor.sanitize(e.message.orEmpty())}")
+                }
             }
         }
     }
 
     /** Called after personal rules, app policies or ad settings are saved. */
     fun markPolicyChanged() {
-        if (_state.value.phase == ConnPhase.CONNECTED) {
-            _state.update { it.copy(policyDirty = true) }
+        // A save during connect/reload must not lose its pending indication to that reload.
+        val epoch = sessionEpoch
+        scope.launch {
+            gate.withLock {
+                if (isEpochCurrent(epoch) && _state.value.phase == ConnPhase.CONNECTED && active?.mode == ProxyMode.RULE) {
+                    _state.update { it.copy(policyDirty = true) }
+                }
+            }
         }
     }
 
@@ -677,9 +699,10 @@ class RunController(
      * the stored subscription text or revision; aliases refresh display immediately, while local
      * parameter edits on the running profile need a reload (never silently reconnect).
      */
-    suspend fun saveNodePref(profileId: String, nodeId: String, pref: NodePref): Boolean {
+    // Apply field changes to the latest preference, not a stale copy held by the sheet.
+    suspend fun saveNodePref(profileId: String, nodeId: String, change: (NodePref) -> NodePref): Boolean = gate.withLock {
         val old = nodePrefs.pref(profileId, nodeId)
-        if (!nodePrefs.setPref(profileId, nodeId, pref)) return false
+        if (!nodePrefs.setPref(profileId, nodeId, change(old))) return@withLock false
         repository.refreshEffective()
         val applied = nodePrefs.pref(profileId, nodeId)
         val session = active
@@ -693,7 +716,7 @@ class RunController(
             _state.update { it.copy(nodeDirty = true, banner = "节点参数已保存，重新加载后生效") }
             logStore.add(LogStore.LEVEL_INFO, "节点参数已保存，重新加载后生效")
         }
-        return true
+        true
     }
 
     fun selectGroupMember(groupId: String, memberId: String) {
@@ -737,48 +760,58 @@ class RunController(
             gate.withLock {
                 val session = active
                 if (session == null || _state.value.phase != ConnPhase.CONNECTED || sessionEpoch != session.epoch) return@withLock
-                val settings = settingsStore.current()
-                val eff = SettingsResolver.effectiveSettings(session.profile.config, settings, ::isInstalled, app.packageName)
-                if (eff.perAppMode == PerAppMode.ALLOW && eff.allowPackages.isEmpty()) {
-                    _state.update { it.copy(error = ErrorCatalog.describe(Codes.E_APP_001)) }
-                    logStore.add(LogStore.LEVEL_WARN, "未能应用设置：仅代理模式没有有效应用")
-                    return@withLock
-                }
-                val compiled = try {
-                    repository.compileRuntime(session.profile.config, session.profile.manifest, session.mode, eff, session.selections, session.compiled.slot.alternate())
-                } catch (t: Throwable) {
-                    _state.update { it.copy(error = ErrorCatalog.describe(Codes.E_CORE_002, t.message)) }
-                    return@withLock
-                }
-                when (val outcome = applyReload(session, compiled)) {
-                    is ReloadOutcome.Success -> {
-                        active = session.copy(effective = eff, compiled = compiled, warnings = compiled.warnings)
-                        _state.update {
-                            it.copy(
-                                appliedPolicy = compiled.appliedPolicy,
-                                appliedEffective = eff,
-                                runtimeWarnings = compiled.warnings,
-                                startedAtMs = System.currentTimeMillis(),
-                                error = null,
-                                policyDirty = false,
-                                nodeDirty = false,
-                                banner = null,
-                            )
-                        }
-                        logStore.add(LogStore.LEVEL_INFO, "已应用新设置并重载内核")
-                    }
-                    is ReloadOutcome.FailedRestored -> {
-                        _state.update {
-                            it.copy(
-                                error = ErrorCatalog.describe(Codes.E_CORE_006, outcome.reason),
-                                banner = "应用设置失败，已保持原设置继续运行",
-                            )
-                        }
-                        logStore.add(LogStore.LEVEL_WARN, "应用设置失败，已恢复原运行配置：${Redactor.sanitize(outcome.reason)}")
-                    }
-                    is ReloadOutcome.FailedUnrecoverable -> fullStopUnrecoverable(outcome.newReason, outcome.restoreReason)
-                }
+                reloadSettingsLocked(session)
             }
+        }
+    }
+
+    private suspend fun reloadSettingsLocked(session: ActiveSession, scheme: String? = null) {
+        val settings = settingsStore.current()
+        val eff = SettingsResolver.effectiveSettings(session.profile.config, settings, ::isInstalled, app.packageName)
+        if (eff.perAppMode == PerAppMode.ALLOW && eff.allowPackages.isEmpty()) {
+            _state.update { it.copy(error = ErrorCatalog.describe(Codes.E_APP_001)) }
+            logStore.add(LogStore.LEVEL_WARN, "未能应用设置：仅代理模式没有有效应用")
+            return
+        }
+        val compiled = try {
+            repository.compileRuntime(
+                session.profile.config, session.profile.manifest, session.mode, eff,
+                session.selections, session.compiled.slot.alternate(), scheme = scheme,
+            )
+        } catch (t: Throwable) {
+            _state.update { it.copy(error = ErrorCatalog.describe(Codes.E_CORE_002, t.message)) }
+            return
+        }
+        val outcome = applyReload(session, compiled) {
+            if (scheme != null) check(repository.setScheme(session.profile.config.id, scheme)) { "配置已移除" }
+        }
+        when (outcome) {
+            is ReloadOutcome.Success -> {
+                active = session.copy(effective = eff, compiled = compiled, warnings = compiled.warnings)
+                _state.update {
+                    it.copy(
+                        appliedPolicy = compiled.appliedPolicy,
+                        appliedEffective = eff,
+                        runtimeWarnings = compiled.warnings,
+                        startedAtMs = System.currentTimeMillis(),
+                        error = null,
+                        policyDirty = false,
+                        nodeDirty = false,
+                        banner = null,
+                    )
+                }
+                logStore.add(LogStore.LEVEL_INFO, "已应用新设置并重载内核")
+            }
+            is ReloadOutcome.FailedRestored -> {
+                _state.update {
+                    it.copy(
+                        error = ErrorCatalog.describe(Codes.E_CORE_006, outcome.reason),
+                        banner = "应用设置失败，已保持原设置继续运行",
+                    )
+                }
+                logStore.add(LogStore.LEVEL_WARN, "应用设置失败，已恢复原运行配置：${Redactor.sanitize(outcome.reason)}")
+            }
+            is ReloadOutcome.FailedUnrecoverable -> fullStopUnrecoverable(outcome.newReason, outcome.restoreReason)
         }
     }
 

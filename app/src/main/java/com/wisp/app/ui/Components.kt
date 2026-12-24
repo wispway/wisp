@@ -1,6 +1,5 @@
 package com.wisp.app.ui
 
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -19,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -232,23 +233,19 @@ fun Pressable(
     enabled: Boolean = true,
     role: Role = Role.Button,
     stateDescription: String? = null,
+    checked: Boolean? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
+    val action = if (checked == null) {
+        Modifier.clickable(interactionSource = interaction, indication = null, enabled = enabled, role = role, onClick = onClick)
+    } else {
+        Modifier.toggleable(checked, interaction, indication = null, enabled = enabled, role = role) { onClick() }
+    }
     Box(
-        modifier = modifier
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                enabled = enabled,
-                role = role,
-                onClick = onClick,
-            )
-            .then(
-                if (stateDescription != null) {
-                    Modifier.semantics { stateDescription?.let { this.stateDescription = it } }
-                } else Modifier,
-            ),
+        modifier = modifier.then(action).then(
+            if (stateDescription != null) Modifier.semantics { this.stateDescription = stateDescription } else Modifier,
+        ),
         content = content,
     )
 }
@@ -401,6 +398,7 @@ fun PowerToggle(
         onClick = onClick,
         enabled = enabled,
         role = Role.Switch,
+        checked = checked,
         stateDescription = status,
         modifier = modifier
             .heightIn(min = 48.dp)
@@ -426,9 +424,12 @@ fun PowerToggle(
 @Composable
 fun WispToggle(checked: Boolean, modifier: Modifier = Modifier, enabled: Boolean = true) {
     val c = LocalWispColors.current
-    val offset by animateDpAsState(if (checked) 20.dp else 0.dp, animationSpec = spring(stiffness = 700f, dampingRatio = 0.85f), label = "toggle")
-    val bg by animateFloatAsState(if (checked) 1f else 0f, label = "toggleBg")
-    val track = lerpColor(c.toggleTrack, c.toggleOn, bg)
+    val animated by animateFloatAsState(
+        if (checked) 1f else 0f, animationSpec = spring(stiffness = 700f, dampingRatio = 1f), label = "toggle",
+    )
+    // A spring can overshoot on reversal. Move the thumb without changing its measured size.
+    val progress = animated.coerceIn(0f, 1f)
+    val track = lerpColor(c.toggleTrack, c.toggleOn, progress)
     Box(
         modifier = modifier
             .width(50.dp)
@@ -439,7 +440,7 @@ fun WispToggle(checked: Boolean, modifier: Modifier = Modifier, enabled: Boolean
     ) {
         Box(
             Modifier
-                .padding(start = offset)
+                .offset(x = 20.dp * progress)
                 .size(25.dp)
                 .clip(RoundedCornerShape(50))
                 .background(Color.White),
@@ -570,6 +571,7 @@ fun ToggleRow(
         onClick = { if (enabled) onChange(!checked) },
         enabled = enabled,
         role = Role.Switch,
+        checked = checked,
         stateDescription = if (checked) "已开启" else "已关闭",
         modifier = Modifier.fillMaxWidth().heightIn(min = 57.dp),
     ) {
