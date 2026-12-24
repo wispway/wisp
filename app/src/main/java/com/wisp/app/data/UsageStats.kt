@@ -1,0 +1,208 @@
+package com.wisp.app.data
+
+import com.wisp.core.model.WispJson
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import java.io.File
+import java.time.DayOfWeek
+import java.time.Instant
+import java.time.YearMonth
+import java.time.ZoneId
+import java.time.temporal.TemporalAdjusters
+
+@Serializable
+data class UsageAmount(val up: Long = 0, val down: Long = 0) {
+    val isEmpty: Boolean get() = up == 0L && down == 0L
+}
+
+/**
+ * Local traffic summary kept on disk (PRD §3.5 D): only today, this week (Monday start) and
+ * this month totals of bytes handled by Wisp. No per-app, per-node or per-connection records.
+ */
+@Serializable
+data class UsageData(
+    val dayKey: String = "",
+    val day: UsageAmount = UsageAmount(),
+    val weekKey: String = "",
+    val week: UsageAmount = UsageAmount(),
+    val monthKey: String = "",
+    val month: UsageAmount = UsageAmount(),
+) {
+    val isEmpty: Boolean get() = day.isEmpty && week.isEmpty && month.isEmpty
+}
+
+object UsagePeriods {
+    fun keys(nowMs: Long, zone: ZoneId = ZoneId.systemDefault()): Triple<String, String, String> {
+        val date = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
+        val day = date.toString()
+        val monday = date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+        val week = monday.toString()
+        val month = YearMonth.from(date).toString()
+        return Triple(day, week, month)
+    }
+
+    /** Drops buckets whose day/week/month has passed so the next view or increment starts from zero. */
+    fun normalize(data: UsageData, nowMs: Long, zone: ZoneId = ZoneId.systemDefault()): UsageData {
+        val (day, week, month) = keys(nowMs, zone)
+        return UsageData(
+            dayKey = day,
+            day = if (data.dayKey == day) data.day else UsageAmount(),
+            weekKey = week,
+            week = if (data.weekKey == week) data.week else UsageAmount(),
+            monthKey = month,
+            month = if (data.monthKey == month) data.month else UsageAmount(),
+        )
+    }
+
+    fun add(
+        data: UsageData,
+        deltaUp: Long,
+        deltaDown: Long,
+        nowMs: Long,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): UsageData {
+        val up = deltaUp.coerceAtLeast(0)
+        val down = deltaDown.coerceAtLeast(0)
+        val base = normalize(data, nowMs, zone)
+        if (up == 0L && down == 0L) return base
+        fun UsageAmount.plus() = UsageAmount(this.up + up, this.down + down)
+        return base.copy(day = base.day.plus(), week = base.week.plus(), month = base.month.plus())
+    }
+
+    fun clear(nowMs: Long, zone: ZoneId = ZoneId.systemDefault()): UsageData {
+        val (day, week, month) = keys(nowMs, zone)
+        return UsageData(dayKey = day, weekKey = week, monthKey = month)
+    }
+}
+
+/**
+ * Converts kernel session byte counters into deltas without double counting:
+ * first sample sets a baseline, repeated samples add nothing, counter rollback rebases that
+ * direction and a new session starts fresh. Rates are never used to guess totals.
+ */
+class UsageTracker {
+    private var baseUp: Long? = null
+    private var baseDown: Long? = null
+
+    fun endSession() {
+        baseUp = null
+        baseDown = null
+    }
+
+    fun observe(
+        available: Boolean,
+        totalUp: Long,
+        totalDown: Long,
+        nowMs: Long,
+        record: (Long, Long, Long) -> Unit,
+    ): Boolean {
+        if (!available) return false
+        val up = totalUp.coerceAtLeast(0)
+        val down = totalDown.coerceAtLeast(0)
+        val bu = baseUp
+        val bd = baseDown
+        if (bu == null || bd == null) {
+            baseUp = up
+            baseDown = down
+            return false
+        }
+        val du = if (up >= bu) up - bu else 0L
+        val dd = if (down >= bd) down - bd else 0L
+        baseUp = up
+        baseDown = down
+        if (du == 0L && dd == 0L) return false
+        record(du, dd, nowMs)
+        return true
+    }
+}
+
+/**
+ * Persistent local usage totals. Memory updates happen on each verified delta; disk writes are
+ * coalesced by [flush] (periodically while connected and once on disconnect).
+ */
+class UsageStore(
+    private val filesDir: File,
+    private val zone: ZoneId = ZoneId.systemDefault(),
+) {
+    private val file = File(filesDir, "usage/usage.json")
+    private val lock = Any()
+    private val _state = MutableStateFlow(UsageData())
+    val state: StateFlow<UsageData> = _state.asStateFlow()
+
+    private var dirty = false
+    private var sequence = 0L
+    private var initialized = false
+
+    suspend fun initialize() {
+        withContext(Dispatchers.IO) {
+            val loaded = runCatching {
+                if (file.exists()) WispJson.json.decodeFromString(UsageData.serializer(), file.readText(Charsets.UTF_8))
+                else UsageData()
+            }.getOrElse { UsageData() }
+            val normalized = UsagePeriods.normalize(loaded, System.currentTimeMillis(), zone)
+            synchronized(lock) {
+                _state.value = normalized
+                initialized = true
+                dirty = normalized != loaded || !file.exists()
+            }
+            if (dirty) flush()
+        }
+    }
+
+    fun record(deltaUp: Long, deltaDown: Long, nowMs: Long = System.currentTimeMillis()): UsageData {
+        synchronized(lock) {
+            val next = UsagePeriods.add(_state.value, deltaUp, deltaDown, nowMs, zone)
+            if (next != _state.value) {
+                _state.value = next
+                dirty = true
+                sequence++
+            }
+            return next
+        }
+    }
+
+    /** Current buckets normalized to [nowMs] without touching the persisted totals. */
+    fun snapshot(nowMs: Long = System.currentTimeMillis()): UsageData =
+        UsagePeriods.normalize(_state.value, nowMs, zone)
+
+    fun isDirty(): Boolean = synchronized(lock) { dirty }
+
+    suspend fun clear(nowMs: Long = System.currentTimeMillis()): UsageData {
+        synchronized(lock) {
+            val cleared = UsagePeriods.clear(nowMs, zone)
+            _state.value = cleared
+            dirty = true
+            sequence++
+        }
+        flush()
+        return synchronized(lock) { _state.value }
+    }
+
+    suspend fun flush() = withContext(Dispatchers.IO) {
+        val snap: UsageData
+        val seq: Long
+        synchronized(lock) {
+            if (!dirty) return@withContext
+            snap = _state.value
+            seq = sequence
+        }
+        val ok = runCatching {
+            file.parentFile?.mkdirs()
+            val tmp = File(file.parentFile, "usage.json.tmp")
+            tmp.writeText(WispJson.json.encodeToString(UsageData.serializer(), snap), Charsets.UTF_8)
+            if (!tmp.renameTo(file)) {
+                file.delete()
+                check(tmp.renameTo(file)) { "usage rename failed" }
+            }
+        }.isSuccess
+        if (ok) {
+            synchronized(lock) {
+                if (sequence == seq) dirty = false
+            }
+        }
+    }
+}

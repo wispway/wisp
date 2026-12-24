@@ -34,6 +34,9 @@ import com.wisp.app.data.SettingsStore
 import com.wisp.app.data.SubscriptionUserinfo
 import com.wisp.app.data.SpeedTester
 import com.wisp.app.data.TrafficSampler
+import com.wisp.app.data.UsageStore
+import com.wisp.app.data.UsageTracker
+import com.wisp.app.data.DefaultProxyResolver
 import com.wisp.app.data.TrafficSnapshot
 import com.wisp.app.data.withNodePrefs
 import com.wisp.core.compile.EffectiveSettings
@@ -84,6 +87,7 @@ class RunController(
     private val nodePrefs: NodePrefsStore,
     private val autoUpdateScheduler: AutoUpdateScheduler,
     private val maintenanceNotifications: MaintenanceNotification,
+    private val usageStore: UsageStore,
 ) : CoreEventListener {
     private val _state = MutableStateFlow(RunState())
     val state: StateFlow<RunState> = _state.asStateFlow()
@@ -94,6 +98,8 @@ class RunController(
     private val trafficSampler = TrafficSampler()
     private val _traffic = MutableStateFlow(TrafficSnapshot())
     val traffic: StateFlow<TrafficSnapshot> = _traffic.asStateFlow()
+    private val usageTracker = UsageTracker()
+    private var usageTicks = 0
 
     private val gate = Mutex()
     private var transitionJob: Job? = null
@@ -105,6 +111,8 @@ class RunController(
 
     @Volatile
     private var liveService: WispVpnService? = null
+
+    data class ActiveProxy(val nodeId: String, val name: String)
 
     private data class PendingConnect(val origin: Origin)
     private data class ServiceAwait(val epoch: Long, val deferred: CompletableDeferred<WispVpnService>)
@@ -149,15 +157,57 @@ class RunController(
                 delay(1_000L)
                 val s = _state.value
                 if (s.phase == ConnPhase.CONNECTED) {
-                    _traffic.value = trafficSampler.tick(System.currentTimeMillis(), s.status, s.statusAtMs)
+                    val now = System.currentTimeMillis()
+                    _traffic.value = trafficSampler.tick(now, s.status, s.statusAtMs)
+                    recordUsage(s.status, now)
+                    usageTicks++
+                    if (usageTicks >= USAGE_FLUSH_TICKS) {
+                        usageTicks = 0
+                        if (usageStore.isDirty()) runCatching { usageStore.flush() }
+                    }
                 }
             }
         }
     }
 
+    /** Adds one verified kernel session delta to the local usage totals; never guesses from rates. */
+    private fun recordUsage(status: CoreStatus?, atMs: Long) {
+        val st = status ?: return
+        val at = if (atMs > 0L) atMs else System.currentTimeMillis()
+        usageTracker.observe(st.trafficAvailable, st.uplinkTotal, st.downlinkTotal, at) { du, dd, whenMs ->
+            usageStore.record(du, dd, whenMs)
+        }
+    }
+
+    private fun settleUsage() {
+        val s = _state.value
+        recordUsage(s.status, s.statusAtMs ?: System.currentTimeMillis())
+    }
+
     private fun clearTraffic() {
         trafficSampler.reset()
         _traffic.value = TrafficSnapshot()
+        usageTracker.endSession()
+        usageTicks = 0
+        if (usageStore.isDirty()) scope.launch { runCatching { usageStore.flush() } }
+    }
+
+    /** Clears local usage totals and rebases the session tracker so pre-clear bytes are not re-added. */
+    fun clearUsage() {
+        usageTracker.endSession()
+        scope.launch { usageStore.clear() }
+    }
+
+    /** Node currently carrying proxied traffic, used only when the user runs diagnostics. */
+    fun activeProxyForDiagnostics(): ActiveProxy? {
+        val s = _state.value
+        val session = active ?: return null
+        if (s.phase != ConnPhase.CONNECTED) return null
+        if (session.mode == ProxyMode.DIRECT) return null
+        val view = DefaultProxyResolver.view(session.profile.config, s.groups, session.selections)
+        val nodeId = view.selectedNodeId ?: return null
+        val name = session.profile.config.nodes.firstOrNull { it.id == nodeId }?.name ?: view.label
+        return ActiveProxy(nodeId, name)
     }
 
     private fun modeOf(value: String): ProxyMode = when (value) {
@@ -1257,6 +1307,7 @@ class RunController(
 
     private fun resetToDisconnected(error: UiError? = null, banner: String? = null) {
         val s = _state.value
+        settleUsage()
         clearTraffic()
         _state.value = RunState(
             phase = ConnPhase.DISCONNECTED,
@@ -1474,6 +1525,7 @@ class RunController(
         fun current() = isEpochCurrent(session.epoch)
         suspend fun activate(runtime: CompiledRuntime) {
             ensureEpoch(session.epoch)
+            settleUsage()
             bridge.stopClient()
             speedTester.beginSession()
             connections.clear()
@@ -1621,6 +1673,10 @@ class RunController(
             ?: return null
         if (chosen == Reserved.DIRECT_OUTBOUND || chosen == Targets.DIRECT) return "直连"
         return followNode(config, groups, chosen, depth + 1)
+    }
+
+    companion object {
+        private const val USAGE_FLUSH_TICKS = 15
     }
 
     private fun updateNotification(s: RunState) {

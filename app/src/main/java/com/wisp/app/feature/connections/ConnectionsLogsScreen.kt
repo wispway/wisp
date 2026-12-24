@@ -105,12 +105,94 @@ fun ConnectionsLogsScreen(
     var subTab by rememberSaveable { mutableIntStateOf(0) }
     WispPage(title = "连接") {
         WispSegment(
-            options = listOf("活动连接", "日志"),
+            options = listOf("活动连接", "流量", "日志"),
             selectedIndex = subTab,
             onSelect = { subTab = it },
             modifier = Modifier.padding(bottom = 16.dp),
         )
-        if (subTab == 0) ConnectionsTab(graph, state, sheets) else LogsTab(graph)
+        when (subTab) {
+            0 -> ConnectionsTab(graph, state, sheets)
+            1 -> UsageTab(graph)
+            else -> LogsTab(graph)
+        }
+    }
+}
+
+@Composable
+private fun UsageTab(graph: AppGraph) {
+    val c = LocalWispColors.current
+    val raw by graph.usageStore.state.collectAsStateWithLifecycle()
+    val data = remember(raw) { graph.usageStore.snapshot() }
+    var confirmClear by remember { mutableStateOf(false) }
+    val empty = data.isEmpty
+
+    Text(
+        "本机经 Wisp 处理的流量",
+        style = WispType.caption,
+        color = c.mid,
+        modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
+    )
+    Panel(padding = PaddingValues(0.dp), modifier = Modifier.fillMaxWidth()) {
+        UsageRow("今日", data.day)
+        RowDivider(Modifier.padding(horizontal = 20.dp))
+        UsageRow("本周", data.week)
+        RowDivider(Modifier.padding(horizontal = 20.dp))
+        UsageRow("本月", data.month)
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RowAction("清空统计", { confirmClear = true }, enabled = !empty)
+        Spacer(Modifier.weight(1f))
+        if (!empty) {
+            Text(
+                "合计 ${formatBytes(data.month.up + data.month.down)}",
+                style = WispType.caption,
+                color = c.mid,
+            )
+        }
+    }
+    HintText("按本地自然日累计，本周从周一开始；断线重连与重启后继续累加。仅保存本机汇总，不记录访问明细，也不含运营方订阅余额。")
+    if (confirmClear) {
+        WispAlert(
+            title = "清空流量统计",
+            message = "将删除本机保存的今日、本周、本月汇总，无法恢复；当前连接继续从零累计。",
+            confirmText = "清空",
+            danger = true,
+            onConfirm = {
+                confirmClear = false
+                graph.controller.clearUsage()
+            },
+            onDismiss = { confirmClear = false },
+        )
+    }
+}
+
+@Composable
+private fun UsageRow(label: String, amount: com.wisp.app.data.UsageAmount) {
+    val c = LocalWispColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 15.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = WispType.body, color = c.ink, modifier = Modifier.weight(1f))
+        Spacer(Modifier.width(12.dp))
+        Column(horizontalAlignment = Alignment.End) {
+            Text(
+                "↑ ${formatBytes(amount.up)}",
+                style = WispType.body.copy(fontFeatureSettings = "tnum"),
+                color = if (amount.up > 0) c.warn else c.mid,
+                maxLines = 1,
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                "↓ ${formatBytes(amount.down)}",
+                style = WispType.body.copy(fontFeatureSettings = "tnum"),
+                color = if (amount.down > 0) c.ink else c.mid,
+                maxLines = 1,
+            )
+        }
     }
 }
 

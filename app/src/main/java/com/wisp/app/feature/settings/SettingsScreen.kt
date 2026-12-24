@@ -98,6 +98,11 @@ fun SettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var showAbout by remember { mutableStateOf(false) }
+    var showDiagnostics by remember { mutableStateOf(false) }
+    if (showDiagnostics) {
+        DiagnosticsScreen(graph = graph, onBack = { showDiagnostics = false })
+        return
+    }
     if (showAbout) {
         AboutScreen(graph = graph, onBack = { showAbout = false }, onOpenProxy = onOpenProxy)
         return
@@ -194,6 +199,12 @@ fun SettingsScreen(
 
         GroupTitle("诊断与关于", Modifier.padding(start = 0.dp, top = 0.dp))
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 16.dp)) {
+            WispRow(
+                title = "网络诊断",
+                value = "本机 · DNS · 代理 · 站点",
+                onClick = { showDiagnostics = true },
+            )
+            RowDivider(Modifier.padding(horizontal = 20.dp))
             WispRow(
                 title = "日志级别",
                 value = settings.logLevel,

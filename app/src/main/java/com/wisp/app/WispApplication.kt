@@ -4,7 +4,9 @@ import android.app.Application
 import android.util.Log
 import com.wisp.app.corebridge.CoreBridge
 import com.wisp.app.corebridge.KernelProbeTransport
+import com.wisp.app.data.AndroidDiagnosticsIo
 import com.wisp.app.data.ConnectionStore
+import com.wisp.app.data.DiagnosticsRunner
 import com.wisp.app.data.LogStore
 import com.wisp.app.data.MaintenanceStore
 import com.wisp.app.data.NodePrefsStore
@@ -15,6 +17,7 @@ import com.wisp.app.data.ProfileStore
 import com.wisp.app.data.ResourceService
 import com.wisp.app.data.SettingsStore
 import com.wisp.app.data.SpeedTester
+import com.wisp.app.data.UsageStore
 import com.wisp.app.data.WispHttp
 import com.wisp.app.service.AndroidAutoUpdateScheduler
 import com.wisp.app.service.ConnectionNotification
@@ -34,6 +37,7 @@ class AppGraph(val app: Application) {
     val store = ProfileStore(app.filesDir)
     val maintenanceStore = MaintenanceStore(app.filesDir)
     val nodePrefs = NodePrefsStore(app.filesDir)
+    val usageStore = UsageStore(app.filesDir)
     val resources = ResourceService(store, http)
     val bridge = CoreBridge(app)
     val logStore = LogStore()
@@ -41,6 +45,7 @@ class AppGraph(val app: Application) {
     val probeTransport = KernelProbeTransport(bridge) { settingsStore.current().probeSecret.ifBlank { "wisp-local-probe" } }
     val nodeProbe = NodeProbe(probeTransport)
     val speedTester = SpeedTester(scope, nodeProbe)
+    val diagnosticsRunner = DiagnosticsRunner(AndroidDiagnosticsIo(app, nodeProbe))
     val notifications = ConnectionNotification(app)
     val maintenanceNotifications = MaintenanceNotification(app)
     val autoUpdateScheduler = AndroidAutoUpdateScheduler(app)
@@ -67,6 +72,7 @@ class AppGraph(val app: Application) {
         nodePrefs = nodePrefs,
         autoUpdateScheduler = autoUpdateScheduler,
         maintenanceNotifications = maintenanceNotifications,
+        usageStore = usageStore,
     )
     val ready = CompletableDeferred<Unit>()
 
@@ -80,6 +86,7 @@ class AppGraph(val app: Application) {
                 runCatching { policyStore.initialize() }
                 runCatching { maintenanceStore.initialize() }
                 runCatching { nodePrefs.initialize() }
+                runCatching { usageStore.initialize() }
                 runCatching { bridge.ensureSetup() }
                     .onFailure { logStore.add(LogStore.LEVEL_WARN, "内核初始化失败：${it.message}") }
                 repository.initialize()

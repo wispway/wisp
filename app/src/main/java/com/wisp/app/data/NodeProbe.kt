@@ -68,6 +68,7 @@ class NodeProbe(
         timeoutMs: Long = defaultTimeoutMs,
         method: String = "GET",
         maxBodyBytes: Int = 65_536,
+        headers: Map<String, String> = emptyMap(),
     ): ProbeOutcome = withContext(Dispatchers.IO) {
         val started = System.nanoTime()
         try {
@@ -79,12 +80,46 @@ class NodeProbe(
                         raw.connect(InetSocketAddress("127.0.0.1", endpoint.port), 2_000)
                         raw.soTimeout = timeoutMs.toInt().coerceIn(200, Int.MAX_VALUE)
                         socks5Connect(raw, endpoint, resolveHostPort(url), timeoutMs)
-                        val response = execute(raw, url, method, timeoutMs, maxBodyBytes)
+                        val response = execute(raw, url, method, timeoutMs, maxBodyBytes, headers)
                         val elapsed = (System.nanoTime() - elapsedStart) / 1_000_000L
                         ProbeOutcome.Ok(response.copy(elapsedMs = elapsed))
                     } finally {
                         runCatching { raw.close() }
                     }
+                }
+            } ?: ProbeOutcome.Failed("超时")
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            val elapsed = ((System.nanoTime() - started) / 1_000_000L).toInt()
+            ProbeOutcome.Failed(if (elapsed >= timeoutMs) "超时" else (t.message ?: "连接失败"))
+        }
+    }
+
+    /**
+     * Direct HTTP request from the app itself (Wisp is excluded from the VPN). Used only by
+     * user-initiated diagnostics to check local connectivity without involving any proxy node.
+     */
+    suspend fun fetchDirect(
+        url: String,
+        timeoutMs: Long = defaultTimeoutMs,
+        method: String = "GET",
+        maxBodyBytes: Int = 65_536,
+        headers: Map<String, String> = emptyMap(),
+    ): ProbeOutcome = withContext(Dispatchers.IO) {
+        val started = System.nanoTime()
+        try {
+            withTimeoutOrNull(timeoutMs + 500L) {
+                val hostPort = resolveHostPort(url)
+                val elapsedStart = System.nanoTime()
+                val raw = Socket()
+                try {
+                    raw.connect(InetSocketAddress(hostPort.host, hostPort.port), 2_000)
+                    raw.soTimeout = timeoutMs.toInt().coerceIn(200, Int.MAX_VALUE)
+                    val response = execute(raw, url, method, timeoutMs, maxBodyBytes, headers)
+                    val elapsed = (System.nanoTime() - elapsedStart) / 1_000_000L
+                    ProbeOutcome.Ok(response.copy(elapsedMs = elapsed))
+                } finally {
+                    runCatching { raw.close() }
                 }
             } ?: ProbeOutcome.Failed("超时")
         } catch (t: Throwable) {
@@ -155,7 +190,14 @@ class NodeProbe(
         readExact(input, skip)
     }
 
-    private fun execute(raw: Socket, url: String, method: String, timeoutMs: Long, maxBodyBytes: Int): ProbeHttpResponse {
+    private fun execute(
+        raw: Socket,
+        url: String,
+        method: String,
+        timeoutMs: Long,
+        maxBodyBytes: Int,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): ProbeHttpResponse {
         val uri = URI(url)
         val https = uri.scheme.equals("https", ignoreCase = true)
         val host = uri.host ?: throw IllegalArgumentException("地址缺少主机名")
@@ -177,13 +219,21 @@ class NodeProbe(
             if (uri.rawQuery != null) append('?').append(uri.rawQuery)
         }
         val hostHeader = if ((https && port == 443) || (!https && port == 80)) host else "$host:$port"
+        val accept = extraHeaders.entries.firstOrNull { it.key.equals("Accept", true) }?.value ?: "*/*"
         val request = buildString {
             append(method).append(' ').append(path).append(" HTTP/1.1\r\n")
             append("Host: ").append(hostHeader).append("\r\n")
-            append("User-Agent: Wisp/0.3\r\n")
-            append("Accept: */*\r\n")
+            append("User-Agent: Wisp/0.3.0\r\n")
+            append("Accept: ").append(accept.replace(Regex("[\\r\\n]"), " ")).append("\r\n")
             append("Accept-Encoding: identity\r\n")
-            append("Connection: close\r\n\r\n")
+            append("Connection: close\r\n")
+            for ((k, v) in extraHeaders) {
+                if (k.equals("Accept", true) || k.equals("User-Agent", true) || k.equals("Host", true) ||
+                    k.equals("Connection", true) || k.equals("Accept-Encoding", true)) continue
+                if (k.isBlank() || k.any { it == '\r' || it == '\n' || it == ':' } || v.any { it == '\r' || it == '\n' }) continue
+                append(k).append(": ").append(v).append("\r\n")
+            }
+            append("\r\n")
         }
         connection.getOutputStream().let {
             it.write(request.toByteArray(Charsets.UTF_8))

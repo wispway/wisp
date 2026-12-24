@@ -39,6 +39,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wisp.app.AppGraph
@@ -649,7 +650,13 @@ private fun QuotaBlock(userinfo: com.wisp.app.data.SubscriptionUserinfo) {
             }
             Spacer(Modifier.weight(1f))
             if (userinfo.hasExpire) {
-                Text(expireLabel(userinfo.expireEpochSec!!), style = WispType.caption, color = c.mid)
+                Text(
+                    expireLabel(userinfo.expireEpochSec!!),
+                    style = WispType.caption,
+                    color = c.mid,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.padding(start = 10.dp),
+                )
             }
         }
         if (used != null && total != null && total > 0L) {
