@@ -396,6 +396,11 @@ class RunController(
                             _state.update { it.copy(update = UpdateUi(profileId = id, busy = false, ok = true, unchanged = true, issues = issues)) }
                             logStore.add(LogStore.LEVEL_INFO, "订阅内容无变化，已刷新状态")
                         }
+                        is PrepareOutcome.UnchangedResources -> {
+                            val issues = ImportOutcomeMapper.map(ImportReport(true, profileId = id, warnings = outcome.warnings)).resourceIssues
+                            _state.update { it.copy(update = UpdateUi(profileId = id, busy = false, ok = true, unchanged = true, issues = issues)) }
+                            logStore.add(LogStore.LEVEL_WARN, "资源重试失败，继续沿用原缓存")
+                        }
                         is PrepareOutcome.Ready -> {
                             val candidate = outcome.prepared
                             val report = try {
@@ -427,6 +432,69 @@ class RunController(
         }
     }
 
+    /**
+     * Retries only the missing/failed resources of an existing profile without re-downloading or
+     * re-parsing its content (PRD §3.3 C). Failures keep the stored revision and cache untouched.
+     */
+    suspend fun retryResourcesFromUi(id: String) {
+        val previous = _state.value.update
+        if (previous?.profileId == id && previous.busy) return
+        _state.update { it.copy(update = UpdateUi(profileId = id, busy = true)) }
+        logStore.add(LogStore.LEVEL_INFO, "开始重试下载资源")
+        try {
+            withContext(Dispatchers.Main.immediate) {
+                profileWrites.withLock {
+                    val outcome = try {
+                        repository.retryResources(id)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        PrepareOutcome.Failed(listOf(Diagnostic(Codes.W_IMPORT_RESOURCE_SKIPPED, "resources", "资源重试失败", Diagnostic.SEV_ERROR)))
+                    }
+                    when (outcome) {
+                        is PrepareOutcome.Failed -> {
+                            val first = outcome.errors.firstOrNull()
+                            val err = ErrorCatalog.describe(first?.code ?: Codes.W_IMPORT_RESOURCE_SKIPPED, first?.message)
+                            val issues = ImportOutcomeMapper.map(ImportReport(true, profileId = id, warnings = outcome.warnings)).resourceIssues
+                            _state.update { it.copy(update = UpdateUi(profileId = id, busy = false, ok = false, error = err, issues = issues)) }
+                            logStore.add(LogStore.LEVEL_WARN, "资源重试失败：${err.title}")
+                        }
+                        is PrepareOutcome.UnchangedResources -> {
+                            val issues = ImportOutcomeMapper.map(ImportReport(true, profileId = id, warnings = outcome.warnings)).resourceIssues
+                            _state.update { it.copy(update = UpdateUi(profileId = id, busy = false, ok = true, unchanged = true, issues = issues)) }
+                            logStore.add(LogStore.LEVEL_WARN, "资源重试失败，继续沿用原缓存")
+                        }
+                        is PrepareOutcome.Ready -> {
+                            val candidate = outcome.prepared
+                            val report = try {
+                                gate.withLock { withContext(NonCancellable) { commitProfile(candidate) } }
+                            } finally {
+                                withContext(NonCancellable) { repository.discardIfUncommitted(candidate) }
+                            }
+                            if (report.ok) {
+                                val issues = ImportOutcomeMapper.map(report).resourceIssues
+                                _state.update { it.copy(update = UpdateUi(profileId = id, busy = false, ok = true, issues = issues)) }
+                                logStore.add(LogStore.LEVEL_INFO, "资源已重试下载")
+                            } else {
+                                val first = report.errors.firstOrNull()
+                                val err = ErrorCatalog.describe(first?.code ?: Codes.E_APP_003, first?.message)
+                                _state.update { it.copy(update = UpdateUi(profileId = id, busy = false, ok = false, error = err)) }
+                                logStore.add(LogStore.LEVEL_WARN, "资源重试未生效：${err.title}")
+                            }
+                        }
+                        is PrepareOutcome.Unchanged -> Unit
+                    }
+                }
+            }
+        } catch (ce: CancellationException) {
+            _state.update { it.copy(update = UpdateUi(profileId = id, busy = false, ok = false, error = ErrorCatalog.describe(Codes.E_APP_003, "重试已取消"))) }
+            throw ce
+        } catch (t: Throwable) {
+            logStore.add(LogStore.LEVEL_ERROR, "资源重试失败：${Redactor.sanitize(t.message ?: t.javaClass.simpleName)}")
+            _state.update { it.copy(update = UpdateUi(profileId = id, busy = false, ok = false, error = ErrorCatalog.describe(Codes.E_APP_003, t.message))) }
+        }
+    }
+
     suspend fun importProfile(text: String, name: String?, sourceUrl: String?): ImportReport =
         changeProfile { repository.prepareNew(text, name, sourceUrl) }
 
@@ -436,6 +504,10 @@ class RunController(
                 try {
                     when (val outcome = prepare()) {
                         is PrepareOutcome.Failed -> ImportReport(false, warnings = outcome.warnings, errors = outcome.errors)
+                        is PrepareOutcome.UnchangedResources ->
+                            ImportReport(false, profileId = null, warnings = outcome.warnings, errors = listOf(
+                                Diagnostic(Codes.W_IMPORT_RESOURCE_SKIPPED, "resources", "资源仍不可用，已保留原配置", Diagnostic.SEV_WARNING),
+                            ))
                         is PrepareOutcome.Unchanged -> {
                             repository.markUnchanged(
                                 outcome.profileId, outcome.fetchedAt, outcome.userinfo, outcome.refreshUserinfo,

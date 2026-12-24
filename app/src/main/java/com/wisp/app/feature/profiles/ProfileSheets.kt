@@ -28,6 +28,7 @@ import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.Panel
 import com.wisp.app.ui.Pressable
 import com.wisp.app.ui.PrimaryButton
+import com.wisp.app.ui.RowAction
 import com.wisp.app.ui.RowDivider
 import com.wisp.app.ui.SheetController
 import com.wisp.app.ui.SheetHeader
@@ -149,6 +150,7 @@ fun ImportResultSheet(
     outcome: ImportOutcome,
     onHome: () -> Unit,
     onSetCurrent: () -> Unit,
+    onRetryResources: (() -> Unit)? = null,
 ) {
     val c = LocalWispColors.current
     val report = outcome.report
@@ -177,6 +179,19 @@ fun ImportResultSheet(
                     Spacer(Modifier.height(4.dp))
                     Text("错误码 ${first.code}", style = WispType.caption, color = c.mid)
                 }
+                val stages = outcome.stages
+                if (stages != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        buildString {
+                            append("下载 ").append(if (stages.downloaded) "完成" else "失败")
+                            append(" · 校验 ").append(if (stages.validated) "通过" else "失败")
+                            append(" · 应用 ").append(if (stages.applied) "已保存" else "未保存")
+                        },
+                        style = WispType.caption,
+                        color = c.mid,
+                    )
+                }
             }
         }
     }
@@ -201,6 +216,10 @@ fun ImportResultSheet(
                         color = c.mid,
                         lineHeight = 22.sp,
                     )
+                }
+                if (onRetryResources != null) {
+                    Spacer(Modifier.height(2.dp))
+                    RowAction("重试下载资源", onClick = onRetryResources)
                 }
             }
         }
@@ -246,6 +265,22 @@ fun ImportResultSheet(
                 outcome.resourceIssues.forEach { issue ->
                     Spacer(Modifier.height(4.dp))
                     Text("${issue.label} · ${if (issue.reusedCache) "已沿用缓存" else "不可用"}", style = WispType.caption, color = c2.mid)
+                }
+                outcome.stages?.let { stages ->
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        buildString {
+                            append("下载 ").append(if (stages.downloaded) "完成" else "失败")
+                            append(" · 校验 ").append(if (stages.validated) "通过" else "失败")
+                            append(" · 应用 ").append(if (stages.applied) "已保存" else "未保存")
+                        },
+                        style = WispType.caption,
+                        color = c2.mid,
+                    )
+                    if (outcome.apply?.message != null) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(outcome.apply.message, style = WispType.caption, color = c2.mid)
+                    }
                 }
             }
         }
@@ -351,4 +386,20 @@ fun PasteSheet(
         onClick = { onConfirm(text, name.trim().takeIf { it.isNotEmpty() }) },
         modifier = Modifier.padding(top = 16.dp),
     )
+}
+
+/** Shown when scanned/picked text is not a supported format; nothing is fetched or opened. */
+@Composable
+fun InvalidPreviewSheet(controller: SheetController, sourceTitle: String, typeTitle: String, summary: String) {
+    val c = LocalWispColors.current
+    SheetHeader(title = sourceTitle, controller = controller)
+    SheetPanel {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp)) {
+            Text(typeTitle, style = WispType.bodyStrong, color = c.ink)
+            Spacer(Modifier.height(6.dp))
+            Text(summary, style = WispType.label, color = c.mid, lineHeight = 22.sp)
+        }
+    }
+    LaterButton(text = "关闭", onClick = { controller.close() }, modifier = Modifier.padding(top = 8.dp))
+    SheetHint("Wisp 不会自动打开未知链接或网页。")
 }

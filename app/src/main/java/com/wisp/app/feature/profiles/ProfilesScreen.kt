@@ -119,19 +119,27 @@ fun ProfilesScreen(
             isCurrent = current,
             isSubscription = !summary?.sourceUrl.isNullOrBlank(),
         )
+        val retryResources: (() -> Unit)? = if (profileId != null && outcome.resourceIssues.isNotEmpty()) {
+            {
+                sheets.close()
+                scope.launch { graph.controller.retryResourcesFromUi(profileId) }
+            }
+        } else null
         val specId = "import-result-${System.nanoTime()}"
         sheets.open(SheetSpec(specId) { ctl ->
+            val retry: (() -> Unit)? = retryResources?.let { r -> { ctl.close(); r() } }
             if (title != null) {
                 SheetHeader(title = title, controller = ctl)
                 ImportResultBody(ctl, enriched, onHome = onOpenHome, onSetCurrent = {
                     profileId?.let { graph.controller.selectProfile(it) }
-                })
+                }, onRetryResources = retry)
             } else {
                 ImportResultSheet(
                     controller = ctl,
                     outcome = enriched,
                     onHome = onOpenHome,
                     onSetCurrent = { profileId?.let { graph.controller.selectProfile(it) } },
+                    onRetryResources = retry,
                 )
             }
         })
@@ -143,19 +151,75 @@ fun ProfilesScreen(
         openResult(stored, outcome)
     }
 
+    /** Confirms a locally recognised plan: type + redacted summary first, fetch/save only on confirm. */
+    fun showPreview(plan: PreviewPlan) {
+        when (plan) {
+            is PreviewPlan.Invalid -> sheets.open(SheetSpec("import-invalid") { ctl ->
+                InvalidPreviewSheet(ctl, plan.sourceTitle, plan.typeTitle, plan.summary)
+            })
+            is PreviewPlan.Subscription -> sheets.open(SheetSpec("import-preview") { ctl ->
+                ImportPreviewSheet(
+                    controller = ctl,
+                    sourceTitle = plan.sourceTitle,
+                    typeTitle = plan.typeTitle,
+                    summary = plan.summary,
+                    confirmLabel = plan.confirmLabel,
+                    onConfirm = {
+                        ctl.close()
+                        scope.launch {
+                            busy = "正在下载订阅…"
+                            val r = try {
+                                val text = withContext(Dispatchers.IO) { graph.http.fetchSubscription(plan.rawUrl) }
+                                withContext(Dispatchers.IO) { graph.controller.importProfile(text, plan.name, plan.rawUrl) }
+                            } catch (e: SubFetchException) {
+                                ImportReport(false, errors = listOf(Diagnostic(e.code, "subscription", e.message ?: "订阅下载失败")))
+                            } catch (t: Throwable) {
+                                ImportReport(false, errors = listOf(Diagnostic(Codes.E_SUB_005, "subscription", "订阅下载失败")))
+                            }
+                            busy = null
+                            finishImport(null, r)
+                        }
+                    },
+                )
+            })
+            is PreviewPlan.Content -> sheets.open(SheetSpec("import-preview") { ctl ->
+                ImportPreviewSheet(
+                    controller = ctl,
+                    sourceTitle = plan.sourceTitle,
+                    typeTitle = plan.typeTitle,
+                    summary = plan.summary,
+                    confirmLabel = plan.confirmLabel,
+                    onConfirm = {
+                        ctl.close()
+                        scope.launch {
+                            busy = "正在解析并检查配置…"
+                            val r = withContext(Dispatchers.IO) { graph.controller.importProfile(plan.text, plan.name, null) }
+                            busy = null
+                            finishImport(null, r)
+                        }
+                    },
+                )
+            })
+        }
+    }
+
+    val qrFlow = rememberQrFlow(
+        sheets = sheets,
+        onToast = { toast(it) },
+        onPlan = { sourceTitle, raw, name -> showPreview(ImportRecognizer.plan(sourceTitle, raw, name)) },
+    )
+
     val importFileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             scope.launch {
                 busy = "正在读取文件并导入…"
                 val text = readTextFromUri(context, uri)
+                busy = null
                 if (text.isNullOrBlank()) {
-                    busy = null
                     openResult(null, ImportOutcomeMapper.map(ImportReport(false, errors = listOf(Diagnostic(Codes.E_IMPORT_001, "file", "文件为空或无法读取")))))
                 } else {
                     val fallback = fileNameFromUri(context, uri)?.substringBeforeLast('.')?.takeIf { it.isNotBlank() }
-                    val r = withContext(Dispatchers.IO) { graph.controller.importProfile(text, fallback, null) }
-                    busy = null
-                    finishImport(null, r)
+                    showPreview(ImportRecognizer.plan("本地文件", text, fallback))
                 }
             }
         }
@@ -227,26 +291,14 @@ fun ProfilesScreen(
                     })
                 }
             })
-            ImportKind.PASTE -> sheets.open(SheetSpec("import-paste") { ctl ->
-                PasteSheet(ctl, title = "从剪贴板导入", confirmLabel = "导入") { text, name ->
-                    ctl.close()
-                    scope.launch {
-                        busy = "正在解析并检查配置…"
-                        val r = withContext(Dispatchers.IO) { graph.controller.importProfile(text, name, null) }
-                        busy = null
-                        finishImport(null, r)
-                    }
-                }
-            })
+            ImportKind.PASTE -> qrFlow.launchPaste()
             ImportKind.FILE -> {
                 runCatching {
                     importFileLauncher.launch(arrayOf("application/json", "text/plain", "application/x-yaml", "text/yaml", "*/*"))
                 }.onFailure { toast("无法打开系统文件选择器") }
             }
-            ImportKind.SCAN, ImportKind.PHOTO -> {
-                // Phase C replaces this with the local QR scanner / image decoder.
-                startImport(ImportKind.ADD)
-            }
+            ImportKind.SCAN -> qrFlow.launchScan()
+            ImportKind.PHOTO -> qrFlow.launchPhoto()
         }
     }
 
@@ -316,7 +368,7 @@ fun ProfilesScreen(
                     val specId = "issues-${p.id}"
                     sheets.open(SheetSpec(specId) { ctl -> ResourceIssueSheet(ctl, p, issues, onRetry = {
                         ctl.close()
-                        scope.launch { graph.controller.updateProfileFromUi(p.id) }
+                        scope.launch { graph.controller.retryResourcesFromUi(p.id) }
                     }) })
                 },
                 onManage = {
@@ -636,7 +688,7 @@ private fun ResourceIssueSheet(
         }
     }
     if (!profile.sourceUrl.isNullOrBlank()) {
-        RowAction("重试下载", onClick = onRetry, modifier = Modifier.padding(top = 8.dp))
+        RowAction("重试下载资源", onClick = onRetry, modifier = Modifier.padding(top = 8.dp))
     }
     SheetHint("资源失败不会破坏已保存的配置；重试失败时仍保留原版本与缓存。")
 }
@@ -648,8 +700,9 @@ private fun ImportResultBody(
     outcome: ImportOutcome,
     onHome: () -> Unit,
     onSetCurrent: () -> Unit,
+    onRetryResources: (() -> Unit)? = null,
 ) {
-    ImportResultSheet(controller = controller, outcome = outcome, onHome = onHome, onSetCurrent = onSetCurrent)
+    ImportResultSheet(controller = controller, outcome = outcome, onHome = onHome, onSetCurrent = onSetCurrent, onRetryResources = onRetryResources)
 }
 
 @Composable

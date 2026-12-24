@@ -5,6 +5,7 @@ import com.wisp.core.compile.Compiler
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.ProxyMode
 import com.wisp.core.compile.ResourceSnapshot
+import com.wisp.core.convert.Normalizer
 import com.wisp.core.model.Codes
 import com.wisp.core.model.Diagnostic
 import com.wisp.core.model.ImportCounts
@@ -65,6 +66,8 @@ sealed class PrepareOutcome {
         val refreshUserinfo: Boolean,
         val warnings: List<Diagnostic> = emptyList(),
     ) : PrepareOutcome()
+    /** Resource retry finished but no resource could be refreshed: keep the old revision, report warnings. */
+    data class UnchangedResources(val warnings: List<Diagnostic> = emptyList()) : PrepareOutcome()
     data class Failed(val errors: List<Diagnostic>, val warnings: List<Diagnostic> = emptyList()) : PrepareOutcome()
 }
 
@@ -343,6 +346,68 @@ class ProfileRepository(
             previousConfig = previousConfig, fetchedAt = fetchedAt,
             userinfo = userinfo, refreshUserinfo = refreshUserinfo,
         )
+    }
+
+    /**
+     * Retries only the downloadable resources a stored profile still lacks or previously fell back
+     * to cache for (PRD §3.3 C: 支持重试缺失资源, 重试失败不破坏旧配置). The config itself never changes;
+     * a new revision is written only when the resolved cache set actually differs. On total failure
+     * [PrepareOutcome.Failed] carries the grouped warnings (and no errors) so the old revision stays.
+     */
+    suspend fun retryResources(id: String): PrepareOutcome = mutex.withLock {
+        val summary = _index.value.profiles.firstOrNull { it.id == id }
+            ?: return@withLock PrepareOutcome.Failed(listOf(error(Codes.E_APP_003, "profiles", "配置不存在")))
+        val config = withContext(Dispatchers.IO) { store.readConfig(id, summary.revision) }
+            ?: return@withLock PrepareOutcome.Failed(listOf(error(Codes.E_APP_003, "profiles", "当前配置内容不可读")))
+        val previousManifest = withContext(Dispatchers.IO) { store.readManifest(id, summary.revision) }
+        val needs = Normalizer.buildResourceNeeds(config)
+        if (needs.isEmpty()) {
+            return@withLock PrepareOutcome.Failed(listOf(error(Codes.W_IMPORT_RESOURCE_SKIPPED, "resources", "该配置没有需要下载的资源")))
+        }
+        val resolved = resources.resolve(needs, previousManifest)
+        val warnings = resolved.warnings.toMutableList()
+        if (resolved.entries.toSet() == previousManifest.toSet()) {
+            return@withLock PrepareOutcome.UnchangedResources(warnings)
+        }
+        val settings = settingsStore.current()
+        val effective = SettingsResolver.effectiveSettings(config, settings).copy(perAppMode = com.wisp.core.compile.PerAppMode.ALL)
+        val cleaned = SettingsResolver.cleanSelections(config, settings.savedSelections[id].orEmpty())
+        val compiled = compileWith(config, resolved.entries, ProxyMode.RULE, effective, cleaned.selections, RuntimeSlot.VERIFY)
+        val checkError = try {
+            writeRuntimeFiles(compiled)
+            kernelCheck(compiled.configJson)
+            null
+        } catch (t: Throwable) {
+            t
+        } finally {
+            withContext(Dispatchers.IO) {
+                runCatching { java.io.File(store.filesDir, RuntimeSlot.VERIFY.path).deleteRecursively() }
+            }
+        }
+        if (checkError != null) {
+            return@withLock PrepareOutcome.Failed(
+                listOf(error(Codes.E_CORE_002, "kernel", "配置未通过内核检查：${checkError.message ?: checkError.javaClass.simpleName}")),
+                warnings + compiled.warnings,
+            )
+        }
+        warnings += compiled.warnings
+        val revision = ProfileStore.newRevision()
+        try {
+            withContext(Dispatchers.IO) { store.writeRevision(id, revision, config, resolved.entries) }
+        } catch (t: Throwable) {
+            return@withLock PrepareOutcome.Failed(
+                listOf(error(Codes.E_APP_003, "storage", "配置写入失败：${t.message ?: "存储错误"}")),
+                warnings,
+            )
+        }
+        val prepared = PreparedProfile(
+            profileId = id,
+            revision = revision,
+            config = config,
+            manifest = resolved.entries,
+            warnings = warnings,
+        )
+        PrepareOutcome.Ready(prepared)
     }
 
     /** Links a prepared revision in index.json atomically. */

@@ -29,6 +29,17 @@ data class ApplyResult(
 )
 
 /**
+ * Separate record of the three import stages (PRD §3.3 C "下载、校验、应用分开记录"):
+ * [downloaded] = the source content was fetched/read, [validated] = parsing and kernel check passed,
+ * [applied] = the revision was written to the index (and applied to a running session if any).
+ */
+data class ImportStages(
+    val downloaded: Boolean,
+    val validated: Boolean,
+    val applied: Boolean,
+)
+
+/**
  * Everything the UI needs to render the import/update result sheet and the profile card
  * without re-parsing diagnostics. [report] keeps the original machine diagnostics.
  */
@@ -44,6 +55,8 @@ data class ImportOutcome(
     val apply: ApplyResult? = null,
     /** True when the downloaded subscription content produced no change (no reload happened). */
     val unchanged: Boolean = false,
+    /** Download / validate / apply breakdown for the result sheet; null for pure mapper output. */
+    val stages: ImportStages? = null,
 ) {
     val ok: Boolean get() = report.ok
     val hasDomesticDnsIssue: Boolean get() = resourceIssues.any { it.isDomesticDns }
@@ -58,6 +71,26 @@ object ImportOutcomeMapper {
 
     private val resourceWhere = Regex("^resources\\.(geosite|geoip|ruleset)\\.(.+)$")
     private val providerWhere = Regex("^proxy-providers\\.(.+)$")
+
+    private val downloadCodes = setOf(Codes.E_SUB_001, Codes.E_SUB_002, Codes.E_SUB_003, Codes.E_SUB_004, Codes.E_SUB_005)
+
+    /**
+     * Splits the report into the three PRD stages so a failure tells the user where it stopped:
+     * fetch/read (下载) → parse, normalize and kernel check (校验) → write revision / apply to the
+     * running session (应用). Pure function so the classification is unit-tested.
+     */
+    fun stagesOf(report: com.wisp.core.model.ImportReport): ImportStages {
+        val errors = report.errors
+        val downloaded = errors.none { it.code in downloadCodes || (it.code == Codes.E_IMPORT_001 && it.where == "file") }
+        if (!downloaded) return ImportStages(downloaded = false, validated = false, applied = false)
+        val validateFailed = errors.any {
+            it.code == Codes.E_CORE_002 || it.code.startsWith("E-VALIDATE") ||
+                (it.code == Codes.E_IMPORT_001 && it.where != "file") ||
+                (it.code == Codes.E_IMPORT_002)
+        }
+        val validated = report.ok || !validateFailed
+        return ImportStages(downloaded = true, validated = validated, applied = report.ok)
+    }
 
     fun map(report: com.wisp.core.model.ImportReport): ImportOutcome {
         val groups = report.warnings.any { it.code == Codes.W_IMPORT_GROUP_ADDED }
@@ -89,6 +122,7 @@ object ImportOutcomeMapper {
             autoAddedGroups = groups,
             autoAddedMatch = match,
             resourceIssues = issues,
+            stages = stagesOf(report),
         )
     }
 
