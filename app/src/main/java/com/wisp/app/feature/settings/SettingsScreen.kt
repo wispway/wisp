@@ -95,12 +95,22 @@ fun SettingsScreen(
     sheets: SheetController,
     onOpenProxy: () -> Unit,
 ) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var showAbout by remember { mutableStateOf(false) }
     var showDiagnostics by remember { mutableStateOf(false) }
+    var showRuntime by remember { mutableStateOf(false) }
     if (showDiagnostics) {
         DiagnosticsScreen(graph = graph, onBack = { showDiagnostics = false })
+        return
+    }
+    if (showRuntime) {
+        NetworkRuntimeScreen(
+            graph = graph,
+            settings = settings,
+            state = state,
+            sheets = sheets,
+            onBack = { showRuntime = false },
+        )
         return
     }
     if (showAbout) {
@@ -113,14 +123,6 @@ fun SettingsScreen(
         PerAppMode.ALLOW -> "仅代理所选（${settings.allowPackages.size}）"
         PerAppMode.DISALLOW -> "排除所选（${settings.disallowPackages.size}）"
     }
-    val dnsLabel = when (settings.fakeIpOverride) {
-        null -> state.desiredEffective?.let { if (it.fakeIp) "Fake-IP" else "Fake-IP 关" } ?: "继承配置"
-        true -> "Fake-IP 开"
-        false -> "Fake-IP 关"
-    }
-
-    fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-
     WispPage(title = "设置") {
         GroupTitle("网络", Modifier.padding(start = 0.dp, top = 0.dp))
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 16.dp)) {
@@ -130,16 +132,6 @@ fun SettingsScreen(
                 onClick = {
                     sheets.open(SheetSpec("settings-perapp") { ctl ->
                         PerAppSheet(graph = graph, settings = settings, controller = ctl)
-                    })
-                },
-            )
-            RowDivider(Modifier.padding(horizontal = 20.dp))
-            WispRow(
-                title = "DNS 解析",
-                value = dnsLabel,
-                onClick = {
-                    sheets.open(SheetSpec("settings-dns") { ctl ->
-                        DnsSheet(graph = graph, settings = settings, state = state, controller = ctl)
                     })
                 },
             )
@@ -196,25 +188,6 @@ fun SettingsScreen(
                     }
                 },
             )
-            RowDivider(Modifier.padding(horizontal = 20.dp))
-            WispRow(
-                title = "切网恢复",
-                value = if (state.phase == com.wisp.app.service.ConnPhase.CONNECTED) state.recovery.settingsSummary else "未连接",
-                onClick = {
-                    sheets.open(SheetSpec("settings-recovery") { ctl ->
-                        RecoveryStatusSheet(graph, ctl)
-                    })
-                },
-            )
-            RowDivider(Modifier.padding(horizontal = 20.dp))
-            WispRow(
-                title = "后台运行",
-                onClick = {
-                    sheets.open(SheetSpec("settings-background") { ctl ->
-                        BackgroundSheet(controller = ctl)
-                    })
-                },
-            )
         }
 
         GroupTitle("外观", Modifier.padding(start = 0.dp, top = 0.dp))
@@ -240,22 +213,18 @@ fun SettingsScreen(
             )
         }
 
-        GroupTitle("诊断与关于", Modifier.padding(start = 0.dp, top = 0.dp))
+        GroupTitle("更多与诊断", Modifier.padding(start = 0.dp, top = 0.dp))
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 16.dp)) {
+            WispRow(
+                title = "网络与运行",
+                value = "DNS · 后台 · 日志",
+                onClick = { showRuntime = true },
+            )
+            RowDivider(Modifier.padding(horizontal = 20.dp))
             WispRow(
                 title = "网络诊断",
                 value = "本机 · DNS · 代理 · 站点",
                 onClick = { showDiagnostics = true },
-            )
-            RowDivider(Modifier.padding(horizontal = 20.dp))
-            WispRow(
-                title = "日志级别",
-                value = settings.logLevel,
-                onClick = {
-                    sheets.open(SheetSpec("settings-log") { ctl ->
-                        LogLevelSheet(graph = graph, settings = settings, controller = ctl)
-                    })
-                },
             )
             RowDivider(Modifier.padding(horizontal = 20.dp))
             WispRow(
@@ -267,6 +236,64 @@ fun SettingsScreen(
             WispRow(
                 title = "查看当前生效策略与规则",
                 onClick = onOpenProxy,
+            )
+        }
+    }
+}
+
+/** Secondary entry for DNS, recovery, background running and log level (PRD §3.7 B). */
+@Composable
+private fun NetworkRuntimeScreen(
+    graph: com.wisp.app.AppGraph,
+    settings: AppSettings,
+    state: RunState,
+    sheets: SheetController,
+    onBack: () -> Unit,
+) {
+    androidx.activity.compose.BackHandler(onBack = onBack)
+    val dnsLabel = when (settings.fakeIpOverride) {
+        null -> state.desiredEffective?.let { if (it.fakeIp) "Fake-IP" else "Fake-IP 关" } ?: "继承配置"
+        true -> "Fake-IP 开"
+        false -> "Fake-IP 关"
+    }
+    WispPage(
+        title = "网络与运行",
+        actions = { IconTool(WispIcons.Back, "返回设置", onBack) },
+    ) {
+        Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 16.dp)) {
+            WispRow(
+                title = "DNS 解析",
+                value = dnsLabel,
+                onClick = {
+                    sheets.open(SheetSpec("settings-dns") { ctl ->
+                        DnsSheet(graph = graph, settings = settings, state = state, controller = ctl)
+                    })
+                },
+            )
+            RowDivider(Modifier.padding(horizontal = 20.dp))
+            WispRow(
+                title = "切网恢复",
+                value = if (state.phase == com.wisp.app.service.ConnPhase.CONNECTED) state.recovery.settingsSummary else "自动",
+                onClick = {
+                    sheets.open(SheetSpec("settings-recovery") { ctl -> RecoveryStatusSheet(graph, ctl) })
+                },
+            )
+            RowDivider(Modifier.padding(horizontal = 20.dp))
+            WispRow(
+                title = "后台运行",
+                onClick = {
+                    sheets.open(SheetSpec("settings-background") { ctl -> BackgroundSheet(controller = ctl) })
+                },
+            )
+            RowDivider(Modifier.padding(horizontal = 20.dp))
+            WispRow(
+                title = "日志级别",
+                value = settings.logLevel,
+                onClick = {
+                    sheets.open(SheetSpec("settings-log") { ctl ->
+                        LogLevelSheet(graph = graph, settings = settings, controller = ctl)
+                    })
+                },
             )
         }
     }
@@ -286,6 +313,8 @@ private fun DnsSheet(
     var fakeIp by remember(settings.fakeIpOverride) { mutableStateOf(settings.fakeIpOverride) }
     var dnsDirect by remember(settings.dnsDirect) { mutableStateOf(settings.dnsDirect ?: "") }
     var dnsRemote by remember(settings.dnsRemote) { mutableStateOf(settings.dnsRemote ?: "") }
+    var fieldError by remember { mutableStateOf<String?>(null) }
+    var errorIsDirect by remember { mutableStateOf(true) }
     val applied = state.appliedEffective
     val connected = state.phase == com.wisp.app.service.ConnPhase.CONNECTED
     val missingCn = remember(state.runtimeWarnings) {
@@ -312,16 +341,17 @@ private fun DnsSheet(
         )
         Spacer(Modifier.height(14.dp))
         Text("Fake-IP", style = WispType.label, color = c.mid)
-        Spacer(Modifier.height(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            DnsChip("继承配置", fakeIp == null) { fakeIp = null }
-            DnsChip("开启", fakeIp == true) { fakeIp = true }
-            DnsChip("关闭", fakeIp == false) { fakeIp = false }
+        Spacer(Modifier.height(8.dp))
+        SheetPanel {
+            listOf<Pair<Boolean?, String>>(null to "继承配置", true to "开启", false to "关闭").forEachIndexed { i, (v, label) ->
+                if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
+                SheetRow(title = label, checked = fakeIp == v, onClick = { fakeIp = v })
+            }
         }
         Spacer(Modifier.height(14.dp))
         OutlinedTextField(
             value = dnsDirect,
-            onValueChange = { dnsDirect = it },
+            onValueChange = { dnsDirect = it; fieldError = null },
             label = { Text("直连 DNS（留空继承配置）") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
@@ -330,12 +360,24 @@ private fun DnsSheet(
         Spacer(Modifier.height(10.dp))
         OutlinedTextField(
             value = dnsRemote,
-            onValueChange = { dnsRemote = it },
+            onValueChange = { dnsRemote = it; fieldError = null },
             label = { Text("远程 DoH（留空继承配置）") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
             colors = settingsFieldColors(),
         )
+        fieldError?.let { msg ->
+            Row(
+                Modifier.fillMaxWidth().padding(top = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(msg, style = WispType.label, color = c.warn, modifier = Modifier.weight(1f))
+                RowAction("清除", onClick = {
+                    if (errorIsDirect) dnsDirect = "" else dnsRemote = ""
+                    fieldError = null
+                })
+            }
+        }
         if (applied != null && connected) {
             Spacer(Modifier.height(10.dp))
             Text(
@@ -346,58 +388,29 @@ private fun DnsSheet(
         }
     }
     PrimaryButton(
-        text = "保存 DNS 设置",
+        text = "保存",
         onClick = {
             val direct = dnsDirect.trim()
             val remote = dnsRemote.trim()
             if (direct.isNotEmpty() && !NetUtil.isIpv4(direct)) {
-                Toast.makeText(context, "直连 DNS 请填 IPv4 地址或留空", Toast.LENGTH_SHORT).show()
+                fieldError = "直连 DNS 需为 IPv4 地址或留空"
+                errorIsDirect = true
                 return@PrimaryButton
             }
             if (remote.isNotEmpty() && !NetUtil.isValidHttpsUrl(remote)) {
-                Toast.makeText(context, "远程 DoH 请填 HTTPS 地址，不含账号、查询参数或片段", Toast.LENGTH_SHORT).show()
+                fieldError = "远程 DoH 需为 HTTPS 地址（不含账号与参数）"
+                errorIsDirect = false
                 return@PrimaryButton
             }
             scope.launch {
                 graph.settingsStore.setDns(direct, remote, fakeIp)
                 graph.controller.reapplySettings()
-                Toast.makeText(
-                    context,
-                    if (connected) "DNS 设置已保存并尝试应用" else "DNS 设置已保存，下次连接生效",
-                    Toast.LENGTH_SHORT,
-                ).show()
                 controller.close()
             }
         },
         modifier = Modifier.padding(top = 16.dp),
     )
-    SheetHint("留空继承当前配置。保存后若已连接会立即重载内核，否则下次连接生效。默认直连 DNS 223.5.5.5，远程 DoH https://1.1.1.1/dns-query。")
-}
-
-@Composable
-private fun DnsChip(text: String, selected: Boolean, onClick: () -> Unit) {
-    val c = LocalWispColors.current
-    Box(
-        modifier = Modifier
-            .heightIn(min = 40.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .background(if (selected) c.focus else c.track)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                role = Role.RadioButton,
-                onClick = onClick,
-            )
-            .padding(horizontal = 16.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text,
-            style = WispType.label,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) c.accent else c.ink,
-        )
-    }
+    SheetHint("留空继承当前配置。已连接时保存会重载内核，否则下次连接生效。")
 }
 
 @Composable
@@ -448,7 +461,6 @@ private fun BackgroundSheet(controller: SheetController) {
 
 @Composable
 private fun LogLevelSheet(graph: com.wisp.app.AppGraph, settings: AppSettings, controller: SheetController) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     SheetHeader(title = "日志级别", controller = controller)
     SheetPanel {
@@ -468,7 +480,6 @@ private fun LogLevelSheet(graph: com.wisp.app.AppGraph, settings: AppSettings, c
                     scope.launch {
                         graph.settingsStore.setLogLevel(lvl)
                         graph.controller.reapplySettings()
-                        Toast.makeText(context, "日志级别：$lvl", Toast.LENGTH_SHORT).show()
                         controller.close()
                     }
                 },
@@ -527,6 +538,7 @@ private fun PerAppSheet(graph: com.wisp.app.AppGraph, settings: AppSettings, con
     var query by remember { mutableStateOf("") }
     var apps by remember { mutableStateOf<List<AppEntry>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
+    var saveError by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         apps = withContext(Dispatchers.IO) { com.wisp.app.data.loadInstalledApps(context) }
@@ -573,10 +585,18 @@ private fun PerAppSheet(graph: com.wisp.app.AppGraph, settings: AppSettings, con
                 )
             }
             Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                DnsChip("全部应用", mode == PerAppMode.ALL) { mode = PerAppMode.ALL }
-                DnsChip("仅代理所选", mode == PerAppMode.ALLOW) { mode = PerAppMode.ALLOW }
-                DnsChip("排除所选", mode == PerAppMode.DISALLOW) { mode = PerAppMode.DISALLOW }
+        }
+        SheetPanel {
+            listOf(
+                Triple(PerAppMode.ALL, "全部应用", "所有应用进入 VPN"),
+                Triple(PerAppMode.ALLOW, "仅代理所选", "仅所选应用进入 VPN"),
+                Triple(PerAppMode.DISALLOW, "排除所选", "排除所选应用，其余进入 VPN"),
+            ).forEachIndexed { i, (m, title, sub) ->
+                if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
+                SheetRow(title = title, subtitle = sub, checked = mode == m, onClick = {
+                    mode = m
+                    saveError = false
+                })
             }
         }
         RowDivider(Modifier.padding(horizontal = 20.dp))
@@ -655,23 +675,29 @@ private fun PerAppSheet(graph: com.wisp.app.AppGraph, settings: AppSettings, con
             }
         }
     }
+    if (saveError) {
+        com.wisp.app.ui.IssueRow(
+            text = "名单为空，未应用",
+            actionLabel = "全部应用",
+            onAction = { mode = PerAppMode.ALL; saveError = false },
+        )
+    }
     PrimaryButton(
-        text = "保存名单与模式",
+        text = "保存",
         onClick = {
+            if (mode == PerAppMode.ALLOW && allow.isEmpty()) {
+                saveError = true
+                return@PrimaryButton
+            }
             scope.launch {
                 graph.settingsStore.setPerApp(mode, allow, disallow)
-                Toast.makeText(
-                    context,
-                    if (mode == PerAppMode.ALLOW && allow.isEmpty()) "名单为空，未应用；请先选择应用，原连接不会改变" else "名单已保存",
-                    Toast.LENGTH_LONG,
-                ).show()
                 graph.controller.reapplySettings()
                 controller.close()
             }
         },
         modifier = Modifier.padding(top = 14.dp),
     )
-    SheetHint("Wisp 自身始终不进入 VPN；保存后若已连接会立即重载内核，否则下次连接生效。名单为空时连接会被拒绝，不会自动变成代理全部。")
+    SheetHint("Wisp 自身始终不进入 VPN；保存后若已连接会立即重载内核，否则下次连接生效。")
 }
 
 @Composable

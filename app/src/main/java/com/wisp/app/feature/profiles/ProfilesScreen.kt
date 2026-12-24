@@ -116,6 +116,22 @@ fun ProfilesScreen(
     var renameTarget by remember { mutableStateOf<ProfileSummary?>(null) }
     var deleteTarget by remember { mutableStateOf<ProfileSummary?>(null) }
     var exportTarget by remember { mutableStateOf<Pair<ProfileSummary, Boolean>?>(null) }
+    var actionError by remember { mutableStateOf<String?>(null) }
+    var failedDelete by remember { mutableStateOf<ProfileSummary?>(null) }
+
+    fun deleteProfileNow(p: ProfileSummary) {
+        scope.launch {
+            busy = "正在删除配置…"
+            val result = runCatching { graph.controller.deleteProfile(p.id) }
+            busy = null
+            if (result.isSuccess) {
+                failedDelete = null
+                actionError = null
+            } else {
+                failedDelete = p
+            }
+        }
+    }
 
     fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
 
@@ -266,8 +282,8 @@ fun ProfilesScreen(
         if (uri != null && id != null) {
             scope.launch {
                 val json = graph.repository.exportConfig(id)
-                if (json == null) toast("导出失败：配置内容不可读")
-                else toast(if (writeTextToUri(context, uri, json)) "已保存导出文件" else "写入导出文件失败")
+                if (json == null) actionError = "导出失败：配置内容不可读"
+                else if (!writeTextToUri(context, uri, json)) actionError = "写入导出文件失败"
             }
         }
     }
@@ -332,6 +348,20 @@ fun ProfilesScreen(
                     Spacer(Modifier.width(10.dp))
                     Text(busy ?: "", style = WispType.label, color = c.mid)
                 }
+            }
+        }
+        actionError?.let { msg ->
+            Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 12.dp)) {
+                IssueRow(text = msg, actionLabel = "知道了", onAction = { actionError = null })
+            }
+        }
+        failedDelete?.let { p ->
+            Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 12.dp)) {
+                IssueRow(
+                    text = "删除「${p.name}」失败",
+                    actionLabel = "重试",
+                    onAction = { deleteProfileNow(p) },
+                )
             }
         }
         if (index.profiles.isEmpty()) {
@@ -449,12 +479,7 @@ fun ProfilesScreen(
             danger = true,
             onConfirm = {
                 deleteTarget = null
-                scope.launch {
-                    busy = "正在删除配置…"
-                    val result = runCatching { graph.controller.deleteProfile(p.id) }
-                    busy = null
-                    if (result.isSuccess) toast("配置已删除") else toast("删除失败，请重试")
-                }
+                deleteProfileNow(p)
             },
             onDismiss = { deleteTarget = null },
         )

@@ -177,17 +177,25 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
             }
         }
 
+        val showGroupsTab = remember(config.groups, config.nodes.size) { shouldShowGroupsTab(config) }
+        val tabs = remember(showGroupsTab) {
+            buildList {
+                add(0 to "节点")
+                if (showGroupsTab) add(1 to "策略组")
+                add(2 to "规则")
+            }
+        }
+        val selectedTabIdx = tabs.indexOfFirst { it.first == segment }.coerceAtLeast(0)
         WispSegment(
-            options = listOf("节点", "策略组", "规则"),
-            selectedIndex = segment,
-            onSelect = { segment = it },
+            options = tabs.map { it.second },
+            selectedIndex = selectedTabIdx,
+            onSelect = { segment = tabs[it].first },
             modifier = Modifier.padding(bottom = 10.dp),
         )
 
         when (segment) {
-            0 -> NodesSection(graph, config, state, view, live, sheets)
-            1 -> GroupsSection(graph, config, state, sheets)
-            else -> RulesSection(
+            1 -> if (showGroupsTab) GroupsSection(graph, config, state, sheets) else NodesSection(graph, config, state, view, sheets)
+            2 -> RulesSection(
                 graph = graph,
                 config = config,
                 profileId = profileId,
@@ -195,10 +203,15 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
                 settings = settings,
                 sheets = sheets,
             )
+            else -> NodesSection(graph, config, state, view, sheets)
         }
         Spacer(Modifier.height(12.dp))
     }
 }
+
+/** Single-node configs with one trivial default group hide the redundant group tab (PRD §3.7 B). */
+internal fun shouldShowGroupsTab(config: WispConfig): Boolean =
+    config.groups.size > 1 || config.groups.any { it.members.size > 1 }
 
 /** Default proxy chooser shared by the home row and the proxy page (docs/preview sheets.js choose). */
 @Composable
@@ -246,7 +259,6 @@ private fun NodesSection(
     config: WispConfig,
     state: RunState,
     view: DefaultProxyView,
-    live: Boolean,
     sheets: SheetController,
 ) {
     val c = LocalWispColors.current
@@ -499,12 +511,7 @@ private fun GroupsSection(graph: AppGraph, config: WispConfig, state: RunState, 
                 InfoLine("实际走向", kernelTargetName(config, actual))
                 RowDivider(Modifier.padding(horizontal = 20.dp))
             }
-            if (isAuto) {
-                InfoLine("测速地址", hostOfUrl(group.url) ?: "内置")
-                RowDivider(Modifier.padding(horizontal = 20.dp))
-                InfoLine("间隔与容差", "${group.intervalSec}s · ${group.toleranceMs}ms")
-                RowDivider(Modifier.padding(horizontal = 20.dp))
-            }
+            // url-test target/interval are built into compilation, not shown as parameter rows (PRD §3.7 B).
             if (group.members.isEmpty()) {
                 Text("没有可用成员", style = WispType.label, color = c.warn, modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
             }

@@ -24,7 +24,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wisp.app.AppGraph
 import com.wisp.app.service.ConnPhase
-import com.wisp.app.ui.ChoiceChip
 import com.wisp.app.ui.GroupTitle
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.Panel
@@ -99,26 +98,46 @@ fun TemporaryExceptionSheet(
         SheetRow(title = "当前实际走向", value = actualRouteLabel)
     }
 
-    GroupTitle("临时走向", Modifier.padding(top = 14.dp, bottom = 6.dp, start = 4.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        listOf(
-            Targets.DIRECT to "直连",
-            PolicyTargets.PROXY to "代理",
-            Targets.REJECT to "拒绝",
-        ).forEach { (v, label) ->
-            ChoiceChip(text = label, selected = target == v, onClick = { target = v }, enabled = !busy)
+    Spacer(Modifier.height(12.dp))
+    var picking by remember { mutableStateOf<String?>(null) }
+    val targets = listOf(Targets.DIRECT to "直连", PolicyTargets.PROXY to "代理", Targets.REJECT to "拒绝")
+    val durations = listOf<Pair<String, Long?>>(
+        "本次会话" to null,
+        "1 分钟" to 60_000L,
+        "10 分钟" to 600_000L,
+        "30 分钟" to 1_800_000L,
+    )
+    SheetPanel {
+        SheetRow(
+            title = "临时走向",
+            value = targets.firstOrNull { it.first == target }?.second ?: "代理",
+            onClick = if (busy) null else ({ picking = if (picking == "target") null else "target" }),
+        )
+        if (picking == "target") {
+            targets.forEach { (v, label) ->
+                RowDivider(Modifier.padding(horizontal = 20.dp))
+                SheetRow(
+                    title = label,
+                    checked = target == v,
+                    onClick = { target = v; picking = null },
+                )
+            }
         }
-    }
-
-    GroupTitle("有效期", Modifier.padding(top = 14.dp, bottom = 6.dp, start = 4.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-        listOf<Pair<String, Long?>>(
-            "本次会话" to null,
-            "1 分钟" to 60_000L,
-            "10 分钟" to 600_000L,
-            "30 分钟" to 1_800_000L,
-        ).forEach { (label, dur) ->
-            ChoiceChip(text = label, selected = durationMs == dur, onClick = { durationMs = dur }, enabled = !busy)
+        RowDivider(Modifier.padding(horizontal = 20.dp))
+        SheetRow(
+            title = "有效期",
+            value = durations.firstOrNull { it.second == durationMs }?.first ?: "本次会话",
+            onClick = if (busy) null else ({ picking = if (picking == "dur") null else "dur" }),
+        )
+        if (picking == "dur") {
+            durations.forEach { (label, dur) ->
+                RowDivider(Modifier.padding(horizontal = 20.dp))
+                SheetRow(
+                    title = label,
+                    checked = durationMs == dur,
+                    onClick = { durationMs = dur; picking = null },
+                )
+            }
         }
     }
     SheetHint(if (liveRule) "仅影响新连接。重新加载时，现有连接可能中断。" else "请使用规则模式连接。")

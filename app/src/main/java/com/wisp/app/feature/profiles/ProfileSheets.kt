@@ -31,7 +31,6 @@ import com.wisp.app.data.PendingUpdate
 import com.wisp.app.data.ProfileSummary
 import com.wisp.app.feature.home.ImportOptions
 import com.wisp.app.service.ImportOutcome
-import com.wisp.app.ui.ChoiceChip
 import com.wisp.app.ui.LaterButton
 import com.wisp.app.ui.LocalPageHorizontalPadding
 import com.wisp.app.ui.LocalWispColors
@@ -435,20 +434,13 @@ fun ProfileDetailSheet(
 
 @Composable
 private fun AutoUpdateIntervalRow(selectedHours: Int, onSelect: (Int) -> Unit) {
-    val c = LocalWispColors.current
-    val pad = LocalPageHorizontalPadding.current
-    Column(Modifier.fillMaxWidth().padding(horizontal = pad, vertical = 10.dp)) {
-        Text("更新间隔", style = WispType.body, color = c.ink)
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            AutoUpdatePrefs.INTERVALS.forEach { hours ->
-                ChoiceChip(
-                    text = "每 $hours 小时",
-                    selected = selectedHours == hours,
-                    onClick = { onSelect(hours) },
-                )
-            }
-        }
+    AutoUpdatePrefs.INTERVALS.forEachIndexed { index, hours ->
+        if (index > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
+        SheetRow(
+            title = "每 $hours 小时",
+            checked = selectedHours == hours,
+            onClick = { onSelect(hours) },
+        )
     }
 }
 

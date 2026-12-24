@@ -76,6 +76,8 @@ import com.wisp.app.ui.Pressable
 import com.wisp.app.ui.RowAction
 import com.wisp.app.ui.RowDivider
 import com.wisp.app.ui.SheetController
+import com.wisp.app.ui.WispIcons
+import com.wisp.app.ui.WispRow
 import com.wisp.app.ui.SheetHeader
 import com.wisp.app.ui.SheetHint
 import com.wisp.app.ui.SheetPanel
@@ -108,18 +110,30 @@ fun ConnectionsLogsScreen(
     state: RunState,
     sheets: SheetController,
 ) {
-    var subTab by rememberSaveable { mutableIntStateOf(0) }
+    var showLogs by rememberSaveable { mutableStateOf(false) }
+    if (showLogs) {
+        androidx.activity.compose.BackHandler(onBack = { showLogs = false })
+        WispPage(
+            title = "日志",
+            actions = { com.wisp.app.ui.IconTool(WispIcons.Back, "返回连接", onClick = { showLogs = false }) },
+        ) {
+            LogsTab(graph)
+        }
+        return
+    }
+    val live = state.phase == ConnPhase.CONNECTED
     WispPage(title = "连接") {
-        WispSegment(
-            options = listOf("活动连接", "流量", "日志"),
-            selectedIndex = subTab,
-            onSelect = { subTab = it },
-            modifier = Modifier.padding(bottom = 16.dp),
-        )
-        when (subTab) {
-            0 -> ConnectionsTab(graph, state, sheets)
-            1 -> UsageTab(graph)
-            else -> LogsTab(graph)
+        if (live) {
+            LiveTrafficCard(graph, state)
+            Spacer(Modifier.height(14.dp))
+        }
+        GroupTitle("流量统计", Modifier.padding(start = 0.dp, top = 0.dp))
+        UsageTab(graph)
+        Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(top = 8.dp)) {
+            WispRow(title = "日志", onClick = { showLogs = true })
+        }
+        if (live) {
+            ActiveConnectionsList(graph, state, sheets)
         }
     }
 }
@@ -140,12 +154,6 @@ private fun UsageTab(graph: AppGraph) {
     var confirmClear by remember { mutableStateOf(false) }
     val empty = data.isEmpty
 
-    Text(
-        "仅统计本机经 Wisp 处理的流量",
-        style = WispType.caption,
-        color = c.mid,
-        modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
-    )
     Panel(padding = PaddingValues(0.dp), modifier = Modifier.fillMaxWidth()) {
         UsageRow("今日", data.day)
         RowDivider(Modifier.padding(horizontal = 20.dp))
@@ -210,13 +218,11 @@ private fun UsageRow(label: String, amount: com.wisp.app.data.UsageAmount) {
 }
 
 @Composable
-private fun ConnectionsTab(graph: AppGraph, state: RunState, sheets: SheetController) {
-    val c = LocalWispColors.current
+private fun LiveTrafficCard(graph: AppGraph, state: RunState) {
     val config by graph.repository.currentConfig.collectAsStateWithLifecycle()
     val settings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = AppSettings())
     val connectivity by graph.connectivityTester.ui.collectAsStateWithLifecycle()
     val traffic by graph.controller.traffic.collectAsStateWithLifecycle()
-    val list by graph.connections.connections.collectAsStateWithLifecycle()
     val total by graph.connections.total.collectAsStateWithLifecycle()
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(state.phase) {
@@ -224,11 +230,6 @@ private fun ConnectionsTab(graph: AppGraph, state: RunState, sheets: SheetContro
             now = System.currentTimeMillis()
             delay(1_000)
         }
-    }
-    val live = state.phase == ConnPhase.CONNECTED
-    if (!live) {
-        HintText("未连接")
-        return
     }
     val cfg = config
     val nodeId: String? = remember(cfg, state.groups, settings.savedSelections) {
@@ -243,11 +244,21 @@ private fun ConnectionsTab(graph: AppGraph, state: RunState, sheets: SheetContro
         latency = latencyNode?.let { connectivity.stateFor(latencyProfileId ?: it.id, it) },
         showStrip = false,
         onOpenConnections = null,
-        live = live,
+        live = true,
         onTestLatency = nodeId?.let { id ->
             latencyProfileId?.let { pid -> { graph.connectivityTester.testNode(pid, id) } }
         },
     )
+}
+
+@Composable
+private fun ActiveConnectionsList(graph: AppGraph, state: RunState, sheets: SheetController) {
+    val c = LocalWispColors.current
+    val config by graph.repository.currentConfig.collectAsStateWithLifecycle()
+    val cfg = config
+    val list by graph.connections.connections.collectAsStateWithLifecycle()
+    val total by graph.connections.total.collectAsStateWithLifecycle()
+    GroupTitle("活动连接" + if (list.isNotEmpty()) " · ${list.size}" else "", Modifier.padding(start = 0.dp, top = 16.dp))
     if (list.isEmpty()) {
         HintText("暂无活动连接")
         return
@@ -532,12 +543,19 @@ private fun FlowSheet(
         modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RowAction("复制目标", {
+        var copied by remember { mutableStateOf(false) }
+        LaunchedEffect(copied) {
+            if (copied) {
+                delay(1_500)
+                copied = false
+            }
+        }
+        RowAction(if (copied) "已复制" else "复制目标", {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
             val ok = runCatching {
                 clipboard?.setPrimaryClip(ClipData.newPlainText("target", current.destination))
             }.isSuccess
-            Toast.makeText(context, if (ok) "已复制目标" else "复制失败", Toast.LENGTH_SHORT).show()
+            if (ok) copied = true
         })
         Spacer(Modifier.weight(1f))
         RowAction(
@@ -604,6 +622,7 @@ private fun LogsTab(graph: AppGraph) {
     var keyword by remember { mutableStateOf("") }
     var privacyAction by remember { mutableStateOf<String?>(null) }
     var pendingSaveText by remember { mutableStateOf<String?>(null) }
+    var logError by remember { mutableStateOf<String?>(null) }
 
     val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         val text = pendingSaveText
@@ -611,7 +630,7 @@ private fun LogsTab(graph: AppGraph) {
         if (uri != null && text != null) {
             scope.launch {
                 val ok = writeTextToUri(context, uri, text)
-                Toast.makeText(context, if (ok) "已保存日志" else "写入日志失败", Toast.LENGTH_SHORT).show()
+                if (!ok) logError = "写入日志文件失败"
             }
         }
     }
@@ -624,6 +643,9 @@ private fun LogsTab(graph: AppGraph) {
         }
     }
     // Newest first keeps the filters reachable while new entries arrive.
+    logError?.let { msg ->
+        com.wisp.app.ui.IssueRow(text = msg, actionLabel = "知道了", onAction = { logError = null })
+    }
     OutlinedTextField(
         value = keyword,
         onValueChange = { keyword = it },
@@ -719,7 +741,7 @@ private fun LogsTab(graph: AppGraph) {
                 } else {
                     scope.launch {
                         if (!shareTextFile(context, graph.repository.exportsDir(), "wisp-log.txt", text, "text/plain")) {
-                            Toast.makeText(context, "无法分享日志", Toast.LENGTH_SHORT).show()
+                            logError = "无法打开系统分享"
                         }
                     }
                 }

@@ -5,7 +5,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,7 +34,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wisp.app.AppGraph
-import com.wisp.app.ui.ChoiceChip
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.Panel
 import com.wisp.app.ui.Pressable
@@ -239,23 +237,60 @@ fun PersonalRuleSheet(
     )
     Panel(padding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-            Text("匹配类型", style = WispType.caption, color = c.mid)
-            Spacer(Modifier.height(8.dp))
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+            val ruleTypes = listOf(
+                RuleTypes.DOMAIN to "域名",
+                RuleTypes.DOMAIN_SUFFIX to "域名及子域名",
+                RuleTypes.DOMAIN_KEYWORD to "关键词",
+                RuleTypes.IP_CIDR to "IP / 网段",
+            )
+            var typePicking by remember { mutableStateOf(false) }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        role = Role.Button,
+                        onClick = { typePicking = !typePicking },
+                    )
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                listOf(
-                    RuleTypes.DOMAIN to "域名",
-                    RuleTypes.DOMAIN_SUFFIX to "域名及子域名",
-                    RuleTypes.DOMAIN_KEYWORD to "关键词",
-                    RuleTypes.IP_CIDR to "IP / 网段",
-                ).forEach { (t, label) ->
-                    ChoiceChip(text = label, selected = type == t, onClick = {
-                        type = t
-                        error = null
-                    })
+                Text("匹配类型", style = WispType.label, color = c.mid)
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    ruleTypes.firstOrNull { it.first == type }?.second ?: "域名",
+                    style = WispType.value,
+                    color = c.accent,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    if (typePicking) WispIcons.Up else WispIcons.Down,
+                    contentDescription = if (typePicking) "收起匹配类型" else "选择匹配类型",
+                    tint = c.mid,
+                    modifier = Modifier.width(22.dp),
+                )
+            }
+            if (typePicking) {
+                Panel(
+                    padding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                    modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
+                ) {
+                    ruleTypes.forEachIndexed { i, (t, label) ->
+                        if (i > 0) RowDivider(Modifier.padding(horizontal = 14.dp))
+                        SheetRow(
+                            title = label,
+                            checked = type == t,
+                            onClick = {
+                                type = t
+                                error = null
+                                typePicking = false
+                            },
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(12.dp))
