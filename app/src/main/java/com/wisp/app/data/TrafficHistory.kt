@@ -30,16 +30,13 @@ class TrafficHistory(val capacity: Int = 60) {
 
     fun upSeries(): List<Long?> = up.toList()
 
-    /** Latest measured rate per direction, or null when there is no measurement yet. */
+    /** Never substitute a previous second's speed for a missing reading. */
     fun latest(): Pair<Long?, Long?>? {
-        if (down.isEmpty()) return null
-        val d = down.lastOrNull { it != null }
-        val u = up.lastOrNull { it != null }
-        if (d == null && u == null) return null
-        return (u ?: 0L) to (d ?: 0L)
+        val u = up.lastOrNull()
+        val d = down.lastOrNull()
+        return if (u == null && d == null) null else u to d
     }
 
-    /** Shared maximum for both directions so bars stay comparable. */
     fun maxBytesPerSec(): Long {
         var m = 0L
         for (v in down) if (v != null && v > m) m = v

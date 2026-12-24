@@ -147,7 +147,6 @@ fun SettingsScreen(
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 16.dp)) {
             ToggleRow(
                 title = "离开直连时自动连接",
-                subtitle = "只从直连切回规则或全局时生效；不会覆盖你主动断开。",
                 checked = settings.autoReconnect,
                 onChange = { on ->
                     scope.launch { graph.settingsStore.setAutoReconnect(on) }
@@ -156,19 +155,16 @@ fun SettingsScreen(
             RowDivider(Modifier.padding(horizontal = 20.dp))
             ToggleRow(
                 title = "开机自动连接",
-                subtitle = "需已授权 VPN、配置有效且非直连；无法启动时在日志说明原因，不循环重试。",
                 checked = settings.bootConnect,
                 onChange = { on ->
                     scope.launch {
                         graph.settingsStore.setBootConnect(on)
-                        if (on) toast("请确保系统允许 Wisp 后台运行；开机时若无法启动会在日志中说明原因")
                     }
                 },
             )
             RowDivider(Modifier.padding(horizontal = 20.dp))
             WispRow(
                 title = "后台运行",
-                subtitle = "锁屏后容易断开时检查电池与自启动设置",
                 onClick = {
                     sheets.open(SheetSpec("settings-background") { ctl ->
                         BackgroundSheet(controller = ctl)
@@ -183,7 +179,6 @@ fun SettingsScreen(
             val darkOn = settings.darkTheme ?: systemDark
             ToggleRow(
                 title = "深色模式",
-                subtitle = if (settings.darkTheme == null) "当前跟随系统；切换后会记住你的选择。" else "已手动选择，切换后会记住你的选择。",
                 checked = darkOn,
                 onChange = { on ->
                     scope.launch { graph.settingsStore.setDarkTheme(on) }
@@ -193,7 +188,6 @@ fun SettingsScreen(
                 RowDivider(Modifier.padding(horizontal = 20.dp))
                 WispRow(
                     title = "恢复跟随系统",
-                    subtitle = "清除手动选择的外观",
                     onClick = {
                         scope.launch { graph.settingsStore.setDarkTheme(null) }
                     },
@@ -205,7 +199,7 @@ fun SettingsScreen(
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 16.dp)) {
             WispRow(
                 title = "测速地址",
-                value = settings.speedtestUrl,
+                value = com.wisp.app.data.hostOfUrl(settings.speedtestUrl) ?: "自定义",
                 onClick = {
                     sheets.open(SheetSpec("settings-speed") { ctl ->
                         SpeedtestSheet(graph = graph, settings = settings, controller = ctl)
@@ -234,7 +228,6 @@ fun SettingsScreen(
                 onClick = onOpenProxy,
             )
         }
-        Hint("Wisp 无账号、无遥测、无崩溃上报；配置与日志保存在应用私有目录。")
     }
 }
 
@@ -431,7 +424,7 @@ private fun SpeedtestSheet(graph: com.wisp.app.AppGraph, settings: AppSettings, 
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            "适用范围：配置编译出的 url-test 自动优选组，以及支持自定义 URL 的内核测试。内核单节点测速若固定使用内置 URL，则不受此项影响。留空恢复默认 ${AppSettings.DEFAULT_SPEEDTEST_URL}。重连/应用设置后生效。",
+            "重连后用于未指定测速地址的自动优选组。单节点测速可能使用内核默认地址。",
             style = WispType.caption,
             color = c.mid,
             lineHeight = 20.sp,

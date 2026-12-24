@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,6 +41,7 @@ fun ActivityCard(
     modifier: Modifier = Modifier,
     onOpenConnections: (() -> Unit)? = null,
     onTestLatency: (() -> Unit)? = null,
+    testFailed: Boolean = false,
 ) {
     val c = LocalWispColors.current
     val pad = LocalPageHorizontalPadding.current
@@ -103,30 +105,21 @@ fun ActivityCard(
                 StatLabel("连接数")
                 Text(connections.toString(), style = WispType.stat, color = c.ink)
             }
-            Column(Modifier.weight(0.95f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = if (onTestLatency != null) {
-                        Modifier.height(48.dp)
-                    } else Modifier,
+            if (onTestLatency != null) {
+                Pressable(
+                    onClick = onTestLatency,
+                    enabled = !testing,
+                    modifier = Modifier.weight(0.95f).heightIn(min = 48.dp),
                 ) {
-                    if (onTestLatency != null) {
-                        Pressable(
-                            onClick = onTestLatency,
-                            enabled = !testing,
-                            modifier = Modifier,
-                        ) {
-                            Column(Modifier.padding(top = 4.dp)) {
-                                LatencyLabel(testing)
-                                LatencyValue(delayMs, testing)
-                            }
-                        }
-                    } else {
-                        Column {
-                            StatLabel("延迟")
-                            LatencyValue(delayMs, testing)
-                        }
+                    Column {
+                        LatencyLabel()
+                        LatencyValue(delayMs, testing, if (testFailed) "失败" else "测速")
                     }
+                }
+            } else {
+                Column(Modifier.weight(0.95f)) {
+                    StatLabel("延迟")
+                    LatencyValue(delayMs, testing, "—")
                 }
             }
         }
@@ -140,7 +133,7 @@ private fun StatLabel(text: String) {
 }
 
 @Composable
-private fun LatencyLabel(testing: Boolean) {
+private fun LatencyLabel() {
     val c = LocalWispColors.current
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         Text("延迟", style = WispType.caption, color = c.mid, lineHeight = 20.sp)
@@ -149,7 +142,7 @@ private fun LatencyLabel(testing: Boolean) {
 }
 
 @Composable
-private fun LatencyValue(delayMs: Int?, testing: Boolean) {
+private fun LatencyValue(delayMs: Int?, testing: Boolean, fallback: String) {
     val c = LocalWispColors.current
     when {
         testing -> Text("测速中", style = WispType.duration.copy(fontSize = 15.sp), color = c.mid)
@@ -158,7 +151,7 @@ private fun LatencyValue(delayMs: Int?, testing: Boolean) {
             Spacer(Modifier.width(3.dp))
             Text("ms", style = WispType.caption.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold), color = c.ink)
         }
-        else -> Text("测速", style = WispType.duration.copy(fontSize = 15.sp), color = c.mid)
+        else -> Text(fallback, style = WispType.duration.copy(fontSize = 15.sp), color = c.mid)
     }
 }
 

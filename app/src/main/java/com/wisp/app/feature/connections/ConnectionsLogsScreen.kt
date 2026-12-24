@@ -77,7 +77,6 @@ import com.wisp.app.ui.formatDurationHms
 import com.wisp.app.ui.formatTime
 import com.wisp.app.ui.kernelTargetName
 import com.wisp.app.ui.latencyFor
-import com.wisp.app.ui.resolveFromGroup
 import com.wisp.app.ui.shareTextFile
 import com.wisp.app.ui.writeTextToUri
 import com.wisp.core.model.WispConfig
@@ -97,15 +96,14 @@ fun ConnectionsLogsScreen(
     sheets: SheetController,
 ) {
     var subTab by rememberSaveable { mutableIntStateOf(0) }
-    val pageScroll = rememberScrollState()
-    WispPage(title = "连接", scrollState = pageScroll) {
+    WispPage(title = "连接") {
         WispSegment(
             options = listOf("活动连接", "日志"),
             selectedIndex = subTab,
             onSelect = { subTab = it },
             modifier = Modifier.padding(bottom = 16.dp),
         )
-        if (subTab == 0) ConnectionsTab(graph, state, sheets) else LogsTab(graph, pageScroll)
+        if (subTab == 0) ConnectionsTab(graph, state, sheets) else LogsTab(graph)
     }
 }
 
@@ -127,7 +125,7 @@ private fun ConnectionsTab(graph: AppGraph, state: RunState, sheets: SheetContro
     }
     val live = state.phase == ConnPhase.CONNECTED
     if (!live) {
-        HintText("连接后显示活动连接与实时流量。")
+        HintText("未连接")
         return
     }
     val cfg = config
@@ -144,17 +142,18 @@ private fun ConnectionsTab(graph: AppGraph, state: RunState, sheets: SheetContro
         testing = testing,
         showStrip = false,
         onOpenConnections = null,
-        onTestLatency = { nodeId?.let { graph.controller.testNodes(listOf(it)) } },
+        testFailed = nodeId != null && speed[nodeId] is SpeedState.Failed,
+        onTestLatency = nodeId?.let { id -> { graph.controller.testNodes(listOf(id)) } },
     )
     if (list.isEmpty()) {
-        HintText("暂无活动连接。发起新的网络请求后会出现在这里。")
+        HintText("暂无活动连接")
         return
     }
     GroupTitle("活动连接 · $total", Modifier.padding(start = 0.dp, top = 16.dp))
     Panel(padding = PaddingValues(0.dp)) {
         if (total > list.size) {
             Text(
-                "仅展示最近 ${list.size} 条（共 $total 条）；关闭超出展示上限的连接不会影响它们。",
+                "仅显示最近 ${list.size} 条，共 $total 条",
                 style = WispType.caption,
                 color = c.mid,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
@@ -163,7 +162,7 @@ private fun ConnectionsTab(graph: AppGraph, state: RunState, sheets: SheetContro
         }
         list.forEachIndexed { i, conn ->
             if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
-            val route = routeLine(cfg, state, conn)
+            val route = routeLine(cfg, conn)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -173,7 +172,7 @@ private fun ConnectionsTab(graph: AppGraph, state: RunState, sheets: SheetContro
                         indication = null,
                         role = Role.Button,
                         onClick = {
-                            sheets.open(SheetSpec("flow-${conn.id}") { ctl -> FlowSheet(graph, cfg, state, conn, ctl) })
+                            sheets.open(SheetSpec("flow-${conn.id}") { ctl -> FlowSheet(graph, cfg, conn, ctl) })
                         },
                     )
                     .padding(horizontal = 20.dp, vertical = 13.dp),
@@ -195,45 +194,41 @@ private fun ConnectionsTab(graph: AppGraph, state: RunState, sheets: SheetContro
             }
         }
     }
-    HintText("展示内容来自内核事件；无证据的字段显示“未知”。")
 }
 
-private fun routeLine(config: WispConfig?, state: RunState, conn: ConnectionUi): String {
-    val outboundName = resolveOutboundName(config, state, conn)
-    val ruleLabel = when {
-        conn.rule == "MATCH" || conn.rule.startsWith("match", ignoreCase = true) -> "MATCH"
-        conn.rule.isBlank() || conn.rule == "未知" -> "规则"
-        else -> conn.rule
-    }
-    return "$ruleLabel → $outboundName"
+internal fun routeLine(config: WispConfig?, conn: ConnectionUi): String {
+    val target = resolveOutboundName(config, conn)
+    val rule = conn.rule.takeUnless { it.isBlank() || it == "未知" } ?: return target
+    return "${if (rule.equals("match", ignoreCase = true)) "MATCH" else rule} → $target"
 }
 
-/** Actual exit node for a connection: follow the outbound chain when available, else the outbound tag. */
-private fun resolveOutboundName(config: WispConfig?, state: RunState, conn: ConnectionUi): String {
-    val tag = conn.outbound.ifBlank { state.activeMode?.let { it.name } ?: "" }
-    if (config == null) return tag.ifBlank { "未知" }
-    val fromChain = conn.chain.firstOrNull { it.isNotBlank() }
-    val candidate = tag.ifBlank { fromChain.orEmpty() }
-    if (candidate.isBlank()) return "未知"
-    val group = config.groups.firstOrNull { it.id == candidate }
-    if (group != null) {
-        val resolved = resolveFromGroup(config, state.groups, group.id)
-        if (resolved != null) return kernelTargetName(config, resolved)
+/** Use this connection's event, never the current selection: it may already have changed. */
+internal fun resolveOutboundName(config: WispConfig?, conn: ConnectionUi): String {
+    val tags = listOf(conn.outbound) + conn.chain
+    if (config == null) return tags.firstOrNull { it.isNotBlank() } ?: "未知"
+    for (tag in tags) {
+        if (tag == "direct" || tag == "reject" || config.nodes.any { it.id == tag }) {
+            return kernelTargetName(config, tag)
+        }
     }
-    return kernelTargetName(config, candidate)
+    return "未知"
 }
 
 @Composable
 private fun FlowSheet(
     graph: AppGraph,
     config: WispConfig?,
-    state: RunState,
     conn: ConnectionUi,
     controller: SheetController,
 ) {
     val c = LocalWispColors.current
     val list by graph.connections.connections.collectAsStateWithLifecycle()
-    val current = list.firstOrNull { it.id == conn.id } ?: conn
+    val current = list.firstOrNull { it.id == conn.id }
+    if (current == null) {
+        SheetHeader(title = "连接详情", subtitle = conn.destination, controller = controller)
+        SheetHint("这条连接已结束或不在最近的活动列表中。")
+        return
+    }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -241,7 +236,7 @@ private fun FlowSheet(
             delay(1_000)
         }
     }
-    val route = resolveOutboundName(config, state, current)
+    val route = resolveOutboundName(config, current)
     SheetHeader(title = "连接详情", subtitle = current.destination, controller = controller)
     SheetPanel {
         SheetRow(title = "实际走向", value = route)
@@ -249,8 +244,6 @@ private fun FlowSheet(
         SheetRow(title = "网络与协议", value = "${current.network} · ${current.protocol}")
         RowDivider(Modifier.padding(horizontal = 20.dp))
         SheetRow(title = "命中规则", value = current.rule)
-        RowDivider(Modifier.padding(horizontal = 20.dp))
-        SheetRow(title = "出站节点", value = current.outbound.ifBlank { "未知" })
         if (current.chain.isNotEmpty()) {
             RowDivider(Modifier.padding(horizontal = 20.dp))
             SheetRow(title = "出站链", value = current.chain.joinToString(" → ") { tag ->
@@ -287,7 +280,6 @@ private fun FlowSheet(
     ) {
         Text("关闭连接", style = WispType.bodyStrong.copy(fontWeight = FontWeight.SemiBold), color = c.red)
     }
-    SheetHint("关闭只影响这一条连接；同一应用的后续请求仍会按规则建立新连接。")
 }
 
 @Composable
@@ -303,7 +295,7 @@ private fun HintText(text: String) {
 }
 
 @Composable
-private fun LogsTab(graph: AppGraph, pageScroll: androidx.compose.foundation.ScrollState) {
+private fun LogsTab(graph: AppGraph) {
     val c = LocalWispColors.current
     val logs by graph.logStore.lines.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -331,11 +323,7 @@ private fun LogsTab(graph: AppGraph, pageScroll: androidx.compose.foundation.Scr
                 (kw.isEmpty() || line.message.contains(kw, ignoreCase = true))
         }
     }
-    // Newest entries are appended at the end of the log list; keep the page scrolled to them.
-    LaunchedEffect(filtered.size, filtered.lastOrNull()?.id) {
-        if (filtered.isNotEmpty()) runCatching { pageScroll.animateScrollTo(pageScroll.maxValue) }
-    }
-
+    // Newest first keeps the filters reachable while new entries arrive.
     OutlinedTextField(
         value = keyword,
         onValueChange = { keyword = it },
@@ -396,7 +384,7 @@ private fun LogsTab(graph: AppGraph, pageScroll: androidx.compose.foundation.Scr
         com.wisp.app.ui.RowAction("分享", { privacyAction = "share" }, enabled = filtered.isNotEmpty())
     }
     Text(
-        "内存保留最近 ${LogStore.MAX_LINES} 行（当前 ${logs.size} 行，筛选后 ${filtered.size} 行）。保存/分享内容为筛选后的纯文本，且已脱敏。",
+        "${filtered.size} 条 · 最新在前",
         style = WispType.caption,
         color = c.mid,
         lineHeight = 19.sp,
@@ -408,7 +396,7 @@ private fun LogsTab(graph: AppGraph, pageScroll: androidx.compose.foundation.Scr
     } else {
         Panel(padding = PaddingValues(0.dp)) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
-                filtered.forEachIndexed { i, line ->
+                filtered.asReversed().forEachIndexed { i, line ->
                     if (i > 0) RowDivider(Modifier.padding(vertical = 6.dp))
                     LogRow(line)
                 }

@@ -53,22 +53,28 @@ class TrafficSampler(private val history: TrafficHistory = TrafficHistory()) {
             history.push(null, null)
             return snapshot()
         }
+        val sampleAt = statusAtMs!!
+        if (sampleAt == baselineAtMs) {
+            // The UI timer can fire twice between kernel callbacks. Keep the real baseline.
+            history.push(null, null)
+            return snapshot()
+        }
         val s = status!!
         val up = s.uplinkTotal
         val down = s.downlinkTotal
         if (baselineAtMs < 0L) {
-            baselineAtMs = nowMs
+            baselineAtMs = sampleAt
             baselineUp = up
             baselineDown = down
             history.push(null, null)
             return snapshot()
         }
-        val dt = nowMs - baselineAtMs
+        val dt = sampleAt - baselineAtMs
         val du = up - baselineUp
         val dd = down - baselineDown
         if (dt <= 0L || du < 0L || dd < 0L) {
             // Counters restarted: drop the old baseline and leave this second empty.
-            baselineAtMs = nowMs
+            baselineAtMs = sampleAt
             baselineUp = up
             baselineDown = down
             history.push(null, null)
@@ -83,7 +89,7 @@ class TrafficSampler(private val history: TrafficHistory = TrafficHistory()) {
             rateUp = (du * 1000.0 / dt).toLong().coerceAtLeast(0L)
             rateDown = (dd * 1000.0 / dt).toLong().coerceAtLeast(0L)
         }
-        baselineAtMs = nowMs
+        baselineAtMs = sampleAt
         baselineUp = up
         baselineDown = down
         history.push(rateUp, rateDown)

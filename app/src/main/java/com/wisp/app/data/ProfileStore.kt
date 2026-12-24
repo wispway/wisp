@@ -1,5 +1,6 @@
 package com.wisp.app.data
 
+import com.wisp.core.model.Diagnostic
 import com.wisp.core.model.WispConfig
 import com.wisp.core.model.WispJson
 import kotlinx.serialization.Serializable
@@ -29,6 +30,8 @@ data class ProfileSummary(
     val lastSuccessAt: String? = null,
     /** Latest valid `Subscription-Userinfo` fields; null when absent or invalid. Never synthesized. */
     val userinfo: SubscriptionUserinfo? = null,
+    /** Only category and location are needed to show and retry unresolved resources. */
+    val resourceWarnings: List<Diagnostic> = emptyList(),
 )
 
 @Serializable

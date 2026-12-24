@@ -28,7 +28,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -82,8 +82,9 @@ import com.wisp.app.ui.shareTextFile
 import com.wisp.core.model.Codes
 import com.wisp.core.model.Diagnostic
 import com.wisp.core.model.ImportReport
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -97,14 +98,15 @@ fun ProfilesScreen(
     index: ProfileIndex,
     state: RunState,
     sheets: SheetController,
+    scope: CoroutineScope,
+    busyState: MutableState<String?>,
     pendingImport: ImportKind?,
     onPendingImportConsumed: () -> Unit,
     onOpenHome: () -> Unit,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val c = LocalWispColors.current
-    var busy by remember { mutableStateOf<String?>(null) }
+    var busy by busyState
     var replaceTargetId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingExportId by rememberSaveable { mutableStateOf<String?>(null) }
     var renameTarget by remember { mutableStateOf<ProfileSummary?>(null) }
@@ -114,17 +116,17 @@ fun ProfilesScreen(
     fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
 
     fun openResult(profileId: String?, outcome: ImportOutcome, title: String? = null) {
-        val summary = profileId?.let { id -> index.profiles.firstOrNull { it.id == id } }
-        val current = profileId != null && profileId == index.currentId
+        val committed = graph.repository.index.value
+        val summary = profileId?.let { id -> committed.profiles.firstOrNull { it.id == id } }
+        val current = profileId != null && profileId == committed.currentId
         val enriched = outcome.copy(
             profileName = summary?.name ?: outcome.profileName,
             isCurrent = current,
             isSubscription = !summary?.sourceUrl.isNullOrBlank(),
         )
-        val retryResources: (() -> Unit)? = if (profileId != null && outcome.resourceIssues.isNotEmpty()) {
+        val retryResources: (() -> Unit)? = if (profileId != null && outcome.ok && outcome.resourceIssues.any { it.kind != ImportOutcomeMapper.KIND_PROVIDER }) {
             {
-                sheets.close()
-                scope.launch { graph.controller.retryResourcesFromUi(profileId) }
+                graph.controller.retryResourcesFromUi(profileId)
             }
         } else null
         val specId = "import-result-${System.nanoTime()}"
@@ -153,6 +155,28 @@ fun ProfilesScreen(
         openResult(stored, outcome)
     }
 
+    // The host owns this operation so switching pages does not abandon a confirmed import.
+    fun downloadSubscription(url: String, name: String?) {
+        if (busy != null) return
+        scope.launch {
+            busy = "正在下载订阅…"
+            val report = try {
+                val response = graph.http.fetchSubscriptionWithHeader(url)
+                val info = SubscriptionUserinfo.parse(response.userinfoHeader)
+                graph.controller.importProfile(response.text, name, url, info, true)
+            } catch (e: SubFetchException) {
+                ImportReport(false, errors = listOf(Diagnostic(e.code, "subscription", e.message ?: "订阅下载失败")))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                ImportReport(false, errors = listOf(Diagnostic(Codes.E_SUB_005, "subscription", "订阅下载失败")))
+            } finally {
+                busy = null
+            }
+            finishImport(null, report)
+        }
+    }
+
     /** Confirms a locally recognised plan: type + redacted summary first, fetch/save only on confirm. */
     fun showPreview(plan: PreviewPlan) {
         when (plan) {
@@ -168,22 +192,7 @@ fun ProfilesScreen(
                     confirmLabel = plan.confirmLabel,
                     onConfirm = {
                         ctl.close()
-                        scope.launch {
-                            busy = "正在下载订阅…"
-                            val r = try {
-                                val response = withContext(Dispatchers.IO) { graph.http.fetchSubscriptionWithHeader(plan.rawUrl) }
-                                val info = SubscriptionUserinfo.parse(response.userinfoHeader)
-                                withContext(Dispatchers.IO) {
-                                    graph.controller.importProfile(response.text, plan.name, plan.rawUrl, info, true)
-                                }
-                            } catch (e: SubFetchException) {
-                                ImportReport(false, errors = listOf(Diagnostic(e.code, "subscription", e.message ?: "订阅下载失败")))
-                            } catch (t: Throwable) {
-                                ImportReport(false, errors = listOf(Diagnostic(Codes.E_SUB_005, "subscription", "订阅下载失败")))
-                            }
-                            busy = null
-                            finishImport(null, r)
-                        }
+                        downloadSubscription(plan.rawUrl, plan.name)
                     },
                 )
             })
@@ -260,6 +269,7 @@ fun ProfilesScreen(
     }
 
     fun startImport(kind: ImportKind) {
+        if (busy != null) return
         when (kind) {
             ImportKind.ADD -> sheets.open(SheetSpec("add-profile") { ctl ->
                 AddProfileSheet(ctl) { pick ->
@@ -278,22 +288,7 @@ fun ProfilesScreen(
                             confirmLabel = "确认并下载",
                             onConfirm = {
                                 p.close()
-                                scope.launch {
-                                    busy = "正在下载订阅…"
-                                    val r = try {
-                                        val response = withContext(Dispatchers.IO) { graph.http.fetchSubscriptionWithHeader(url) }
-                                        val info = SubscriptionUserinfo.parse(response.userinfoHeader)
-                                        withContext(Dispatchers.IO) {
-                                            graph.controller.importProfile(response.text, name, url, info, true)
-                                        }
-                                    } catch (e: SubFetchException) {
-                                        ImportReport(false, errors = listOf(Diagnostic(e.code, "subscription", e.message ?: "订阅下载失败")))
-                                    } catch (t: Throwable) {
-                                        ImportReport(false, errors = listOf(Diagnostic(Codes.E_SUB_005, "subscription", "订阅下载失败")))
-                                    }
-                                    busy = null
-                                    finishImport(null, r)
-                                }
+                                downloadSubscription(url, name)
                             },
                         )
                     })
@@ -350,19 +345,16 @@ fun ProfilesScreen(
                     startImport(kind)
                 }
             }
-            HintText("导入成功前不会改动现有配置；支持订阅地址、Clash YAML、分享链接与 Wisp JSON。")
             return@WispPage
         }
         val sorted = index.profiles.sortedWith(
             compareByDescending<ProfileSummary> { it.id == index.currentId }.thenBy { it.name },
         )
         sorted.forEach { p ->
-            val update = state.update?.takeIf { it.profileId == p.id }
-            val issues = remember(p.id, update, state.runtimeWarnings, state.runningProfileId) {
-                if (update?.issues?.isNotEmpty() == true) update.issues
-                else if (state.runningProfileId == p.id && state.runtimeWarnings.isNotEmpty()) {
-                    ImportOutcomeMapper.map(ImportReport(true, warnings = state.runtimeWarnings)).resourceIssues
-                } else emptyList()
+            val update = state.updates[p.id]
+            val issues = remember(p.resourceWarnings, p.id, state.runtimeWarnings, state.runningProfileId) {
+                val runtime = if (state.runningProfileId == p.id) state.runtimeWarnings else emptyList()
+                ImportOutcomeMapper.map(ImportReport(true, warnings = p.resourceWarnings + runtime)).resourceIssues
             }
             ProfileCard(
                 profile = p,
@@ -371,12 +363,12 @@ fun ProfilesScreen(
                 update = update,
                 issues = issues,
                 onSelect = { graph.controller.selectProfile(p.id) },
-                onUpdate = { scope.launch { graph.controller.updateProfileFromUi(p.id) } },
+                onUpdate = { graph.controller.updateProfileFromUi(p.id) },
                 onShowIssues = {
                     val specId = "issues-${p.id}"
                     sheets.open(SheetSpec(specId) { ctl -> ResourceIssueSheet(ctl, p, issues, onRetry = {
                         ctl.close()
-                        scope.launch { graph.controller.retryResourcesFromUi(p.id) }
+                        graph.controller.retryResourcesFromUi(p.id)
                     }) })
                 },
                 onManage = {
@@ -490,18 +482,6 @@ fun ProfilesScreen(
 }
 
 @Composable
-private fun HintText(text: String) {
-    val c = LocalWispColors.current
-    Text(
-        text,
-        style = WispType.label,
-        color = c.mid,
-        lineHeight = 24.sp,
-        modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-    )
-}
-
-@Composable
 private fun ProfileCard(
     profile: ProfileSummary,
     isCurrent: Boolean,
@@ -516,18 +496,8 @@ private fun ProfileCard(
     val c = LocalWispColors.current
     val isSubscription = !profile.sourceUrl.isNullOrBlank()
     val userinfo = profile.userinfo
-    val failed = update?.ok == false
-    // "已更新" confirms a finished refresh briefly, then the action returns to "立即更新" (PRD §3.3 C).
-    var justUpdated by remember(profile.id) { mutableStateOf(false) }
-    LaunchedEffect(update?.ok, update?.busy) {
-        if (update?.ok == true && update?.busy == false) {
-            justUpdated = true
-            delay(2500)
-            justUpdated = false
-        } else if (update?.busy == true) {
-            justUpdated = false
-        }
-    }
+    val retry = update?.takeIf { it.resourceRetry }
+    val refresh = update?.takeUnless { it.resourceRetry }
     Panel(modifier = Modifier.padding(bottom = 16.dp), padding = PaddingValues(0.dp)) {
         // header: name + source line, current badge / set-current action (tapping the text opens management)
         Row(
@@ -560,28 +530,21 @@ private fun ProfileCard(
             QuotaBlock(userinfo)
         }
         // resource issue row (e.g. geosite-cn missing)
-        if (issues.isNotEmpty()) {
+        if (issues.isNotEmpty() || retry?.busy == true || retry?.ok == false) {
             RowDivider(Modifier.padding(horizontal = 20.dp))
             val dns = issues.firstOrNull { it.isDomesticDns }
             IssueRow(
                 text = when {
+                    retry?.busy == true -> "正在下载资源…"
+                    retry?.ok == false -> retry.failureText
                     dns != null && dns.reusedCache -> "国内域名列表已沿用缓存"
                     dns != null -> "国内域名解析有变"
                     issues.first().reusedCache -> "${issues.first().label} 已沿用缓存"
                     else -> "部分资源缺失"
                 },
-                actionLabel = "查看",
+                actionLabel = if (issues.isEmpty()) null else "查看",
+                busy = retry?.busy == true,
                 onAction = onShowIssues,
-            )
-        }
-        // failed update row: reason stays in place, old config kept, retry offered
-        if (failed) {
-            RowDivider(Modifier.padding(horizontal = 20.dp))
-            IssueRow(
-                text = "${update?.error?.title ?: "更新失败"}，已保留原配置",
-                actionLabel = if (update?.busy == true) "更新中…" else "重试",
-                onAction = onUpdate,
-                busy = update?.busy == true,
             )
         }
         RowDivider(Modifier.padding(horizontal = 20.dp))
@@ -591,22 +554,25 @@ private fun ProfileCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("上次更新", style = WispType.bodyStrong, color = c.ink)
+                    if (refresh?.ok == false) {
+                        Text(refresh.failureText, style = WispType.label, color = c.warn)
+                    } else {
+                        Text("上次更新", style = WispType.bodyStrong, color = c.ink)
+                    }
                     Spacer(Modifier.height(4.dp))
                     Text(relativeTime(profile.lastSuccessAt ?: profile.updatedAt), style = WispType.caption, color = c.mid)
                 }
-                if (!failed) {
-                    RowAction(
-                        text = when {
-                            update?.busy == true -> "更新中…"
-                            justUpdated -> "已更新"
-                            else -> "立即更新"
-                        },
-                        onClick = onUpdate,
-                        enabled = !busy,
-                        busy = update?.busy == true,
-                    )
-                }
+                RowAction(
+                    text = when {
+                        refresh?.busy == true -> "更新中…"
+                        refresh?.ok == false -> "重试"
+                        refresh?.ok == true && !refresh.partial -> "已更新"
+                        else -> "立即更新"
+                    },
+                    onClick = onUpdate,
+                    enabled = !busy,
+                    busy = refresh?.busy == true,
+                )
             }
         } else {
             Pressable(
@@ -654,7 +620,7 @@ private fun QuotaBlock(userinfo: com.wisp.app.data.SubscriptionUserinfo) {
                     )
                 }
             } else if (userinfo.hasExpire) {
-                Text("订阅流量", style = WispType.body, color = c.ink)
+                Text("有效期", style = WispType.body, color = c.ink)
             }
             Spacer(Modifier.weight(1f))
             if (userinfo.hasExpire) {
@@ -663,13 +629,13 @@ private fun QuotaBlock(userinfo: com.wisp.app.data.SubscriptionUserinfo) {
         }
         if (used != null && total != null && total > 0L) {
             Spacer(Modifier.height(12.dp))
-            val fraction = (used.toDouble() / total.toDouble()).coerceIn(0.0, 1.0).toFloat()
+            val fraction = (userinfo.remainingBytes!!.toDouble() / total.toDouble()).coerceIn(0.0, 1.0).toFloat()
             Box(
                 Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(10.dp)).background(c.track),
             ) {
                 Box(
                     Modifier
-                        .fillMaxWidth(fraction.coerceAtLeast(if (used > 0) 0.01f else 0f))
+                        .fillMaxWidth(fraction)
                         .height(6.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(c.lineDown),
@@ -685,7 +651,7 @@ private fun QuotaBlock(userinfo: com.wisp.app.data.SubscriptionUserinfo) {
     }
 }
 
-/** Shows grouped resource issues with impact and (for subscriptions) a retry action. */
+/** Shows grouped resource issues with impact and a retry action for downloadable resources. */
 @Composable
 private fun ResourceIssueSheet(
     controller: SheetController,
@@ -710,10 +676,12 @@ private fun ResourceIssueSheet(
             }
         }
     }
-    if (!profile.sourceUrl.isNullOrBlank()) {
+    if (issues.any { it.kind != ImportOutcomeMapper.KIND_PROVIDER }) {
         RowAction("重试下载资源", onClick = onRetry, modifier = Modifier.padding(top = 8.dp))
     }
-    SheetHint("资源失败不会破坏已保存的配置；重试失败时仍保留原版本与缓存。")
+    if (issues.any { it.kind == ImportOutcomeMapper.KIND_PROVIDER }) {
+        SheetHint(if (profile.sourceUrl.isNullOrBlank()) "请重新导入原文件以刷新节点来源。" else "请更新订阅以刷新节点来源。")
+    }
 }
 
 /** Result body used when a custom title (e.g. local replace) is needed. */
@@ -770,7 +738,3 @@ private fun redactUrl(url: String): String = runCatching {
     val u = okhttp3.HttpUrl.Companion.run { url.toHttpUrlOrNull() }
     if (u == null) Redactor.sanitize(url) else "${u.scheme}://${u.host}"
 }.getOrDefault("订阅地址")
-
-/** Unused helper kept private to avoid leaking raw diagnostics text into UI. */
-@Suppress("unused")
-private fun sanitizeDiagnostic(d: Diagnostic): String = "${d.code} ${Redactor.sanitize(d.message)}"

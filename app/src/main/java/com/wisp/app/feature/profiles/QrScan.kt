@@ -13,6 +13,7 @@ import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.HybridBinarizer
+import java.nio.ByteBuffer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -33,7 +34,7 @@ object QrDecoder {
             val pixels = IntArray(w * h)
             scaled.getPixels(pixels, 0, w, 0, 0, w, h)
             val source = RGBLuminanceSource(w, h, pixels)
-            MultiFormatReader().apply { setHints(hints) }.decode(BinaryBitmap(HybridBinarizer(source))).text
+            MultiFormatReader().decode(BinaryBitmap(HybridBinarizer(source)), hints).text
         } catch (_: Throwable) {
             null
         }
@@ -54,7 +55,7 @@ object QrDecoder {
      * 90/270 swap width and height, 180 keeps them.
      */
     fun decodeLuminance(data: ByteArray, width: Int, height: Int, rotationDegrees: Int): String? {
-        if (width <= 0 || height <= 0 || data.size < width * height) return null
+        if (width <= 0 || height <= 0 || data.size.toLong() < width.toLong() * height) return null
         return try {
             val rotatedData: ByteArray
             val w: Int
@@ -91,7 +92,7 @@ object QrDecoder {
                 }
             }
             val source = PlanarYUVLuminanceSource(rotatedData, w, h, 0, 0, w, h, false)
-            MultiFormatReader().apply { setHints(hints) }.decode(BinaryBitmap(HybridBinarizer(source))).text
+            MultiFormatReader().decode(BinaryBitmap(HybridBinarizer(source)), hints).text
         } catch (_: Throwable) {
             null
         }
@@ -100,19 +101,42 @@ object QrDecoder {
     /** Loads a picked image with a sane upper bound and decodes any QR inside. */
     suspend fun decodeUri(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
         val bitmap = runCatching {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                val raw = input.readBytes()
-                BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
-                val opts = BitmapFactory.Options()
-                var sample = 1
-                while (bounds.outWidth / sample > 2000 || bounds.outHeight / sample > 2000) sample *= 2
-                opts.inSampleSize = sample
-                BitmapFactory.decodeByteArray(raw, 0, raw.size, opts)
+            val resolver = context.contentResolver
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = 1
+                while (maxOf(bounds.outWidth, bounds.outHeight) / inSampleSize > 2000) inSampleSize *= 2
             }
+            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
         }.getOrNull() ?: return@withContext null
-        decodeBitmap(bitmap)
+        try {
+            decodeBitmap(bitmap)
+        } finally {
+            bitmap.recycle()
+        }
     }
+}
+
+/** Camera rows can include padding, except after the final pixel of the final row. */
+internal fun packLuma(buffer: ByteBuffer, width: Int, height: Int, rowStride: Int, pixelStride: Int): ByteArray? {
+    if (width <= 0 || height <= 0 || pixelStride <= 0) return null
+    val rowBytes = (width - 1L) * pixelStride + 1L
+    if (rowStride < rowBytes || (height - 1L) * rowStride + rowBytes > buffer.remaining()) return null
+    val src = buffer.duplicate()
+    val start = src.position()
+    val bytes = ByteArray(width * height)
+    for (y in 0 until height) {
+        val row = start + y * rowStride
+        if (pixelStride == 1) {
+            src.position(row)
+            src.get(bytes, y * width, width)
+        } else {
+            for (x in 0 until width) bytes[y * width + x] = src.get(row + x * pixelStride)
+        }
+    }
+    return bytes
 }
 
 /**
@@ -130,9 +154,7 @@ class QrAnalyzer(
         try {
             if (done) return
             val plane = image.planes.firstOrNull() ?: return
-            val data = plane.buffer
-            val bytes = ByteArray(data.remaining())
-            data.get(bytes)
+            val bytes = packLuma(plane.buffer, image.width, image.height, plane.rowStride, plane.pixelStride) ?: return
             val rotation = image.imageInfo.rotationDegrees
             val text = QrDecoder.decodeLuminance(bytes, image.width, image.height, rotation)
             if (!text.isNullOrBlank()) {

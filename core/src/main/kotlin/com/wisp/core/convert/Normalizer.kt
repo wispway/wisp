@@ -234,7 +234,7 @@ object Normalizer {
                     val rs = config.ruleSets.firstOrNull { it.id == id } ?: continue
                     needs["ruleset:$id"] = ResourceNeed(
                         kind = ResourceKind.RULE_SET, key = rs.id, url = rs.url,
-                        format = rs.format, behavior = rs.behavior, ruleSetId = rs.id,
+                        format = rs.format, behavior = rs.behavior, ruleSetId = rs.id, displayName = rs.name.ifBlank { null },
                     )
                 }
             }

@@ -28,7 +28,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -69,10 +68,11 @@ import com.wisp.app.ui.kernelTargetName
 import com.wisp.app.ui.latencyFor
 import com.wisp.app.ui.nodeProtocolLabel
 import com.wisp.app.ui.resolveFromGroup
+import com.wisp.app.data.hostOfUrl
+import com.wisp.core.model.Node
 import com.wisp.core.model.GroupType
 import com.wisp.core.model.RuleTypes
 import com.wisp.core.model.WispConfig
-import kotlinx.coroutines.launch
 
 /**
  * Proxy page (PRD §3.3 A/B, docs/preview light2):
@@ -81,7 +81,7 @@ import kotlinx.coroutines.launch
  * - rules, groups and effective settings stay discoverable via segments
  */
 @Composable
-fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: SheetController) {
+fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: SheetController, initialSection: Int = 0) {
     val c = LocalWispColors.current
     if (config == null) {
         WispPage(title = "代理") {
@@ -95,7 +95,7 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
         }
         return
     }
-    var segment by rememberSaveable { mutableIntStateOf(0) } // 0 节点, 1 策略组, 2 规则
+    var segment by rememberSaveable(config.id) { mutableIntStateOf(initialSection) } // 0 节点, 1 策略组, 2 规则
     val speed by graph.speedTester.results.collectAsStateWithLifecycle()
     val settings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = AppSettings())
     val live = state.phase == ConnPhase.CONNECTED
@@ -119,7 +119,6 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
         },
     ) {
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 16.dp)) {
-            // default proxy row: same interaction as home (single node tests, multi opens picker, complex -> groups)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -130,8 +129,9 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
                         role = Role.Button,
                         onClick = {
                             when {
-                                singleTestable -> if (live && selectedNodeId != null && speed[selectedNodeId] !is SpeedState.Testing) {
-                                    graph.controller.testNodes(listOf(selectedNodeId))
+                                singleTestable -> config.nodes.firstOrNull { it.id == view.singleNodeId }?.let {
+                                    if (!live) sheets.showNode(it)
+                                    else if (speed[it.id] !is SpeedState.Testing) graph.controller.testNodes(listOf(it.id))
                                 }
                                 view.canQuickPick -> sheets.open(SheetSpec("proxy-pick-${view.groupId}") { ctl ->
                                     DefaultProxyPicker(graph, config, state, ctl, view)
@@ -143,21 +143,25 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
                     .padding(horizontal = 20.dp, vertical = 13.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("默认代理", style = WispType.bodyStrong, color = c.ink, modifier = Modifier.weight(1f))
-                val delay = latencyFor(state, speed, selectedNodeId)
-                val testing = selectedNodeId != null && speed[selectedNodeId] is SpeedState.Testing
-                if (singleTestable && live) {
-                    when {
-                        testing -> Text("测速中", style = WispType.value, color = c.mid)
-                        delay != null && delay > 0 ->
-                            Text("$delay ms", style = WispType.value, color = c.accent, fontWeight = FontWeight.Medium)
-                        speed[selectedNodeId] is SpeedState.Failed -> Text("失败", style = WispType.value, color = c.warn)
-                        else -> Text("测速", style = WispType.value, color = c.accent, fontWeight = FontWeight.Medium)
+                Text("默认代理", style = WispType.bodyStrong, color = c.ink)
+                Spacer(Modifier.width(12.dp))
+                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                    val delay = latencyFor(state, speed, selectedNodeId)
+                    val testing = selectedNodeId != null && speed[selectedNodeId] is SpeedState.Testing
+                    if (singleTestable && live) {
+                        when {
+                            testing -> Text("测速中", style = WispType.value, color = c.mid)
+                            delay != null && delay > 0 ->
+                                Text("$delay ms", style = WispType.value, color = c.accent, fontWeight = FontWeight.Medium)
+                            speed[selectedNodeId] is SpeedState.Failed -> Text("失败", style = WispType.value, color = c.warn)
+                            else -> Text("测速", style = WispType.value, color = c.accent, fontWeight = FontWeight.Medium)
+                        }
+                    } else {
+                        Text(view.label, style = WispType.value, color = c.mid, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false))
+                        Spacer(Modifier.width(6.dp))
+                        Chevron()
                     }
-                } else {
-                    Text(view.label, style = WispType.value, color = c.mid, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Spacer(Modifier.width(6.dp))
-                    Chevron()
                 }
             }
             RowDivider(Modifier.padding(horizontal = 20.dp))
@@ -189,7 +193,7 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
         )
 
         when (segment) {
-            0 -> NodesSection(graph, config, state, view, live)
+            0 -> NodesSection(graph, config, state, view, live, sheets)
             1 -> GroupsSection(graph, config, state)
             else -> RulesSection(config, state)
         }
@@ -210,7 +214,6 @@ fun DefaultProxyPicker(
     val speed by graph.speedTester.results.collectAsStateWithLifecycle()
     val settings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = com.wisp.app.data.AppSettings())
     val live = state.phase == ConnPhase.CONNECTED
-    val scope = rememberCoroutineScope()
     val resolved = view ?: remember(config, state.groups, settings.savedSelections) {
         DefaultProxyResolver.view(config, state.groups, settings.savedSelections[config.id].orEmpty())
     }
@@ -222,10 +225,10 @@ fun DefaultProxyPicker(
             val checked = resolved.selectedId == choice.id
             SheetRow(
                 title = choice.name,
-                subtitle = if (choice.isAuto) "自动优选延迟最低的节点" else nodes[choice.id]?.let { nodeProtocolLabel(it) },
+                subtitle = nodes[choice.id]?.let { nodeProtocolLabel(it) },
                 checked = checked,
                 onClick = {
-                    if (!checked) scope.launch { graph.controller.selectGroupMember(resolved.groupId, choice.id) }
+                    if (!checked) graph.controller.selectGroupMember(resolved.groupId, choice.id)
                     controller.close()
                 },
                 trailing = {
@@ -253,11 +256,12 @@ private fun NodesSection(
     state: RunState,
     view: DefaultProxyView,
     live: Boolean,
+    sheets: SheetController,
 ) {
     val c = LocalWispColors.current
     val speed by graph.speedTester.results.collectAsStateWithLifecycle()
-    var query by remember { mutableStateOf("") }
-    var sortMode by rememberSaveable { mutableIntStateOf(0) } // 0 默认, 1 名称, 2 延迟
+    var query by rememberSaveable(config.id) { mutableStateOf("") }
+    var sortMode by rememberSaveable(config.id) { mutableIntStateOf(0) } // 0 默认, 1 名称, 2 延迟
     val shown = remember(config.nodes, query, sortMode, speed, state.outbounds, state.groups) {
         val q = query.trim()
         val filtered = if (q.isEmpty()) config.nodes else config.nodes.filter {
@@ -272,8 +276,18 @@ private fun NodesSection(
     }
     val choiceIds = remember(view.choices) { view.choices.map { it.id }.toSet() }
 
-    // Search + sort stay available for larger subscriptions; with few nodes the list matches the prototype.
-    if (config.nodes.size > 6 || query.isNotBlank() || sortMode != 0) {
+    var filtering by rememberSaveable(config.id) { mutableStateOf(config.nodes.size > 6) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        GroupTitle("节点 · ${config.nodes.size}", Modifier.weight(1f))
+        RowAction(if (filtering) "收起" else "筛选", onClick = {
+            filtering = !filtering
+            if (!filtering) {
+                query = ""
+                sortMode = 0
+            }
+        })
+    }
+    if (filtering) {
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
@@ -292,8 +306,6 @@ private fun NodesSection(
             ),
             textStyle = WispType.label,
         )
-    }
-    if (config.nodes.size > 6 || sortMode != 0) {
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -321,7 +333,6 @@ private fun NodesSection(
         }
     }
 
-    GroupTitle("节点 · ${config.nodes.size}", Modifier.padding(start = 0.dp, top = 8.dp))
     Panel(padding = PaddingValues(0.dp)) {
         if (shown.isEmpty()) {
             Text("没有匹配的节点", style = WispType.label, color = c.mid, modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp))
@@ -338,9 +349,11 @@ private fun NodesSection(
             ) {
                 // left: check (only when a manual member is effective) + name/protocol; tapping selects the node
                 Pressable(
-                    onClick = { graph.controller.selectGroupMember(view.groupId, node.id) },
+                    onClick = {
+                        if (selectable && !manualSelected) graph.controller.selectGroupMember(view.groupId, node.id)
+                        else sheets.showNode(node)
+                    },
                     modifier = Modifier.weight(1f),
-                    enabled = selectable,
                     stateDescription = if (manualSelected) "已选中" else "未选中",
                 ) {
                     Row(
@@ -376,14 +389,11 @@ private fun NodesSection(
                 }
                 val delayColor = when {
                     testing -> c.mid
-                    st is SpeedState.Success || externalDelay != null -> c.accent
                     st is SpeedState.Failed -> c.warn
                     else -> c.accent
                 }
-                Row(modifier = Modifier.padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (!live) {
-                        Text("未连接", style = WispType.value, color = c.mid)
-                    } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (live) {
                         RowAction(
                             text = delayText,
                             onClick = { graph.controller.testNodes(listOf(node.id)) },
@@ -391,15 +401,26 @@ private fun NodesSection(
                             color = delayColor,
                         )
                     }
+                    Pressable(onClick = { sheets.showNode(node) }, modifier = Modifier.size(48.dp)) {
+                        Icon(WispIcons.Right, contentDescription = "节点详情", tint = c.quiet,
+                            modifier = Modifier.size(20.dp).align(Alignment.Center))
+                    }
                 }
             }
         }
     }
-    if (!live) {
-        HintText("连接后才能测速；未测速节点不会显示 0 ms。")
-    } else {
-        HintText("测速走被测节点，不会改变手选出口；测速地址可在“设置”中调整。")
-    }
+}
+
+private fun SheetController.showNode(node: Node) {
+    open(SheetSpec("node-${node.id}") { ctl ->
+        SheetHeader(title = "节点详情", controller = ctl)
+        SheetPanel {
+            InfoLine("名称", node.name)
+            InfoLine("协议", nodeProtocolLabel(node))
+            InfoLine("服务器", node.server)
+            InfoLine("端口", node.port.toString())
+        }
+    })
 }
 
 @Composable
@@ -416,10 +437,6 @@ private fun GroupsSection(graph: AppGraph, config: WispConfig, state: RunState) 
         HintText("当前配置没有策略组。")
         return
     }
-    HintText(
-        if (connected) "已连接：点击成员会通知内核切换，内核确认后保存手选。"
-        else "未连接：点击成员仅保存手选，连接后生效。切换影响新连接。",
-    )
     groups.forEach { group ->
         val kernelGroup = state.groups.firstOrNull { it.tag == group.id }
         val actual = if (connected) resolveFromGroup(config, state.groups, group.id) else null
@@ -438,7 +455,7 @@ private fun GroupsSection(graph: AppGraph, config: WispConfig, state: RunState) 
                 RowDivider(Modifier.padding(horizontal = 20.dp))
             }
             if (isAuto) {
-                InfoLine("测速地址", group.url ?: "使用全局测速地址")
+                InfoLine("测速地址", hostOfUrl(group.url) ?: "使用全局测速地址")
                 RowDivider(Modifier.padding(horizontal = 20.dp))
                 InfoLine("间隔与容差", "${group.intervalSec}s · ${group.toleranceMs}ms")
                 RowDivider(Modifier.padding(horizontal = 20.dp))
@@ -510,19 +527,19 @@ private fun RulesSection(config: WispConfig, state: RunState) {
         RowDivider(Modifier.padding(horizontal = 20.dp))
         InfoLine("兜底 MATCH", match?.let { kernelTargetName(config, it.target) } ?: "未单独设置")
         RowDivider(Modifier.padding(horizontal = 20.dp))
-        InfoLine("DNS", "Fake-IP=${if (config.dns.fakeIp) "开" else "关"} · 直连 ${config.dns.directDns}")
+        InfoLine("配置 DNS", "Fake-IP=${if (config.dns.fakeIp) "开" else "关"} · 直连 ${config.dns.directDns}")
         RowDivider(Modifier.padding(horizontal = 20.dp))
         InfoLine("规则总数", "${config.rules.size} 条 · 规则集 ${config.ruleSets.size} 个")
     }
     val dns = state.appliedEffective ?: state.desiredEffective
     if (dns != null) {
-        GroupTitle("当前生效设置", Modifier.padding(start = 0.dp, top = 12.dp))
+        GroupTitle(if (state.appliedEffective == null) "下次连接设置" else "当前生效设置", Modifier.padding(start = 0.dp, top = 12.dp))
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 12.dp)) {
             InfoLine("Fake-IP", if (dns.fakeIp) "开启" else "关闭")
             RowDivider(Modifier.padding(horizontal = 20.dp))
             InfoLine("直连 DNS", dns.directDns)
             RowDivider(Modifier.padding(horizontal = 20.dp))
-            InfoLine("远程 DoH", dns.remoteDoh)
+            InfoLine("远程 DoH", hostOfUrl(dns.remoteDoh) ?: "未设置")
             RowDivider(Modifier.padding(horizontal = 20.dp))
             InfoLine(
                 "分应用",
@@ -544,7 +561,7 @@ private fun RulesSection(config: WispConfig, state: RunState) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
                     Text(rs.name.ifBlank { rs.id }, style = WispType.bodyStrong, color = c.ink)
                     Spacer(Modifier.height(4.dp))
-                    Text("${rs.behavior} · ${rs.format} · ${rs.url}", style = WispType.caption, color = c.mid)
+                    Text("${rs.behavior} · ${rs.format} · ${hostOfUrl(rs.url) ?: "未知来源"}", style = WispType.caption, color = c.mid)
                 }
             }
         }
@@ -563,7 +580,11 @@ private fun RulesSection(config: WispConfig, state: RunState) {
                 Text("${idx + 1}", style = WispType.caption, color = c.quiet, modifier = Modifier.width(28.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        if (rule.type == RuleTypes.MATCH) RuleTypes.MATCH else "${rule.type} ${rule.value ?: ""}",
+                        when (rule.type) {
+                            RuleTypes.MATCH -> RuleTypes.MATCH
+                            RuleTypes.RULE_SET -> "规则集 ${config.ruleSets.firstOrNull { it.id == rule.value }?.name ?: "未知"}"
+                            else -> "${rule.type} ${rule.value ?: ""}"
+                        },
                         style = WispType.label,
                         color = c.ink,
                         maxLines = 2,
@@ -600,7 +621,6 @@ private fun RulesSection(config: WispConfig, state: RunState) {
             }
         }
     }
-    HintText("规则按原顺序匹配，首条命中生效。资源在导入/更新时准备，缺失时可能跳过受影响条目并告警。")
 }
 
 @Composable

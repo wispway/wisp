@@ -15,6 +15,15 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 
+private val ResourceNeed.cacheKind: String get() = when (kind) {
+    ResourceKind.GEOSITE -> SummaryFields.KIND_GEOSITE
+    ResourceKind.GEOIP -> SummaryFields.KIND_GEOIP
+    ResourceKind.RULE_SET -> SummaryFields.KIND_RULESET
+}
+
+// Keep ids for cache lookups, but show the source name in diagnostics.
+internal val ResourceNeed.warningPath: String get() = "resources.$cacheKind.${displayName ?: key}"
+
 data class ResolvedResources(
     val entries: List<CachedResource>,
     val warnings: List<Diagnostic>,
@@ -28,7 +37,12 @@ data class ResolvedResources(
 class ResourceService(private val store: ProfileStore, private val http: WispHttp) {
     private val semaphore = Semaphore(4)
 
-    suspend fun resolve(needs: List<ResourceNeed>, previous: List<CachedResource>): ResolvedResources = coroutineScope {
+    suspend fun resolve(
+        needs: List<ResourceNeed>,
+        previous: List<CachedResource>,
+        // null = full refresh; otherwise keep healthy entries outside the requested retry set.
+        retryOnly: Set<String>? = null,
+    ): ResolvedResources = coroutineScope {
         val warnings = mutableListOf<Diagnostic>()
         val seen = LinkedHashSet<String>()
         val ordered = mutableListOf<ResourceNeed>()
@@ -41,12 +55,12 @@ class ResourceService(private val store: ProfileStore, private val http: WispHtt
         for (need in ordered) {
             if (need.kind == ResourceKind.GEOSITE || need.kind == ResourceKind.GEOIP) {
                 if (need.url.isNullOrBlank()) {
-                    warnings += Diagnostic(Codes.W_IMPORT_RESOURCE_SKIPPED, "resources.${need.key}", "缺少资源地址：${need.key}，已跳过")
+                    warnings += Diagnostic(Codes.W_IMPORT_RESOURCE_SKIPPED, need.warningPath, "缺少资源地址：${need.key}，已跳过")
                     continue
                 }
                 geoCount++
                 if (geoCount > 20) {
-                    warnings += Diagnostic(Codes.W_IMPORT_RESOURCE_SKIPPED, "resources.${need.key}", "GEO 资源超过 20 个上限，已跳过：${need.key}")
+                    warnings += Diagnostic(Codes.W_IMPORT_RESOURCE_SKIPPED, need.warningPath, "GEO 资源超过 20 个上限，已跳过：${need.key}")
                     continue
                 }
             }
@@ -55,7 +69,7 @@ class ResourceService(private val store: ProfileStore, private val http: WispHtt
 
         val results = eligible.map { need ->
             async(Dispatchers.IO) {
-                semaphore.withPermit { resolveOne(need, previous) }
+                semaphore.withPermit { resolveOne(need, previous, retryOnly) }
             }
         }.awaitAll()
 
@@ -70,16 +84,16 @@ class ResourceService(private val store: ProfileStore, private val http: WispHtt
 
     private data class OneResult(val entry: CachedResource?, val warning: Diagnostic?)
 
-    private suspend fun resolveOne(need: ResourceNeed, previous: List<CachedResource>): OneResult {
-        val kind = when (need.kind) {
-            ResourceKind.GEOSITE -> SummaryFields.KIND_GEOSITE
-            ResourceKind.GEOIP -> SummaryFields.KIND_GEOIP
-            ResourceKind.RULE_SET -> SummaryFields.KIND_RULESET
-        }
+    private suspend fun resolveOne(need: ResourceNeed, previous: List<CachedResource>, retryOnly: Set<String>?): OneResult {
+        val kind = need.cacheKind
+        val where = need.warningPath
         val url = need.url.orEmpty()
         val old = previous.firstOrNull {
             it.kind == kind && it.key == need.key && it.url == url &&
                 it.format == need.format && it.behavior == need.behavior && it.ruleSetId == need.ruleSetId
+        }
+        if (retryOnly != null && old != null && where !in retryOnly && verifiedBytes(old) != null) {
+            return OneResult(old, null)
         }
         val sourceKey = Hashing.sha256Hex(
             listOf(kind, need.key, url, need.format.orEmpty(), need.behavior.orEmpty(), need.ruleSetId.orEmpty()).joinToString("|"),
@@ -110,7 +124,7 @@ class ResourceService(private val store: ProfileStore, private val http: WispHtt
                     old,
                     Diagnostic(
                         Codes.W_IMPORT_RESOURCE_CACHED,
-                        "resources.$kind.${need.key}",
+                        where,
                         "资源更新失败，已复用旧缓存：$kind ${need.key}",
                     ),
                 )
@@ -120,7 +134,7 @@ class ResourceService(private val store: ProfileStore, private val http: WispHtt
             null,
             Diagnostic(
                 Codes.W_IMPORT_RESOURCE_SKIPPED,
-                "resources.$kind.${need.key}",
+                where,
                 "资源不可用，已跳过：$kind ${need.key}（依赖它的规则在编译时跳过）",
             ),
         )

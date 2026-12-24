@@ -23,7 +23,7 @@ data class SubscriptionUserinfo(
             val u = upload ?: return null
             val d = download ?: return null
             val t = total ?: return null
-            if (t <= 0L) return null
+            if (t <= 0L || u < 0L || d < 0L || u > Long.MAX_VALUE - d) return null
             return u + d
         }
 
@@ -41,7 +41,7 @@ data class SubscriptionUserinfo(
             return used >= total!!
         }
 
-    val hasExpire: Boolean get() = expireEpochSec != null && expireEpochSec > 0L
+    val hasExpire: Boolean get() = expireEpochSec != null && expireEpochSec in 1..MAX_EXPIRY
 
     val isEmpty: Boolean
         get() = upload == null && download == null && total == null && expireEpochSec == null
@@ -74,9 +74,11 @@ data class SubscriptionUserinfo(
                 }
             }
             if (expire != null && expire > MILLIS_THRESHOLD) expire = expire / 1000L
-            val info = SubscriptionUserinfo(upload, download, total, expire)
+            val info = SubscriptionUserinfo(upload, download, total, expire?.takeIf { it <= MAX_EXPIRY })
             return if (info.isEmpty) null else info
         }
+
+        private const val MAX_EXPIRY = 253_402_300_799L // Last second of year 9999.
 
         /** Values above this are treated as milliseconds (year ~2759 in seconds). */
         private const val MILLIS_THRESHOLD = 25_000_000_000L

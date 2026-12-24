@@ -43,7 +43,12 @@ object ErrorCatalog {
             Codes.E_SUB_003 -> UiError(code, "订阅内容过大", "订阅超过 10 MB 上限，原配置保持不变。")
             Codes.E_SUB_004 -> UiError(code, "订阅内容为空", "订阅服务器返回了空内容，原配置保持不变。")
             Codes.E_SUB_005 -> UiError(code, "订阅网络失败", "无法访问订阅地址，请检查网络后重试，原配置保持不变。")
-            else -> UiError(code, "操作失败", "请稍后重试，或查看日志了解详情。")
+            Codes.E_IMPORT_001, Codes.E_IMPORT_002 -> UiError(code, "无法解析配置", "请检查内容与格式。")
+            else -> if (code.startsWith("E-VALIDATE-")) {
+                UiError(code, "配置校验未通过", "请检查配置内容。")
+            } else {
+                UiError(code, "操作失败", "请稍后重试，或查看日志了解详情。")
+            }
         }
         return mapped.copy(detail = raw?.takeIf { it.isNotBlank() }?.let(com.wisp.app.data.Redactor::sanitize))
     }
@@ -55,12 +60,16 @@ data class UpdateUi(
     val busy: Boolean = false,
     /** null while busy; true on success; false on failure. */
     val ok: Boolean? = null,
-    /** Downloaded content produced no change; the running session was not restarted. */
-    val unchanged: Boolean = false,
+    val resourceRetry: Boolean = false,
     val error: UiError? = null,
-    /** Grouped resource issues from the latest attempt (e.g. geosite-cn missing or cache reused). */
-    val issues: List<ResourceIssue> = emptyList(),
-)
+    val partial: Boolean = false,
+) {
+    val failureText: String get() = when {
+        error?.code == Codes.E_APP_004 -> "恢复失败，已断开连接"
+        error != null -> "${error.title}，已保留原配置"
+        else -> "部分资源仍不可用"
+    }
+}
 
 data class RunState(
     val phase: ConnPhase = ConnPhase.DISCONNECTED,
@@ -84,7 +93,7 @@ data class RunState(
     /** Settings currently applied to the running session. */
     val appliedEffective: EffectiveSettings? = null,
     /** Latest manual subscription update attempt, kept for in-place feedback and retry. */
-    val update: UpdateUi? = null,
+    val updates: Map<String, UpdateUi> = emptyMap(),
 )
 
 data class ConnectionUi(

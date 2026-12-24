@@ -363,136 +363,32 @@ class RunController(
     suspend fun updateProfile(id: String, replacementText: String?): ImportReport =
         changeProfile { repository.prepareUpdate(id, replacementText) }
 
-    /**
-     * Manual subscription refresh from the UI (PRD §3.3 C). Keeps in-place progress and the
-     * failure reason in [RunState.update]; a failure never changes the last success time and
-     * identical content never restarts the running session.
-     */
-    suspend fun updateProfileFromUi(id: String) {
-        val previous = _state.value.update
-        if (previous?.profileId == id && previous.busy) return
-        _state.update { it.copy(update = UpdateUi(profileId = id, busy = true)) }
-        logStore.add(LogStore.LEVEL_INFO, "开始更新订阅")
-        try {
-            withContext(Dispatchers.Main.immediate) {
-                profileWrites.withLock {
-                    val outcome = try {
-                        repository.prepareUpdate(id, null)
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (t: Throwable) {
-                        logStore.add(LogStore.LEVEL_ERROR, "订阅更新失败：${Redactor.sanitize(t.message ?: t.javaClass.simpleName)}")
-                        PrepareOutcome.Failed(listOf(Diagnostic(Codes.E_SUB_005, "subscription", "订阅更新失败", Diagnostic.SEV_ERROR)))
-                    }
-                    when (outcome) {
-                        is PrepareOutcome.Failed -> {
-                            val first = outcome.errors.firstOrNull()
-                            val err = ErrorCatalog.describe(first?.code ?: Codes.E_SUB_005, first?.message)
-                            _state.update { it.copy(update = UpdateUi(profileId = id, busy = false, ok = false, error = err)) }
-                            logStore.add(LogStore.LEVEL_WARN, "订阅更新失败：${err.title}")
-                        }
-                        is PrepareOutcome.Unchanged -> {
-                            repository.markUnchanged(id, outcome.fetchedAt, outcome.userinfo, outcome.refreshUserinfo)
-                            val issues = ImportOutcomeMapper.map(ImportReport(true, profileId = id, warnings = outcome.warnings)).resourceIssues
-                            _state.update { it.copy(update = UpdateUi(profileId = id, busy = false, ok = true, unchanged = true, issues = issues)) }
-                            logStore.add(LogStore.LEVEL_INFO, "订阅内容无变化，已刷新状态")
-                        }
-                        is PrepareOutcome.UnchangedResources -> {
-                            val issues = ImportOutcomeMapper.map(ImportReport(true, profileId = id, warnings = outcome.warnings)).resourceIssues
-                            _state.update { it.copy(update = UpdateUi(profileId = id, busy = false, ok = true, unchanged = true, issues = issues)) }
-                            logStore.add(LogStore.LEVEL_WARN, "资源重试失败，继续沿用原缓存")
-                        }
-                        is PrepareOutcome.Ready -> {
-                            val candidate = outcome.prepared
-                            val report = try {
-                                gate.withLock { withContext(NonCancellable) { commitProfile(candidate) } }
-                            } finally {
-                                withContext(NonCancellable) { repository.discardIfUncommitted(candidate) }
-                            }
-                            if (report.ok) {
-                                val issues = ImportOutcomeMapper.map(report).resourceIssues
-                                _state.update { it.copy(update = UpdateUi(profileId = id, busy = false, ok = true, issues = issues)) }
-                                logStore.add(LogStore.LEVEL_INFO, "订阅已更新：${candidate.config.name}")
-                            } else {
-                                val first = report.errors.firstOrNull()
-                                val err = ErrorCatalog.describe(first?.code ?: Codes.E_SUB_005, first?.message)
-                                _state.update { it.copy(update = UpdateUi(profileId = id, busy = false, ok = false, error = err)) }
-                                logStore.add(LogStore.LEVEL_WARN, "订阅更新未生效：${err.title}")
-                            }
-                        }
-                    }
-                }
-            }
-        } catch (ce: CancellationException) {
-            _state.update { it.copy(update = UpdateUi(profileId = id, busy = false, ok = false, error = ErrorCatalog.describe(Codes.E_SUB_005, "更新已取消"))) }
-            throw ce
-        } catch (t: Throwable) {
-            logStore.add(LogStore.LEVEL_ERROR, "订阅更新失败：${Redactor.sanitize(t.message ?: t.javaClass.simpleName)}")
-            val err = ErrorCatalog.describe(Codes.E_APP_003, t.message)
-            _state.update { it.copy(update = UpdateUi(profileId = id, busy = false, ok = false, error = err)) }
-        }
-    }
+    fun updateProfileFromUi(id: String) = startRefresh(id, resourceRetry = false)
 
-    /**
-     * Retries only the missing/failed resources of an existing profile without re-downloading or
-     * re-parsing its content (PRD §3.3 C). Failures keep the stored revision and cache untouched.
-     */
-    suspend fun retryResourcesFromUi(id: String) {
-        val previous = _state.value.update
-        if (previous?.profileId == id && previous.busy) return
-        _state.update { it.copy(update = UpdateUi(profileId = id, busy = true)) }
-        logStore.add(LogStore.LEVEL_INFO, "开始重试下载资源")
-        try {
-            withContext(Dispatchers.Main.immediate) {
-                profileWrites.withLock {
-                    val outcome = try {
-                        repository.retryResources(id)
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (t: Throwable) {
-                        PrepareOutcome.Failed(listOf(Diagnostic(Codes.W_IMPORT_RESOURCE_SKIPPED, "resources", "资源重试失败", Diagnostic.SEV_ERROR)))
-                    }
-                    when (outcome) {
-                        is PrepareOutcome.Failed -> {
-                            val first = outcome.errors.firstOrNull()
-                            val err = ErrorCatalog.describe(first?.code ?: Codes.W_IMPORT_RESOURCE_SKIPPED, first?.message)
-                            val issues = ImportOutcomeMapper.map(ImportReport(true, profileId = id, warnings = outcome.warnings)).resourceIssues
-                            _state.update { it.copy(update = UpdateUi(profileId = id, busy = false, ok = false, error = err, issues = issues)) }
-                            logStore.add(LogStore.LEVEL_WARN, "资源重试失败：${err.title}")
-                        }
-                        is PrepareOutcome.UnchangedResources -> {
-                            val issues = ImportOutcomeMapper.map(ImportReport(true, profileId = id, warnings = outcome.warnings)).resourceIssues
-                            _state.update { it.copy(update = UpdateUi(profileId = id, busy = false, ok = true, unchanged = true, issues = issues)) }
-                            logStore.add(LogStore.LEVEL_WARN, "资源重试失败，继续沿用原缓存")
-                        }
-                        is PrepareOutcome.Ready -> {
-                            val candidate = outcome.prepared
-                            val report = try {
-                                gate.withLock { withContext(NonCancellable) { commitProfile(candidate) } }
-                            } finally {
-                                withContext(NonCancellable) { repository.discardIfUncommitted(candidate) }
-                            }
-                            if (report.ok) {
-                                val issues = ImportOutcomeMapper.map(report).resourceIssues
-                                _state.update { it.copy(update = UpdateUi(profileId = id, busy = false, ok = true, issues = issues)) }
-                                logStore.add(LogStore.LEVEL_INFO, "资源已重试下载")
-                            } else {
-                                val first = report.errors.firstOrNull()
-                                val err = ErrorCatalog.describe(first?.code ?: Codes.E_APP_003, first?.message)
-                                _state.update { it.copy(update = UpdateUi(profileId = id, busy = false, ok = false, error = err)) }
-                                logStore.add(LogStore.LEVEL_WARN, "资源重试未生效：${err.title}")
-                            }
-                        }
-                        is PrepareOutcome.Unchanged -> Unit
-                    }
-                }
+    fun retryResourcesFromUi(id: String) = startRefresh(id, resourceRetry = true)
+
+    // The operation belongs to the profile, not to whichever tab started it.
+    private fun startRefresh(id: String, resourceRetry: Boolean) {
+        scope.launch {
+            if (_state.value.updates[id]?.busy == true) return@launch
+            val pending = UpdateUi(id, busy = true, resourceRetry = resourceRetry)
+            _state.update { it.copy(updates = it.updates + (id to pending)) }
+            val report = changeProfile {
+                if (resourceRetry) repository.retryResources(id) else repository.prepareUpdate(id, null)
             }
-        } catch (ce: CancellationException) {
-            _state.update { it.copy(update = UpdateUi(profileId = id, busy = false, ok = false, error = ErrorCatalog.describe(Codes.E_APP_003, "重试已取消"))) }
-            throw ce
-        } catch (t: Throwable) {
-            logStore.add(LogStore.LEVEL_ERROR, "资源重试失败：${Redactor.sanitize(t.message ?: t.javaClass.simpleName)}")
-            _state.update { it.copy(update = UpdateUi(profileId = id, busy = false, ok = false, error = ErrorCatalog.describe(Codes.E_APP_003, t.message))) }
+            val issue = report.errors.firstOrNull()
+            val partial = report.ok && ImportOutcomeMapper.map(report).resourceIssues.isNotEmpty()
+            val result = pending.copy(
+                busy = false,
+                ok = report.ok && !(resourceRetry && partial),
+                partial = partial,
+                error = issue?.let { ErrorCatalog.describe(it.code, it.message) },
+            )
+            _state.update { if (it.updates[id] === pending) it.copy(updates = it.updates + (id to result)) else it }
+            if (result.ok == true) {
+                delay(2_500L)
+                _state.update { if (it.updates[id] === result) it.copy(updates = it.updates - id) else it }
+            }
         }
     }
 
@@ -511,14 +407,8 @@ class RunController(
                 try {
                     when (val outcome = prepare()) {
                         is PrepareOutcome.Failed -> ImportReport(false, warnings = outcome.warnings, errors = outcome.errors)
-                        is PrepareOutcome.UnchangedResources ->
-                            ImportReport(false, profileId = null, warnings = outcome.warnings, errors = listOf(
-                                Diagnostic(Codes.W_IMPORT_RESOURCE_SKIPPED, "resources", "资源仍不可用，已保留原配置", Diagnostic.SEV_WARNING),
-                            ))
                         is PrepareOutcome.Unchanged -> {
-                            repository.markUnchanged(
-                                outcome.profileId, outcome.fetchedAt, outcome.userinfo, outcome.refreshUserinfo,
-                            )
+                            repository.markUnchanged(outcome)
                             ImportReport(true, profileId = outcome.profileId, warnings = outcome.warnings)
                         }
                         is PrepareOutcome.Ready -> {
@@ -584,7 +474,7 @@ class RunController(
                 _state.update { it.copy(
                     runningProfileName = prepared.config.name, runtimeWarnings = compiled.warnings,
                     appliedEffective = eff, startedAtMs = System.currentTimeMillis(), error = null,
-                    banner = "配置已更新并生效",
+                    banner = null,
                 ) }
                 logStore.add(LogStore.LEVEL_INFO, "当前配置已更新并生效：${prepared.config.name}")
                 report
@@ -617,7 +507,7 @@ class RunController(
         gate.withLock {
             check(active?.profile?.summary?.id != id) { "配置正在使用中" }
             val next = repository.deleteProfile(id)
-            _state.update { it.copy(banner = "配置已删除") }
+            _state.update { it.copy(banner = "配置已删除", updates = it.updates - id) }
             logStore.add(LogStore.LEVEL_INFO, "已删除配置")
             next
         }
@@ -980,6 +870,7 @@ class RunController(
             error = error,
             banner = banner,
             desiredEffective = s.desiredEffective,
+            updates = s.updates,
             appliedEffective = null,
         )
     }

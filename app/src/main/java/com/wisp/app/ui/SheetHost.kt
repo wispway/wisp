@@ -180,7 +180,13 @@ fun SheetRow(
         }
         GrowText(title = title, subtitle = subtitle, modifier = Modifier.weight(1f), titleColor = titleColor)
         if (value != null) {
-            Text(value, style = WispType.value, color = c.mid, maxLines = 1)
+            Text(
+                value,
+                style = WispType.value,
+                color = c.mid,
+                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                modifier = Modifier.fillMaxWidth(0.64f),
+            )
         }
         trailing?.invoke(this)
     }

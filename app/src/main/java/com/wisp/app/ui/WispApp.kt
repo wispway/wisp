@@ -75,6 +75,9 @@ fun WispApp(graph: AppGraph) {
     val index by graph.repository.index.collectAsStateWithLifecycle()
     val config by graph.repository.currentConfig.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var proxySection by rememberSaveable { mutableIntStateOf(0) }
+    val profileScope = rememberCoroutineScope()
+    val profileBusy = remember { mutableStateOf<String?>(null) }
     val snackbar = remember { SnackbarHostState() }
     var lastBanner by remember { mutableStateOf<String?>(null) }
     var lastErrorTitle by remember { mutableStateOf<String?>(null) }
@@ -131,8 +134,7 @@ fun WispApp(graph: AppGraph) {
                 settings = settings,
                 onOpenProfiles = { tab = 1 },
                 onOpenConnections = { tab = 3 },
-                onOpenProxy = { tab = 2 },
-                onOpenSettings = { tab = 4 },
+                onOpenProxy = { groups -> proxySection = if (groups) 1 else 0; tab = 2 },
                 onPickDefault = {
                     val cfg = config
                     if (cfg != null) {
@@ -165,11 +167,14 @@ fun WispApp(graph: AppGraph) {
                 index = index,
                 state = state,
                 sheets = sheetController,
+                scope = profileScope,
+                busyState = profileBusy,
                 pendingImport = pendingImport,
                 onPendingImportConsumed = { pendingImport = null },
                 onOpenHome = { tab = 0 },
             )
             2 -> ProxyScreen(
+                initialSection = proxySection,
                 graph = graph,
                 config = config,
                 state = state,
@@ -181,7 +186,7 @@ fun WispApp(graph: AppGraph) {
                 settings = settings,
                 state = state,
                 sheets = sheetController,
-                onOpenProxy = { tab = 2 },
+                onOpenProxy = { proxySection = 2; tab = 2 },
             )
         }
 
@@ -193,7 +198,10 @@ fun WispApp(graph: AppGraph) {
                 .navigationBarsPadding()
                 .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
         ) {
-            BottomBar(tab = tab, onSelect = { tab = it })
+            BottomBar(tab = tab, onSelect = {
+                if (it == 2 && tab != 2) proxySection = 0
+                tab = it
+            })
         }
 
         // Custom snackbar drawn above the tab bar; no Material default colors.

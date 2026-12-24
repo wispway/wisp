@@ -185,7 +185,7 @@ fun ImportResultSheet(
                     Text(
                         buildString {
                             append("下载 ").append(if (stages.downloaded) "完成" else "失败")
-                            append(" · 校验 ").append(if (stages.validated) "通过" else "失败")
+                            append(" · 校验 ").append(if (!stages.downloaded) "未执行" else if (stages.validated) "通过" else "失败")
                             append(" · 应用 ").append(if (stages.applied) "已保存" else "未保存")
                         },
                         style = WispType.caption,
@@ -257,7 +257,11 @@ fun ImportResultSheet(
                 if (outcome.autoAddedGroups || outcome.autoAddedMatch) {
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "已自动添加默认代理组和兜底规则（MATCH）。",
+                        when {
+                            outcome.autoAddedGroups && outcome.autoAddedMatch -> "已添加默认代理组和兜底规则（MATCH）。"
+                            outcome.autoAddedGroups -> "已添加默认代理组。"
+                            else -> "已添加兜底规则（MATCH）。"
+                        },
                         style = WispType.label,
                         color = c2.mid,
                     )
@@ -271,7 +275,7 @@ fun ImportResultSheet(
                     Text(
                         buildString {
                             append("下载 ").append(if (stages.downloaded) "完成" else "失败")
-                            append(" · 校验 ").append(if (stages.validated) "通过" else "失败")
+                            append(" · 校验 ").append(if (!stages.downloaded) "未执行" else if (stages.validated) "通过" else "失败")
                             append(" · 应用 ").append(if (stages.applied) "已保存" else "未保存")
                         },
                         style = WispType.caption,

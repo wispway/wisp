@@ -60,6 +60,7 @@ data class ResourceNeed(
     val format: String? = null,
     val behavior: String? = null,
     val ruleSetId: String? = null,
+    val displayName: String? = null,
 )
 
 object ResourceUrls {

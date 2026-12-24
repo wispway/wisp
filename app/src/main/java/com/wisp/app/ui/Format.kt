@@ -78,5 +78,5 @@ fun expireLabel(expireEpochSec: Long, nowMs: Long = System.currentTimeMillis()):
     val now = Instant.ofEpochMilli(nowMs).atZone(zone)
     val md = "${date.monthValue} 月 ${date.dayOfMonth} 日"
     val labeled = if (date.year != now.year) "${date.year} 年 $md" else md
-    return if (date.toLocalDate().isBefore(now.toLocalDate())) "已于 $labeled 到期" else "$labeled 到期"
+    return if (!date.isAfter(now)) "已于 $labeled 到期" else "$labeled 到期"
 }

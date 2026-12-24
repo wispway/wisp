@@ -14,11 +14,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -30,8 +30,8 @@ import com.wisp.app.data.ProfileSummary
 import com.wisp.app.data.SpeedState
 import com.wisp.app.service.ConnPhase
 import com.wisp.app.service.RunState
+import com.wisp.app.ui.IssueRow
 import com.wisp.app.ui.ActivityCard
-import com.wisp.app.ui.expireLabel
 import com.wisp.app.ui.formatTrafficAmount
 import com.wisp.app.ui.Chevron
 import com.wisp.app.ui.GroupTitle
@@ -49,7 +49,6 @@ import com.wisp.app.ui.relativeTime
 import com.wisp.core.compile.ProxyMode
 import com.wisp.core.model.WispConfig
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 @Composable
 fun HomeScreen(
@@ -60,13 +59,11 @@ fun HomeScreen(
     settings: AppSettings,
     onOpenProfiles: () -> Unit,
     onOpenConnections: () -> Unit,
-    onOpenProxy: () -> Unit,
-    onOpenSettings: () -> Unit,
+    onOpenProxy: (showGroups: Boolean) -> Unit,
     onPickDefault: () -> Unit,
     onImport: (HomeImport) -> Unit,
 ) {
     val c = LocalWispColors.current
-    val scope = rememberCoroutineScope()
     val speed by graph.speedTester.results.collectAsStateWithLifecycle()
     val traffic by graph.controller.traffic.collectAsStateWithLifecycle()
     val connTotal by graph.connections.total.collectAsStateWithLifecycle()
@@ -138,9 +135,8 @@ fun HomeScreen(
                 testing = testing,
                 showStrip = true,
                 onOpenConnections = onOpenConnections,
-                onTestLatency = {
-                    if (nodeId != null) graph.controller.testNodes(listOf(nodeId))
-                },
+                testFailed = manual is SpeedState.Failed,
+                onTestLatency = nodeId?.let { id -> { graph.controller.testNodes(listOf(id)) } },
             )
         }
 
@@ -163,10 +159,6 @@ fun HomeScreen(
         val view = remember(config, state.groups, settings.savedSelections) {
             DefaultProxyResolver.view(config, state.groups, settings.savedSelections[config.id].orEmpty())
         }
-        val nodeId = view.selectedNodeId
-        val delay = latencyFor(state, speed, nodeId)
-        val testing = speed[nodeId] is SpeedState.Testing
-
         Panel(padding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
             Column(Modifier.padding(horizontal = 20.dp).padding(top = 16.dp)) {
                 WispSegment(
@@ -187,40 +179,13 @@ fun HomeScreen(
                 )
                 Spacer(Modifier.height(5.dp))
             }
-            // Default proxy: single direct node tests latency in place; multi-member opens the sheet.
-            val singleTestable = view.singleNodeId != null
             HomeRow(
                 title = "默认代理",
                 trailingValue = view.label,
-                onClick = {
-                    when {
-                        singleTestable -> if (live && nodeId != null && !testing) graph.controller.testNodes(listOf(nodeId))
-                        view.canQuickPick -> onPickDefault()
-                        else -> onOpenProxy()
-                    }
-                },
-            ) {
-                if (singleTestable && live) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        when {
-                            testing -> Text("测速中", style = WispType.value, color = c.mid)
-                            delay != null && delay > 0 -> Text("$delay ms", style = WispType.value.copy(color = c.accent, fontWeight = FontWeight.Medium))
-                            speed[nodeId] == SpeedState.Failed -> Text("失败", style = WispType.value, color = c.warn)
-                            else -> Text("测速", style = WispType.value.copy(color = c.accent, fontWeight = FontWeight.Medium))
-                        }
-                    }
-                } else {
-                    Text(view.label, style = WispType.value, color = c.mid, maxLines = 1)
-                    Spacer(Modifier.padding(start = 8.dp))
-                    Chevron()
-                }
-            }
+                onClick = { if (view.canQuickPick) onPickDefault() else onOpenProxy(view.complex) },
+            )
             RowDivider(Modifier.padding(horizontal = 20.dp))
-            HomeRow(title = "当前配置", trailingValue = summary?.name ?: config.name, onClick = onOpenProfiles) {
-                Text(summary?.name ?: config.name, style = WispType.value, color = c.mid, maxLines = 1)
-                Spacer(Modifier.padding(start = 8.dp))
-                Chevron()
-            }
+            HomeRow(title = "当前配置", trailingValue = summary?.name ?: config.name, onClick = onOpenProfiles)
         }
 
         Spacer(Modifier.height(16.dp))
@@ -229,8 +194,6 @@ fun HomeScreen(
             summary = summary,
             state = state,
             onOpenProfiles = onOpenProfiles,
-            onOpenProxy = onOpenProxy,
-            onOpenSettings = onOpenSettings,
         )
     }
 }
@@ -285,12 +248,16 @@ private fun HomeRow(
         modifier = rowModifier.padding(horizontal = 20.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(title, style = WispType.bodyStrong, color = c.ink, modifier = Modifier.weight(1f))
-        if (trailing != null) trailing()
-        else if (trailingValue != null) {
-            Text(trailingValue, style = WispType.value, color = c.mid, maxLines = 1)
-            Spacer(Modifier.padding(start = 8.dp))
-            Chevron()
+        Text(title, style = WispType.bodyStrong, color = c.ink)
+        Spacer(Modifier.padding(start = 12.dp))
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+            if (trailing != null) trailing()
+            else if (trailingValue != null) {
+                Text(trailingValue, style = WispType.value, color = c.mid, maxLines = 1,
+                    modifier = Modifier.weight(1f, fill = false), overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.padding(start = 8.dp))
+                Chevron()
+            }
         }
     }
 }
@@ -332,13 +299,14 @@ private fun SubscriptionPanel(
     summary: ProfileSummary?,
     state: RunState,
     onOpenProfiles: () -> Unit,
-    onOpenProxy: () -> Unit,
-    onOpenSettings: () -> Unit,
 ) {
     val c = LocalWispColors.current
-    val isSubscription = summary != null && !summary.sourceUrl.isNullOrBlank()
-    val update = state.update?.takeIf { it.profileId == summary?.id }
-    val scope = rememberCoroutineScope()
+    if (summary == null) return
+    val isSubscription = !summary.sourceUrl.isNullOrBlank()
+    val pending = state.updates[summary.id]
+    val refresh = pending?.takeUnless { it.resourceRetry }
+    val hasIssues = summary.resourceWarnings.isNotEmpty()
+    if (!isSubscription && !hasIssues) return
     Panel(padding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
@@ -347,53 +315,30 @@ private fun SubscriptionPanel(
             Column(Modifier.weight(1f)) {
                 Text(if (isSubscription) "订阅" else "本地配置", style = WispType.caption, color = c.mid)
                 Spacer(Modifier.height(3.dp))
-                val sub = summary
                 val headline = when {
-                    update?.busy == true -> "正在更新…"
-                    update?.ok == false -> "更新失败"
-                    summary == null -> "—"
-                    summary.sourceUrl.isNullOrBlank() -> "上次更新 ${relativeTime(summary.updatedAt)}"
+                    refresh?.ok == false -> refresh.failureText
+                    !isSubscription -> "部分资源需要处理"
                     else -> quotaLineOrSummary(summary)
                 }
-                Text(
-                    headline,
-                    style = WispType.body.copy(fontWeight = FontWeight.SemiBold),
-                    color = if (update?.ok == false) c.warn else c.ink,
-                )
+                Text(headline, style = WispType.bodyStrong, color = if (refresh?.ok == false) c.warn else c.ink)
             }
-            if (isSubscription && summary != null) {
-                val busy = update?.busy == true
-                val label = when {
-                    busy -> "更新中…"
-                    update?.ok == true -> "已更新"
-                    update?.ok == false -> "重试"
-                    else -> "更新"
-                }
+            if (isSubscription) {
                 RowAction(
-                    text = label,
-                    onClick = {
-                        scope.launch { graph.controller.updateProfileFromUi(summary.id) }
+                    text = when {
+                        refresh?.busy == true -> "更新中…"
+                        refresh?.ok == false -> "重试"
+                        refresh?.ok == true && !refresh.partial -> "已更新"
+                        else -> "更新"
                     },
-                    enabled = !busy,
-                    busy = false,
+                    onClick = { graph.controller.updateProfileFromUi(summary.id) },
+                    enabled = pending?.busy != true,
+                    busy = refresh?.busy == true,
                 )
-            }
+            } else RowAction("查看", onOpenProfiles)
         }
-        val err = update?.error
-        if (update?.ok == false && err != null && summary != null) {
+        if (hasIssues && isSubscription) {
             RowDivider(Modifier.padding(horizontal = 20.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(err.title, style = WispType.label, color = c.warn)
-                    Text("已保留原配置", style = WispType.caption, color = c.mid)
-                }
-                RowAction("重试", {
-                    scope.launch { graph.controller.updateProfileFromUi(summary.id) }
-                })
-            }
+            IssueRow("部分资源需要处理", "查看", onAction = onOpenProfiles)
         }
     }
 }
@@ -407,14 +352,11 @@ private fun SubscriptionPanel(
 private fun quotaLineOrSummary(summary: ProfileSummary): String {
     val userinfo = summary.userinfo
     if (userinfo != null) {
+        if (userinfo.hasExpire && userinfo.expireEpochSec!! <= System.currentTimeMillis() / 1000L) return "订阅已到期"
         if (userinfo.hasQuota) {
             if (userinfo.exhausted) return "流量已用尽"
             val remaining = userinfo.remainingBytes
             if (remaining != null) return "剩余 ${formatTrafficAmount(remaining)}"
-        }
-        if (userinfo.hasExpire) {
-            val expired = expireLabel(userinfo.expireEpochSec!!)
-            if (expired.startsWith("已于")) return "订阅已到期"
         }
     }
     return "上次更新 ${relativeTime(summary.lastSuccessAt ?: summary.updatedAt)}"

@@ -44,6 +44,11 @@ data class CompiledRuntime(
     val warnings: List<Diagnostic>,
 )
 
+internal fun List<Diagnostic>.resourceWarnings(): List<Diagnostic> = filter {
+    it.where.startsWith("resources.") || it.where.startsWith("proxy-providers.") ||
+        it.code == Codes.W_COMPILE_GEOSITE_CN_MISSING
+}.map { Diagnostic(it.code, it.where) }.distinct()
+
 data class PreparedProfile(
     val profileId: String,
     val revision: String,
@@ -52,6 +57,7 @@ data class PreparedProfile(
     val warnings: List<Diagnostic>,
     /** `Subscription-Userinfo` parsed from this fetch when [refreshUserinfo] is true. */
     val userinfo: SubscriptionUserinfo? = null,
+    val resourceRetry: Boolean = false,
     /** True when the subscription was fetched now; replaces any stored userinfo (even with null). */
     val refreshUserinfo: Boolean = false,
 )
@@ -61,13 +67,11 @@ sealed class PrepareOutcome {
     /** Downloaded content is equivalent to the stored revision: refresh metadata only, no reload. */
     data class Unchanged(
         val profileId: String,
-        val fetchedAt: String,
+        val fetchedAt: String?,
         val userinfo: SubscriptionUserinfo?,
         val refreshUserinfo: Boolean,
         val warnings: List<Diagnostic> = emptyList(),
     ) : PrepareOutcome()
-    /** Resource retry finished but no resource could be refreshed: keep the old revision, report warnings. */
-    data class UnchangedResources(val warnings: List<Diagnostic> = emptyList()) : PrepareOutcome()
     data class Failed(val errors: List<Diagnostic>, val warnings: List<Diagnostic> = emptyList()) : PrepareOutcome()
 }
 
@@ -208,21 +212,25 @@ class ProfileRepository(
         }
         if (config.name != name) config = config.copy(name = name)
 
-        // A fetched subscription with identical content only refreshes metadata (PRD §3.3 C:
-        // no change must not restart the running session).
-        if (replacementEquivalent(previousConfig, config, fetchedAt)) {
-            return PrepareOutcome.Unchanged(
-                profileId = profileId,
-                fetchedAt = fetchedAt!!,
-                userinfo = userinfo,
-                refreshUserinfo = refreshUserinfo,
-                warnings = providerWarnings + outcome.warnings,
-            )
-        }
-
+        // Referenced rule sets can change even when the subscription itself is byte-identical.
         val resolved = resources.resolve(outcome.resourceNeeds, previousManifest)
         val warnings = (providerWarnings + outcome.warnings + resolved.warnings).toMutableList()
+        if (replacementEquivalent(previousConfig, config, fetchedAt) && resolved.entries.toSet() == previousManifest.toSet()) {
+            return PrepareOutcome.Unchanged(profileId, fetchedAt, userinfo, refreshUserinfo, warnings)
+        }
 
+        return checkAndStage(config, profileId, resolved, warnings, userinfo, refreshUserinfo)
+    }
+
+    private suspend fun checkAndStage(
+        config: WispConfig,
+        profileId: String,
+        resolved: ResolvedResources,
+        warnings: MutableList<Diagnostic>,
+        userinfo: SubscriptionUserinfo? = null,
+        refreshUserinfo: Boolean = false,
+        resourceRetry: Boolean = false,
+    ): PrepareOutcome {
         val settings = settingsStore.current()
         // Validate the profile independently of a temporarily empty device allowlist.
         val effective = SettingsResolver.effectiveSettings(config, settings).copy(perAppMode = com.wisp.core.compile.PerAppMode.ALL)
@@ -267,6 +275,7 @@ class ProfileRepository(
                 warnings = warnings,
                 userinfo = userinfo,
                 refreshUserinfo = refreshUserinfo,
+                resourceRetry = resourceRetry,
             ),
         )
     }
@@ -360,8 +369,7 @@ class ProfileRepository(
     /**
      * Retries only the downloadable resources a stored profile still lacks or previously fell back
      * to cache for (PRD §3.3 C: 支持重试缺失资源, 重试失败不破坏旧配置). The config itself never changes;
-     * a new revision is written only when the resolved cache set actually differs. On total failure
-     * [PrepareOutcome.Failed] carries the grouped warnings (and no errors) so the old revision stays.
+     * identical bytes only refresh the warning state, without replacing a running revision.
      */
     suspend fun retryResources(id: String): PrepareOutcome = mutex.withLock {
         val summary = _index.value.profiles.firstOrNull { it.id == id }
@@ -373,50 +381,17 @@ class ProfileRepository(
         if (needs.isEmpty()) {
             return@withLock PrepareOutcome.Failed(listOf(error(Codes.W_IMPORT_RESOURCE_SKIPPED, "resources", "该配置没有需要下载的资源")))
         }
-        val resolved = resources.resolve(needs, previousManifest)
-        val warnings = resolved.warnings.toMutableList()
+        val retryOnly = summary.resourceWarnings.mapTo(mutableSetOf()) { it.where }
+        val resolved = resources.resolve(needs, previousManifest, retryOnly)
+        // Proxy providers are part of the source document, not the rule cache.
+        val warnings = summary.resourceWarnings.filter { it.where.startsWith("proxy-providers.") }.toMutableList()
+        warnings += resolved.warnings
         if (resolved.entries.toSet() == previousManifest.toSet()) {
-            return@withLock PrepareOutcome.UnchangedResources(warnings)
+            return@withLock PrepareOutcome.Unchanged(id, null, null, false, warnings)
         }
-        val settings = settingsStore.current()
-        val effective = SettingsResolver.effectiveSettings(config, settings).copy(perAppMode = com.wisp.core.compile.PerAppMode.ALL)
-        val cleaned = SettingsResolver.cleanSelections(config, settings.savedSelections[id].orEmpty())
-        val compiled = compileWith(config, resolved.entries, ProxyMode.RULE, effective, cleaned.selections, RuntimeSlot.VERIFY)
-        val checkError = try {
-            writeRuntimeFiles(compiled)
-            kernelCheck(compiled.configJson)
-            null
-        } catch (t: Throwable) {
-            t
-        } finally {
-            withContext(Dispatchers.IO) {
-                runCatching { java.io.File(store.filesDir, RuntimeSlot.VERIFY.path).deleteRecursively() }
-            }
+        withContext(Dispatchers.Default) {
+            checkAndStage(config, id, resolved, warnings, resourceRetry = true)
         }
-        if (checkError != null) {
-            return@withLock PrepareOutcome.Failed(
-                listOf(error(Codes.E_CORE_002, "kernel", "配置未通过内核检查：${checkError.message ?: checkError.javaClass.simpleName}")),
-                warnings + compiled.warnings,
-            )
-        }
-        warnings += compiled.warnings
-        val revision = ProfileStore.newRevision()
-        try {
-            withContext(Dispatchers.IO) { store.writeRevision(id, revision, config, resolved.entries) }
-        } catch (t: Throwable) {
-            return@withLock PrepareOutcome.Failed(
-                listOf(error(Codes.E_APP_003, "storage", "配置写入失败：${t.message ?: "存储错误"}")),
-                warnings,
-            )
-        }
-        val prepared = PreparedProfile(
-            profileId = id,
-            revision = revision,
-            config = config,
-            manifest = resolved.entries,
-            warnings = warnings,
-        )
-        PrepareOutcome.Ready(prepared)
     }
 
     /** Links a prepared revision in index.json atomically. */
@@ -425,8 +400,8 @@ class ProfileRepository(
             val index = store.readIndex()
             val existing = index.profiles.firstOrNull { it.id == prepared.profileId }
             val lastSuccessAt = when {
-                prepared.refreshUserinfo -> Instant.now().toString()
-                else -> existing?.lastSuccessAt ?: prepared.config.updatedAt
+                prepared.resourceRetry -> existing?.lastSuccessAt ?: prepared.config.updatedAt
+                else -> Instant.now().toString()
             }
             val userinfo = if (prepared.refreshUserinfo) prepared.userinfo else existing?.userinfo
             val summary = ProfileSummary(
@@ -443,6 +418,7 @@ class ProfileRepository(
                 revision = prepared.revision,
                 warningCount = prepared.warnings.count { it.severity == Diagnostic.SEV_WARNING },
                 lastSuccessAt = lastSuccessAt,
+                resourceWarnings = prepared.warnings.resourceWarnings(),
                 userinfo = userinfo,
             )
             val others = index.profiles.filter { it.id != prepared.profileId }
@@ -463,18 +439,20 @@ class ProfileRepository(
     }
 
     /**
-     * A subscription update returned identical content: refresh only the success time and userinfo.
+     * Reconcile resource warnings on every check. Only subscription fetches replace quota and time.
      * The stored revision and running session stay untouched (PRD §3.3 C: no change, no reconnect).
      */
-    suspend fun markUnchanged(id: String, fetchedAt: String, userinfo: SubscriptionUserinfo?, refreshUserinfo: Boolean) =
+    suspend fun markUnchanged(outcome: PrepareOutcome.Unchanged) =
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 val index = store.readIndex()
+                val id = outcome.profileId
                 if (index.profiles.none { it.id == id }) return@withLock
                 val newProfiles = index.profiles.map { p ->
                     if (p.id != id) p else p.copy(
-                        lastSuccessAt = fetchedAt,
-                        userinfo = if (refreshUserinfo) userinfo else p.userinfo,
+                        lastSuccessAt = outcome.fetchedAt ?: p.lastSuccessAt,
+                        userinfo = if (outcome.refreshUserinfo) outcome.userinfo else p.userinfo,
+                        resourceWarnings = outcome.warnings.resourceWarnings(),
                     )
                 }
                 store.writeIndex(index.copy(profiles = newProfiles))

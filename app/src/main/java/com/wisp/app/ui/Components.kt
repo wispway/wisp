@@ -100,7 +100,7 @@ fun WispPage(
     modifier: Modifier = Modifier,
     actions: (@Composable RowScope.() -> Unit)? = null,
     backgroundTint: Boolean = false,
-    contentPadding: PaddingValues = PaddingValues(bottom = 108.dp),
+    contentPadding: PaddingValues = PaddingValues(bottom = 96.dp),
     scrollState: androidx.compose.foundation.ScrollState = rememberScrollState(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -119,6 +119,7 @@ fun WispPage(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .verticalScroll(scrollState)
+                .navigationBarsPadding()
                 .padding(contentPadding)
                 .padding(horizontal = pad),
         ) {
@@ -126,7 +127,7 @@ fun WispPage(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 54.dp)
-                    .padding(top = 22.dp, bottom = 6.dp),
+                    .padding(top = 14.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -146,7 +147,7 @@ fun WispPage(
                     )
                 }
             }
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(12.dp))
             content()
         }
     }
