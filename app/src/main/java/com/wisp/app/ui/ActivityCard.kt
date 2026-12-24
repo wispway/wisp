@@ -40,7 +40,6 @@ fun ActivityCard(
     modifier: Modifier = Modifier,
     onOpenConnections: (() -> Unit)? = null,
     onTestLatency: (() -> Unit)? = null,
-    live: Boolean = true,
 ) {
     val c = LocalWispColors.current
     val pad = LocalPageHorizontalPadding.current

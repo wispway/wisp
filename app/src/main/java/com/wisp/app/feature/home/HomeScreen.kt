@@ -128,12 +128,23 @@ fun HomeScreen(
         }
         val nodeId = view.selectedNodeId
 
-        // ---- session activity: one quiet row when disconnected, full card when connected
-        if (!live) {
-            Panel(padding = PaddingValues(0.dp)) {
-                WispRow(title = "网络活动", value = "$connTotal 个连接", onClick = onOpenConnections)
-            }
-        } else {
+        // ---- session activity: expands smoothly while connected; absent (no 0-connection card) when off
+        val anims = com.wisp.app.ui.LocalWispAnimationsEnabled.current
+        androidx.compose.animation.AnimatedVisibility(
+            visible = live,
+            enter = if (anims) {
+                androidx.compose.animation.expandVertically(
+                    animationSpec = androidx.compose.animation.core.spring(stiffness = 360f, dampingRatio = 0.92f),
+                    expandFrom = Alignment.Top,
+                ) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180))
+            } else androidx.compose.animation.EnterTransition.None,
+            exit = if (anims) {
+                androidx.compose.animation.shrinkVertically(
+                    animationSpec = androidx.compose.animation.core.spring(stiffness = 420f, dampingRatio = 0.95f),
+                    shrinkTowards = Alignment.Top,
+                ) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(150))
+            } else androidx.compose.animation.ExitTransition.None,
+        ) {
             val selectedNode = nodeId?.let { id -> config.nodes.firstOrNull { it.id == id } }
             ActivityCard(
                 traffic = traffic,
@@ -143,7 +154,6 @@ fun HomeScreen(
                 showStrip = true,
                 onOpenConnections = onOpenConnections,
                 onTestLatency = nodeId?.let { id -> { graph.connectivityTester.testNode(config.id, id) } },
-                live = live,
             )
         }
 
@@ -166,7 +176,6 @@ fun HomeScreen(
                 dismiss = { graph.controller.dismissError() },
             )
         }
-
         Spacer(Modifier.height(16.dp))
         Panel(padding = PaddingValues(0.dp)) {
             WispRow(
@@ -230,6 +239,7 @@ private fun ConnectivityTestRow(
 ) {
     val c = LocalWispColors.current
     val display = com.wisp.app.ui.connectivityRowDisplay(connectivity)
+    val valueMinWidth = 96.dp
     Row(Modifier.fillMaxWidth().heightIn(min = 57.dp), verticalAlignment = Alignment.CenterVertically) {
         Pressable(onClick = onTestAll, modifier = Modifier.weight(1f)) {
             Row(
@@ -249,7 +259,7 @@ private fun ConnectivityTestRow(
                 Modifier.heightIn(min = 57.dp).padding(start = 8.dp, end = 20.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(Modifier.widthIn(min = 84.dp), contentAlignment = Alignment.CenterEnd) {
+                Box(Modifier.widthIn(min = valueMinWidth), contentAlignment = Alignment.CenterEnd) {
                     if (display.text != null) {
                         Text(
                             display.text,

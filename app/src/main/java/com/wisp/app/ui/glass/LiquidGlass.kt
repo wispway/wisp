@@ -60,6 +60,11 @@ fun glassTierFor(sdkInt: Int, hardwareAccelerated: Boolean, lowRamDevice: Boolea
     else -> GlassTier.BLUR
 }
 
+internal fun isLowRamDevice(ctx: android.content.Context): Boolean {
+    val am = ctx.getSystemService(ActivityManager::class.java)
+    return am?.isLowRamDevice == true
+}
+
 /** Pure function mirrored by the AGSL lens profile; unit-tested for bounded, non-inverting offsets. */
 fun lensEdgeOffset(edgeDistancePx: Float, strengthPx: Float): Float {
     if (strengthPx <= 0f || edgeDistancePx < 0f) return 0f
@@ -178,7 +183,7 @@ private class GlassSourceNode(var state: WispGlassState) : Modifier.Node(),
 
     override fun ContentDrawScope.draw() {
         val hardware = drawContext.canvas.nativeCanvas.isHardwareAccelerated
-        val tier = glassTierFor(Build.VERSION.SDK_INT, hardware, false)
+        val tier = glassTierFor(Build.VERSION.SDK_INT, hardware, isLowRamDevice(currentValueOf(LocalContext)))
         if (tier == GlassTier.SOLID || area.positionOnScreen.isUnspecified || size.minDimension < 1f) {
             area.contentLayer?.let { layer ->
                 area.contentLayer = null
@@ -288,7 +293,7 @@ private class LiquidGlassNode(
     }
 
     override fun ContentDrawScope.draw() {
-        val lowRam = isLowRam()
+        val lowRam = isLowRamDevice(currentValueOf(LocalContext))
         val hardware = drawContext.canvas.nativeCanvas.isHardwareAccelerated
         val tier = if (enabled) glassTierFor(Build.VERSION.SDK_INT, hardware, lowRam) else GlassTier.SOLID
         if (tier == GlassTier.SOLID || positionOnScreen.isUnspecified || nodeSize.minDimension < 1f) {
@@ -376,12 +381,6 @@ private class LiquidGlassNode(
             cornerRadius = androidx.compose.ui.geometry.CornerRadius(r.coerceAtMost(size.minDimension / 2f), r.coerceAtMost(size.minDimension / 2f)),
             style = Stroke(width = strokeWidth),
         )
-    }
-
-    private fun isLowRam(): Boolean {
-        val ctx = currentValueOf(LocalContext)
-        val am = ctx.getSystemService(ActivityManager::class.java)
-        return am?.isLowRamDevice == true
     }
 
     @RequiresApi(33)

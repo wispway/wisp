@@ -69,6 +69,7 @@ import com.wisp.app.ui.WispSegment
 import com.wisp.app.ui.WispType
 import com.wisp.app.ui.delayForNode
 import com.wisp.app.ui.kernelTargetName
+import com.wisp.app.ui.pressFeedback
 import com.wisp.app.ui.latencyFor
 import com.wisp.app.ui.nodeProtocolLabel
 import com.wisp.app.ui.resolveFromGroup
@@ -118,9 +119,7 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 57.dp)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
+                    .pressFeedback(
                         role = Role.Button,
                         onClick = {
                             when {
@@ -152,9 +151,7 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 57.dp)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
+                    .pressFeedback(
                         role = Role.Button,
                         onClick = {
                             sheets.open(SheetSpec("proxy-scheme") { ctl ->
@@ -529,9 +526,7 @@ private fun GroupsSection(graph: AppGraph, config: WispConfig, state: RunState, 
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 54.dp)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
+                        .pressFeedback(
                             enabled = !isAuto && group.type == GroupType.SELECT,
                             role = Role.RadioButton,
                             onClick = { graph.controller.selectGroupMember(group.id, memberId) },

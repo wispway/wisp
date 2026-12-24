@@ -257,7 +257,7 @@ private fun BottomBar(tab: Int, onSelect: (Int) -> Unit) {
     val shape = RoundedCornerShape(33.dp)
     val indexAnim by animateFloatAsState(
         tab.coerceIn(0, tabs.lastIndex).toFloat(),
-        animationSpec = spring(stiffness = 560f, dampingRatio = 0.8f),
+        animationSpec = wispSpringSpec(LocalWispAnimationsEnabled.current, stiffness = 560f, dampingRatio = 0.8f),
         label = "navLens",
     )
     val shellModifier = if (glassState != null) {

@@ -1,9 +1,18 @@
 package com.wisp.app.ui
 
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import com.wisp.app.ui.glass.liquidGlass
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -22,6 +31,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -50,35 +60,50 @@ import androidx.compose.ui.semantics.selected
  */
 @Composable
 fun SheetHost(stack: List<SheetSpec>, controller: SheetController) {
-    val current = stack.lastOrNull() ?: return
+    val target = stack.lastOrNull()
+    var renderedSpec by remember { mutableStateOf<SheetSpec?>(null) }
+    val progress = remember { Animatable(0f) }
+    val anims = LocalWispAnimationsEnabled.current
+
+    // Interruptible enter/exit: closing mid-entry reverses from current progress; reopening mid-exit
+    // never flashes a new sheet. With animations disabled both directions snap without delay.
+    LaunchedEffect(target, anims) {
+        if (target != null) {
+            renderedSpec = target
+            if (!anims) progress.snapTo(1f)
+            else progress.animateTo(1f, androidx.compose.animation.core.spring(stiffness = 520f, dampingRatio = 0.88f))
+        } else {
+            if (renderedSpec == null) return@LaunchedEffect
+            if (!anims) progress.snapTo(0f)
+            else progress.animateTo(0f, androidx.compose.animation.core.spring(stiffness = 560f, dampingRatio = 0.92f))
+            renderedSpec = null
+        }
+    }
+
+    val current = renderedSpec ?: return
     val c = LocalWispColors.current
-    BackHandler(onBack = { controller.close() })
-    var shown by remember(current.id) { mutableStateOf(false) }
-    LaunchedEffect(current.id) { shown = true }
-    val progress by animateFloatAsState(
-        if (shown) 1f else 0f,
-        animationSpec = androidx.compose.animation.core.spring(stiffness = 520f, dampingRatio = 0.88f),
-        label = "sheet",
-    )
+    if (target != null) {
+        BackHandler(onBack = { controller.close() })
+    }
     val glassState = com.wisp.app.ui.glass.LocalWispGlassState.current
     val glassStyle = com.wisp.app.ui.glass.rememberLiquidGlassStyle()
     Box(
         Modifier
             .fillMaxSize()
-            .background(c.scrim.copy(alpha = c.scrim.alpha * progress.coerceIn(0f, 1f)))
+            .drawBehind {
+                val p = progress.value.coerceIn(0f, 1f)
+                drawRect(color = c.scrim.copy(alpha = c.scrim.alpha * p))
+            }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = { controller.close() },
+                onClick = { if (target != null) controller.close() },
             ),
     ) {
         Box(
             Modifier
                 .fillMaxSize()
-                .padding(top = 56.dp, start = 8.dp, end = 8.dp, bottom = 10.dp)
-                .graphicsLayer {
-                    translationY = (1f - progress.coerceIn(0f, 1f)) * 180.dp.toPx()
-                },
+                .padding(top = 56.dp, start = 8.dp, end = 8.dp, bottom = 10.dp),
             contentAlignment = Alignment.BottomCenter,
         ) {
             // Glass shell rim around a solid, legible body: lists and text never sit on blur.
@@ -87,8 +112,14 @@ fun SheetHost(stack: List<SheetSpec>, controller: SheetController) {
             } else {
                 Modifier.background(c.glass, RoundedCornerShape(30.dp)).border(1.dp, c.lip, RoundedCornerShape(30.dp))
             }
+            val bottomClearance = with(LocalDensity.current) { 28.dp.toPx() }
             Column(
                 modifier = Modifier
+                    .graphicsLayer {
+                        val p = progress.value.coerceIn(0f, 1f)
+                        // Slide the full shell height + bottom clearance so exit never vanishes mid-screen.
+                        translationY = (1f - p) * (size.height.toFloat() + bottomClearance)
+                    }
                     .fillMaxWidth()
                     .then(shellMod)
                     .clickable(
@@ -200,15 +231,20 @@ fun SheetRow(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (checked != null) {
-            if (checked) {
-                androidx.compose.material3.Icon(
-                    WispIcons.Check,
-                    contentDescription = null,
-                    tint = c.accent,
-                    modifier = Modifier.padding(end = 2.dp).height(21.dp),
-                )
-            } else {
-                Spacer(Modifier.width(21.dp))
+            Box(Modifier.width(23.dp), contentAlignment = Alignment.CenterStart) {
+                val anims = LocalWispAnimationsEnabled.current
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = checked,
+                    enter = if (anims) fadeIn() + scaleIn(initialScale = 0.72f) else EnterTransition.None,
+                    exit = if (anims) fadeOut() + scaleOut(targetScale = 0.72f) else ExitTransition.None,
+                ) {
+                    androidx.compose.material3.Icon(
+                        WispIcons.Check,
+                        contentDescription = null,
+                        tint = c.accent,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
             }
         }
         GrowText(title = title, subtitle = subtitle, modifier = Modifier.weight(1f), titleColor = titleColor)

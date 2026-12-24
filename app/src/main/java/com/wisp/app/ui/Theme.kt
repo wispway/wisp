@@ -162,7 +162,11 @@ fun WispTheme(darkOverride: Boolean? = null, content: @Composable () -> Unit) {
             outline = colors.quiet,
         )
     }
-    CompositionLocalProvider(LocalWispColors provides colors) {
+    val animationsEnabled = rememberWispAnimationsEnabled()
+    CompositionLocalProvider(
+        LocalWispColors provides colors,
+        LocalWispAnimationsEnabled provides animationsEnabled,
+    ) {
         MaterialTheme(colorScheme = scheme, content = content)
     }
 }

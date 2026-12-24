@@ -92,6 +92,7 @@ import com.wisp.app.ui.formatDurationHms
 import com.wisp.app.ui.formatTime
 import com.wisp.app.ui.kernelTargetName
 import com.wisp.app.ui.latencyFor
+import com.wisp.app.ui.pressFeedback
 import com.wisp.app.ui.shareTextFile
 import com.wisp.app.ui.writeTextToUri
 import com.wisp.core.model.WispConfig
@@ -122,10 +123,27 @@ fun ConnectionsLogsScreen(
         return
     }
     val live = state.phase == ConnPhase.CONNECTED
+    val anims = com.wisp.app.ui.LocalWispAnimationsEnabled.current
     WispPage(title = "连接") {
-        if (live) {
-            LiveTrafficCard(graph, state)
-            Spacer(Modifier.height(14.dp))
+        androidx.compose.animation.AnimatedVisibility(
+            visible = live,
+            enter = if (anims) {
+                androidx.compose.animation.expandVertically(
+                    animationSpec = androidx.compose.animation.core.spring(stiffness = 360f, dampingRatio = 0.92f),
+                    expandFrom = Alignment.Top,
+                ) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180))
+            } else androidx.compose.animation.EnterTransition.None,
+            exit = if (anims) {
+                androidx.compose.animation.shrinkVertically(
+                    animationSpec = androidx.compose.animation.core.spring(stiffness = 420f, dampingRatio = 0.95f),
+                    shrinkTowards = Alignment.Top,
+                ) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(150))
+            } else androidx.compose.animation.ExitTransition.None,
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                LiveTrafficCard(graph, state)
+                Spacer(Modifier.height(14.dp))
+            }
         }
         GroupTitle("流量统计", Modifier.padding(start = 0.dp, top = 0.dp))
         UsageTab(graph)
@@ -244,7 +262,6 @@ private fun LiveTrafficCard(graph: AppGraph, state: RunState) {
         latency = latencyNode?.let { connectivity.stateFor(latencyProfileId ?: it.id, it) },
         showStrip = false,
         onOpenConnections = null,
-        live = true,
         onTestLatency = nodeId?.let { id ->
             latencyProfileId?.let { pid -> { graph.connectivityTester.testNode(pid, id) } }
         },
@@ -325,9 +342,7 @@ private fun ActiveConnectionsList(graph: AppGraph, state: RunState, sheets: Shee
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 57.dp)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
+                    .pressFeedback(
                         role = Role.Button,
                         onClick = {
                             sheets.open(SheetSpec("flow-${conn.id}") { ctl -> FlowSheet(graph, cfg, conn, ctl) })

@@ -258,14 +258,15 @@ internal fun Modifier.pressFeedback(
 ): Modifier {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val anims = LocalWispAnimationsEnabled.current
     val scale by animateFloatAsState(
         if (pressed && enabled) 0.976f else 1f,
-        animationSpec = spring(stiffness = 680f, dampingRatio = 0.9f),
+        animationSpec = wispSpringSpec(anims, stiffness = 680f, dampingRatio = 0.9f),
         label = "pressScale",
     )
     val alpha by animateFloatAsState(
         if (pressed && enabled) 0.8f else 1f,
-        animationSpec = spring(stiffness = 760f, dampingRatio = 1f),
+        animationSpec = wispSpringSpec(anims, stiffness = 760f, dampingRatio = 1f),
         label = "pressAlpha",
     )
     val action = if (checked == null) {
@@ -457,7 +458,9 @@ fun PowerToggle(
 fun WispToggle(checked: Boolean, modifier: Modifier = Modifier, enabled: Boolean = true) {
     val c = LocalWispColors.current
     val animated by animateFloatAsState(
-        if (checked) 1f else 0f, animationSpec = spring(stiffness = 700f, dampingRatio = 1f), label = "toggle",
+        if (checked) 1f else 0f,
+        animationSpec = wispSpringSpec(LocalWispAnimationsEnabled.current, stiffness = 700f, dampingRatio = 1f),
+        label = "toggle",
     )
     // A spring can overshoot on reversal. Move the thumb without changing its measured size.
     val progress = animated.coerceIn(0f, 1f)
@@ -545,7 +548,7 @@ fun WispSegment(
         val boundedIndex = selectedIndex.coerceIn(0, count - 1)
         val indexAnim by animateFloatAsState(
             boundedIndex.toFloat(),
-            animationSpec = spring(stiffness = 620f, dampingRatio = 0.86f),
+            animationSpec = wispSpringSpec(LocalWispAnimationsEnabled.current, stiffness = 620f, dampingRatio = 0.86f),
             label = "segmentIndex",
         )
         BoxWithConstraints(Modifier.fillMaxWidth()) {

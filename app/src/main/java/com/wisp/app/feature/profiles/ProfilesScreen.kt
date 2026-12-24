@@ -77,6 +77,7 @@ import com.wisp.app.ui.WispType
 import com.wisp.app.ui.changeSummaryText
 import com.wisp.app.ui.expireLabel
 import com.wisp.app.ui.formatTrafficAmount
+import com.wisp.app.ui.pressFeedback
 import com.wisp.app.ui.relativeTime
 import com.wisp.app.ui.suggestedExportName
 import com.wisp.app.ui.writeTextToUri
@@ -384,70 +385,74 @@ fun ProfilesScreen(
         val sorted = index.profiles.sortedWith(
             compareByDescending<ProfileSummary> { it.id == index.currentId }.thenBy { it.name },
         )
-        sorted.forEach { p ->
-            val update = state.updates[p.id]
-            val issues = remember(p.resourceWarnings, p.scheme, p.id, state.runtimeWarnings, state.runningProfileId) {
-                val runtime = if (state.runningProfileId == p.id) state.runtimeWarnings else emptyList()
-                ImportOutcomeMapper.map(ImportReport(true, warnings = p.activeResourceWarnings() + runtime)).resourceIssues
-            }
-            ProfileCard(
-                profile = p,
-                isCurrent = p.id == index.currentId,
-                busy = busy != null || update?.busy == true,
-                update = update,
-                issues = issues,
-                onSelect = { graph.controller.selectProfile(p.id) },
-                onUpdate = { graph.controller.updateProfileFromUi(p.id) },
-                onApplyPending = { graph.controller.applyPending(p.id) },
-                onShowIssues = {
-                    val specId = "issues-${p.id}"
-                    sheets.open(SheetSpec(specId) { ctl -> ResourceIssueSheet(ctl, p, issues, onRetry = {
-                        ctl.close()
-                        graph.controller.retryResourcesFromUi(p.id)
-                    }) })
-                },
-                onManage = {
-                    sheets.open(SheetSpec("profile-detail-${p.id}") { ctl ->
-                        ProfileDetailSheet(
-                            controller = ctl,
-                            graph = graph,
-                            profile = p,
-                            onRename = { renameTarget = p },
-                            onExport = { exportTarget = p to false },
-                            onShare = { exportTarget = p to true },
-                            onReplaceLocal = if (p.sourceUrl.isNullOrBlank()) {
-                                {
-                                    sheets.open(SheetSpec("local-replace-${p.id}") { rc ->
-                                        LocalReplaceSheet(
-                                            controller = rc,
-                                            onFile = {
-                                                replaceTargetId = p.id
-                                                runCatching {
-                                                    updateFileLauncher.launch(arrayOf("application/json", "text/plain", "application/x-yaml", "text/yaml", "*/*"))
-                                                }.onFailure { toast("无法打开系统文件选择器") }
-                                            },
-                                            onPaste = {
-                                                rc.replace(SheetSpec("local-replace-paste-${p.id}") { pc ->
-                                                    PasteSheet(pc, title = "粘贴替换内容", confirmLabel = "更新") { text, _ ->
-                                                        pc.close()
-                                                        scope.launch {
-                                                            busy = "正在更新配置…"
-                                                            val r = withContext(Dispatchers.IO) { graph.controller.updateProfile(p.id, text) }
-                                                            busy = null
-                                                            openResult(p.id, ImportOutcomeMapper.map(r))
+        // One continuous grouped list separated by hairlines rather than a stacked card per profile (PRD §3.7 C).
+        Panel(padding = PaddingValues(0.dp)) {
+            sorted.forEachIndexed { idx, p ->
+                if (idx > 0) RowDivider()
+                val update = state.updates[p.id]
+                val issues = remember(p.resourceWarnings, p.scheme, p.id, state.runtimeWarnings, state.runningProfileId) {
+                    val runtime = if (state.runningProfileId == p.id) state.runtimeWarnings else emptyList()
+                    ImportOutcomeMapper.map(ImportReport(true, warnings = p.activeResourceWarnings() + runtime)).resourceIssues
+                }
+                ProfileCard(
+                    profile = p,
+                    isCurrent = p.id == index.currentId,
+                    busy = busy != null || update?.busy == true,
+                    update = update,
+                    issues = issues,
+                    onSelect = { graph.controller.selectProfile(p.id) },
+                    onUpdate = { graph.controller.updateProfileFromUi(p.id) },
+                    onApplyPending = { graph.controller.applyPending(p.id) },
+                    onShowIssues = {
+                        val specId = "issues-${p.id}"
+                        sheets.open(SheetSpec(specId) { ctl -> ResourceIssueSheet(ctl, p, issues, onRetry = {
+                            ctl.close()
+                            graph.controller.retryResourcesFromUi(p.id)
+                        }) })
+                    },
+                    onManage = {
+                        sheets.open(SheetSpec("profile-detail-${p.id}") { ctl ->
+                            ProfileDetailSheet(
+                                controller = ctl,
+                                graph = graph,
+                                profile = p,
+                                onRename = { renameTarget = p },
+                                onExport = { exportTarget = p to false },
+                                onShare = { exportTarget = p to true },
+                                onReplaceLocal = if (p.sourceUrl.isNullOrBlank()) {
+                                    {
+                                        sheets.open(SheetSpec("local-replace-${p.id}") { rc ->
+                                            LocalReplaceSheet(
+                                                controller = rc,
+                                                onFile = {
+                                                    replaceTargetId = p.id
+                                                    runCatching {
+                                                        updateFileLauncher.launch(arrayOf("application/json", "text/plain", "application/x-yaml", "text/yaml", "*/*"))
+                                                    }.onFailure { toast("无法打开系统文件选择器") }
+                                                },
+                                                onPaste = {
+                                                    rc.replace(SheetSpec("local-replace-paste-${p.id}") { pc ->
+                                                        PasteSheet(pc, title = "粘贴替换内容", confirmLabel = "更新") { text, _ ->
+                                                            pc.close()
+                                                            scope.launch {
+                                                                busy = "正在更新配置…"
+                                                                val r = withContext(Dispatchers.IO) { graph.controller.updateProfile(p.id, text) }
+                                                                busy = null
+                                                                openResult(p.id, ImportOutcomeMapper.map(r))
+                                                            }
                                                         }
-                                                    }
-                                                })
-                                            },
-                                        )
-                                    })
-                                }
-                            } else null,
-                            onDelete = { deleteTarget = p },
-                        )
-                    })
-                },
-            )
+                                                    })
+                                                },
+                                            )
+                                        })
+                                    }
+                                } else null,
+                                onDelete = { deleteTarget = p },
+                            )
+                        })
+                    },
+                )
+            }
         }
         Spacer(Modifier.height(8.dp))
     }
@@ -530,17 +535,12 @@ private fun ProfileCard(
     val userinfo = profile.userinfo
     val retry = update?.takeIf { it.resourceRetry }
     val refresh = update?.takeUnless { it.resourceRetry }
-    Panel(modifier = Modifier.padding(bottom = 16.dp), padding = PaddingValues(0.dp)) {
+    Column(Modifier.fillMaxWidth()) {
         // header: name + source line, current badge / set-current action (tapping the text opens management)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    role = Role.Button,
-                    onClick = onManage,
-                )
+                .pressFeedback(role = Role.Button, onClick = onManage)
                 .semantics { contentDescription = "${profile.name}，管理配置" }
                 .padding(horizontal = 20.dp, vertical = 15.dp),
             verticalAlignment = Alignment.CenterVertically,

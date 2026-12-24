@@ -34,6 +34,7 @@ import com.wisp.app.ui.SheetController
 import com.wisp.app.ui.SheetSpec
 import com.wisp.app.ui.WispType
 import com.wisp.app.ui.nodeProtocolLabel
+import com.wisp.app.ui.pressFeedback
 import com.wisp.core.model.WispConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -110,7 +111,7 @@ private fun CrossHitRow(hit: CrossNodeHit, onClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 58.dp)
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
+            .pressFeedback(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
