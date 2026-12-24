@@ -16,6 +16,7 @@ sealed interface SpeedState {
     data object Testing : SpeedState
     data class Success(val delayMs: Int, val atMs: Long) : SpeedState
     data object Failed : SpeedState
+    data object Cancelled : SpeedState
 }
 
 /**

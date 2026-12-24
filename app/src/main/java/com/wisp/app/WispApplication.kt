@@ -1,11 +1,17 @@
 package com.wisp.app
 
+import android.app.ActivityManager
 import android.app.Application
+import android.os.Build
+import android.os.Process
 import android.util.Log
 import com.wisp.app.corebridge.CoreBridge
+import com.wisp.app.corebridge.IsolatedProbeTransport
 import com.wisp.app.corebridge.KernelProbeTransport
 import com.wisp.app.data.AndroidDiagnosticsIo
+import com.wisp.app.data.ConnectivityTester
 import com.wisp.app.data.ConnectionStore
+import com.wisp.app.data.buildProbeCatalog
 import com.wisp.app.data.DiagnosticsRunner
 import com.wisp.app.data.LogStore
 import com.wisp.app.data.MaintenanceStore
@@ -27,7 +33,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class AppGraph(val app: Application) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -48,6 +56,8 @@ class AppGraph(val app: Application) {
     val nodeProbe = NodeProbe(probeTransport)
     val speedTester = SpeedTester(scope, nodeProbe)
     val diagnosticsRunner = DiagnosticsRunner(AndroidDiagnosticsIo(app, nodeProbe))
+    private val isolatedProbeTransport = IsolatedProbeTransport(app, scope)
+    private val isolatedProbe = NodeProbe(isolatedProbeTransport)
     val notifications = ConnectionNotification(app)
     val maintenanceNotifications = MaintenanceNotification(app)
     val autoUpdateScheduler = AndroidAutoUpdateScheduler(app)
@@ -61,6 +71,7 @@ class AppGraph(val app: Application) {
         kernelCheck = { json -> bridge.checkConfig(json) },
         temporaryRuleStore = temporaryRuleStore,
     )
+    private val networkEnv = com.wisp.app.service.network.AndroidNetworkEnvironment(app)
     val controller = RunController(
         app = app,
         scope = scope,
@@ -76,10 +87,30 @@ class AppGraph(val app: Application) {
         autoUpdateScheduler = autoUpdateScheduler,
         maintenanceNotifications = maintenanceNotifications,
         usageStore = usageStore,
-        networkEnv = com.wisp.app.service.network.AndroidNetworkEnvironment(app),
+        networkEnv = networkEnv,
         nodeProbe = nodeProbe,
         groupStrategyStore = groupStrategyStore,
         temporaryRuleStore = temporaryRuleStore,
+    )
+    /** Cross-profile manual connectivity test over the isolated `:probe` process (PRD §3.7 A). */
+    val connectivityTester = ConnectivityTester(
+        scope = scope,
+        catalogProvider = {
+            withContext(Dispatchers.IO) {
+                val summaries = repository.index.value.profiles.toList()
+                val configs = LinkedHashMap<String, com.wisp.core.model.WispConfig>()
+                for (summary in summaries) {
+                    val loaded = repository.loadProfile(summary.id)
+                    if (loaded != null) configs[summary.id] = loaded.config
+                }
+                buildProbeCatalog(summaries, configs, System.currentTimeMillis())
+            }
+        },
+        probe = isolatedProbe,
+        session = isolatedProbeTransport,
+        addressChecker = { url -> http.checkSubscriptionAddress(url) },
+        networkEnv = networkEnv,
+        catalogChanges = merge(repository.index, nodePrefs.state),
     )
     val ready = CompletableDeferred<Unit>()
 
@@ -98,6 +129,7 @@ class AppGraph(val app: Application) {
                 runCatching { bridge.ensureSetup() }
                     .onFailure { logStore.add(LogStore.LEVEL_WARN, "内核初始化失败：${it.message}") }
                 repository.initialize()
+                runCatching { connectivityTester.start() }
                 // Re-assert existing plans (replaces jobs after boot/app update; cancels disabled ones).
                 maintenanceStore.state.value.auto.forEach { (id, prefs) ->
                     if (prefs.jobId != 0) runCatching { autoUpdateScheduler.schedule(id, prefs) }
@@ -120,7 +152,20 @@ class WispApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // The isolated probe process must never construct AppGraph: it would call Libbox.setup
+        // with the main command port/working dir and fight the VPN service's globals.
+        if (isProbeProcess()) return
         graph = AppGraph(this)
         graph.start()
+    }
+
+    private fun isProbeProcess(): Boolean {
+        val name = if (Build.VERSION.SDK_INT >= 28) {
+            Application.getProcessName()
+        } else {
+            val am = getSystemService(ActivityManager::class.java)
+            am?.runningAppProcesses?.firstOrNull { it.pid == Process.myPid() }?.processName
+        }
+        return name == "$packageName:probe"
     }
 }

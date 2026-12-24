@@ -22,6 +22,12 @@ class WispHttp {
         .followSslRedirects(false)
         .build()
 
+    private val addressCheckClient = subscriptionClient.newBuilder()
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
+        .callTimeout(8, TimeUnit.SECONDS)
+        .build()
+
     private val resourceClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
@@ -69,6 +75,41 @@ class WispHttp {
             throw SubFetchException(Codes.E_SUB_005, "网络或读取失败：${e.javaClass.simpleName}")
         } catch (e: IllegalArgumentException) {
             throw SubFetchException(Codes.E_SUB_005, "订阅地址无效")
+        }
+    }
+
+    /**
+     * Bounded, read-only subscription URL reachability check (CONTRACT §12.3).
+     * Uses the same UA, redirect policy and TLS constraints as subscription downloads, but never
+     * imports content, writes files or touches lastSuccessAt. Returns null on HTTP 2xx headers or a
+     * short sanitized reason that never contains the URL, path, query or credentials.
+     */
+    suspend fun checkSubscriptionAddress(url: String): String? {
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return "订阅地址无效"
+        val request = try {
+            Request.Builder().url(url).header("User-Agent", "Wisp/${com.wisp.app.BuildConfig.VERSION_NAME}").build()
+        } catch (_: Throwable) {
+            return "订阅地址无效"
+        }
+        return kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
+            val call = addressCheckClient.newCall(request)
+            continuation.invokeOnCancellation { runCatching { call.cancel() } }
+            val outcome: String? = try {
+                call.execute().use { response ->
+                    if (response.isSuccessful) null else "订阅服务器返回 HTTP ${response.code}"
+                }
+            } catch (e: SocketTimeoutException) {
+                "地址连接超时"
+            } catch (e: InterruptedIOException) {
+                "地址连接超时"
+            } catch (e: IllegalArgumentException) {
+                "订阅地址无效"
+            } catch (e: Throwable) {
+                if (!continuation.isCancelled) "网络连接失败（${e.javaClass.simpleName}）" else null
+            }
+            if (continuation.isActive) {
+                continuation.resumeWith(Result.success(outcome))
+            }
         }
     }
 

@@ -68,6 +68,11 @@
         </service>
 
         <service
+            android:name=".service.ProbeHostService"
+            android:process=":probe"
+            android:exported="false" />
+
+        <service
             android:name=".service.AutoUpdateJobService"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />

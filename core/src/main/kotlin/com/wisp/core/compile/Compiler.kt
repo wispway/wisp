@@ -433,9 +433,9 @@ object Compiler {
         }.toString()
     }
 
-    private fun compileNode(node: Node): JsonObject = buildJsonObject {
+    internal fun compileNode(node: Node, tag: String = node.id): JsonObject = buildJsonObject {
         put("type", node.type)
-        put("tag", node.id)
+        put("tag", tag)
         put("server", node.server)
         put("server_port", node.port)
         put("domain_resolver", DNS_DIRECT)

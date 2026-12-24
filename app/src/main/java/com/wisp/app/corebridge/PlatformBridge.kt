@@ -47,7 +47,7 @@ private class Interfaces(private val items: Iterator<LibboxNetworkInterface>) : 
  */
 class PlatformBridge(
     private val context: Context,
-    private val vpn: android.net.VpnService,
+    private val vpn: android.net.VpnService?,
     private val attachTun: (android.os.ParcelFileDescriptor) -> Int,
     private val protectHandler: (Int) -> Boolean,
 ) : PlatformInterface {
@@ -126,8 +126,9 @@ class PlatformBridge(
     }
 
     override fun openTun(options: TunOptions?): Int {
+        val service = vpn ?: throw IllegalStateException("android: isolated probe has no tun")
         if (options == null) throw IllegalStateException("android: missing tun options")
-        return attachTun(vpn.establishTun(options))
+        return attachTun(service.establishTun(options))
     }
 
     override fun autoDetectInterfaceControl(fd: Int) {

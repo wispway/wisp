@@ -1,0 +1,110 @@
+package com.wisp.core.compile
+
+import com.wisp.core.model.Node
+import com.wisp.core.model.Reserved
+import com.wisp.core.util.NetUtil
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
+
+/** One unique outbound in the isolated probe process (tag already namespaces equivalence hash). */
+data class ProbeOutboundSpec(val tag: String, val node: Node)
+
+/**
+ * Compiles a standalone, non-TUN sing-box config used ONLY inside the dedicated `:probe` process
+ * (CONTRACT §12.1). It binds loopback-only authenticated SOCKS listeners on dynamically chosen
+ * ports, has no TUN inbound, no business rules and no shared selector cache, so testing nodes never
+ * touches the main VPN service, system routes, group choices or `selector.db`.
+ */
+object ProbeCompiler {
+    private val json = Json { prettyPrint = true }
+
+    fun compile(
+        outbounds: List<ProbeOutboundSpec>,
+        slotPorts: List<Int>,
+        secret: String,
+        dnsServer: String = "223.5.5.5",
+    ): String {
+        require(slotPorts.size == ProbeSpec.SLOT_COUNT) { "需要 ${ProbeSpec.SLOT_COUNT} 个探测端口" }
+        require(slotPorts.distinct().size == slotPorts.size) { "探测端口不能重复" }
+        require(slotPorts.all { it in 1024..65535 }) { "探测端口超出范围" }
+        require(secret.isNotBlank() && secret.none { it == '\r' || it == '\n' }) { "探测密钥无效" }
+        require(NetUtil.isIpv4(dnsServer)) { "直连 DNS 需为 IPv4 地址" }
+
+        val memberTags = outbounds.map { it.tag }.distinct()
+        val selectorMembers = memberTags.ifEmpty { listOf(Reserved.DIRECT_OUTBOUND) }
+
+        val root = buildJsonObject {
+            put("log", buildJsonObject {
+                put("level", "warn")
+                put("timestamp", true)
+            })
+            // Explicitly disabled; the isolated working directory is also deleted on cleanup.
+            putJsonObject("experimental") {
+                putJsonObject("cache_file") { put("enabled", false) }
+            }
+            put("dns", buildJsonObject {
+                putJsonArray("servers") {
+                    add(buildJsonObject {
+                        put("type", "udp")
+                        put("tag", Compiler.DNS_DIRECT)
+                        put("server", dnsServer)
+                    })
+                }
+                put("final", Compiler.DNS_DIRECT)
+            })
+            putJsonArray("inbounds") {
+                for (slot in 0 until ProbeSpec.SLOT_COUNT) {
+                    add(buildJsonObject {
+                        put("type", "socks")
+                        put("tag", ProbeSpec.inboundTag(slot))
+                        put("listen", "127.0.0.1")
+                        put("listen_port", slotPorts[slot])
+                        putJsonArray("users") {
+                            add(buildJsonObject {
+                                put("username", ProbeSpec.USERNAME)
+                                put("password", secret)
+                            })
+                        }
+                    })
+                }
+            }
+            putJsonArray("outbounds") {
+                add(buildJsonObject {
+                    put("type", "direct")
+                    put("tag", Reserved.DIRECT_OUTBOUND)
+                })
+                for (spec in outbounds) add(Compiler.compileNode(spec.node, spec.tag))
+                for (slot in 0 until ProbeSpec.SLOT_COUNT) {
+                    add(buildJsonObject {
+                        put("type", "selector")
+                        put("tag", ProbeSpec.selectorTag(slot))
+                        putJsonArray("outbounds") { selectorMembers.forEach { add(JsonPrimitive(it)) } }
+                        put("default", selectorMembers.first())
+                    })
+                }
+            }
+            put("route", buildJsonObject {
+                putJsonArray("rules") {
+                    for (slot in 0 until ProbeSpec.SLOT_COUNT) {
+                        add(buildJsonObject {
+                            putJsonArray("inbound") { add(JsonPrimitive(ProbeSpec.inboundTag(slot))) }
+                            put("action", "route")
+                            put("outbound", ProbeSpec.selectorTag(slot))
+                        })
+                    }
+                    add(buildJsonObject { put("action", "sniff") })
+                }
+                put("final", selectorMembers.first())
+                put("auto_detect_interface", true)
+                put("default_domain_resolver", Compiler.DNS_DIRECT)
+            })
+        }
+        return json.encodeToString(kotlinx.serialization.json.JsonObject.serializer(), root)
+    }
+}
