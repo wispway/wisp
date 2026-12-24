@@ -1,6 +1,7 @@
 package com.wisp.app.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedInputStream
@@ -72,19 +73,16 @@ class NodeProbe(
     ): ProbeOutcome = withContext(Dispatchers.IO) {
         val started = System.nanoTime()
         try {
-            withTimeoutOrNull(timeoutMs + 500L) {
+            withTimeoutOrNull(timeoutMs) {
                 transport.withNode(nodeId) { endpoint ->
                     val elapsedStart = System.nanoTime()
-                    val raw = Socket()
-                    try {
+                    withProbeSocket { raw ->
                         raw.connect(InetSocketAddress("127.0.0.1", endpoint.port), 2_000)
                         raw.soTimeout = timeoutMs.toInt().coerceIn(200, Int.MAX_VALUE)
                         socks5Connect(raw, endpoint, resolveHostPort(url), timeoutMs)
                         val response = execute(raw, url, method, timeoutMs, maxBodyBytes, headers)
                         val elapsed = (System.nanoTime() - elapsedStart) / 1_000_000L
                         ProbeOutcome.Ok(response.copy(elapsedMs = elapsed))
-                    } finally {
-                        runCatching { raw.close() }
                     }
                 }
             } ?: ProbeOutcome.Failed("超时")
@@ -108,18 +106,15 @@ class NodeProbe(
     ): ProbeOutcome = withContext(Dispatchers.IO) {
         val started = System.nanoTime()
         try {
-            withTimeoutOrNull(timeoutMs + 500L) {
+            withTimeoutOrNull(timeoutMs) {
                 val hostPort = resolveHostPort(url)
                 val elapsedStart = System.nanoTime()
-                val raw = Socket()
-                try {
+                withProbeSocket { raw ->
                     raw.connect(InetSocketAddress(hostPort.host, hostPort.port), 2_000)
                     raw.soTimeout = timeoutMs.toInt().coerceIn(200, Int.MAX_VALUE)
                     val response = execute(raw, url, method, timeoutMs, maxBodyBytes, headers)
                     val elapsed = (System.nanoTime() - elapsedStart) / 1_000_000L
                     ProbeOutcome.Ok(response.copy(elapsedMs = elapsed))
-                } finally {
-                    runCatching { raw.close() }
                 }
             } ?: ProbeOutcome.Failed("超时")
         } catch (t: Throwable) {
@@ -142,6 +137,15 @@ class NodeProbe(
         }
         return null
     }
+
+    // Dispatchers.IO alone cannot interrupt a blocking TLS handshake or read. Closing the
+    // socket also releases the kernel slot promptly when a test or its session is cancelled.
+    private suspend fun withProbeSocket(block: (Socket) -> ProbeOutcome): ProbeOutcome =
+        suspendCancellableCoroutine { continuation ->
+            val socket = Socket()
+            continuation.invokeOnCancellation { runCatching { socket.close() } }
+            continuation.resumeWith(runCatching { socket.use(block) })
+        }
 
     private data class HostPort(val host: String, val port: Int)
 
@@ -246,15 +250,38 @@ class NodeProbe(
         val status = parts[1].toIntOrNull() ?: throw IllegalStateException("状态码无效")
         val headers = LinkedHashMap<String, String>()
         while (true) {
-            val line = readLine(input) ?: break
+            val line = readLine(input) ?: error("响应头不完整")
             if (line.isEmpty()) break
             val idx = line.indexOf(':')
             if (idx > 0) headers[line.substring(0, idx).trim().lowercase()] = line.substring(idx + 1).trim()
         }
         val noBody = method.equals("HEAD", true) || status == 204 || status == 304 ||
             (status in 100..199)
-        val body = if (noBody) "" else readBounded(input, headers["content-length"]?.toIntOrNull(), maxBodyBytes)
+        val length = headers["content-length"]?.let { it.toLongOrNull() ?: error("响应长度无效") }
+        if (status == 204 && (headers.containsKey("transfer-encoding") || (length ?: 0L) != 0L)) {
+            error("204 响应包含异常正文")
+        }
+        val body = when {
+            noBody -> ""
+            headers["transfer-encoding"]?.equals("chunked", ignoreCase = true) == true -> readChunks(input, maxBodyBytes)
+            else -> readBounded(input, length?.coerceAtMost(maxBodyBytes.toLong())?.toInt(), maxBodyBytes)
+        }
         return ProbeHttpResponse(status, headers, body, 0)
+    }
+
+    /** Decode framing before parsing exit-IP responses, keeping the same byte cap as fixed bodies. */
+    private fun readChunks(input: InputStream, limit: Int): String {
+        val body = java.io.ByteArrayOutputStream()
+        while (body.size() < limit) {
+            val size = readLine(input)?.substringBefore(';')?.trim()?.toLongOrNull(16)
+                ?.takeIf { it >= 0 } ?: error("分块响应无效")
+            if (size == 0L) break
+            val take = minOf(size, (limit - body.size()).toLong()).toInt()
+            body.write(readExact(input, take))
+            if (body.size() == limit) break
+            check(readLine(input) == "") { "分块响应不完整" }
+        }
+        return body.toString(Charsets.UTF_8.name())
     }
 
     private fun readBounded(input: InputStream, contentLength: Int?, limit: Int): String {
@@ -298,7 +325,7 @@ class NodeProbe(
         var off = 0
         while (off < n) {
             val r = input.read(buf, off, n - off)
-            if (r < 0) throw IllegalStateException("本地测速端口连接中断")
+            if (r < 0) throw IllegalStateException("响应不完整")
             off += r
         }
         return buf

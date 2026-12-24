@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -196,13 +197,15 @@ fun WispApp(graph: AppGraph) {
             )
         }
 
-        // Floating glass capsule tab bar (docs/preview/style.css .tabs).
+        // Fade the list into the navigation surface, not through the text of the tabs.
+        val paper = LocalWispColors.current.paper
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
+                .background(Brush.verticalGradient(0f to paper.copy(alpha = 0f), 0.28f to paper))
                 .navigationBarsPadding()
-                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                .padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 16.dp),
         ) {
             BottomBar(tab = tab, onSelect = {
                 if (it == 2 && tab != 2) proxySection = 0

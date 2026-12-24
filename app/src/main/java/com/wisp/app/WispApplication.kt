@@ -93,6 +93,7 @@ class AppGraph(val app: Application) {
                 // Re-assert existing plans (replaces jobs after boot/app update; cancels disabled ones).
                 maintenanceStore.state.value.auto.forEach { (id, prefs) ->
                     if (prefs.jobId != 0) runCatching { autoUpdateScheduler.schedule(id, prefs) }
+                        .onFailure { logStore.add(LogStore.LEVEL_WARN, "自动更新计划恢复失败") }
                 }
                 runCatching { controller.evaluateAllReminders() }
             } catch (t: Throwable) {

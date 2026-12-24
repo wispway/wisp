@@ -142,18 +142,7 @@ class ProfileStore(val filesDir: File) {
     }
 
     fun writeIndex(index: ProfileIndex) {
-        profilesDir.mkdirs()
-        val json = WispJson.json.encodeToString(index)
-        val tmp = File(profilesDir, "index.json.tmp")
-        tmp.writeText(json)
-        try {
-            Files.move(
-                tmp.toPath(), indexFile.toPath(),
-                StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE,
-            )
-        } catch (_: Throwable) {
-            Files.move(tmp.toPath(), indexFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        }
+        writeTextAtomic(indexFile, WispJson.json.encodeToString(index))
     }
 
     fun writeRevision(profileId: String, revision: String, config: WispConfig, resources: List<CachedResource>) {
@@ -241,15 +230,16 @@ class ProfileStore(val filesDir: File) {
             }
         }
     }
+}
 
-    private fun writeTextAtomic(file: File, text: String) {
-        file.parentFile?.mkdirs()
-        val tmp = File(file.parentFile, file.name + ".tmp")
-        tmp.writeText(text)
-        try {
-            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-        } catch (_: Throwable) {
-            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        }
+/** Replace the last good file only after its complete successor has been written. */
+internal fun writeTextAtomic(file: File, text: String) {
+    file.parentFile?.mkdirs()
+    val tmp = File(file.parentFile, file.name + ".tmp")
+    tmp.writeText(text)
+    try {
+        Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+    } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+        Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
     }
 }

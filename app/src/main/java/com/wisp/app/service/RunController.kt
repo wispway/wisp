@@ -159,7 +159,7 @@ class RunController(
                 if (s.phase == ConnPhase.CONNECTED) {
                     val now = System.currentTimeMillis()
                     _traffic.value = trafficSampler.tick(now, s.status, s.statusAtMs)
-                    recordUsage(s.status, now)
+                    recordUsage(s.status, s.statusAtMs ?: now)
                     usageTicks++
                     if (usageTicks >= USAGE_FLUSH_TICKS) {
                         usageTicks = 0
@@ -420,13 +420,13 @@ class RunController(
         if (summary.sourceUrl.isNullOrBlank()) return
         val generation = maintenanceStore.generation(profileId)
         fun stillWanted(): Boolean =
-            maintenanceStore.get(profileId).enabled &&
+            maintenanceStore.get(profileId).enabled && (!initial.wifiOnly || isOnWifi(app)) &&
                 maintenanceStore.generation(profileId) == generation &&
                 repository.index.value.profiles.any { it.id == profileId }
 
         withContext(Dispatchers.Main.immediate) {
             profileWrites.withLock {
-                if (!stillWanted()) return@withLock
+                if (!stillWanted() || _state.value.updates[profileId]?.busy == true) return@withLock
                 try {
                     when (val outcome = repository.prepareUpdate(profileId, null)) {
                         is PrepareOutcome.Failed -> {
@@ -445,7 +445,9 @@ class RunController(
                         }
                         is PrepareOutcome.Unchanged -> {
                             if (!stillWanted()) return@withLock
-                            repository.markUnchanged(outcome)
+                            gate.withLock {
+                                if (stillWanted()) repository.markUnchanged(outcome)
+                            }
                             if (stillWanted()) {
                                 clearUpdateResult(profileId)
                                 evaluateReminders(profileId)
@@ -455,43 +457,48 @@ class RunController(
                         is PrepareOutcome.Ready -> {
                             val prepared = outcome.prepared
                             try {
-                                if (!stillWanted()) return@withLock
-                                val settings = settingsStore.current()
-                                val sel = SettingsResolver.cleanSelections(prepared.config, settings.savedSelections[profileId].orEmpty())
-                                val session = active
-                                val isCurrent = repository.index.value.currentId == profileId
-                                val runningThis = isCurrent && session != null &&
-                                    session.profile.summary.id == profileId &&
-                                    _state.value.phase != ConnPhase.DISCONNECTED
-                                if (runningThis) {
-                                    if (!repository.stagePending(prepared)) {
+                                // Network and validation run outside the gate. Decide stage vs publish only
+                                // once a concurrent startup, profile switch or reload has committed.
+                                gate.withLock publish@{
+                                    if (!stillWanted()) return@publish
+                                    val settings = settingsStore.current()
+                                    if (!stillWanted()) return@publish
+                                    val sel = SettingsResolver.cleanSelections(prepared.config, settings.savedSelections[profileId].orEmpty())
+                                    val session = active
+                                    val isCurrent = repository.index.value.currentId == profileId
+                                    val runningThis = isCurrent && session != null &&
+                                        session.profile.summary.id == profileId &&
+                                        _state.value.phase != ConnPhase.DISCONNECTED
+                                    if (runningThis) {
+                                        if (!repository.stagePending(prepared)) {
+                                            autoResult(
+                                                profileId,
+                                                UpdateUi(
+                                                    profileId = profileId,
+                                                    ok = false,
+                                                    background = true,
+                                                    error = ErrorCatalog.describe(Codes.E_APP_003, "待应用更新保存失败"),
+                                                ),
+                                            )
+                                            return@publish
+                                        }
+                                        clearUpdateResult(profileId)
+                                        evaluateReminders(profileId)
+                                        logStore.add(LogStore.LEVEL_INFO, "后台更新已暂存，等待应用：${prepared.config.name}")
+                                    } else {
+                                        repository.promote(prepared, sel)
                                         autoResult(
                                             profileId,
                                             UpdateUi(
                                                 profileId = profileId,
-                                                ok = false,
+                                                ok = true,
                                                 background = true,
-                                                error = ErrorCatalog.describe(Codes.E_APP_003, "待应用更新保存失败"),
+                                                changes = prepared.changes.takeIf { !it.isEmpty },
                                             ),
                                         )
-                                        return@withLock
+                                        evaluateReminders(profileId)
+                                        logStore.add(LogStore.LEVEL_INFO, "后台更新已生效：${prepared.config.name}")
                                     }
-                                    clearUpdateResult(profileId)
-                                    evaluateReminders(profileId)
-                                    logStore.add(LogStore.LEVEL_INFO, "后台更新已暂存，等待应用：${prepared.config.name}")
-                                } else {
-                                    repository.promote(prepared, sel)
-                                    autoResult(
-                                        profileId,
-                                        UpdateUi(
-                                            profileId = profileId,
-                                            ok = true,
-                                            background = true,
-                                            changes = prepared.changes.takeIf { !it.isEmpty },
-                                        ),
-                                    )
-                                    evaluateReminders(profileId)
-                                    logStore.add(LogStore.LEVEL_INFO, "后台更新已生效：${prepared.config.name}")
                                 }
                             } finally {
                                 withContext(NonCancellable) { repository.discardIfUncommitted(prepared) }
@@ -519,17 +526,24 @@ class RunController(
     }
 
     /** Saves one profile's auto-update plan, replacing its single scheduled job. */
-    suspend fun setAutoUpdate(profileId: String, prefs: AutoUpdatePrefs): Boolean {
-        val summary = repository.index.value.profiles.firstOrNull { it.id == profileId } ?: return false
-        if (summary.sourceUrl.isNullOrBlank()) return false
-        val saved = maintenanceStore.setAutoUpdate(profileId, prefs) ?: return false
-        runCatching { autoUpdateScheduler.schedule(profileId, saved) }
-        logStore.add(
-            LogStore.LEVEL_INFO,
-            if (saved.enabled) "已设置自动更新：每 ${saved.intervalHours} 小时" else "已关闭自动更新",
-        )
-        return true
-    }
+    suspend fun setAutoUpdate(profileId: String, change: (AutoUpdatePrefs) -> AutoUpdatePrefs): Boolean =
+        gate.withLock {
+            val summary = repository.index.value.profiles.firstOrNull { it.id == profileId }
+            if (summary?.sourceUrl.isNullOrBlank()) return@withLock false
+            // Closing the sheet must not cancel a change between storing it and notifying Android.
+            val saved = withContext(NonCancellable) {
+                autoUpdateScheduler.savePlan(maintenanceStore, profileId, change)
+            }
+            if (saved == null) {
+                logStore.add(LogStore.LEVEL_WARN, "订阅维护设置未生效")
+                return@withLock false
+            }
+            logStore.add(
+                LogStore.LEVEL_INFO,
+                if (saved.enabled) "已设置自动更新：每 ${saved.intervalHours} 小时" else "已关闭自动更新",
+            )
+            true
+        }
 
     /** User chooses to apply a staged background update now. Failure keeps the old running config. */
     fun applyPending(profileId: String) {
@@ -578,7 +592,7 @@ class RunController(
             clearUpdateResult(profileId)
             val isCurrent = repository.index.value.currentId == profileId
             _state.update { it.copy(banner = if (isCurrent) "已应用更新，下次连接生效" else "已应用更新") }
-            logStore.add(LogStore.LEVEL_INFO, "已应用待应用更新：${payload.config.name}")
+            logStore.add(LogStore.LEVEL_INFO, "已应用更新：${payload.config.name}")
             evaluateReminders(profileId)
             return
         }
@@ -610,16 +624,17 @@ class RunController(
                     it.copy(
                         runningProfileName = updated.config.name,
                         runtimeWarnings = compiled.warnings,
+                        appliedPolicy = compiled.appliedPolicy,
                         appliedEffective = eff,
                         startedAtMs = System.currentTimeMillis(),
                         error = null,
                         policyDirty = false,
                         nodeDirty = false,
-                        banner = "已应用待更新",
+                        banner = null,
                     )
                 }
                 clearUpdateResult(profileId)
-                logStore.add(LogStore.LEVEL_INFO, "已应用待更新并重新加载：${updated.config.name}")
+                logStore.add(LogStore.LEVEL_INFO, "已应用更新并重新加载：${updated.config.name}")
                 evaluateReminders(profileId)
             }
             is ReloadOutcome.FailedRestored -> {
@@ -650,7 +665,7 @@ class RunController(
         scope.launch {
             profileWrites.withLock {
                 if (repository.clearPending(profileId)) {
-                    _state.update { it.copy(banner = "已忽略待更新") }
+                    _state.update { it.copy(banner = "已忽略更新") }
                     logStore.add(LogStore.LEVEL_INFO, "已忽略待应用更新")
                 }
             }
@@ -740,13 +755,14 @@ class RunController(
                         active = session.copy(effective = eff, compiled = compiled, warnings = compiled.warnings)
                         _state.update {
                             it.copy(
+                                appliedPolicy = compiled.appliedPolicy,
                                 appliedEffective = eff,
                                 runtimeWarnings = compiled.warnings,
                                 startedAtMs = System.currentTimeMillis(),
                                 error = null,
                                 policyDirty = false,
                                 nodeDirty = false,
-                                banner = "设置已应用并重新加载内核",
+                                banner = null,
                             )
                         }
                         logStore.add(LogStore.LEVEL_INFO, "已应用新设置并重载内核")
@@ -780,7 +796,7 @@ class RunController(
             val pending = UpdateUi(id, busy = true, resourceRetry = resourceRetry)
             _state.update { it.copy(updates = it.updates + (id to pending)) }
             val report = changeProfile {
-                if (resourceRetry) repository.retryResources(id) else repository.prepareUpdate(id, null)
+                if (resourceRetry) repository.retryResources(id) else repository.prepareUpdate(id, null, applyIfPending = true)
             }
             val issue = report.errors.firstOrNull()
             val partial = report.ok && ImportOutcomeMapper.map(report).resourceIssues.isNotEmpty()
@@ -816,7 +832,7 @@ class RunController(
                     when (val outcome = prepare()) {
                         is PrepareOutcome.Failed -> ImportReport(false, warnings = outcome.warnings, errors = outcome.errors)
                         is PrepareOutcome.Unchanged -> {
-                            repository.markUnchanged(outcome)
+                            gate.withLock { repository.markUnchanged(outcome) }
                             ImportReport(true, profileId = outcome.profileId, warnings = outcome.warnings)
                         }
                         is PrepareOutcome.Ready -> {
@@ -881,7 +897,9 @@ class RunController(
                 )
                 _state.update { it.copy(
                     runningProfileName = prepared.config.name, runtimeWarnings = compiled.warnings,
+                    appliedPolicy = compiled.appliedPolicy,
                     appliedEffective = eff, startedAtMs = System.currentTimeMillis(), error = null,
+                    policyDirty = false, nodeDirty = false,
                     banner = null,
                 ) }
                 logStore.add(LogStore.LEVEL_INFO, "当前配置已更新并生效：${prepared.config.name}")
@@ -1025,13 +1043,21 @@ class RunController(
                 logStore.add(LogStore.LEVEL_WARN, "待应用更新已失效，继续使用当前配置")
             } else {
                 val candidate = payload.config.withNodePrefs(nodePrefs.prefsFor(profile.summary.id))
-                val candSettings = settingsStore.current()
-                val candEff = SettingsResolver.effectiveSettings(candidate, candSettings, ::isInstalled, app.packageName)
-                val candSel = SettingsResolver.cleanSelections(candidate, candSettings.savedSelections[profile.summary.id].orEmpty())
-                val allowed = !(candEff.perAppMode == PerAppMode.ALLOW && candEff.allowPackages.isEmpty())
-                val compiledOk = allowed && runCatching {
+                val candEff = SettingsResolver.effectiveSettings(candidate, settings, ::isInstalled, app.packageName)
+                val candSel = SettingsResolver.cleanSelections(candidate, settings.savedSelections[profile.summary.id].orEmpty())
+                if (candEff.perAppMode == PerAppMode.ALLOW && candEff.allowPackages.isEmpty()) {
+                    // A device preference is not a broken subscription; retain the staged update.
+                    failConnectMessage(ErrorCatalog.describe(Codes.E_APP_001, "仅代理所选应用列表经筛选后为空"), null)
+                    return
+                }
+                val compiledOk = try {
                     repository.compileRuntime(candidate, payload.manifest, effectiveMode, candEff, candSel.selections)
-                }.isSuccess
+                    true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    false
+                }
                 if (compiledOk) {
                     profile = CurrentProfile(profile.summary, candidate, payload.manifest)
                     pendingRevision = pending.revision
@@ -1042,10 +1068,6 @@ class RunController(
             }
         }
         val selRes = SettingsResolver.cleanSelections(profile.config, settings.savedSelections[profile.summary.id].orEmpty())
-        if (selRes.changed) {
-            settingsStore.replaceSelections(profile.summary.id, selRes.selections)
-            selRes.warnings.forEach { logStore.add(LogStore.LEVEL_WARN, it) }
-        }
         val eff = SettingsResolver.effectiveSettings(profile.config, settings, ::isInstalled, app.packageName)
         if (eff.perAppMode == PerAppMode.ALLOW && eff.allowPackages.isEmpty()) {
             failConnectMessage(ErrorCatalog.describe(Codes.E_APP_001, "仅代理所选应用列表经筛选后为空"), null)
@@ -1066,7 +1088,7 @@ class RunController(
             failConnectMessage(ErrorCatalog.describe(Codes.E_CORE_002, t.message), t)
             return
         }
-        startSession(profile, effectiveMode, eff, selRes.selections, compiled, comingFromDirect, pendingRevision)
+        startSession(profile, effectiveMode, eff, selRes.selections, compiled, comingFromDirect, pendingRevision, selRes.changed)
     }
 
     private fun _emitPermission(intent: Intent) {
@@ -1084,6 +1106,7 @@ class RunController(
         compiled: CompiledRuntime,
         comingFromDirect: Boolean,
         pendingRevision: String? = null,
+        cleanSelections: Boolean = false,
     ) {
         var appliedProfile = profile
         val epoch = ++sessionEpoch
@@ -1115,6 +1138,7 @@ class RunController(
                 startedAtMs = null,
                 error = null,
                 banner = null,
+                appliedPolicy = compiled.appliedPolicy,
                 appliedEffective = eff,
             )
         }
@@ -1175,8 +1199,10 @@ class RunController(
                 if (!promoted) throw IllegalStateException("待应用更新保存失败")
                 appliedProfile = repository.loadProfile(appliedProfile.summary.id) ?: appliedProfile
                 if (active === session) active = session.copy(profile = appliedProfile)
-                logStore.add(LogStore.LEVEL_INFO, "连接前已应用待更新：${appliedProfile.config.name}")
+                logStore.add(LogStore.LEVEL_INFO, "连接时已应用更新：${appliedProfile.config.name}")
             }
+            // Do not erase choices from the last good revision on permission denial or failed start.
+            if (cleanSelections) runCatching { settingsStore.replaceSelections(appliedProfile.summary.id, selections) }
             if (comingFromDirect) {
                 settingsStore.setMode(mode.name.lowercase())
             }
@@ -1192,6 +1218,7 @@ class RunController(
                     error = null,
                     policyDirty = false,
                     nodeDirty = false,
+                    appliedPolicy = compiled.appliedPolicy,
                     appliedEffective = eff,
                 )
             }
@@ -1268,7 +1295,7 @@ class RunController(
         val stale = !isEpochCurrent(session.epoch)
         session.timeoutJob?.cancel()
         if (serviceAwait?.epoch == session.epoch) serviceAwait = null
-        if (active === session) active = null
+        if (!stale) active = null
         runCatching { bridge.stopClient() }
         runCatching { bridge.closeService() }
         runCatching { bridge.closeServer() }
@@ -1300,6 +1327,7 @@ class RunController(
                 outbounds = emptyList(),
                 startedAtMs = null,
                 appliedEffective = null,
+                appliedPolicy = null,
                 error = error,
             )
         }
@@ -1379,10 +1407,12 @@ class RunController(
                             it.copy(
                                 mode = newMode,
                                 activeMode = newMode,
+                                appliedPolicy = compiled.appliedPolicy,
+                                policyDirty = false, nodeDirty = false,
                                 startedAtMs = System.currentTimeMillis(),
                                 runtimeWarnings = compiled.warnings,
                                 error = null,
-                                banner = "已切换到${newMode.label()}模式",
+                                banner = null,
                             )
                         }
                         logStore.add(LogStore.LEVEL_INFO, "已切换模式：${newMode.label()}")
@@ -1433,14 +1463,16 @@ class RunController(
                             return@withLock
                         }
                         val selRes = SettingsResolver.cleanSelections(cand.config, settings.savedSelections[id].orEmpty())
-                        if (selRes.changed) settingsStore.replaceSelections(id, selRes.selections)
                         val compiled = try {
                             repository.compileRuntime(cand.config, cand.manifest, session.mode, eff, selRes.selections, session.compiled.slot.alternate())
                         } catch (t: Throwable) {
                             _state.update { it.copy(error = ErrorCatalog.describe(Codes.E_CORE_002, t.message)) }
                             return@withLock
                         }
-                        when (val ro = applyReload(session, compiled) { repository.setCurrent(id) }) {
+                        when (val ro = applyReload(session, compiled) {
+                            repository.setCurrent(id)
+                            if (selRes.changed) runCatching { settingsStore.replaceSelections(id, selRes.selections) }
+                        }) {
                             is ReloadOutcome.Success -> {
                                 active = session.copy(
                                     profile = cand,
@@ -1454,10 +1486,12 @@ class RunController(
                                         runningProfileId = id,
                                         runningProfileName = cand.config.name,
                                         runtimeWarnings = compiled.warnings,
+                                        appliedPolicy = compiled.appliedPolicy,
                                         appliedEffective = eff,
+                                        policyDirty = false, nodeDirty = false,
                                         startedAtMs = System.currentTimeMillis(),
                                         error = null,
-                                        banner = "已切换到配置「${cand.config.name}」",
+                                        banner = null,
                                     )
                                 }
                                 logStore.add(LogStore.LEVEL_INFO, "已切换配置：${cand.config.name}")

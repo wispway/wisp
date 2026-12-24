@@ -3,7 +3,12 @@ package com.wisp.app.data
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import com.wisp.core.policy.isIpAddress
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.net.InetAddress
@@ -23,6 +28,7 @@ data class DiagnosticCheck(
 sealed interface DiagnosticsProxy {
     data object Disconnected : DiagnosticsProxy
     data object Direct : DiagnosticsProxy
+    data object Unknown : DiagnosticsProxy
     data class Node(val nodeId: String, val name: String) : DiagnosticsProxy
 }
 
@@ -120,8 +126,12 @@ class DiagnosticsRunner(
 
         onProgress("检查本机网络")
         val net = io.localNetwork()
-        val direct = if (net.connected) safeDirect(LOCAL_TARGET.url, localTimeoutMs) else null
-        val directOk = direct is ProbeOutcome.Ok && LOCAL_TARGET.accepts(direct.response)
+        val primary = if (net.connected) safeDirect(LOCAL_TARGET.url, localTimeoutMs) else null
+        // A single blocked overseas endpoint says nothing about local connectivity.
+        val primaryOk = primary is ProbeOutcome.Ok && LOCAL_TARGET.accepts(primary.response)
+        val direct = if (net.connected && !primaryOk) safeDirect(DOMESTIC_SITE.url, localTimeoutMs) else primary
+        val directOk = direct is ProbeOutcome.Ok && (primaryOk || (direct.response.status == 200 &&
+            direct.response.body.contains("baidu", ignoreCase = true)))
         val localOk = net.connected && directOk
         checks += when {
             !net.connected -> DiagnosticCheck(
@@ -129,16 +139,22 @@ class DiagnosticsRunner(
             )
             directOk -> DiagnosticCheck(
                 "local", GROUP_LOCAL, "本机网络", CheckStatus.OK,
-                "${net.transport} · 直连正常（${direct!!.response.elapsedMs} ms）", direct.response.elapsedMs,
+                "${net.transport} · 直连正常（${direct.response.elapsedMs} ms）", direct.response.elapsedMs,
             )
             else -> DiagnosticCheck(
                 "local", GROUP_LOCAL, "本机网络", CheckStatus.FAIL,
-                "${net.transport} · 无法访问外网（${failureReason(direct)}）",
+                "${net.transport} · 直连测试未通过（${failureReason(direct)}）",
             )
         }
 
         onProgress("检查本机 DNS")
-        val dns = runCatching { io.resolve(DNS_HOST, 4_000L) }.getOrElse { DnsResult(false, error = it.message) }
+        val dns = try {
+            io.resolve(DNS_HOST, 4_000L)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            DnsResult(false, error = e.message)
+        }
         checks += if (dns.ok) {
             DiagnosticCheck(
                 "dns", GROUP_LOCAL, "本机 DNS", CheckStatus.OK,
@@ -159,8 +175,12 @@ class DiagnosticsRunner(
         val sitesTested: Int
 
         when (proxy) {
-            is DiagnosticsProxy.Disconnected, is DiagnosticsProxy.Direct -> {
-                val reason = if (proxy is DiagnosticsProxy.Direct) "当前为直连模式，未测试" else "未连接代理，未测试"
+            DiagnosticsProxy.Disconnected, DiagnosticsProxy.Direct, DiagnosticsProxy.Unknown -> {
+                val reason = when (proxy) {
+                    DiagnosticsProxy.Direct -> "当前为直连模式，未测试"
+                    DiagnosticsProxy.Unknown -> "无法确认代理节点，未测试"
+                    else -> "未连接代理，未测试"
+                }
                 checks += DiagnosticCheck("proxy", GROUP_PROXY, "代理可达性", CheckStatus.SKIPPED, reason)
                 checks += DiagnosticCheck("exit", GROUP_PROXY, "出口 IP / 地区", CheckStatus.SKIPPED, "未通过代理，未测试")
                 // Without a proxy the sites are checked directly so the local result still has value.
@@ -228,22 +248,29 @@ class DiagnosticsRunner(
         }
 
         val actions = mutableListOf<String>()
+        if (net.connected && !dns.ok) actions += "本机 DNS 测试失败，可检查系统 DNS 设置"
+        val localLabel = if (dns.ok) "本机网络正常" else "直连可用，DNS 测试失败"
         val conclusion = when {
             proxy !is DiagnosticsProxy.Node -> {
                 if (!net.connected) {
                     actions += "检查系统 Wi‑Fi 或移动网络后重新诊断"
                     "本机网络未连接"
                 } else if (!directOk) {
-                    actions += "本机已连接 ${net.transport}，但无法访问外网；检查网络认证或运营商状态"
-                    "本机网络已连接，但无法访问外网"
+                    actions += "请检查 ${net.transport} 是否需要登录或认证"
+                    "本机网络已连接，但直连测试未通过"
                 } else {
-                    "本机网络正常；未连接代理，仅完成本机检查"
+                    if (siteFails > 0) actions += "直连测试中有 $siteFails 个站点未通过"
+                    when (proxy) {
+                        DiagnosticsProxy.Unknown -> "$localLabel；无法确认代理节点"
+                        DiagnosticsProxy.Direct -> "$localLabel；当前为直连模式"
+                        else -> "$localLabel；未连接代理，仅完成本机检查"
+                    }
                 }
             }
             !proxyReachable -> {
                 if (localOk) {
-                    actions += "确认节点是否可用：可在代理页测延迟或切换节点后重试"
-                    "本机网络正常，代理不可用"
+                    actions += "可在代理页测延迟或切换节点后重试"
+                    "$localLabel，代理不可用"
                 } else {
                     actions += "先恢复本机网络，再重新诊断代理"
                     "本机网络异常，代理也未能通过测试"
@@ -253,8 +280,9 @@ class DiagnosticsRunner(
                 val exitText = exitIp?.let { ip ->
                     "，出口 $ip" + (exitRegion?.let { "（${regionName(it)}）" } ?: "")
                 } ?: ""
-                if (siteFails > 0) actions += "单个站点未通过不代表节点失效，可重试或切换节点"
-                if (!localOk) actions += "本机直连异常，但代理路径可用；请检查系统网络设置"
+                if (siteFails == 1) actions += "单个站点未通过不代表节点失效，可稍后重试"
+                if (siteFails > 1) actions += "可稍后重试或切换节点"
+                if (!localOk) actions += "本机直连异常，代理路径可用"
                 when {
                     sitesTested == 0 -> "代理可用$exitText"
                     siteFails == 0 -> "代理可用$exitText；常用站点均正常"
@@ -387,15 +415,17 @@ class DiagnosticsRunner(
             it.status == 204 && it.body.isEmpty()
         }
 
+        private val DOMESTIC_SITE = SiteTarget("site-cn", "国内站点", "百度", "https://www.baidu.com/") { it.status in 200..399 }
         val SITES: List<SiteTarget> = listOf(
-            SiteTarget("site-cn", "国内站点", "百度", "https://www.baidu.com/") { it.status in 200..399 },
+            DOMESTIC_SITE,
             SiteTarget("site-global", "海外站点", "Google", "https://www.google.com/generate_204") {
                 it.status == 204 && it.body.isEmpty()
             },
             SiteTarget("site-dev", "开发者站点", "GitHub", "https://github.com/") { it.status in 200..399 },
         )
 
-        private val IP_RE = Regex("^[0-9a-fA-F:.]{2,45}$")
+        private fun validIp(value: String) = value.length in 2..45 &&
+            value.all { it in "0123456789abcdefABCDEF:." } && isIpAddress(value)
 
         /** Extracts ip= and loc= from a Cloudflare trace body; rejects HTML/portal pages. */
         fun parseCloudflareTrace(body: String): Pair<String, String?>? {
@@ -408,16 +438,17 @@ class DiagnosticsRunner(
                 if (key.any { !(it.isLetterOrDigit() || it == '_') }) continue
                 field[key] = line.substring(idx + 1).trim()
             }
-            val ip = field["ip"]?.takeIf { IP_RE.matches(it) && (it.contains('.') || it.contains(':')) } ?: return null
+            val ip = field["ip"]?.takeIf(::validIp) ?: return null
             val loc = field["loc"]?.takeIf { Regex("^[A-Z]{2}$").matches(it) }
             return ip to loc
         }
 
         /** Extracts ip and country from ipinfo's JSON response. */
         fun parseIpinfo(body: String): Pair<String, String?>? {
-            val ip = Regex("\"ip\"\\s*:\\s*\"([^\"]+)\"").find(body)?.groupValues?.get(1)
-                ?.takeIf { IP_RE.matches(it) && (it.contains('.') || it.contains(':')) } ?: return null
-            val country = Regex("\"country\"\\s*:\\s*\"([A-Z]{2})\"").find(body)?.groupValues?.get(1)
+            val fields = runCatching { Json.parseToJsonElement(body) as? JsonObject }.getOrNull() ?: return null
+            fun string(key: String) = (fields[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            val ip = string("ip")?.takeIf(::validIp) ?: return null
+            val country = string("country")?.takeIf { it.matches(Regex("^[A-Z]{2}$")) }
             return ip to country
         }
 

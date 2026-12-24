@@ -1,6 +1,7 @@
 package com.wisp.core.compile
 
 import com.wisp.core.model.Diagnostic
+import com.wisp.core.policy.EffectivePolicy
 
 enum class ProxyMode { RULE, GLOBAL, DIRECT }
 
@@ -40,4 +41,6 @@ data class CompileResult(
     /** Relative path (to libbox working dir) -> content. */
     val ruleSetFiles: Map<String, ByteArray>,
     val warnings: List<Diagnostic>,
+    /** Only entries actually emitted after resource validation. Null outside rule mode. */
+    val appliedPolicy: EffectivePolicy?,
 )

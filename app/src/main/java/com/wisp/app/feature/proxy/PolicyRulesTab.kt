@@ -53,7 +53,6 @@ import com.wisp.app.ui.WispRow
 import com.wisp.app.ui.WispToggle
 import com.wisp.app.ui.WispType
 import com.wisp.app.ui.formatTime
-import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.PerAppMode
 import com.wisp.core.compile.ProxyMode
 import com.wisp.core.model.Codes
@@ -78,8 +77,8 @@ fun PolicyDirtyPanel(graph: AppGraph, modifier: Modifier = Modifier) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                if (state.nodeDirty && !state.policyDirty) "节点参数已保存，当前连接仍按旧配置"
-                else "策略已保存，当前连接仍按旧策略",
+                if (state.nodeDirty && !state.policyDirty) "节点参数待生效"
+                else "策略待生效",
                 style = WispType.label,
                 color = c.warn,
                 modifier = Modifier.weight(1f),
@@ -144,7 +143,7 @@ fun RulesSection(
     Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 4.dp)) {
         if (policy.personalRules.isEmpty()) {
             Text(
-                "暂无个人规则；添加的规则排在内置方案之前。",
+                "暂无个人规则",
                 style = WispType.label,
                 color = c.mid,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
@@ -216,7 +215,7 @@ fun RulesSection(
     }
 
     // ---- ad blocking
-    GroupTitle("广告拦截")
+    GroupTitle("过滤与分应用")
     Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 4.dp)) {
         val adBuiltin = remember { BundledPolicyData.data.adDomains.size }
         ToggleRow(
@@ -237,11 +236,7 @@ fun RulesSection(
                 sheets.open(SheetSpec("ad-block") { ctl -> AdBlockSheet(graph, ctl) })
             },
         )
-    }
-
-    // ---- per-app policy
-    GroupTitle("分应用")
-    Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 4.dp)) {
+        RowDivider(Modifier.padding(horizontal = 20.dp))
         WispRow(
             title = "分应用策略",
             value = if (policy.appPolicies.isEmpty()) "全部跟随规则" else "${policy.appPolicies.size} 个例外",
@@ -302,12 +297,13 @@ private fun PolicyQueryPanel(
     var queryApp by rememberSaveable(profileId) { mutableStateOf("") }
     var queryAppLabel by rememberSaveable(profileId) { mutableStateOf("") }
     var expanded by rememberSaveable(profileId) { mutableStateOf(false) }
-    val mode = state.mode
-    val live = state.phase == ConnPhase.CONNECTED
-    val eff: EffectiveSettings = state.desiredEffective ?: remember(config, settings) {
+    val live = state.phase == ConnPhase.CONNECTED && state.runningProfileId == profileId
+    val mode = if (live) state.activeMode ?: state.mode else state.mode
+    val applied = if (live) state.appliedPolicy else null
+    val eff = (if (live) state.appliedEffective else state.desiredEffective) ?: remember(config, settings) {
         SettingsResolver.effectiveSettings(config, settings)
     }
-    val result = remember(config, scheme, mode, policy, ads, eff, query, queryApp) {
+    val result = remember(config, scheme, mode, policy, ads, eff, query, queryApp, applied) {
         if (query.isBlank()) null
         else PolicyQuery.evaluate(
             config = config,
@@ -317,6 +313,7 @@ private fun PolicyQueryPanel(
             adSettings = ads,
             settings = eff,
             input = PolicyQueryInput(query, queryApp.ifEmpty { null }),
+            appliedPolicy = applied,
         )
     }
 
@@ -354,7 +351,7 @@ private fun PolicyQueryPanel(
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 Spacer(Modifier.weight(1f))
-                if (query.isNotBlank()) {
+                if (result != null && result.conditions.isNotEmpty()) {
                     RowAction(if (expanded) "收起" else "详情", { expanded = !expanded })
                 }
             }
@@ -365,7 +362,7 @@ private fun PolicyQueryPanel(
                     Text(queryError, style = WispType.label, color = c.warn)
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("预计", style = WispType.caption, color = c.mid)
+                        Text(if (live) "当前预计" else if (mode == ProxyMode.DIRECT) "当前模式" else "下次连接", style = WispType.caption, color = c.mid)
                         Spacer(Modifier.width(10.dp))
                         Text(
                             result.targetLabel,
@@ -377,29 +374,17 @@ private fun PolicyQueryPanel(
                         )
                     }
                     Spacer(Modifier.height(3.dp))
-                    Text("命中：${result.source}", style = WispType.caption, color = c.mid)
-                    if (result.conditions.isNotEmpty() && !expanded) {
+                    Text(if (result.conditional) "参考：${result.source}" else "命中：${result.source}", style = WispType.caption, color = c.mid)
+                    if (result.conditional && !expanded) {
                         Spacer(Modifier.height(2.dp))
-                        Text("受 ${result.conditions.size} 项条件影响", style = WispType.caption, color = c.warn)
+                        Text("结果取决于实际条件", style = WispType.caption, color = c.warn)
                     }
                     if (expanded) {
                         result.conditions.forEach { note ->
                             Spacer(Modifier.height(4.dp))
-                            Text("· $note", style = WispType.caption, color = c.warn, lineHeight = 19.sp)
+                            Text("· $note", style = WispType.caption, color = if (result.conditional) c.warn else c.mid, lineHeight = 19.sp)
                         }
                     }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        when {
-                            !live && mode == ProxyMode.RULE -> "未连接：按当前配置预测，下次连接生效"
-                            !live -> "未连接：按当前模式预测"
-                            state.policyDirty -> "策略已修改尚未重载，实际连接仍按旧策略"
-                            else -> "按当前生效策略预测"
-                        },
-                        style = WispType.caption,
-                        color = if (live && state.policyDirty) c.warn else c.quiet,
-                        lineHeight = 19.sp,
-                    )
                 }
             }
         }

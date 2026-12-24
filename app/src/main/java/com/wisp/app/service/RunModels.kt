@@ -5,6 +5,7 @@ import com.wisp.app.corebridge.CoreGroup
 import com.wisp.app.corebridge.CoreGroupItem
 import com.wisp.app.corebridge.CoreStatus
 import com.wisp.core.compile.EffectiveSettings
+import com.wisp.core.policy.EffectivePolicy
 import com.wisp.core.compile.ProxyMode
 import com.wisp.core.model.ChangeSummary
 import com.wisp.core.model.Codes
@@ -97,6 +98,7 @@ data class RunState(
     val desiredEffective: EffectiveSettings? = null,
     /** Settings currently applied to the running session. */
     val appliedEffective: EffectiveSettings? = null,
+    val appliedPolicy: EffectivePolicy? = null,
     /** Latest manual subscription update attempt, kept for in-place feedback and retry. */
     val updates: Map<String, UpdateUi> = emptyMap(),
     /** True when policy edits were saved while connected and have not been reloaded yet. */

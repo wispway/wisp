@@ -21,7 +21,12 @@ import com.wisp.core.model.Reality
 import com.wisp.core.model.TlsConfig
 import com.wisp.core.model.Transport
 import com.wisp.core.model.WispConfig
+import com.wisp.app.service.AutoUpdateScheduler
+import com.wisp.app.service.savePlan
+import com.wisp.app.service.UpdateJobs
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -95,7 +100,7 @@ class PhaseCMaintenanceTest {
         val (state, triggers) = ReminderPolicy.evaluate(now, low, prefs, ReminderState())
         assertEquals(1, triggers.size)
         assertTrue(triggers.single() is ReminderTrigger.LowQuota)
-        assertEquals("订阅流量剩余不足 10%", triggers.single().message)
+        assertEquals("订阅剩余流量不超过 10%", triggers.single().message)
         assertEquals(0, ReminderPolicy.evaluate(now, low, prefs, state).second.size)
 
         val above = info(usedBytes = 800L, total = 1000L, expireInDays = 30)
@@ -205,7 +210,7 @@ class PhaseCMaintenanceTest {
 
     @Test fun maintenanceStoreCorruptFileFallsBackAndRepairs() = runBlocking {
         val file = dir.root.resolve("maintenance/maintenance.json").apply {
-            parentFile.mkdirs()
+            requireNotNull(parentFile).mkdirs()
             writeText("{broken")
         }
         val store = MaintenanceStore(dir.root)
@@ -358,5 +363,51 @@ class PhaseCMaintenanceTest {
         // relativeTime is presentation-only; ensure it parses and does not throw across dates.
         val label = com.wisp.app.ui.relativeTime(iso, next)
         assertTrue(label.isNotBlank())
+    }
+
+    @Test fun missingHeadersAreNotQuotaRecovery() {
+        val low = info(900, 1000, 2)
+        val prefs = AutoUpdatePrefs()
+        val (state, first) = ReminderPolicy.evaluate(now, low, prefs, ReminderState())
+        assertEquals(2, first.size)
+        val (gap, missing) = ReminderPolicy.evaluate(now, null, prefs, state)
+        assertTrue(missing.isEmpty())
+        assertEquals(state, gap)
+        assertTrue(ReminderPolicy.evaluate(now, low.copy(expireEpochSec = null), prefs, gap).second.isEmpty())
+        assertTrue(ReminderPolicy.evaluate(now, low, prefs, gap).second.isEmpty())
+    }
+
+    @Test fun stoppingOneJobWhileStartingUpDoesNotCancelAnotherOrFinishStoppedJobs() = runBlocking {
+        val jobs = UpdateJobs()
+        val ready = CompletableDeferred<Unit>()
+        val events = mutableListOf<String>()
+        for (id in 1..2) {
+            jobs.start(this, id, { events += "finish:$id" }) { ready.await(); events += "run:$id" }
+        }
+        yield()
+        assertTrue(events.isEmpty())
+        jobs.stop(1)
+        jobs.start(this, 1, { events += "new" }) { ready.await() }
+        ready.complete(Unit)
+        yield()
+        assertEquals(listOf("finish:2", "new", "run:2"), events.sorted())
+        assertTrue(events.indexOf("run:2") < events.indexOf("finish:2"))
+    }
+
+    @Test fun rejectedPeriodicJobRestoresPreviousPlanOnDiskAndInScheduler() = runBlocking {
+        val store = MaintenanceStore(dir.root)
+        val requests = mutableListOf<AutoUpdatePrefs>()
+        val scheduler = object : AutoUpdateScheduler {
+            override fun schedule(profileId: String, prefs: AutoUpdatePrefs) {
+                requests += prefs
+                check(prefs.intervalHours != 24)
+            }
+            override fun cancel(jobId: Int) = Unit
+        }
+        val first = scheduler.savePlan(store, "p1") { it.copy(enabled = true, intervalHours = 6) }!!
+        val rejected = scheduler.savePlan(store, "p1") { it.copy(intervalHours = 24) }
+        assertNull(rejected)
+        assertEquals(listOf(first, first.copy(intervalHours = 24), first), requests)
+        assertEquals(first, MaintenanceStore(dir.root).apply { initialize() }.get("p1"))
     }
 }

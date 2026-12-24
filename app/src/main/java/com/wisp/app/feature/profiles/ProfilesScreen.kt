@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -542,17 +543,17 @@ private fun ProfileCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("后台更新待应用", style = WispType.bodyStrong, color = c.ink)
+                    Text("下次连接生效", style = WispType.bodyStrong, color = c.ink)
                     Spacer(Modifier.height(3.dp))
                     Text(
-                        changeSummaryText(pending.changes) + " · 下次连接生效",
+                        changeSummaryText(pending.changes),
                         style = WispType.caption,
                         color = c.mid,
                         maxLines = 1,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     )
                 }
-                RowAction("应用", onClick = onApplyPending, enabled = !busy)
+                RowAction("立即应用", onClick = onApplyPending, enabled = !busy)
             }
         }
         // resource issue row (e.g. geosite-cn missing)
@@ -576,29 +577,23 @@ private fun ProfileCard(
         RowDivider(Modifier.padding(horizontal = 20.dp))
         if (isSubscription) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
                     if (refresh?.ok == false) {
                         Text(refresh.failureText, style = WispType.label, color = c.warn)
-                    } else {
-                        Text("上次更新", style = WispType.bodyStrong, color = c.ink)
+                        Spacer(Modifier.height(3.dp))
                     }
-                    Spacer(Modifier.height(4.dp))
-                    Text(relativeTime(profile.lastSuccessAt ?: profile.updatedAt), style = WispType.caption, color = c.mid)
+                    Text(relativeTime(profile.lastSuccessAt ?: profile.updatedAt), style = WispType.label, color = c.mid)
                 }
-                RowAction(
-                    text = when {
-                        refresh?.busy == true -> "更新中…"
-                        refresh?.ok == false -> "重试"
-                        refresh?.ok == true && !refresh.partial && !refresh.background -> "已更新"
-                        else -> "立即更新"
-                    },
-                    onClick = onUpdate,
-                    enabled = !busy,
-                    busy = refresh?.busy == true,
-                )
+                if (refresh?.busy == true) {
+                    Box(Modifier.size(48.dp).semantics { contentDescription = "正在更新订阅" }, contentAlignment = Alignment.Center) {
+                        SmallSpinner(color = c.accent, size = 18.dp)
+                    }
+                } else {
+                    IconTool(WispIcons.Refresh, if (refresh?.ok == false) "重试更新" else "更新订阅", onUpdate, enabled = !busy)
+                }
             }
         } else {
             Pressable(

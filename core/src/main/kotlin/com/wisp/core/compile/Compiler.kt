@@ -104,6 +104,7 @@ object Compiler {
 
         // Single effective policy -> ordered route rules (same plan rule queries consume).
         val businessRules = mutableListOf<JsonObject>()
+        val emittedEntries = mutableListOf<PolicyEntry>()
         var finalTag = defaultProxyTag
         var matchIsReject = false
         var resolveAdded = false
@@ -219,6 +220,7 @@ object Compiler {
                     businessRules += buildJsonObject { put("action", "resolve") }
                     resolveAdded = true
                 }
+                emittedEntries += entry
                 businessRules += ruleJson
             }
             val finalOutbound = PolicyEngine.outboundTag(effective.finalTarget, config) ?: config.defaultProxy
@@ -362,7 +364,10 @@ object Compiler {
                 put("default_domain_resolver", DNS_DIRECT)
             })
         }
-        return CompileResult(WispJsonCompact.encodeToString(JsonObject.serializer(), root), ruleSetFiles, warnings)
+        return CompileResult(
+            WispJsonCompact.encodeToString(JsonObject.serializer(), root), ruleSetFiles, warnings,
+            effective?.copy(entries = emittedEntries.toList()),
+        )
     }
 
     private val WispJsonCompact = kotlinx.serialization.json.Json { prettyPrint = true; prettyPrintIndent = "  " }

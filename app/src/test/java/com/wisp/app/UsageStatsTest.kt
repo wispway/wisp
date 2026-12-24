@@ -5,6 +5,8 @@ import com.wisp.app.data.UsageData
 import com.wisp.app.data.UsagePeriods
 import com.wisp.app.data.UsageStore
 import com.wisp.app.data.UsageTracker
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -241,6 +243,27 @@ class UsageStatsTest {
         fun readUp(file: File): Long {
             val text = file.readText()
             return Regex("\"up\":\\s*(\\d+)").find(text)?.groupValues?.get(1)?.toLong() ?: -1L
+        }
+    }
+
+    @Test fun competingFlushesCannotBringBackClearedTotals() = runBlocking {
+        val root = Files.createTempDirectory("usage-writers").toFile()
+        try {
+            val store = UsageStore(root, zone)
+            store.initialize()
+            repeat(8) {
+                store.record(90, 80)
+                coroutineScope {
+                    repeat(8) { launch { store.flush() } }
+                    launch { store.clear() }
+                }
+                assertFalse(store.isDirty())
+                val reopened = UsageStore(root, zone)
+                reopened.initialize()
+                assertTrue(reopened.snapshot().isEmpty)
+            }
+        } finally {
+            root.deleteRecursively()
         }
     }
 }

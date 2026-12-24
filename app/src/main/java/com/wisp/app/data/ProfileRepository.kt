@@ -13,10 +13,12 @@ import com.wisp.core.model.ImportCounts
 import com.wisp.core.model.ImportReport
 import com.wisp.core.model.ProfileSource
 import com.wisp.core.model.ResourceKind
+import com.wisp.core.model.RuleTypes
 import com.wisp.core.model.WispConfig
 import com.wisp.core.model.ConfigDiff
 import com.wisp.core.model.WispJson
 import com.wisp.core.policy.AdSettings
+import com.wisp.core.policy.EffectivePolicy
 import com.wisp.core.policy.BundledPolicyData
 import com.wisp.core.policy.PolicyData
 import com.wisp.core.policy.ProfilePolicy
@@ -49,6 +51,7 @@ data class CompiledRuntime(
     val configJson: String,
     val ruleSetFiles: Map<String, ByteArray>,
     val warnings: List<Diagnostic>,
+    val appliedPolicy: EffectivePolicy?,
 )
 
 internal fun List<Diagnostic>.resourceWarnings(): List<Diagnostic> = filter {
@@ -101,6 +104,7 @@ sealed class PrepareOutcome {
         val clearsPending: Boolean = false,
         /** Incoming matches the already staged pending revision: keep it, refresh metadata only. */
         val pendingKept: Boolean = false,
+        val baseRevision: String? = null,
     ) : PrepareOutcome()
     data class Failed(val errors: List<Diagnostic>, val warnings: List<Diagnostic> = emptyList()) : PrepareOutcome()
 }
@@ -256,6 +260,7 @@ class ProfileRepository(
         pendingConfig: WispConfig? = null,
         pendingManifest: List<CachedResource> = emptyList(),
         baseRevision: String? = null,
+        applyIfPending: Boolean = false,
     ): PrepareOutcome {
         val format = ProfileParser.detect(text)
         var providerWarnings: List<Diagnostic> = emptyList()
@@ -279,7 +284,12 @@ class ProfileRepository(
             }
         }
         if (config.name != name) config = config.copy(name = name)
-        val scheme = if (preserveScheme) fixedScheme else if (outcome.explicitMatch) Scheme.ORIGINAL else Scheme.SMART
+        // Normalization appends MATCH even to a nodes-only input. Other rules are always user-supplied.
+        val scheme = when {
+            preserveScheme -> fixedScheme
+            outcome.explicitMatch || config.rules.any { it.type != RuleTypes.MATCH } -> Scheme.ORIGINAL
+            else -> Scheme.SMART
+        }
 
         // Referenced rule sets can change even when the subscription itself is byte-identical.
         // Smart scheme uses bundled domestic data and its own DNS exception, so geosite-cn is not required.
@@ -294,16 +304,16 @@ class ProfileRepository(
         if (sameAsCurrent) {
             return PrepareOutcome.Unchanged(
                 profileId, fetchedAt, userinfo, refreshUserinfo, warnings,
-                clearsPending = pendingConfig != null,
+                clearsPending = pendingConfig != null, baseRevision = baseRevision,
             )
         }
-        val sameAsPending = pendingConfig != null &&
+        val sameAsPending = !applyIfPending && pendingConfig != null &&
             replacementEquivalent(pendingConfig, config, fetchedAt) &&
             resolved.entries.toSet() == pendingManifest.toSet()
         if (sameAsPending) {
             return PrepareOutcome.Unchanged(
                 profileId, fetchedAt, userinfo, refreshUserinfo, warnings,
-                pendingKept = true,
+                pendingKept = true, baseRevision = baseRevision,
             )
         }
         val changes = if (previousConfig != null) ConfigDiff.between(previousConfig, config) else ChangeSummary()
@@ -424,17 +434,22 @@ class ProfileRepository(
         pendingConfig: WispConfig? = null,
         pendingManifest: List<CachedResource> = emptyList(),
         baseRevision: String? = null,
+        applyIfPending: Boolean = false,
     ): PrepareOutcome {
         return withContext(Dispatchers.Default) {
             parseAndResolve(
                 text, profileId, name, sourceUrl, previousManifest,
                 previousConfig, fetchedAt, userinfo, refreshUserinfo, fixedScheme, preserveScheme,
-                currentManifest, pendingConfig, pendingManifest, baseRevision,
+                currentManifest, pendingConfig, pendingManifest, baseRevision, applyIfPending,
             )
         }
     }
 
-    suspend fun prepareUpdate(id: String, replacementText: String?): PrepareOutcome = mutex.withLock {
+    suspend fun prepareUpdate(
+        id: String,
+        replacementText: String?,
+        applyIfPending: Boolean = false,
+    ): PrepareOutcome = mutex.withLock {
         val index = _index.value
         val summary = index.profiles.firstOrNull { it.id == id }
             ?: return@withLock PrepareOutcome.Failed(listOf(error(Codes.E_APP_003, "profiles", "配置不存在")))
@@ -476,7 +491,8 @@ class ProfileRepository(
             userinfo = userinfo, refreshUserinfo = refreshUserinfo,
             fixedScheme = summary.scheme, preserveScheme = true,
             currentManifest = previousManifest,
-            pendingConfig = pendingConfig, pendingManifest = pendingManifest,
+            // A manual refresh must apply even when the server still returns the staged bytes.
+            pendingConfig = pendingConfig, pendingManifest = pendingManifest, applyIfPending = applyIfPending,
             baseRevision = summary.revision,
         )
     }
@@ -505,10 +521,10 @@ class ProfileRepository(
         val warnings = summary.resourceWarnings.filter { it.where.startsWith("proxy-providers.") }.toMutableList()
         warnings += resolved.warnings
         if (resolved.entries.toSet() == previousManifest.toSet()) {
-            return@withLock PrepareOutcome.Unchanged(id, null, null, false, warnings)
+            return@withLock PrepareOutcome.Unchanged(id, null, null, false, warnings, baseRevision = summary.revision)
         }
         withContext(Dispatchers.Default) {
-            checkAndStage(config, id, resolved, warnings, resourceRetry = true, scheme = summary.scheme)
+            checkAndStage(config, id, resolved, warnings, resourceRetry = true, scheme = summary.scheme, baseRevision = summary.revision)
         }
     }
 
@@ -517,6 +533,9 @@ class ProfileRepository(
         mutex.withLock {
             val index = store.readIndex()
             val existing = index.profiles.firstOrNull { it.id == prepared.profileId }
+            check(prepared.baseRevision == null || prepared.baseRevision == existing?.revision) { "配置已更改，请重新更新" }
+            // Retrying the live rules must not discard a separately staged subscription.
+            val pending = existing?.pendingUpdate?.takeIf { prepared.resourceRetry }
             val lastSuccessAt = when {
                 prepared.resourceRetry -> existing?.lastSuccessAt ?: prepared.config.updatedAt
                 else -> Instant.now().toString()
@@ -538,15 +557,15 @@ class ProfileRepository(
                 lastSuccessAt = lastSuccessAt,
                 resourceWarnings = prepared.warnings.resourceWarnings(),
                 userinfo = userinfo,
-                scheme = if (prepared.scheme != null) prepared.scheme else existing?.scheme,
-                pendingUpdate = null,
+                scheme = if (existing != null) existing.scheme else prepared.scheme,
+                pendingUpdate = pending,
                 lastChanges = if (prepared.resourceRetry) existing?.lastChanges else prepared.changes.takeIf { !it.isEmpty },
             )
             val others = index.profiles.filter { it.id != prepared.profileId }
             val newProfiles = (others + summary).sortedBy { it.id }
             val newCurrent = if (index.currentId == null || index.currentId == prepared.profileId) prepared.profileId else index.currentId
             store.writeIndex(index.copy(currentId = newCurrent, profiles = newProfiles))
-            runCatching { store.pruneRevisions(prepared.profileId, setOf(prepared.revision)) }
+            runCatching { store.pruneRevisions(prepared.profileId, setOfNotNull(prepared.revision, pending?.revision)) }
             if (selection.changed) {
                 runCatching { settingsStore.replaceSelections(prepared.profileId, selection.selections) }
             }
@@ -565,7 +584,8 @@ class ProfileRepository(
             mutex.withLock {
                 val index = store.readIndex()
                 val id = outcome.profileId
-                if (index.profiles.none { it.id == id }) return@withLock
+                val current = index.profiles.firstOrNull { it.id == id } ?: return@withLock
+                check(outcome.baseRevision == null || current.revision == outcome.baseRevision) { "配置已更改，请重新更新" }
                 val newProfiles = index.profiles.map { p ->
                     if (p.id != id) p else {
                         val cleared = if (outcome.clearsPending) p.copy(pendingUpdate = null) else p
@@ -709,7 +729,10 @@ class ProfileRepository(
             val summary = index.profiles.firstOrNull { it.id == profileId } ?: return@withLock false
             val pending = summary.pendingUpdate ?: return@withLock false
             if (pending.revision != expectedRevision) return@withLock false
-            val config = store.readConfig(profileId, expectedRevision) ?: return@withLock false
+            val stored = store.readConfig(profileId, expectedRevision) ?: return@withLock false
+            val config = if (stored.name == summary.name) stored else stored.copy(name = summary.name).also {
+                store.updateConfigInPlace(profileId, expectedRevision, it)
+            }
             val updated = summary.copy(
                 revision = expectedRevision,
                 updatedAt = config.updatedAt,
@@ -753,7 +776,7 @@ class ProfileRepository(
         val pending = summary.pendingUpdate ?: return@withContext null
         val config = store.readConfig(profileId, pending.revision) ?: return@withContext null
         val manifest = store.readManifest(profileId, pending.revision)
-        PendingPayload(profileId, config, manifest, pending)
+        PendingPayload(profileId, config.copy(name = summary.name), manifest, pending)
     }
 
     /** Re-publishes the effective config after node prefs change (alias / local edit). */
@@ -826,7 +849,7 @@ class ProfileRepository(
             adSettings = adSettings ?: policyStore.adSettings(),
             scheme = effectiveScheme,
         )
-        CompiledRuntime(slot, result.configJson, result.ruleSetFiles, result.warnings)
+        CompiledRuntime(slot, result.configJson, result.ruleSetFiles, result.warnings, result.appliedPolicy)
     }
 
     fun reportFor(prepared: PreparedProfile): ImportReport = ImportReport(

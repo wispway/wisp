@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wisp.app.AppGraph
 import com.wisp.app.data.CheckStatus
 import com.wisp.app.data.DiagnosisReport
@@ -30,7 +31,6 @@ import com.wisp.app.data.DiagnosticCheck
 import com.wisp.app.data.DiagnosticsProxy
 import com.wisp.app.data.DiagnosticsRunner
 import com.wisp.app.service.ConnPhase
-import com.wisp.app.ui.Hint
 import com.wisp.app.ui.IconTool
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.Panel
@@ -40,6 +40,7 @@ import com.wisp.app.ui.SmallSpinner
 import com.wisp.app.ui.WispIcons
 import com.wisp.app.ui.WispPage
 import com.wisp.app.ui.WispType
+import com.wisp.core.compile.ProxyMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -52,6 +53,9 @@ import kotlinx.coroutines.launch
 fun DiagnosticsScreen(graph: AppGraph, onBack: () -> Unit) {
     val c = LocalWispColors.current
     val scope = rememberCoroutineScope()
+    val state by graph.controller.state.collectAsStateWithLifecycle()
+    val nodeId = graph.controller.activeProxyForDiagnostics()?.nodeId
+    var changed by remember { mutableStateOf(false) }
     var running by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf("") }
     var report by remember { mutableStateOf<DiagnosisReport?>(null) }
@@ -60,6 +64,7 @@ fun DiagnosticsScreen(graph: AppGraph, onBack: () -> Unit) {
 
     fun start() {
         job?.cancel()
+        changed = false
         cancelled = false
         report = null
         running = true
@@ -69,8 +74,9 @@ fun DiagnosticsScreen(graph: AppGraph, onBack: () -> Unit) {
                 val st = graph.controller.state.value
                 val active = graph.controller.activeProxyForDiagnostics()
                 val proxy: DiagnosticsProxy = when {
+                    st.mode == ProxyMode.DIRECT -> DiagnosticsProxy.Direct
                     st.phase != ConnPhase.CONNECTED -> DiagnosticsProxy.Disconnected
-                    active == null -> DiagnosticsProxy.Direct
+                    active == null -> DiagnosticsProxy.Unknown
                     else -> DiagnosticsProxy.Node(active.nodeId, active.name)
                 }
                 report = graph.diagnosticsRunner.run(proxy) { progress = it }
@@ -82,7 +88,14 @@ fun DiagnosticsScreen(graph: AppGraph, onBack: () -> Unit) {
         }
     }
 
-    LaunchedEffect(Unit) { start() }
+    LaunchedEffect(state.phase, state.runningProfileId, state.startedAtMs, nodeId, state.mode) {
+        if (job == null) start() else {
+            job?.cancel()
+            report = null
+            changed = true
+            cancelled = true
+        }
+    }
     DisposableEffect(Unit) {
         onDispose { job?.cancel() }
     }
@@ -113,9 +126,7 @@ fun DiagnosticsScreen(graph: AppGraph, onBack: () -> Unit) {
             cancelled -> {
                 Panel(padding = PaddingValues(0.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp)) {
-                        Text("已取消诊断", style = WispType.bodyStrong, color = c.ink)
-                        Spacer(Modifier.height(4.dp))
-                        Text("未完成的检查不会继续发起请求。", style = WispType.caption, color = c.mid, lineHeight = 19.sp)
+                        Text(if (changed) "连接已变化" else "已取消诊断", style = WispType.bodyStrong, color = c.ink)
                         Spacer(Modifier.height(8.dp))
                         RowAction("重新诊断", { start() }, enabled = true)
                     }
@@ -123,10 +134,6 @@ fun DiagnosticsScreen(graph: AppGraph, onBack: () -> Unit) {
             }
             report != null -> ReportContent(report!!, onRetry = { start() })
         }
-        Hint(
-            text = "诊断只在你主动运行时请求固定的公共测试目标，不上传配置、订阅或应用清单；出口 IP 只显示在本次结果中，不写入日志或通知。",
-            modifier = Modifier.padding(top = 14.dp),
-        )
     }
 }
 
@@ -168,7 +175,7 @@ private fun ReportContent(report: DiagnosisReport, onRetry: () -> Unit) {
         }
     }
     Text(
-        "本机检查经系统直连网络发出（Wisp 自身不进入 VPN）；代理检查经当前节点的独立测试通道，不改变你选择的节点。DNS 一栏为本机系统解析结果，代理连接中的实际解析由内核完成。",
+        "DNS 结果来自系统解析，不代表代理端解析。",
         style = WispType.caption,
         color = c.mid,
         lineHeight = 19.sp,

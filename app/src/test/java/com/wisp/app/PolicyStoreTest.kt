@@ -139,6 +139,9 @@ class PolicyStoreTest {
         assertEquals(RuleDraft(RuleTypes.IP_CIDR, "1.2.3.4/32"), ruleDraftForDestination("1.2.3.4:443"))
         assertEquals(RuleDraft(RuleTypes.IP_CIDR, "2001:db8::1/128"), ruleDraftForDestination("[2001:db8::1]:443"))
         assertNull(ruleDraftForDestination("未知"))
+        assertNull(ruleDraftForDestination("198.18.1.2:443"))
+        assertNull(ruleDraftForDestination("198.19.255.255"))
+        assertEquals(RuleDraft(RuleTypes.IP_CIDR, "198.20.0.1/32"), ruleDraftForDestination("198.20.0.1"))
     }
 
     @Test

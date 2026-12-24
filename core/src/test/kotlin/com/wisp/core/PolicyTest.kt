@@ -551,4 +551,30 @@ class PolicyTest {
         assertTrue(PolicyTargets.isValid(PolicyTargets.node("n1")) && PolicyTargets.isValid(PolicyTargets.group("g_auto")))
         assertFalse(PolicyTargets.isValid("n1"))
     }
+
+    @Test fun queryUsesEmittedPlanNotUnappliedChangesOrUnavailableResources() {
+        val cfg = config(listOf(
+            Rule(id = "geo", type = RuleTypes.GEOIP, value = "cn", target = "REJECT"),
+            Rule(id = "match", type = RuleTypes.MATCH, target = "DIRECT"),
+        ))
+        val settings = EffectiveSettings()
+        val compiled = Compiler.compile(cfg, ProxyMode.RULE, settings, scheme = Scheme.ORIGINAL)
+        val edits = ProfilePolicy(appPolicies = mapOf("app.b" to PolicyTargets.node("n2")))
+        val actual = PolicyQuery.evaluate(cfg, ProxyMode.RULE, Scheme.SMART, edits, AdSettings(), settings,
+            PolicyQueryInput("203.0.113.11", "app.b"), appliedPolicy = compiled.appliedPolicy)
+        assertEquals("直连", actual.targetLabel)
+        assertFalse(actual.conditional)
+        assertEquals("日本二", query(cfg, "203.0.113.11", app = "app.b", policy = edits).targetLabel)
+    }
+
+    @Test fun noResolveDoesNotInventAConditionAndVirtualIpsAreNotRealDestinations() {
+        val cfg = config(listOf(
+            Rule(id = "ip", type = RuleTypes.IP_CIDR, value = "203.0.113.0/24", target = "REJECT", noResolve = true),
+            Rule(id = "match", type = RuleTypes.MATCH, target = "DIRECT"),
+        ))
+        assertFalse(query(cfg, "other.example", scheme = Scheme.ORIGINAL).conditional)
+        assertEquals("拒绝", query(cfg, "203.0.113.8", scheme = Scheme.ORIGINAL).targetLabel)
+        assertNotNull(query(cfg, "198.19.255.255", settings = EffectiveSettings(fakeIp = true)).error)
+        assertTrue(query(cfg, "198.20.0.1", ads = AdSettings(enabled = true)).let { it.ok && !it.conditional })
+    }
 }

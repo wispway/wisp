@@ -15,7 +15,11 @@ import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -141,6 +145,10 @@ class NodeProbeTest {
             hits.computeIfAbsent(path) { AtomicInteger() }.incrementAndGet()
             val out = client.getOutputStream()
             when (path) {
+                "/bad204" -> out.write("HTTP/1.1 204 No Content\r\nContent-Length: 3\r\n\r\nbad".toByteArray())
+                "/chunks" -> out.write(("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n" +
+                    "2\r\nip\r\n4;ext=y\r\n=203\r\n8\r\n.0.113.7\r\n0\r\n\r\n").toByteArray())
+                "/stall" -> Thread.sleep(4_000)
                 "/slowportal" -> {
                     Thread.sleep(400)
                     val body = "<html>login</html>"
@@ -266,5 +274,21 @@ class NodeProbeTest {
             off += r
         }
         return buf
+    }
+
+    @Test fun invalid204FallsBackAndChunkedExitResponsesAreDecodedWithinLimit() = runBlocking {
+        val probe = NodeProbe(transport())
+        assertNotNull(probe.testNode("n1", listOf(TestTarget(url("/bad204")), TestTarget(url("/ok")))))
+        assertEquals(1, hitCount("/ok"))
+        assertEquals("ip=203.0.113.7", (probe.fetch("n1", url("/chunks")) as ProbeOutcome.Ok).response.body)
+        assertEquals("ip=203.", (probe.fetchDirect(url("/chunks"), maxBodyBytes = 7) as ProbeOutcome.Ok).response.body)
+    }
+
+    @Test fun cancelClosesStalledSocketWithoutWaitingForTimeoutOrCallingBackup() = runBlocking {
+        val probe = NodeProbe(transport())
+        val job = launch { probe.testNode("n1", listOf(TestTarget(url("/stall")), TestTarget(url("/ok")))) }
+        withTimeout(2_000L) { while (hitCount("/stall") == 0) delay(10) }
+        withTimeout(1_500L) { job.cancelAndJoin() }
+        assertEquals(0, hitCount("/ok"))
     }
 }

@@ -5,6 +5,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import java.io.File
@@ -130,6 +132,7 @@ class UsageStore(
 ) {
     private val file = File(filesDir, "usage/usage.json")
     private val lock = Any()
+    private val writer = Mutex()
     private val _state = MutableStateFlow(UsageData())
     val state: StateFlow<UsageData> = _state.asStateFlow()
 
@@ -182,22 +185,19 @@ class UsageStore(
         return synchronized(lock) { _state.value }
     }
 
-    suspend fun flush() = withContext(Dispatchers.IO) {
+    // Periodic flush, disconnect and clear must never race on the same temporary file.
+    suspend fun flush() = withContext(Dispatchers.IO) { writer.withLock { writeSnapshot() } }
+
+    private fun writeSnapshot() {
         val snap: UsageData
         val seq: Long
         synchronized(lock) {
-            if (!dirty) return@withContext
+            if (!dirty) return
             snap = _state.value
             seq = sequence
         }
         val ok = runCatching {
-            file.parentFile?.mkdirs()
-            val tmp = File(file.parentFile, "usage.json.tmp")
-            tmp.writeText(WispJson.json.encodeToString(UsageData.serializer(), snap), Charsets.UTF_8)
-            if (!tmp.renameTo(file)) {
-                file.delete()
-                check(tmp.renameTo(file)) { "usage rename failed" }
-            }
+            writeTextAtomic(file, WispJson.json.encodeToString(UsageData.serializer(), snap))
         }.isSuccess
         if (ok) {
             synchronized(lock) {

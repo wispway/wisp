@@ -12,6 +12,7 @@ import com.wisp.app.data.SettingsPort
 import com.wisp.app.data.SettingsResolver
 import com.wisp.app.data.SubscriptionUserinfo
 import com.wisp.app.data.WispHttp
+import com.wisp.core.policy.Scheme
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
@@ -108,7 +109,7 @@ class ProfileRepositoryMaintenanceTest {
     private class Env(val root: File) {
         val store = ProfileStore(root)
         val http = WispHttp()
-        val resources = ResourceService(store, http)
+        val resources = ResourceService(store) { null } // No external rule downloads in loopback tests.
         val settings = FakeSettings()
         val policy = com.wisp.app.data.PolicyStore(root)
         val nodePrefs = NodePrefsStore(root)
@@ -448,5 +449,57 @@ class ProfileRepositoryMaintenanceTest {
         } finally {
             sub.close()
         }
+    }
+
+    @Test fun manualRefreshCommitsTheSameContentThatAutoRefreshHadStaged() = runBlocking {
+        SubServer().use { sub ->
+            val env = Env(dir.root).init()
+            val repo = env.repo
+            val first = (repo.prepareNew(yaml(), "订阅", sub.url) as PrepareOutcome.Ready).prepared
+            val id = first.profileId
+            repo.promote(first, noSelection(first.config))
+            sub.body = yaml(rule = "DOMAIN-SUFFIX,auto.example.com,DIRECT")
+            val stage = (repo.prepareUpdate(id, null) as PrepareOutcome.Ready).prepared
+            assertTrue(repo.stagePending(stage))
+            assertTrue((repo.prepareUpdate(id, null) as PrepareOutcome.Unchanged).pendingKept)
+            val manual = (repo.prepareUpdate(id, null, applyIfPending = true) as PrepareOutcome.Ready).prepared
+            repo.promote(manual, noSelection(manual.config))
+            assertNull(repo.index.value.profiles.single().pendingUpdate)
+            assertEquals(setOf(manual.revision), revisionsOf(dir.root, id))
+            assertTrue(repo.currentConfig.value!!.rules.any { it.value == "auto.example.com" })
+        }
+    }
+
+    @Test fun pendingPreservesNameAndSchemeAndLatePromotionCannotUndoIt() = runBlocking {
+        SubServer().use { sub ->
+            val repo = Env(dir.root).init().repo
+            val first = (repo.prepareNew(yaml(), "订阅", sub.url) as PrepareOutcome.Ready).prepared
+            val id = first.profileId
+            repo.promote(first, noSelection(first.config))
+            sub.body = yaml(rule = "DOMAIN-SUFFIX,pending.example.com,DIRECT")
+            val pending = (repo.prepareUpdate(id, null) as PrepareOutcome.Ready).prepared
+            assertTrue(repo.stagePending(pending))
+            val stale = (repo.prepareUpdate(id, null, applyIfPending = true) as PrepareOutcome.Ready).prepared
+            sub.body = yaml()
+            val oldResult = repo.prepareUpdate(id, null) as PrepareOutcome.Unchanged
+            assertTrue(repo.renameProfile(id, "我的配置"))
+            assertTrue(repo.setScheme(id, "smart"))
+            assertEquals("我的配置", repo.loadPending(id)!!.config.name)
+            assertTrue(repo.promotePending(id, pending.revision))
+            assertTrue(runCatching { repo.promote(stale, noSelection(stale.config)) }.isFailure)
+            assertTrue(runCatching { repo.markUnchanged(oldResult) }.isFailure)
+            assertEquals("我的配置", repo.loadCurrent()!!.config.name)
+            assertEquals("smart", repo.loadCurrent()!!.summary.scheme)
+            assertEquals(pending.revision, repo.loadCurrent()!!.summary.revision)
+        }
+    }
+
+    @Test fun onlyNodesWithoutAnyValidRulesDefaultToSmart() = runBlocking {
+        val repo = Env(dir.root).init().repo
+        suspend fun scheme(text: String): String? =
+            (repo.prepareNew(text, "导入", null) as PrepareOutcome.Ready).prepared.scheme
+        assertEquals(Scheme.SMART, scheme(yaml().substringBefore("rules:")))
+        assertEquals(Scheme.ORIGINAL, scheme(yaml())) // valid domain rule, no explicit MATCH
+        assertEquals(Scheme.ORIGINAL, scheme(yaml(rule = "MATCH,DIRECT")))
     }
 }

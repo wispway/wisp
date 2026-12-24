@@ -96,6 +96,7 @@ fun ruleDraftForDestination(destination: String): RuleDraft? {
     val host = hostFromDestination(destination) ?: return null
     val ip = parseIpAddress(host)
     return if (ip != null) {
+        if (PolicyQuery.isFakeIp(ip)) return null
         RuleDraft(RuleTypes.IP_CIDR, if (ip.size == 4) "$host/32" else "$host/128")
     } else {
         RuleDraft(RuleTypes.DOMAIN, host.lowercase())

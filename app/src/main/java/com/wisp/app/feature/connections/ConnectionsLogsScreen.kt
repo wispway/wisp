@@ -122,12 +122,20 @@ fun ConnectionsLogsScreen(
 private fun UsageTab(graph: AppGraph) {
     val c = LocalWispColors.current
     val raw by graph.usageStore.state.collectAsStateWithLifecycle()
-    val data = remember(raw) { graph.usageStore.snapshot() }
+    // Roll the visible buckets even if there are no new bytes at midnight.
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(60_000L - System.currentTimeMillis() % 60_000L)
+            now = System.currentTimeMillis()
+        }
+    }
+    val data = remember(raw, now) { graph.usageStore.snapshot() }
     var confirmClear by remember { mutableStateOf(false) }
     val empty = data.isEmpty
 
     Text(
-        "本机经 Wisp 处理的流量",
+        "仅统计本机经 Wisp 处理的流量",
         style = WispType.caption,
         color = c.mid,
         modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
@@ -147,13 +155,12 @@ private fun UsageTab(graph: AppGraph) {
         Spacer(Modifier.weight(1f))
         if (!empty) {
             Text(
-                "合计 ${formatBytes(data.month.up + data.month.down)}",
+                "本月合计 ${formatBytes(data.month.up + data.month.down)}",
                 style = WispType.caption,
                 color = c.mid,
             )
         }
     }
-    HintText("按本地自然日累计，本周从周一开始；断线重连与重启后继续累加。仅保存本机汇总，不记录访问明细，也不含运营方订阅余额。")
     if (confirmClear) {
         WispAlert(
             title = "清空流量统计",

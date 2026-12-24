@@ -21,12 +21,15 @@ data class PolicyQueryResult(
     /** Conditions that make this prediction provisional (actual resolution, missing app, resource). */
     val conditions: List<String> = emptyList(),
     val error: String? = null,
+    val conditional: Boolean = conditions.isNotEmpty(),
 ) {
     val ok: Boolean get() = error == null && target != null
-    val conditional: Boolean get() = conditions.isNotEmpty()
 }
 
 object PolicyQuery {
+    private val fakeRange = requireNotNull(IpPrefix.parse("198.18.0.0/15"))
+    fun isFakeIp(address: ByteArray): Boolean = fakeRange.contains(address)
+
     fun evaluate(
         config: WispConfig?,
         mode: ProxyMode,
@@ -36,6 +39,7 @@ object PolicyQuery {
         settings: EffectiveSettings,
         input: PolicyQueryInput,
         data: PolicyData = BundledPolicyData.data,
+        appliedPolicy: EffectivePolicy? = null,
     ): PolicyQueryResult {
         if (config == null) return PolicyQueryResult(error = "没有可用配置")
         val raw = normalizeQueryHost(input.host) ?: return PolicyQueryResult(error = "请输入域名或 IP")
@@ -49,12 +53,14 @@ object PolicyQuery {
             PerAppMode.DISALLOW -> if (app == null) null else app !in settings.disallowPackages
         }
 
+        val notes = mutableListOf<String>()
         fun finish(target: PolicyTarget, source: String, conditions: List<String>, cfg: WispConfig = config) =
             PolicyQueryResult(
                 target = target,
                 targetLabel = PolicyEngine.targetLabel(cfg, target),
                 source = source,
-                conditions = conditions.distinct(),
+                conditions = (conditions + notes).distinct(),
+                conditional = conditions.isNotEmpty(),
             )
 
         if (mode == ProxyMode.DIRECT) {
@@ -71,16 +77,19 @@ object PolicyQuery {
         val conditions = mutableListOf<String>()
         if (scope == null) conditions += "未指定应用：若在接管范围外将直连"
 
-        val effective = PolicyEngine.build(config, scheme, policy, adSettings, data)
+        if (ip != null && settings.fakeIp && isFakeIp(ip)) {
+            return PolicyQueryResult(error = "虚拟 IP 无法判断走向，请查询原域名")
+        }
+        val effective = appliedPolicy ?: PolicyEngine.build(config, scheme, policy, adSettings, data)
 
         // 1. Ad layer: allow list only skips this layer; then custom reject, then built-in reject.
         val ad = effective.adFilter
         if (ad != null) {
             if (isIp) {
-                conditions += "广告规则仅按域名匹配，IP 查询跳过广告层"
+                notes += "广告规则仅按域名匹配，IP 查询跳过广告层"
             } else {
                 if (ad.allow.matches(domain)) {
-                    conditions += "广告过滤已放行该域名，继续后续规则"
+                    notes += "广告过滤已放行该域名，继续后续规则"
                 } else if (!ad.customBlock.isEmpty && ad.customBlock.matches(domain)) {
                     return finish(PolicyTarget.REJECT, "广告过滤 · 自定义拦截", conditions)
                 } else if (ad.builtinAvailable && !ad.builtin.isEmpty && ad.builtin.matches(domain)) {
@@ -93,6 +102,7 @@ object PolicyQuery {
 
         // 2. Ordered entries: personal -> app -> scheme/original.
         var appNoteAdded = false
+        var resolved = false
         for (entry in effective.entries) {
             val cond = entry.condition
             var matched = false
@@ -112,6 +122,8 @@ object PolicyQuery {
                 is PolicyCondition.DomainKeyword -> matched = !isIp && domain.contains(cond.value)
                 is PolicyCondition.IpCidr -> {
                     if (!isIp) {
+                        if (entry.noResolve == true && !resolved) continue
+                        resolved = true
                         conditions += "按域名查询：实际解析若命中「${entry.source}」将得到该规则去向"
                         continue
                     }
@@ -120,11 +132,14 @@ object PolicyQuery {
                     }
                 }
                 is PolicyCondition.GeoIp -> {
+                    if (!isIp && entry.noResolve == true && !resolved) continue
+                    resolved = true
                     conditions += if (isIp) "GEOIP 规则「${cond.code}」依赖已生效资源，无法离线判定"
                     else "按域名查询：GEOIP 规则「${cond.code}」依赖实际解析与已生效资源"
                     continue
                 }
                 is PolicyCondition.GeoSite -> {
+                    if (isIp) continue
                     conditions += "GEOSITE 规则「${cond.code}」依赖已生效资源，无法离线判定"
                     continue
                 }
@@ -138,8 +153,11 @@ object PolicyQuery {
                     matched = effective.domesticDomainsAvailable && data.domesticDomains.matches(domain)
                 }
                 PolicyCondition.BundledDomesticIps -> {
-                    if (!isIp) continue
                     if (!effective.domesticIpsAvailable) continue
+                    if (!isIp) {
+                        if (resolved) conditions += "域名已触发解析，若得到国内 IP 则直连"
+                        continue
+                    }
                     matched = data.domesticIps.any { it.contains(ip!!) }
                 }
             }

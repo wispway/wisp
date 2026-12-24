@@ -48,14 +48,7 @@ class PolicyStore(filesDir: File) {
         mutex.withLock {
             val next = transform(_state.value)
             val ok = runCatching {
-                if (!dir.isDirectory) dir.mkdirs()
-                val tmp = File(dir, "policy.json.tmp")
-                tmp.writeText(WispJson.json.encodeToString(PolicyState.serializer(), next))
-                if (file.exists()) file.delete()
-                if (!tmp.renameTo(file)) {
-                    tmp.copyTo(file, overwrite = true)
-                    tmp.delete()
-                }
+                writeTextAtomic(file, WispJson.json.encodeToString(PolicyState.serializer(), next))
             }.isSuccess
             if (ok) _state.value = next
             ok

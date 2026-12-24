@@ -34,7 +34,12 @@ data class ResolvedResources(
  * Failure policy: same-source old cache, otherwise skip with a warning; dependency rules are
  * still kept in the IR and skipped again at compile time.
  */
-class ResourceService(private val store: ProfileStore, private val http: WispHttp) {
+class ResourceService(
+    private val store: ProfileStore,
+    private val fetchResource: suspend (String) -> ByteArray?,
+) {
+    constructor(store: ProfileStore, http: WispHttp) : this(store, http::fetchResource)
+
     private val semaphore = Semaphore(4)
 
     suspend fun resolve(
@@ -99,7 +104,7 @@ class ResourceService(private val store: ProfileStore, private val http: WispHtt
             listOf(kind, need.key, url, need.format.orEmpty(), need.behavior.orEmpty(), need.ruleSetId.orEmpty()).joinToString("|"),
         )
 
-        val fetched = if (url.startsWith("http://") || url.startsWith("https://")) http.fetchResource(url) else null
+        val fetched = if (url.startsWith("http://") || url.startsWith("https://")) fetchResource(url) else null
         if (fetched != null) {
             val validationError = validate(need, fetched)
             if (validationError == null) {

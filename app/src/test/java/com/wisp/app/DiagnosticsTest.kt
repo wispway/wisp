@@ -218,7 +218,7 @@ class DiagnosticsTest {
         val io = FakeIo()
         io.directRoute = { ProbeOutcome.Failed("超时") }
         val r = report(io, DiagnosticsProxy.Disconnected)
-        assertEquals("本机网络已连接，但无法访问外网", r.conclusion)
+        assertEquals("本机网络已连接，但直连测试未通过", r.conclusion)
         assertTrue(r.actions.isNotEmpty())
         assertEquals(CheckStatus.FAIL, r.check("local").status)
     }
@@ -244,6 +244,10 @@ class DiagnosticsTest {
         assertEquals(CheckStatus.FAIL, r.check("dns").status)
         assertTrue(r.check("dns").detail.contains("无响应"))
         assertTrue(r.proxyReachable)
+        assertTrue(r.actions.any { it.contains("DNS") })
+        val direct = report(io, DiagnosticsProxy.Direct)
+        assertTrue(direct.conclusion.contains("DNS 测试失败"))
+        assertFalse(direct.conclusion.contains("本机网络正常"))
     }
 
     @Test
@@ -288,5 +292,32 @@ class DiagnosticsTest {
             listOf("检查本机网络", "检查本机 DNS", "检查代理可达性", "检测出口 IP 与地区", "检查常用站点连通性"),
             steps,
         )
+    }
+
+    @Test fun oneBlockedLocalEndpointDoesNotMeanOffline() {
+        val io = FakeIo()
+        io.directRoute = { url ->
+            if (url.contains("baidu.com")) ok("<html>baidu</html>", 200) else ProbeOutcome.Failed("timeout")
+        }
+        val r = report(io, DiagnosticsProxy.Unknown)
+        assertEquals(CheckStatus.OK, r.check("local").status)
+        assertTrue(r.conclusion.contains("无法确认代理节点"))
+        assertTrue(io.proxyCalls.isEmpty())
+        assertEquals(null, r.exitIp)
+    }
+
+    @Test fun dnsCancellationStopsBeforeProxyChecks() {
+        val io = object : FakeIo() {
+            override suspend fun resolve(host: String, timeoutMs: Long): DnsResult = throw CancellationException()
+        }
+        io.defaultDirect()
+        assertTrue(runCatching { report(io) }.exceptionOrNull() is CancellationException)
+        assertTrue(io.proxyCalls.isEmpty())
+    }
+
+    @Test fun malformedExitResultsAreNotReportedAsRealAddresses() {
+        assertEquals(null, DiagnosticsRunner.parseCloudflareTrace("ip=999.999.999.999"))
+        assertEquals(null, DiagnosticsRunner.parseIpinfo("""<html>{"ip":"203.0.113.2"}</html>"""))
+        assertEquals(null, DiagnosticsRunner.parseIpinfo("""{"ip":"1.2.3.888"}"""))
     }
 }

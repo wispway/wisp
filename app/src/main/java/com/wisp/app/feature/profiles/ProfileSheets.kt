@@ -345,12 +345,19 @@ fun ProfileDetailSheet(
     val live = index.profiles.firstOrNull { it.id == profile.id } ?: profile
     val maintenance by graph.maintenanceStore.state.collectAsStateWithLifecycle()
     val prefs = maintenance.auto[live.id] ?: AutoUpdatePrefs()
+    var saveFailed by remember(live.id) { mutableStateOf(false) }
+    fun updatePrefs(change: (AutoUpdatePrefs) -> AutoUpdatePrefs) {
+        scope.launch { saveFailed = !graph.controller.setAutoUpdate(live.id, change) }
+    }
     val isSubscription = !live.sourceUrl.isNullOrBlank()
     SheetHeader(
         title = live.name,
         subtitle = "${if (isSubscription) "订阅" else "本地"} · ${live.nodes} 个节点",
         controller = controller,
     )
+    if (saveFailed) {
+        Text("设置未生效，请重试", style = WispType.caption, color = c.warn, modifier = Modifier.padding(bottom = 12.dp))
+    }
     live.pendingUpdate?.let { pending ->
         PendingUpdatePanel(controller, graph, live.id, pending)
         Spacer(Modifier.height(12.dp))
@@ -369,7 +376,7 @@ fun ProfileDetailSheet(
                 title = "自动更新",
                 checked = prefs.enabled,
                 onChange = { on ->
-                    scope.launch { graph.controller.setAutoUpdate(live.id, prefs.copy(enabled = on)) }
+                    updatePrefs { it.copy(enabled = on) }
                 },
             )
             if (prefs.enabled) {
@@ -377,7 +384,7 @@ fun ProfileDetailSheet(
                 AutoUpdateIntervalRow(
                     selectedHours = prefs.intervalHours,
                     onSelect = { hours ->
-                        scope.launch { graph.controller.setAutoUpdate(live.id, prefs.copy(intervalHours = hours)) }
+                        updatePrefs { it.copy(intervalHours = hours) }
                     },
                 )
                 RowDivider(Modifier.padding(horizontal = 20.dp))
@@ -385,7 +392,7 @@ fun ProfileDetailSheet(
                     title = "仅 Wi-Fi 更新",
                     checked = prefs.wifiOnly,
                     onChange = { on ->
-                        scope.launch { graph.controller.setAutoUpdate(live.id, prefs.copy(wifiOnly = on)) }
+                        updatePrefs { it.copy(wifiOnly = on) }
                     },
                 )
             }
@@ -395,16 +402,16 @@ fun ProfileDetailSheet(
                 subtitle = "提前 3 天",
                 checked = prefs.expiryReminder,
                 onChange = { on ->
-                    scope.launch { graph.controller.setAutoUpdate(live.id, prefs.copy(expiryReminder = on)) }
+                    updatePrefs { it.copy(expiryReminder = on) }
                 },
             )
             RowDivider(Modifier.padding(horizontal = 20.dp))
             ToggleRow(
                 title = "流量提醒",
-                subtitle = "剩余不足 10%",
+                subtitle = "剩余 ≤ 10%",
                 checked = prefs.lowQuotaReminder,
                 onChange = { on ->
-                    scope.launch { graph.controller.setAutoUpdate(live.id, prefs.copy(lowQuotaReminder = on)) }
+                    updatePrefs { it.copy(lowQuotaReminder = on) }
                 },
             )
         }

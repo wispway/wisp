@@ -86,14 +86,7 @@ class MaintenanceStore(filesDir: File) {
         mutex.withLock {
             val next = transform(_state.value)
             val ok = runCatching {
-                if (!dir.isDirectory) dir.mkdirs()
-                val tmp = File(dir, "maintenance.json.tmp")
-                tmp.writeText(WispJson.json.encodeToString(MaintenanceData.serializer(), next))
-                if (file.exists()) file.delete()
-                if (!tmp.renameTo(file)) {
-                    tmp.copyTo(file, overwrite = true)
-                    tmp.delete()
-                }
+                writeTextAtomic(file, WispJson.json.encodeToString(MaintenanceData.serializer(), next))
             }.isSuccess
             if (ok) _state.value = next
             ok
@@ -183,13 +176,15 @@ object ReminderPolicy {
             } else {
                 next = next.copy(expiryCycle = null)
             }
-        } else {
+        } else if (!prefs.expiryReminder) {
             next = next.copy(expiryCycle = null)
         }
         val total = info?.total
         val remaining = info?.remainingBytes
         val cycleKey = if (info != null && info.hasQuota && total != null && total > 0L) {
-            "${expireSec ?: 0L}|$total"
+            // A temporary gap in the subscription header does not start a new billing cycle.
+            val cycle = expireSec ?: previous.lowQuotaCycle?.substringBefore('|')?.toLongOrNull() ?: 0L
+            "$cycle|$total"
         } else null
         if (prefs.lowQuotaReminder && cycleKey != null && remaining != null && total != null) {
             val low = remaining <= total / 10L
@@ -197,13 +192,13 @@ object ReminderPolicy {
                 if (previous.lowQuotaCycle != cycleKey) {
                     next = next.copy(lowQuotaCycle = cycleKey)
                     triggers += ReminderTrigger.LowQuota(
-                        if (remaining <= 0L) "订阅流量已用尽" else "订阅流量剩余不足 10%",
+                        if (remaining <= 0L) "订阅流量已用尽" else "订阅剩余流量不超过 10%",
                     )
                 }
             } else {
                 next = next.copy(lowQuotaCycle = null)
             }
-        } else {
+        } else if (!prefs.lowQuotaReminder) {
             next = next.copy(lowQuotaCycle = null)
         }
         return next to triggers
