@@ -73,6 +73,8 @@ class AppGraph(val app: Application) {
         autoUpdateScheduler = autoUpdateScheduler,
         maintenanceNotifications = maintenanceNotifications,
         usageStore = usageStore,
+        networkEnv = com.wisp.app.service.network.AndroidNetworkEnvironment(app),
+        nodeProbe = nodeProbe,
     )
     val ready = CompletableDeferred<Unit>()
 

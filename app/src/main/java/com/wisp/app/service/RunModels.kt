@@ -4,6 +4,7 @@ import com.wisp.app.corebridge.CoreConnection
 import com.wisp.app.corebridge.CoreGroup
 import com.wisp.app.corebridge.CoreGroupItem
 import com.wisp.app.corebridge.CoreStatus
+import com.wisp.app.service.network.RecoveryUiState
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.policy.EffectivePolicy
 import com.wisp.core.compile.ProxyMode
@@ -105,6 +106,8 @@ data class RunState(
     val policyDirty: Boolean = false,
     /** True when local node parameter edits were saved while connected and need a reload. */
     val nodeDirty: Boolean = false,
+    /** Live network recovery & per-network scheme state (CONTRACT §11 A). */
+    val recovery: RecoveryUiState = RecoveryUiState(),
 )
 
 data class ConnectionUi(

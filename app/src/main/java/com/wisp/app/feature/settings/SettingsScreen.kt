@@ -143,6 +143,39 @@ fun SettingsScreen(
                     })
                 },
             )
+            RowDivider(Modifier.padding(horizontal = 20.dp))
+            ToggleRow(
+                title = "按网络自动分流",
+                checked = settings.networkAutoScheme,
+                onChange = { on ->
+                    scope.launch {
+                        graph.settingsStore.setNetworkAutoScheme(on)
+                        graph.controller.recoveryCoordinator?.notifySettingsChanged()
+                    }
+                },
+            )
+            if (settings.networkAutoScheme) {
+                RowDivider(Modifier.padding(horizontal = 20.dp))
+                WispRow(
+                    title = "Wi-Fi 分流方案",
+                    value = if (settings.wifiSchemeMap.isEmpty()) "未指定" else "${settings.wifiSchemeMap.size} 条",
+                    onClick = {
+                        sheets.open(SheetSpec("settings-wifi-scheme") { ctl ->
+                            WifiSchemeSheet(graph = graph, settings = settings, controller = ctl)
+                        })
+                    },
+                )
+                RowDivider(Modifier.padding(horizontal = 20.dp))
+                WispRow(
+                    title = "蜂窝网络方案",
+                    value = settings.cellularScheme?.let { com.wisp.core.policy.Scheme.label(it) } ?: "沿用默认方案",
+                    onClick = {
+                        sheets.open(SheetSpec("settings-cellular-scheme") { ctl ->
+                            CellularSchemeSheet(graph = graph, settings = settings, controller = ctl)
+                        })
+                    },
+                )
+            }
         }
 
         GroupTitle("连接", Modifier.padding(start = 0.dp, top = 0.dp))
@@ -162,6 +195,16 @@ fun SettingsScreen(
                     scope.launch {
                         graph.settingsStore.setBootConnect(on)
                     }
+                },
+            )
+            RowDivider(Modifier.padding(horizontal = 20.dp))
+            WispRow(
+                title = "切网恢复",
+                value = state.recovery.settingsSummary,
+                onClick = {
+                    sheets.open(SheetSpec("settings-recovery") { ctl ->
+                        RecoveryStatusSheet(graph = graph, settings = settings, state = state, controller = ctl)
+                    })
                 },
             )
             RowDivider(Modifier.padding(horizontal = 20.dp))

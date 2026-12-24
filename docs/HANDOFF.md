@@ -6,8 +6,20 @@
 
 - [x] **品牌、图标与液态玻璃基座（阶段 0）**：原创标志主源 `docs/brand/wisp-logo.svg`（及单色源 `wisp-logo-monochrome.svg`），蓝渐变圆角方底 + 流光「W」+ 右上光点；全套自适应（含圆形）与 `<monochrome>` 图标、Android 12+ 原生启动页主题图标、通知白剪影图标、QS 磁贴图标。`WispIcons` 统一 24 viewport / 1.85dp 圆角笔画与配对实心图标（五底栏成对、返回/右箭头 `autoMirror`）。自研液态玻璃 `ui/glass/LiquidGlass.kt`（不引入外部模糊库）：`GlassSourceNode` 把真实背景子树录制进 `GraphicsLayer` 并通知玻璃节点 draw 失效（不触发重组）；`LiquidGlassNode` 按相交区域截取、AGSL SDF 圆角透镜边缘折射 + `RenderEffect` 模糊（API 33+ `REFRACT`，无色散绿色色边）、API 31–32 纯模糊（`BLUR`）、API 26–30 / 非硬件 canvas / 低内存设备实色降级（`SOLID`），叠加遮字 tint 与顶部高光描边，外圈 `.clip` 保证圆角不漏模糊。玻璃仅用于底栏、电源开关胶囊和浮层外壳（浮层内部正文仍 `c.paper` 实底）；底栏选中胶囊与分段选择器用 `graphicsLayer` 平移（不改测量尺寸、无负间距），按压反馈为 0.976 缩放 + 透明度过渡。
 - 基座验证（模拟器 `WispAudit34`，Android 14 / API 34 x86_64，`-PwispEmulator` debug 包）：`:core:test :app:testDebugUnitTest` 通过（含新增 `LiquidGlassTest` 分级与折射边界、`AppLogicTest` 日志前缀去重）。实装确认：浅色/深色首页与玻璃开关胶囊、玻璃底栏悬浮在滚动日志上（下层文字模糊且不可辨认，局部边缘折射可见，截图 `D` 阶段统一归档）、浮层玻璃外壳 + 实底正文、启动/冷连接成功、状态栏 VPN 钥匙旁 W 剪影图标可见、桌面圆遮罩自适应图标（蓝底 W + 光点）在 safe zone 内（光点最远半径约 30.2dp < 33dp）。`Panel` 边框恢复 `c.edge` 原低 alpha（修正此前误写 `copy(alpha=0.55f)` 导致的深框）；日志消息去掉重复的 `DEBUG/INFO` 前缀避免「DEBUG DEBUG[…]」。版本升至 `0.4.0 (5)`，HTTP/NodeProbe UA 动态取 `BuildConfig.VERSION_NAME`。
-- [ ] **阶段 A 切网恢复与按网络自动策略**（下一步）
-- [ ] **阶段 B 故障转移、自动优选与跨订阅查找**
+- [x] **阶段 A 切网恢复与按网络自动策略（已完成并本地提交）**：
+  - 代码按职责拆分在 `app/src/main/java/com/wisp/app/service/network/`（`NetworkModels.kt` 状态/快照模型，`NetworkPolicyRules.kt` 300ms 防抖、退避序列 `[0.5,1.2,2.5,5,5…]s`、纯函数 `resolveTargetScheme` 与 `cleanSsid`，`NetworkEnvironment.kt` 跳过 `TRANSPORT_VPN` 选底层网络并在有精确位置权限时读 SSID，`NetworkRecoveryCoordinator.kt` 代际 `generation` 取消旧周期 + `cycleJob` 串行执行 + 60ms 步进退避可被新事件唤醒）。
+  - 恢复逻辑：底层链路只看 `NET_CAPABILITY_INTERNET`（兼容模拟器 `PARTIAL_CONNECTIVITY` 无 `VALIDATED`），代理可达用 `NodeProbe.testNode(activeNodeId, SPEED_TARGETS, 1400ms)` 走内核回环探针；断网置 `WAITING_NETWORK` 并清 `lastHealthyKey` 绝不重载；恢复后方案覆盖先于代理确认；代理不可达重试最多 8 轮、内部软重载（`RunController.performSoftReload` → `applyReload` 空 commit 不持久化、不重置 `startedAtMs`）最多 3 次（第 2/5 次失败后），耗尽置 `FAILED` 可点内联行/`recoverNow()` 手动重试。手动断开、撤权、切直连、服务丢失、不可恢复均调 `onSessionCancelled()`，并有 `_state.map { phase to epoch }.distinctUntilChanged()` 监听兜底，绝不自动拉起。
+  - 按网络自动分流（设置 → 网络）：默认关；Wi-Fi SSID 匹配规则用对应方案、SSID 不可读/未匹配沿用持久方案（**不回落到蜂窝方案**）；蜂窝用 `cellularScheme` 否则持久方案；手动选方案置 `manualSchemeHold=true` 直到下次网络身份变化；全部覆盖只改运行时编译 `scheme`，持久 `summary.scheme` 不变，首页显示 ` · 自动` 后缀。
+  - 修复 E2E 中发现的边界问题：外部切换运行模式（`规则→全局→规则`）会用持久方案重载内核，此前 coordinator 未收到通知导致 `appliedPolicy.scheme` 与 ` · 自动` 角标不同步；现 `handleSetMode` 重载成功后调 `recoveryCoordinator?.notifySettingsChanged()` 重新收敛（非规则模式清角标，规则模式补应用覆盖），并补单测。
+  - 测试：`NetworkRecoveryTest` 9 项 JVM 单测（含受控时钟与挂起探针代际隔离）全过；`--offline :core:test :app:testDebugUnitTest` 全过。模拟器 `emulator-5554` 实网实测（3 个独立 sing-box SS 节点，出站分别绑 `127.0.0.11 / .12 / .13` 以便与 NAT 直连源 `127.0.0.1` 明确区分，`node_ctl.py` 单节点可控启停）：
+    - Wi-Fi `AndroidWifi` → `智能分流 · 自动`，自动覆盖耗时 1.02s（0 重试）；Wi-Fi→蜂窝 `仅指定代理 · 自动` 覆盖延迟 2.33s（恢复 709ms / 重试 0），蜂窝→Wi-Fi 覆盖延迟 7.30s（含模拟器 Wi-Fi 重新关联；内核恢复 906ms / 重试 0）；全过程运行时长连续累加不重置（TUN 未重建）。
+    - 节点 B 进程停机 + 手动 `recoverNow`：首页内联行依次显示第 1~4 次重试与退避，第 9s 重启节点 B 后自动恢复（共 16.94s、重试 4 次），恢复后业务 HTTP 200 且 `src_ips=127.0.0.12`（节点 B），无 DIRECT 回落。持续停机 38.1s 耗尽重试进入 `FAILED`（设置摘要 `需重试`、内联 `代理恢复未完成，点击重试`），重启节点 B 后点内联行 2.25s 恢复。
+    - 节点 B 停机 15s 不触发探测（设计如此：链路未变且已确认健康时不轮询；持续节点健康/故障转移属阶段 B 职责），该窗口内持续业务客户端 44 笔中 5 笔超时失败、39 笔 OK 且 `src_ips=127.0.0.12`，节点恢复后无需干预自动续通。
+    - 完全断网（飞行模式）→ 链路恢复：断网时设置摘要 `等待网络`、弹层 `无可用网络` / `等待可用网络…`，恢复后 `678 ms（重试 0 次）`，运行时长连续。
+    - 恢复进行中手动断开：`正在确认代理连接…` 时断开立即 `未连接`，重启节点 B、来回切 Wi-Fi 并等 12s 仍保持 `未连接`。
+    - 拒权：撤销 `ACCESS_FINE_LOCATION` 后重连 VPN，Wi-Fi 回落持久 `原配置`（无 ` · 自动`），弹层显示 `名称不可读`、权限引导卡片和原有规则保留；点「授权读取 Wi-Fi 名称」弹系统权限窗（本机为 Android 14 精确度升级窗），选 `Keep approximate location` 后 `ACCESS_FINE_LOCATION granted=false` 仍不报错并沿用持久方案；`pm grant` 恢复精确权限后 `recoverNow` 恢复 `智能分流 · 自动`。
+  - 未测/限制：非官方 ARM64 ColorOS 真机与 API 26 实机未测（API 26 `SOLID` 玻璃降级由单测覆盖）。模拟器在硬杀进程并以 `-no-snapshot` 冷启动后，`libgoldfish-rild` 报 `RADIO_NOT_AVAILABLE`、蜂窝持续 `OUT_OF_SERVICE`（控制台 `gsm data off/home`、rild 重启均无效），故拒精确位置权限时「蜂窝方案独立生效」仅由 JVM 单测覆盖，真蜂窝切换证据取自本次模拟器冷启动前 A1 实测（数据与截图存于 `.local/v04-shots/a1-sheet-*.png` 与 `.local/v04-lab/a1_results.json`，不入库）。
+- [ ] **阶段 B 故障转移、自动优选与跨订阅查找**（下一步）
 - [ ] **阶段 C 真实连接详情与临时例外**
 - [ ] **阶段 D 统一打磨与终验**（五页/弹层深浅色、小屏大字、API 26 降级说明、动画 1× 与 0 反向连点、帧耗时对比、录屏、arm64 release 覆盖包）
 

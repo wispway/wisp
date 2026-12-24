@@ -87,6 +87,28 @@ object DefaultProxyResolver {
         )
     }
 
+    /** Resolves any node/group ID down to a concrete node using kernel reported selection then saved. */
+    fun resolveNodeDown(
+        config: WispConfig,
+        kernelGroups: List<CoreGroup>,
+        saved: Map<String, String>,
+        startId: String?,
+    ): String? {
+        var current: String? = startId ?: return null
+        val seen = mutableSetOf<String>()
+        var depth = 0
+        while (current != null && depth < 16) {
+            if (!seen.add(current)) return null
+            if (config.nodes.any { it.id == current }) return current
+            val group = config.groups.firstOrNull { it.id == current } ?: return null
+            val kg = kernelGroups.firstOrNull { it.tag == group.id }
+            current = kg?.selected?.takeIf { it.isNotBlank() } ?: saved[group.id]?.takeIf { it in group.members }
+                ?: group.members.firstOrNull()
+            depth++
+        }
+        return null
+    }
+
     /** Follows a group's selected members down to the node id the kernel reports. */
     private fun resolveFromGroup(config: WispConfig, groups: List<CoreGroup>, startId: String): String? {
         var current: String? = startId

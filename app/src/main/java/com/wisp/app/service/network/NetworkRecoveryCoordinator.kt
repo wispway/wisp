@@ -1,0 +1,369 @@
+package com.wisp.app.service.network
+
+import com.wisp.app.data.AppSettings
+import com.wisp.core.compile.ProxyMode
+import com.wisp.core.policy.Scheme
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+/**
+ * Confirms underlying link first, then active proxy reachability, and only then performs a soft reload.
+ * Scheme overrides are runtime-only and never written to persisted profile scheme (CONTRACT §11 A).
+ */
+class NetworkRecoveryCoordinator(
+    private val scope: CoroutineScope,
+    private val env: NetworkEnvironment,
+    private val settingsProvider: suspend () -> AppSettings,
+    private val host: Host,
+    private val clock: () -> Long = { System.currentTimeMillis() },
+    private val debounceMs: Long = NetworkPolicyRules.DEBOUNCE_MS,
+    private val probeTimeoutMs: Long = NetworkPolicyRules.PROBE_TIMEOUT_MS,
+) {
+    data class ActiveRecoverySession(
+        val epoch: Long,
+        val profileId: String,
+        val mode: ProxyMode,
+        val persistedScheme: String,
+        val appliedScheme: String,
+        val activeNodeId: String?,
+    )
+
+    interface Host {
+        /** Non-null only while logically connected in a proxy-carrying mode (not user-stopped or DIRECT). */
+        fun activeSession(): ActiveRecoverySession?
+        /** Tests active outbound through multi-target NodeProbe; single-site failure is absorbed inside. */
+        suspend fun probeProxy(nodeId: String, timeoutMs: Long): Boolean
+        /** Internal reload through RunController's applyReload transaction; must NOT persist scheme. */
+        suspend fun softReload(epoch: Long, targetScheme: String, reason: String): Boolean
+        fun recordEvent(message: String, isWarning: Boolean = false)
+    }
+
+    private val _state = MutableStateFlow(RecoveryUiState())
+    val state: StateFlow<RecoveryUiState> = _state.asStateFlow()
+
+    private val wakeups = Channel<Unit>(Channel.CONFLATED)
+    private val generation = AtomicLong(0L)
+    @Volatile private var cycleJob: Job? = null
+    @Volatile private var manualSchemeHold: Boolean = false
+    @Volatile private var forceCheck: Boolean = false
+    private var lastNetworkKey: String? = null
+    @Volatile private var observedNetworkKey: String? = null
+    private var lastHealthyKey: String? = null
+    private var lastAnnouncedEpoch: Long? = null
+    private var unregisterEnv: (() -> Unit)? = null
+    @Volatile private var started = false
+
+    fun start() {
+        if (started) return
+        started = true
+        observedNetworkKey = runCatching { env.current()?.changeKey }.getOrNull()
+        unregisterEnv = env.registerCallback {
+            val key = runCatching { env.current()?.changeKey }.getOrNull()
+            if (key != observedNetworkKey) {
+                observedNetworkKey = key
+                // Network identity changed: invalidate & stop old cycle so stale probes cannot win.
+                generation.incrementAndGet()
+                cycleJob?.cancel()
+                manualSchemeHold = false
+            }
+            trigger()
+        }
+        scope.launch {
+            for (ignored in wakeups) {
+                delay(debounceMs)
+                while (wakeups.tryReceive().isSuccess) { /* merge burst */ }
+                val child = launch { runCycleSafely() }
+                cycleJob = child
+                try {
+                    child.join()
+                } finally {
+                    if (cycleJob === child) cycleJob = null
+                }
+            }
+        }
+    }
+
+    fun stop() {
+        onSessionCancelled()
+        unregisterEnv?.invoke()
+        unregisterEnv = null
+        started = false
+    }
+
+    /** Explicit cancellation hook for manual disconnect, revoke, DIRECT switch and unrecoverable stop. */
+    fun onSessionCancelled() {
+        generation.incrementAndGet()
+        cycleJob?.cancel()
+        cycleJob = null
+        manualSchemeHold = false
+        forceCheck = false
+        lastHealthyKey = null
+        lastAnnouncedEpoch = null
+        _state.update {
+            it.copy(
+                phase = RecoveryPhase.IDLE,
+                statusText = null,
+                attempt = 0,
+                overrideScheme = null,
+                appliedOverrideScheme = null,
+            )
+        }
+    }
+
+    fun onSessionEpochStarted(epoch: Long) {
+        if (lastAnnouncedEpoch == epoch) return
+        lastAnnouncedEpoch = epoch
+        generation.incrementAndGet()
+        cycleJob?.cancel()
+        lastHealthyKey = null
+        manualSchemeHold = false
+        trigger()
+    }
+
+    fun onManualSchemeSelected() {
+        manualSchemeHold = true
+        trigger()
+    }
+
+    fun notifyNetworkOrPermissionChanged() = trigger()
+
+    fun notifySettingsChanged() {
+        forceCheck = true
+        trigger()
+    }
+
+    fun recoverNow() {
+        manualSchemeHold = false
+        forceCheck = true
+        trigger()
+    }
+
+    private fun trigger() {
+        wakeups.trySend(Unit)
+    }
+
+    private fun isCurrent(gen: Long, epoch: Long): Boolean {
+        if (generation.get() != gen || !scope.isActive) return false
+        val s = host.activeSession() ?: return false
+        return s.epoch == epoch
+    }
+
+    private suspend fun runCycleSafely() {
+        val gen = generation.get()
+        try {
+            runCycle(gen)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            if (isCurrent(gen, host.activeSession()?.epoch ?: -1L)) {
+                _state.update { it.copy(phase = RecoveryPhase.FAILED, statusText = "恢复检查异常，点这里重试") }
+                host.recordEvent("网络恢复检查异常：${t.message ?: t.javaClass.simpleName}", isWarning = true)
+            }
+        }
+    }
+
+    private suspend fun runCycle(gen: Long) {
+        val initialSession = host.activeSession()
+        if (initialSession == null || initialSession.mode == ProxyMode.DIRECT) {
+            _state.update { it.copy(phase = RecoveryPhase.IDLE, statusText = null, overrideScheme = null, appliedOverrideScheme = null) }
+            return
+        }
+        val cycleStart = clock()
+        var net = env.current()
+        val netKey = net?.changeKey
+        val previousKey = lastNetworkKey
+        lastNetworkKey = netKey
+        val networkChanged = previousKey != netKey
+        val force = forceCheck
+        forceCheck = false
+        if (networkChanged) manualSchemeHold = false
+
+        var retries = 0
+        var backoffIndex = 0
+        var reloads = 0
+        var didReload = false
+        val wasHealthyBefore = lastHealthyKey == netKey && !networkChanged && !force
+        val settingsAtStart = settingsProvider()
+        val initialTarget = NetworkPolicyRules.resolveTargetScheme(net, settingsAtStart, initialSession.persistedScheme, manualSchemeHold)
+
+        // Duplicate callbacks on an already-confirmed network with the right scheme: no probe, no reload.
+        if (wasHealthyBefore && net?.connected == true &&
+            (initialSession.mode != ProxyMode.RULE || initialSession.appliedScheme == initialTarget)
+        ) {
+            _state.update {
+                it.copy(
+                    phase = RecoveryPhase.IDLE,
+                    networkLabel = net?.label,
+                    statusText = null,
+                    overrideScheme = if (initialSession.mode == ProxyMode.RULE) initialTarget.takeIf { s -> s != initialSession.persistedScheme } else null,
+                    appliedOverrideScheme = if (initialSession.mode == ProxyMode.RULE) initialTarget.takeIf { s -> s != initialSession.persistedScheme } else null,
+                )
+            }
+            return
+        }
+
+        while (true) {
+            if (!isCurrent(gen, initialSession.epoch)) return
+            val session = host.activeSession()?.takeIf { it.mode != ProxyMode.DIRECT } ?: run {
+                _state.update { it.copy(phase = RecoveryPhase.IDLE, statusText = null, appliedOverrideScheme = null) }
+                return
+            }
+            val settings = settingsProvider()
+            net = env.current()
+            val label = net?.label ?: "无可用网络"
+            val targetScheme = NetworkPolicyRules.resolveTargetScheme(net, settings, session.persistedScheme, manualSchemeHold)
+            val overrideTarget = if (session.mode == ProxyMode.RULE) targetScheme.takeIf { it != session.persistedScheme } else null
+
+            // 1. Underlying link check first: never reload or probe when link is down.
+            if (net == null || !net.connected) {
+                lastHealthyKey = null
+                _state.update {
+                    it.copy(
+                        phase = RecoveryPhase.WAITING_NETWORK,
+                        networkLabel = label,
+                        statusText = "等待可用网络…",
+                        overrideScheme = overrideTarget,
+                        appliedOverrideScheme = null,
+                    )
+                }
+                return
+            }
+
+            // 2. Apply runtime network scheme override (or restore user's scheme when leaving network) first.
+            if (session.mode == ProxyMode.RULE && targetScheme != session.appliedScheme) {
+                _state.update {
+                    it.copy(
+                        phase = RecoveryPhase.RECOVERING,
+                        networkLabel = label,
+                        statusText = "正在按当前网络调整分流…",
+                        overrideScheme = overrideTarget,
+                    )
+                }
+                val ok = host.softReload(session.epoch, targetScheme, "按网络调整分流")
+                if (!isCurrent(gen, session.epoch)) return
+                if (!ok) {
+                    retries++
+                    if (retries >= NetworkPolicyRules.MAX_ROUNDS) break
+                    if (!backoffOrInterrupt(NetworkPolicyRules.backoffMs(backoffIndex++))) return
+                    continue
+                }
+                didReload = true
+                _state.update { it.copy(appliedOverrideScheme = overrideTarget) }
+                host.recordEvent("按当前网络调整分流：${Scheme.label(targetScheme)}（仅本次运行生效）")
+                continue
+            }
+
+            // 3. Confirm active proxy reachability through multi-target probe.
+            val nodeId = session.activeNodeId
+            if (nodeId != null) {
+                _state.update {
+                    it.copy(
+                        phase = RecoveryPhase.CONFIRMING,
+                        networkLabel = label,
+                        statusText = if (retries == 0) "正在确认代理连接…" else "正在重试代理确认（第 $retries 次）…",
+                        overrideScheme = overrideTarget,
+                    )
+                }
+                val reachable = host.probeProxy(nodeId, probeTimeoutMs)
+                if (!isCurrent(gen, session.epoch)) return
+                if (reachable) {
+                    lastHealthyKey = net?.changeKey
+                    val countsAsRecovery = networkChanged || retries > 0 || didReload
+                    val elapsed = (clock() - cycleStart).coerceAtLeast(0L)
+                    _state.update {
+                        it.copy(
+                            phase = if (countsAsRecovery) RecoveryPhase.RECOVERED else RecoveryPhase.IDLE,
+                            networkLabel = label,
+                            statusText = null,
+                            attempt = retries,
+                            lastRecoveryMs = if (countsAsRecovery) elapsed else it.lastRecoveryMs,
+                            lastRetries = if (countsAsRecovery) retries else it.lastRetries,
+                            lastRecoveryAtMs = if (countsAsRecovery) clock() else it.lastRecoveryAtMs,
+                            overrideScheme = overrideTarget,
+                            appliedOverrideScheme = overrideTarget,
+                        )
+                    }
+                    if (countsAsRecovery) {
+                        host.recordEvent("切网恢复完成：耗时 ${elapsed} ms，重试 $retries 次" + if (reloads > 0) "，软重载 $reloads 次" else "")
+                    }
+                    return
+                }
+            }
+
+            // Probe failed: retry with backoff and at most a few soft reloads; never fall back silently to DIRECT.
+            retries++
+            if (retries >= NetworkPolicyRules.MAX_ROUNDS) break
+            if (retries >= 2 && reloads < NetworkPolicyRules.MAX_RELOADS_PER_CYCLE && (retries - 2) % 3 == 0) {
+                if (!isCurrent(gen, session.epoch)) return
+                _state.update {
+                    it.copy(
+                        phase = RecoveryPhase.RECOVERING,
+                        networkLabel = label,
+                        statusText = "代理未响应，正在恢复内部连接…",
+                        attempt = retries,
+                    )
+                }
+                val ok = host.softReload(session.epoch, targetScheme, "切网恢复")
+                if (!isCurrent(gen, session.epoch)) return
+                if (ok) {
+                    reloads++
+                    didReload = true
+                    _state.update { it.copy(appliedOverrideScheme = overrideTarget) }
+                } else {
+                    host.recordEvent("切网恢复重载未成功，保留原连接重试", isWarning = true)
+                }
+                continue
+            }
+            val waitMs = NetworkPolicyRules.backoffMs(backoffIndex++)
+            _state.update {
+                it.copy(
+                    phase = RecoveryPhase.BACKOFF,
+                    networkLabel = label,
+                    statusText = "代理暂未响应，稍后自动重试（第 $retries 次）",
+                    attempt = retries,
+                )
+            }
+            if (!backoffOrInterrupt(waitMs)) return
+        }
+
+        if (!isCurrent(gen, initialSession.epoch)) return
+        _state.update {
+            it.copy(
+                phase = RecoveryPhase.FAILED,
+                statusText = "代理恢复未完成，点击重试",
+                attempt = retries,
+                lastRetries = retries,
+            )
+        }
+        host.recordEvent("网络恢复多次重试后仍未确认代理可达，点击状态可重试", isWarning = true)
+    }
+
+    /** Returns true to continue retry loop, false if session cancelled while backing off. */
+    private suspend fun backoffOrInterrupt(waitMs: Long): Boolean {
+        var remaining = waitMs.coerceAtLeast(1L)
+        while (remaining > 0L) {
+            if (!scope.isActive || coroutineContextJobCancelled()) return false
+            val step = minOf(60L, remaining)
+            delay(step)
+            remaining -= step
+            if (wakeups.tryReceive().isSuccess) {
+                while (wakeups.tryReceive().isSuccess) { /* drain burst */ }
+                break
+            }
+        }
+        return host.activeSession() != null
+    }
+
+    private fun coroutineContextJobCancelled(): Boolean =
+        cycleJob?.let { !it.isActive && it.isCancelled } == true
+}

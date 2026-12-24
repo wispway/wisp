@@ -38,6 +38,10 @@ data class AppSettings(
     val startNotice: String? = null,
     /** null = follow the system appearance; true/false = explicit override. */
     val darkTheme: Boolean? = null,
+    /** v0.4.0 A: switch routing scheme by Wi-Fi SSID / cellular; default off, never overwrites persisted scheme. */
+    val networkAutoScheme: Boolean = false,
+    val wifiSchemeMap: Map<String, String> = emptyMap(),
+    val cellularScheme: String? = null,
 ) {
     companion object {
         const val MODE_RULE = "rule"
@@ -76,7 +80,13 @@ class SettingsStore(context: Context) : SettingsPort {
         val logLevel = stringPreferencesKey("log_level")
         val startNotice = stringPreferencesKey("start_notice")
         val darkTheme = intPreferencesKey("dark_theme")
+        val networkAutoScheme = booleanPreferencesKey("network_auto_scheme")
+        val wifiSchemeMap = stringPreferencesKey("network_wifi_schemes")
+        val cellularScheme = stringPreferencesKey("network_cellular_scheme")
     }
+
+    private fun validSchemeOrNull(value: String?): String? =
+        if (value == "smart" || value == "original" || value == "proxy_only") value else null
 
     override val flow: Flow<AppSettings> = appContext.wispDataStore.data.map { p ->
         val selections = runCatching {
@@ -108,6 +118,13 @@ class SettingsStore(context: Context) : SettingsPort {
                 1 -> true
                 else -> null
             },
+            networkAutoScheme = p[Keys.networkAutoScheme] ?: false,
+            wifiSchemeMap = runCatching {
+                json.decodeFromString<Map<String, String>>(p[Keys.wifiSchemeMap] ?: "{}")
+            }.getOrDefault(emptyMap()).mapNotNull { (k, v) ->
+                validSchemeOrNull(v)?.let { k.trim() to it }
+            }.filter { it.first.isNotEmpty() }.toMap(),
+            cellularScheme = validSchemeOrNull(p[Keys.cellularScheme]),
         )
     }
 
@@ -179,6 +196,27 @@ class SettingsStore(context: Context) : SettingsPort {
     suspend fun setBootConnect(enabled: Boolean) = appContext.wispDataStore.edit { it[Keys.bootConnect] = enabled }
 
     suspend fun setAutoReconnect(enabled: Boolean) = appContext.wispDataStore.edit { it[Keys.autoReconnect] = enabled }
+
+    suspend fun setNetworkAutoScheme(enabled: Boolean) =
+        appContext.wispDataStore.edit { it[Keys.networkAutoScheme] = enabled }
+
+    suspend fun setWifiScheme(ssid: String, scheme: String?) {
+        val cleanSsid = ssid.trim().removeSurrounding("\"").trim()
+        if (cleanSsid.isEmpty()) return
+        val valid = validSchemeOrNull(scheme)
+        appContext.wispDataStore.edit { p ->
+            val current = runCatching {
+                json.decodeFromString<Map<String, String>>(p[Keys.wifiSchemeMap] ?: "{}")
+            }.getOrDefault(emptyMap()).toMutableMap()
+            if (valid == null) current.remove(cleanSsid) else current[cleanSsid] = valid
+            p[Keys.wifiSchemeMap] = json.encodeToString(current)
+        }
+    }
+
+    suspend fun setCellularScheme(scheme: String?) = appContext.wispDataStore.edit {
+        val valid = validSchemeOrNull(scheme)
+        if (valid == null) it.remove(Keys.cellularScheme) else it[Keys.cellularScheme] = valid
+    }
 
     /** Creates the loopback probe credential once per install; it never leaves app-private storage. */
     suspend fun ensureProbeSecret(): String {

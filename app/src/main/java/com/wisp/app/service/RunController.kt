@@ -39,6 +39,9 @@ import com.wisp.app.data.UsageTracker
 import com.wisp.app.data.DefaultProxyResolver
 import com.wisp.app.data.TrafficSnapshot
 import com.wisp.app.data.withNodePrefs
+import com.wisp.app.data.NodeProbe
+import com.wisp.app.service.network.NetworkEnvironment
+import com.wisp.app.service.network.NetworkRecoveryCoordinator
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.PerAppMode
 import com.wisp.core.compile.ProxyMode
@@ -63,7 +66,9 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -88,6 +93,9 @@ class RunController(
     private val autoUpdateScheduler: AutoUpdateScheduler,
     private val maintenanceNotifications: MaintenanceNotification,
     private val usageStore: UsageStore,
+    private val networkEnv: NetworkEnvironment? = null,
+    private val nodeProbe: NodeProbe? = null,
+    private val networkClock: () -> Long = { System.currentTimeMillis() },
 ) : CoreEventListener {
     private val _state = MutableStateFlow(RunState())
     val state: StateFlow<RunState> = _state.asStateFlow()
@@ -133,11 +141,128 @@ class RunController(
     // Prevent another import/delete from collecting files belonging to a prepared candidate.
     private val profileWrites = Mutex()
 
+    val recoveryCoordinator: NetworkRecoveryCoordinator? = networkEnv?.let { env ->
+        NetworkRecoveryCoordinator(
+            scope = scope,
+            env = env,
+            settingsProvider = { settingsStore.current() },
+            host = RecoveryHost(),
+            clock = networkClock,
+        )
+    }
+
     init {
         bridge.listener = this
     }
 
+    private inner class RecoveryHost : NetworkRecoveryCoordinator.Host {
+        override fun activeSession(): NetworkRecoveryCoordinator.ActiveRecoverySession? {
+            val s = _state.value
+            val session = active ?: return null
+            if (s.phase != ConnPhase.CONNECTED || session.mode == ProxyMode.DIRECT || sessionEpoch != session.epoch) return null
+            val nodeId = DefaultProxyResolver.resolveNodeDown(
+                session.profile.config, s.groups, session.selections, session.profile.config.defaultProxy,
+            ) ?: session.profile.config.nodes.firstOrNull()?.id
+            val persisted = Scheme.normalize(session.profile.summary.scheme)
+            val applied = Scheme.normalize(s.appliedPolicy?.scheme ?: session.compiled.appliedPolicy?.scheme ?: persisted)
+            return NetworkRecoveryCoordinator.ActiveRecoverySession(
+                epoch = session.epoch,
+                profileId = session.profile.summary.id,
+                mode = session.mode,
+                persistedScheme = persisted,
+                appliedScheme = applied,
+                activeNodeId = nodeId,
+            )
+        }
+
+        override suspend fun probeProxy(nodeId: String, timeoutMs: Long): Boolean {
+            val probe = nodeProbe ?: return true
+            return try {
+                probe.testNode(nodeId, NodeProbe.SPEED_TARGETS, timeoutMs) != null
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        override suspend fun softReload(epoch: Long, targetScheme: String, reason: String): Boolean =
+            performSoftReload(epoch, targetScheme, reason)
+
+        override fun recordEvent(message: String, isWarning: Boolean) {
+            logStore.add(if (isWarning) LogStore.LEVEL_WARN else LogStore.LEVEL_INFO, message)
+        }
+    }
+
+    /** Internal recovery reload through applyReload; never persists scheme and keeps session uptime. */
+    internal suspend fun performSoftReload(epoch: Long, targetScheme: String, reason: String): Boolean = gate.withLock {
+        val session = active ?: return@withLock false
+        if (sessionEpoch != epoch || _state.value.phase != ConnPhase.CONNECTED || session.mode == ProxyMode.DIRECT) {
+            return@withLock false
+        }
+        val eff = session.effective
+        val compiled = try {
+            repository.compileRuntime(
+                session.profile.config, session.profile.manifest, session.mode, eff,
+                session.selections, session.compiled.slot.alternate(), scheme = targetScheme,
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            logStore.add(LogStore.LEVEL_WARN, "$reason：编译失败 ${Redactor.sanitize(t.message ?: "")}")
+            return@withLock false
+        }
+        when (val ro = applyReload(session, compiled) { /* runtime-only scheme: no repository.setScheme */ }) {
+            is ReloadOutcome.Success -> {
+                if (!isEpochCurrent(session.epoch)) return@withLock false
+                active = session.copy(compiled = compiled, warnings = compiled.warnings)
+                _state.update {
+                    it.copy(
+                        appliedPolicy = compiled.appliedPolicy,
+                        appliedEffective = eff,
+                        runtimeWarnings = compiled.warnings,
+                        policyDirty = false,
+                        nodeDirty = false,
+                    )
+                }
+                true
+            }
+            is ReloadOutcome.FailedRestored -> {
+                logStore.add(LogStore.LEVEL_WARN, "$reason：内部重载失败，已保持原连接")
+                false
+            }
+            is ReloadOutcome.FailedUnrecoverable -> {
+                fullStopUnrecoverable(ro.newReason, ro.restoreReason)
+                false
+            }
+        }
+    }
+
+    fun recoverNow() {
+        recoveryCoordinator?.recoverNow()
+    }
+
     fun start() {
+        recoveryCoordinator?.let { rc ->
+            rc.start()
+            scope.launch {
+                _state.map { s -> s.phase to active?.epoch }.distinctUntilChanged().collect { (phase, epoch) ->
+                    if (phase == ConnPhase.CONNECTED && epoch != null) rc.onSessionEpochStarted(epoch)
+                    else rc.onSessionCancelled()
+                }
+            }
+            scope.launch {
+                rc.state.collect { r -> _state.update { st -> if (st.recovery == r) st else st.copy(recovery = r) } }
+            }
+            scope.launch {
+                var prev: Triple<Boolean, Map<String, String>, String?>? = null
+                settingsStore.flow.collect { s ->
+                    val cur = Triple(s.networkAutoScheme, s.wifiSchemeMap, s.cellularScheme)
+                    if (prev != null && prev != cur) rc.notifySettingsChanged()
+                    prev = cur
+                }
+            }
+        }
         scope.launch {
             combine(settingsStore.flow, repository.currentConfig) { settings, config -> settings to config }
                 .collect { (settings, config) ->
@@ -280,6 +405,7 @@ class RunController(
     }
 
     fun disconnect() {
+        recoveryCoordinator?.onSessionCancelled()
         val session = active
         val wasBusy = session != null || _state.value.phase != ConnPhase.DISCONNECTED ||
             pendingConnect != null || transitionJob?.isActive == true
@@ -368,6 +494,7 @@ class RunController(
                     logStore.add(LogStore.LEVEL_WARN, "未能切换分流方案：${Redactor.sanitize(e.message.orEmpty())}")
                 }
             }
+            recoveryCoordinator?.onManualSchemeSelected()
         }
     }
 
@@ -1015,6 +1142,7 @@ class RunController(
     }
 
     private fun handleRevoke() {
+        recoveryCoordinator?.onSessionCancelled()
         val session = active ?: return
         sessionEpoch++
         pendingConnect = null
@@ -1035,6 +1163,7 @@ class RunController(
     }
 
     private suspend fun handleServiceLost() {
+        recoveryCoordinator?.onSessionCancelled()
         val session = active ?: return
         sessionEpoch++
         active = null
@@ -1387,6 +1516,7 @@ class RunController(
             desiredEffective = s.desiredEffective,
             updates = s.updates,
             appliedEffective = null,
+            recovery = recoveryCoordinator?.state?.value ?: s.recovery,
         )
     }
 
@@ -1449,6 +1579,8 @@ class RunController(
                             )
                         }
                         logStore.add(LogStore.LEVEL_INFO, "已切换模式：${newMode.label()}")
+                        // Mode switch reloads with the persisted scheme; re-sync runtime network override or clear its badge.
+                        recoveryCoordinator?.notifySettingsChanged()
                     }
                     is ReloadOutcome.FailedRestored -> {
                         _state.update {
@@ -1621,6 +1753,7 @@ class RunController(
     }
 
     private suspend fun fullStopUnrecoverable(newReason: String, restoreReason: String) {
+        recoveryCoordinator?.onSessionCancelled()
         val session = active
         sessionEpoch++
         active = null

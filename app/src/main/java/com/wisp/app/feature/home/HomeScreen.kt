@@ -199,15 +199,25 @@ fun HomeScreen(
                 )
                 Spacer(Modifier.height(4.dp))
             }
+            if (state.recovery.showInline) {
+                HomeRow(
+                    title = "网络恢复",
+                    trailingValue = state.recovery.statusText ?: "正在恢复…",
+                    onClick = { graph.controller.recoverNow() },
+                )
+                RowDivider(Modifier.padding(horizontal = 20.dp))
+            }
             if (state.mode == ProxyMode.RULE) {
                 val scheme = Scheme.normalize(summary?.scheme)
+                val appliedScheme = if (live) Scheme.normalize(state.appliedPolicy?.scheme ?: scheme) else scheme
+                val hasAutoOverride = live && state.recovery.appliedOverrideScheme != null
                 HomeRow(
                     title = "分流",
-                    trailingValue = Scheme.label(scheme),
+                    trailingValue = Scheme.label(appliedScheme) + if (hasAutoOverride) " · 自动" else "",
                     onClick = {
                         sheets.open(SheetSpec("home-scheme") { ctl ->
                             SchemeSheet(
-                                current = scheme,
+                                current = appliedScheme,
                                 reload = live && state.activeMode == ProxyMode.RULE,
                                 onSelect = { chosen ->
                                     ctl.close()
