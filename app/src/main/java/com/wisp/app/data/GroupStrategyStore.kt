@@ -1,0 +1,96 @@
+package com.wisp.app.data
+
+import android.content.Context
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.encodeToString
+
+private val Context.groupStrategyStoreData by preferencesDataStore(name = "group_strategies")
+
+/**
+ * Per (profileId, groupId) group selection strategy (PRD §3.6 B, CONTRACT §11 B).
+ * Manual is the default and is not written to disk. Fallback priority order is stored by node ID,
+ * so reordering or renaming subscriptions never silently remaps priority by display name.
+ */
+@Serializable
+data class GroupStrategy(
+    val mode: String = MODE_MANUAL,
+    val priorityIds: List<String> = emptyList(),
+    val toleranceMs: Int = DEFAULT_TOLERANCE_MS,
+) {
+    val isAutoManaged: Boolean get() = mode == MODE_FALLBACK || mode == MODE_AUTO
+
+    companion object {
+        const val MODE_MANUAL = "manual"
+        const val MODE_FALLBACK = "fallback"
+        const val MODE_AUTO = "auto"
+        const val DEFAULT_TOLERANCE_MS = 80
+
+        fun manual(): GroupStrategy = GroupStrategy(MODE_MANUAL)
+
+        fun label(mode: String): String = when (mode) {
+            MODE_FALLBACK -> "优先级故障转移"
+            MODE_AUTO -> "延迟自动优选"
+            else -> "手动选择"
+        }
+
+        fun labelShort(mode: String): String = when (mode) {
+            MODE_FALLBACK -> "优先级"
+            MODE_AUTO -> "优选"
+            else -> "手动"
+        }
+
+        /**
+         * Keeps stored priority IDs that still exist in the group, in stored order, then appends
+         * remaining members in their group order. Deleted nodes drop out cleanly; name reorder does not reorder priority.
+         */
+        fun sanitizedPriority(priorityIds: List<String>, groupMembers: List<String>): List<String> {
+            val valid = groupMembers.toSet()
+            val head = priorityIds.distinct().filter { it in valid }
+            val tail = groupMembers.filter { it !in head }
+            return head + tail
+        }
+
+        fun keyFor(profileId: String, groupId: String): String = "$profileId|$groupId"
+    }
+}
+
+class GroupStrategyStore(private val context: Context) {
+    private val keyItems = stringPreferencesKey("group_strategies_json")
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    val flow: Flow<Map<String, GroupStrategy>> = context.groupStrategyStoreData.data.map { prefs ->
+        decode(prefs[keyItems])
+    }
+
+    suspend fun current(): Map<String, GroupStrategy> = decode(context.groupStrategyStoreData.data.first()[keyItems])
+
+    private fun decode(raw: String?): Map<String, GroupStrategy> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            json.decodeFromString<Map<String, GroupStrategy>>(raw).filterValues { it.mode in setOf(GroupStrategy.MODE_MANUAL, GroupStrategy.MODE_FALLBACK, GroupStrategy.MODE_AUTO) }
+        }.getOrDefault(emptyMap())
+    }
+
+    suspend fun setStrategy(profileId: String, groupId: String, strategy: GroupStrategy) {
+        val key = GroupStrategy.keyFor(profileId, groupId)
+        context.groupStrategyStoreData.edit { prefs ->
+            val next = decode(prefs[keyItems]).toMutableMap()
+            if (!strategy.isAutoManaged) next.remove(key) else next[key] = strategy
+            if (next.isEmpty()) prefs.remove(keyItems) else prefs[keyItems] = json.encodeToString(next)
+        }
+    }
+
+    suspend fun clearForProfile(profileId: String) {
+        context.groupStrategyStoreData.edit { prefs ->
+            val next = decode(prefs[keyItems]).filterKeys { !it.startsWith("$profileId|") }
+            if (next.isEmpty()) prefs.remove(keyItems) else prefs[keyItems] = json.encodeToString(next)
+        }
+    }
+}

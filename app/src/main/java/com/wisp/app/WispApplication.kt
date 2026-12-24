@@ -33,6 +33,7 @@ class AppGraph(val app: Application) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val http = WispHttp()
     val settingsStore = SettingsStore(app)
+    val groupStrategyStore = com.wisp.app.data.GroupStrategyStore(app)
     val policyStore = PolicyStore(app.filesDir)
     val store = ProfileStore(app.filesDir)
     val maintenanceStore = MaintenanceStore(app.filesDir)
@@ -75,6 +76,7 @@ class AppGraph(val app: Application) {
         usageStore = usageStore,
         networkEnv = com.wisp.app.service.network.AndroidNetworkEnvironment(app),
         nodeProbe = nodeProbe,
+        groupStrategyStore = groupStrategyStore,
     )
     val ready = CompletableDeferred<Unit>()
 

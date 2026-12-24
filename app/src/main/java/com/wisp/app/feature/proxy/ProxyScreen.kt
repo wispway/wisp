@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wisp.app.AppGraph
 import com.wisp.app.data.AppSettings
+import com.wisp.app.data.GroupStrategy
 import com.wisp.app.data.DefaultProxyResolver
 import com.wisp.app.data.DefaultProxyView
 import com.wisp.app.data.SpeedState
@@ -185,7 +186,7 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
 
         when (segment) {
             0 -> NodesSection(graph, config, state, view, live, sheets)
-            1 -> GroupsSection(graph, config, state)
+            1 -> GroupsSection(graph, config, state, sheets)
             else -> RulesSection(
                 graph = graph,
                 config = config,
@@ -262,6 +263,8 @@ private fun NodesSection(
     var query by rememberSaveable(config.id) { mutableStateOf("") }
     var searching by rememberSaveable(config.id) { mutableStateOf(false) }
     var sortMode by rememberSaveable(config.id) { mutableIntStateOf(0) } // 0 默认, 1 名称, 2 延迟
+    var allProfiles by rememberSaveable(config.id) { mutableStateOf(false) }
+    val index by graph.repository.index.collectAsStateWithLifecycle()
     val shown = remember(config.nodes, query, sortMode, speed, prefMap) {
         val q = query.trim()
         val filtered = if (q.isEmpty()) config.nodes else config.nodes.filter {
@@ -288,7 +291,7 @@ private fun NodesSection(
 
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         GroupTitle("节点 · ${config.nodes.size}", Modifier.weight(1f))
-        if (config.nodes.size > 1 || searching) {
+        if (config.nodes.size > 1 || index.profiles.size > 1 || searching) {
             IconTool(
                 WispIcons.Search,
                 if (searching) "收起搜索" else "搜索节点",
@@ -313,7 +316,7 @@ private fun NodesSection(
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("搜索名称、协议或服务器", style = WispType.label, color = c.quiet) },
+            placeholder = { Text(if (allProfiles && index.profiles.size > 1) "搜索全部订阅的节点名称、协议或服务器" else "搜索名称、协议或服务器", style = WispType.label, color = c.quiet) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
             shape = RoundedCornerShape(14.dp),
@@ -328,7 +331,15 @@ private fun NodesSection(
             ),
             textStyle = WispType.label,
         )
-        Row(
+        if (index.profiles.size > 1) {
+            WispSegment(
+                options = listOf("当前配置", "全部配置"),
+                selectedIndex = if (allProfiles) 1 else 0,
+                onSelect = { allProfiles = it == 1 },
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+        }
+        if (!allProfiles) Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -353,6 +364,11 @@ private fun NodesSection(
                 }
             }
         }
+    }
+
+    if (allProfiles && index.profiles.size > 1) {
+        CrossProfileSearchContent(graph, config, query, sheets)
+        return
     }
 
     Panel(padding = PaddingValues(0.dp)) {
@@ -429,9 +445,13 @@ private fun NodesSection(
 }
 
 @Composable
-private fun GroupsSection(graph: AppGraph, config: WispConfig, state: RunState) {
+private fun GroupsSection(graph: AppGraph, config: WispConfig, state: RunState, sheets: SheetController) {
     val c = LocalWispColors.current
     val speed by graph.speedTester.results.collectAsStateWithLifecycle()
+    val strategies by graph.groupStrategyStore.flow.collectAsStateWithLifecycle(initialValue = emptyMap())
+    val groupSelectionUi by remember {
+        graph.controller.groupSelectionCoordinator?.uiStates ?: kotlinx.coroutines.flow.flowOf(emptyMap())
+    }.collectAsStateWithLifecycle(initialValue = emptyMap())
     val index by graph.repository.index.collectAsStateWithLifecycle()
     val settings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = AppSettings())
     val currentId = index.currentId
@@ -450,11 +470,37 @@ private fun GroupsSection(graph: AppGraph, config: WispConfig, state: RunState) 
         val effectiveSelected = kernelSelected?.takeIf { it.isNotBlank() } ?: savedMember ?: group.members.firstOrNull()
         val isAuto = group.type == GroupType.URL_TEST
         val isDefault = group.id == config.defaultProxy
+        val nodeMembers = group.members.filter { m -> config.nodes.any { it.id == m } }
+        val gStrategy = strategies[GroupStrategy.keyFor(config.id, group.id)] ?: GroupStrategy()
+        val showStrategyControls = !isAuto && group.type == GroupType.SELECT && nodeMembers.size >= 2
+        val strategyLabel = if (isAuto) "自动优选" else if (showStrategyControls) GroupStrategy.label(gStrategy.mode) else "手动选择"
         GroupTitle(
-            "${group.name} · ${if (isAuto) "自动优选" else "手动选择"}" + if (isDefault) " · 默认代理" else "",
+            "${group.name} · $strategyLabel" + if (isDefault) " · 默认代理" else "",
             Modifier.padding(start = 0.dp, top = 16.dp),
         )
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 12.dp)) {
+            if (showStrategyControls) {
+                SheetRowInline(
+                    title = "分组策略",
+                    value = GroupStrategy.label(gStrategy.mode),
+                    onClick = {
+                        sheets.open(SheetSpec("group-strategy-${group.id}") { ctl ->
+                            GroupStrategySheet(graph, config, group, ctl)
+                        })
+                    },
+                )
+                RowDivider(Modifier.padding(horizontal = 20.dp))
+                val gUi = groupSelectionUi[group.id]
+                if (gUi?.allDown == true) {
+                    Text(
+                        "所有成员暂时均不可达，保持当前选择并稍后重试（不会切到直连）",
+                        style = WispType.caption,
+                        color = c.warn,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    )
+                    RowDivider(Modifier.padding(horizontal = 20.dp))
+                }
+            }
             if (actual != null) {
                 InfoLine("实际走向", kernelTargetName(config, actual))
                 RowDivider(Modifier.padding(horizontal = 20.dp))
@@ -471,7 +517,12 @@ private fun GroupsSection(graph: AppGraph, config: WispConfig, state: RunState) 
             group.members.forEachIndexed { mi, memberId ->
                 if (mi > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
                 val isSelected = if (connected) kernelSelected == kernelTagOf(memberId) else effectiveSelected == memberId
-                val memberDelay = (speed[memberId] as? SpeedState.Success)?.delayMs
+                val healthUi = if (gStrategy.isAutoManaged) groupSelectionUi[group.id] else null
+                val memberDown = healthUi?.nodeDown[memberId] == true
+                val memberDelay = healthUi?.nodeDelays?.get(memberId) ?: (speed[memberId] as? SpeedState.Success)?.delayMs
+                val priorityRank = if (gStrategy.mode == GroupStrategy.MODE_FALLBACK) {
+                    GroupStrategy.sanitizedPriority(gStrategy.priorityIds, nodeMembers).indexOf(memberId).let { if (it >= 0) it + 1 else null }
+                } else null
                 val memberName = kernelTargetName(config, memberId)
                 Row(
                     modifier = Modifier
@@ -501,18 +552,25 @@ private fun GroupsSection(graph: AppGraph, config: WispConfig, state: RunState) 
                             overflow = TextOverflow.Ellipsis,
                         )
                         val sub = buildString {
-                            if (config.groups.any { it.id == memberId }) append("子策略组")
-                            else if (memberId != memberName) append(memberId)
+                            if (memberDown) append("暂不可达")
+                            if (priorityRank != null && priorityRank > 0) {
+                                if (isNotEmpty()) append(" · ")
+                                append("优先级 $priorityRank")
+                            }
+                            if (config.groups.any { it.id == memberId }) {
+                                if (isNotEmpty()) append(" · ")
+                                append("子策略组")
+                            } else if (memberId != memberName && !memberDown && priorityRank == null) append(memberId)
                         }
                         if (sub.isNotEmpty()) {
                             Spacer(Modifier.height(4.dp))
-                            Text(sub, style = WispType.caption, color = c.mid, maxLines = 1)
+                            Text(sub, style = WispType.caption, color = if (memberDown) c.warn else c.mid, maxLines = 1)
                         }
                     }
-                    if (memberDelay != null) {
+                    if (memberDelay != null && !memberDown) {
                         Text("$memberDelay ms", style = WispType.value, color = c.accent)
                     }
-                    if (memberId == savedMember) {
+                    if (memberId == savedMember && !gStrategy.isAutoManaged) {
                         Spacer(Modifier.width(8.dp))
                         Text("已手选", style = WispType.caption, color = c.mid)
                     }
@@ -555,3 +613,21 @@ private fun InfoLine(label: String, value: String) {
 
 private fun kernelTagOf(memberId: String): String =
     if (memberId == com.wisp.core.model.Targets.DIRECT) "direct" else memberId
+
+@Composable
+private fun SheetRowInline(title: String, value: String, onClick: () -> Unit) {
+    val c = LocalWispColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, style = WispType.bodyStrong, color = c.ink, modifier = Modifier.weight(1f))
+        Text(value, style = WispType.value, color = c.accent)
+        Spacer(Modifier.width(4.dp))
+        Chevron()
+    }
+}

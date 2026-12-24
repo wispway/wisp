@@ -61,7 +61,9 @@ object DefaultProxyResolver {
             nodeMembers.forEach { add(DefaultChoice(it, nodes.getValue(it).name, false)) }
         }
         val validSaved = saved[group.id]?.takeIf { it in group.members }
-        val effectiveId = validSaved ?: group.members.firstOrNull()
+        // Kernel-reported selection reflects runtime failover/auto switches as well as manual picks.
+        val kernelSelected = groups.firstOrNull { it.tag == group.id }?.selected?.takeIf { it in group.members }
+        val effectiveId = kernelSelected ?: validSaved ?: group.members.firstOrNull()
         val isAuto = effectiveId != null && effectiveId in autoIds
         val manualNodeId = effectiveId?.takeIf { it in nodes }
         val resolvedNodeId = when {

@@ -40,6 +40,9 @@ import com.wisp.app.data.DefaultProxyResolver
 import com.wisp.app.data.TrafficSnapshot
 import com.wisp.app.data.withNodePrefs
 import com.wisp.app.data.NodeProbe
+import com.wisp.app.data.GroupStrategy
+import com.wisp.app.data.GroupStrategyStore
+import com.wisp.app.service.selection.GroupSelectionCoordinator
 import com.wisp.app.service.network.NetworkEnvironment
 import com.wisp.app.service.network.NetworkRecoveryCoordinator
 import com.wisp.core.compile.EffectiveSettings
@@ -96,6 +99,7 @@ class RunController(
     private val networkEnv: NetworkEnvironment? = null,
     private val nodeProbe: NodeProbe? = null,
     private val networkClock: () -> Long = { System.currentTimeMillis() },
+    private val groupStrategyStore: GroupStrategyStore? = null,
 ) : CoreEventListener {
     private val _state = MutableStateFlow(RunState())
     val state: StateFlow<RunState> = _state.asStateFlow()
@@ -194,6 +198,66 @@ class RunController(
         }
     }
 
+    val groupSelectionCoordinator: GroupSelectionCoordinator? = groupStrategyStore?.let { store ->
+        nodeProbe?.let { probe ->
+            GroupSelectionCoordinator(
+                scope = scope,
+                strategyProvider = { store.current() },
+                probe = probe,
+                host = GroupSelectionHost(),
+            )
+        }
+    }
+
+    private inner class GroupSelectionHost : GroupSelectionCoordinator.Host {
+        override fun activeSession(): GroupSelectionCoordinator.GroupSession? {
+            val s = _state.value
+            val session = active ?: return null
+            if (s.phase != ConnPhase.CONNECTED || session.mode == ProxyMode.DIRECT ||
+                sessionEpoch != session.epoch || transitionJob?.isActive == true
+            ) return null
+            return GroupSelectionCoordinator.GroupSession(
+                epoch = session.epoch,
+                profileId = session.profile.summary.id,
+                mode = session.mode,
+                config = session.profile.config,
+                kernelGroups = s.groups,
+                selections = session.selections,
+            )
+        }
+
+        override suspend fun applyRuntimeSelection(epoch: Long, groupId: String, nodeId: String): Boolean = gate.withLock {
+            val session = active ?: return@withLock false
+            if (sessionEpoch != epoch || session.epoch != epoch || _state.value.phase != ConnPhase.CONNECTED || session.mode == ProxyMode.DIRECT) {
+                return@withLock false
+            }
+            val group = session.profile.config.groups.firstOrNull { it.id == groupId } ?: return@withLock false
+            if (group.type != GroupType.SELECT || nodeId !in group.members ||
+                session.profile.config.nodes.none { it.id == nodeId }
+            ) return@withLock false
+            try {
+                bridge.selectOutbound(groupId, nodeId)
+            } catch (t: Throwable) {
+                logStore.add(LogStore.LEVEL_WARN, "自动切换出站失败：${Redactor.sanitize(t.message ?: "未知错误")}")
+                return@withLock false
+            }
+            val confirmed = withTimeoutOrNull(3_000L) {
+                _state.first { st -> st.groups.any { it.tag == groupId && it.selected == nodeId } }
+            } != null
+            if (!confirmed || sessionEpoch != epoch || active?.epoch != session.epoch) return@withLock false
+            // Runtime-only selection: updated in memory so soft reloads keep it, never written to savedSelections.
+            active = session.copy(selections = session.selections + (groupId to nodeId))
+            val groupName = group.name
+            val nodeName = resolveMemberName(session.profile.config, nodeId)
+            logStore.add(LogStore.LEVEL_INFO, "分组自动选择：$groupName → $nodeName（运行时不改持久手选）")
+            true
+        }
+
+        override fun recordEvent(message: String, isWarning: Boolean) {
+            logStore.add(if (isWarning) LogStore.LEVEL_WARN else LogStore.LEVEL_INFO, message)
+        }
+    }
+
     /** Internal recovery reload through applyReload; never persists scheme and keeps session uptime. */
     internal suspend fun performSoftReload(epoch: Long, targetScheme: String, reason: String): Boolean = gate.withLock {
         val session = active ?: return@withLock false
@@ -243,6 +307,14 @@ class RunController(
     }
 
     fun start() {
+        groupSelectionCoordinator?.let { gc ->
+            gc.start()
+            scope.launch {
+                _state.map { s -> Triple(s.phase, s.runningProfileId, active?.epoch) }.distinctUntilChanged().collect { (phase, _, _) ->
+                    if (phase == ConnPhase.CONNECTED) gc.notifySessionChanged() else gc.onSessionCancelled()
+                }
+            }
+        }
         recoveryCoordinator?.let { rc ->
             rc.start()
             scope.launch {
@@ -464,6 +536,19 @@ class RunController(
 
     fun selectProfile(id: String) {
         scope.launch { handleSelectProfile(id) }
+    }
+
+    /** Cross-subscription lookup: switch to [profileId] and select [nodeId] in [groupId] via the profile switch transaction. */
+    fun selectProfileWithTarget(profileId: String, groupId: String?, nodeId: String?) {
+        scope.launch {
+            if (profileId == repository.index.value.currentId) {
+                if (groupId != null && nodeId != null) {
+                    gate.withLock { handleSelectGroupMember(groupId, nodeId) }
+                }
+                return@launch
+            }
+            handleSelectProfile(profileId, groupId, nodeId)
+        }
     }
 
     /** Activate the new scheme before publishing it. Keep the previous one if reload fails. */
@@ -1093,6 +1178,7 @@ class RunController(
         gate.withLock {
             check(active?.profile?.summary?.id != id) { "配置正在使用中" }
             val next = repository.deleteProfile(id)
+            runCatching { groupStrategyStore?.clearForProfile(id) }
             val prefs = maintenanceStore.get(id)
             if (prefs.jobId != 0) runCatching { autoUpdateScheduler.cancel(prefs.jobId) }
             runCatching { maintenanceStore.removeProfile(id) }
@@ -1597,7 +1683,7 @@ class RunController(
         }
     }
 
-    private suspend fun handleSelectProfile(id: String) {
+    private suspend fun handleSelectProfile(id: String, targetGroup: String? = null, targetNode: String? = null) {
         if (repository.index.value.currentId == id) return
         when (_state.value.phase) {
             ConnPhase.CONNECTING -> {
@@ -1605,8 +1691,14 @@ class RunController(
             }
             ConnPhase.DISCONNECTED -> {
                 gate.withLock {
-                    if (active == null) repository.setCurrent(id)
+                    if (active == null) {
+                        val cand = if (targetGroup != null && targetNode != null) repository.loadProfile(id) else null
+                        val g = cand?.config?.groups?.firstOrNull { it.id == targetGroup && it.type == GroupType.SELECT && targetNode in it.members }
+                        repository.setCurrent(id)
+                        if (g != null && targetNode != null) settingsStore.saveSelection(id, g.id, targetNode)
+                    }
                 }
+                groupSelectionCoordinator?.notifySessionChanged()
                 logStore.add(LogStore.LEVEL_INFO, "已选择配置")
             }
             ConnPhase.CONNECTED -> {
@@ -1628,21 +1720,26 @@ class RunController(
                             return@withLock
                         }
                         val selRes = SettingsResolver.cleanSelections(cand.config, settings.savedSelections[id].orEmpty())
+                        val targetG = targetGroup?.let { tg ->
+                            cand.config.groups.firstOrNull { it.id == tg && it.type == GroupType.SELECT && targetNode != null && targetNode in it.members }
+                        }
+                        val selections = if (targetG != null && targetNode != null) selRes.selections + (targetG.id to targetNode) else selRes.selections
                         val compiled = try {
-                            repository.compileRuntime(cand.config, cand.manifest, session.mode, eff, selRes.selections, session.compiled.slot.alternate())
+                            repository.compileRuntime(cand.config, cand.manifest, session.mode, eff, selections, session.compiled.slot.alternate())
                         } catch (t: Throwable) {
                             _state.update { it.copy(error = ErrorCatalog.describe(Codes.E_CORE_002, t.message)) }
                             return@withLock
                         }
                         when (val ro = applyReload(session, compiled) {
                             repository.setCurrent(id)
-                            if (selRes.changed) runCatching { settingsStore.replaceSelections(id, selRes.selections) }
+                            if (targetG != null && targetNode != null) settingsStore.saveSelection(id, targetG.id, targetNode)
+                            else if (selRes.changed) runCatching { settingsStore.replaceSelections(id, selRes.selections) }
                         }) {
                             is ReloadOutcome.Success -> {
                                 active = session.copy(
                                     profile = cand,
                                     effective = eff,
-                                    selections = selRes.selections,
+                                    selections = selections,
                                     compiled = compiled,
                                     warnings = compiled.warnings,
                                 )
@@ -1713,6 +1810,11 @@ class RunController(
             settingsStore.saveSelection(profileId, groupId, memberId)
             val memberName = resolveMemberName(profile.config, memberId)
             logStore.add(LogStore.LEVEL_INFO, "已保存手选：${group.name} → $memberName（连接后生效）")
+        }
+        // Explicit manual choice overrides an automatic group strategy back to manual (PRD §3.6 B).
+        if (groupStrategyStore != null) {
+            groupStrategyStore.setStrategy(profileId, groupId, GroupStrategy.manual())
+            groupSelectionCoordinator?.notifyStrategyChanged()
         }
     }
 
