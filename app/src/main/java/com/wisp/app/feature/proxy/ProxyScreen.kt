@@ -102,7 +102,7 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
         return
     }
     var segment by rememberSaveable(config.id) { mutableIntStateOf(initialSection) } // 0 节点, 1 策略组, 2 规则
-    val speed by graph.speedTester.results.collectAsStateWithLifecycle()
+    val connectivity by graph.connectivityTester.ui.collectAsStateWithLifecycle()
     val settings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = AppSettings())
     val index by graph.repository.index.collectAsStateWithLifecycle()
     val profileId = index.currentId ?: config.id
@@ -209,10 +209,8 @@ fun DefaultProxyPicker(
     controller: SheetController,
     view: DefaultProxyView? = null,
 ) {
-    val c = LocalWispColors.current
-    val speed by graph.speedTester.results.collectAsStateWithLifecycle()
+    val connectivity by graph.connectivityTester.ui.collectAsStateWithLifecycle()
     val settings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = com.wisp.app.data.AppSettings())
-    val live = state.phase == ConnPhase.CONNECTED
     val resolved = view ?: remember(config, state.groups, settings.savedSelections) {
         DefaultProxyResolver.view(config, state.groups, settings.savedSelections[config.id].orEmpty())
     }
@@ -222,26 +220,21 @@ fun DefaultProxyPicker(
         resolved.choices.forEachIndexed { i, choice ->
             if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
             val checked = resolved.selectedId == choice.id
+            val node = nodes[choice.id]
             SheetRow(
                 title = choice.name,
-                subtitle = nodes[choice.id]?.let { nodeProtocolLabel(it) },
+                subtitle = node?.let { nodeProtocolLabel(it) },
                 checked = checked,
                 onClick = {
                     if (!checked) graph.controller.selectGroupMember(resolved.groupId, choice.id)
                     controller.close()
                 },
-                trailing = {
-                    if (live) {
-                        val s = speed[choice.id]
-                        val text = when (s) {
-                            is SpeedState.Testing -> "测速中"
-                            is SpeedState.Success -> "${s.delayMs} ms"
-                            is SpeedState.Failed -> "失败"
-                            else -> "—"
-                        }
-                        Text(text, style = WispType.value, color = if (s is SpeedState.Success) c.ink else c.mid, maxLines = 1)
-                    }
-                },
+                trailing = if (node != null) ({
+                    LatencySlot(
+                        state = connectivity.stateFor(config.id, node),
+                        onTest = { graph.connectivityTester.testNode(config.id, node.id) },
+                    )
+                }) else null,
             )
         }
     }
@@ -257,7 +250,8 @@ private fun NodesSection(
     sheets: SheetController,
 ) {
     val c = LocalWispColors.current
-    val speed by graph.speedTester.results.collectAsStateWithLifecycle()
+    val connectivity by graph.connectivityTester.ui.collectAsStateWithLifecycle()
+    val speed = remember(connectivity, config.nodes) { connectivity.statesByNodeId(config.id, config.nodes) }
     val nodePrefs by graph.nodePrefs.state.collectAsStateWithLifecycle()
     val prefMap = nodePrefs.profiles[config.id].orEmpty()
     var query by rememberSaveable(config.id) { mutableStateOf("") }
@@ -306,10 +300,10 @@ private fun NodesSection(
         if (config.nodes.size > 1 && !crossSearch) {
             IconTool(
                 WispIcons.Gauge,
-                "测试当前配置的节点",
-                onClick = { graph.controller.testNodes() },
-                enabled = live,
-                tint = if (live) c.accent else c.quiet,
+                if (connectivity.running) "连通性测试进行中" else "测试当前配置的节点",
+                onClick = { graph.connectivityTester.testProfile(config.id) },
+                enabled = !connectivity.running,
+                tint = if (connectivity.running) c.quiet else c.accent,
             )
         }
     }
@@ -340,7 +334,7 @@ private fun NodesSection(
                 modifier = Modifier.padding(bottom = 8.dp),
             )
         }
-        if (!crossSearch) Row(
+        if (!crossSearch && config.nodes.size > 1) Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -430,8 +424,7 @@ private fun NodesSection(
                 }
                 LatencySlot(
                     state = st,
-                    live = live,
-                    onTest = { graph.controller.testNodes(listOf(node.id)) },
+                    onTest = { graph.connectivityTester.testNode(config.id, node.id) },
                     modifier = Modifier.padding(end = 0.dp),
                 )
                 IconTool(
@@ -448,7 +441,8 @@ private fun NodesSection(
 @Composable
 private fun GroupsSection(graph: AppGraph, config: WispConfig, state: RunState, sheets: SheetController) {
     val c = LocalWispColors.current
-    val speed by graph.speedTester.results.collectAsStateWithLifecycle()
+    val connectivity by graph.connectivityTester.ui.collectAsStateWithLifecycle()
+    val speed = remember(connectivity, config.nodes) { connectivity.statesByNodeId(config.id, config.nodes) }
     val strategies by graph.groupStrategyStore.flow.collectAsStateWithLifecycle(initialValue = emptyMap())
     val groupSelectionUi by remember {
         graph.controller.groupSelectionCoordinator?.uiStates ?: kotlinx.coroutines.flow.flowOf(emptyMap())

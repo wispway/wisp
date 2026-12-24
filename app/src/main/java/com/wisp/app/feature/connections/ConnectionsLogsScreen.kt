@@ -214,7 +214,7 @@ private fun ConnectionsTab(graph: AppGraph, state: RunState, sheets: SheetContro
     val c = LocalWispColors.current
     val config by graph.repository.currentConfig.collectAsStateWithLifecycle()
     val settings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = AppSettings())
-    val speed by graph.speedTester.results.collectAsStateWithLifecycle()
+    val connectivity by graph.connectivityTester.ui.collectAsStateWithLifecycle()
     val traffic by graph.controller.traffic.collectAsStateWithLifecycle()
     val list by graph.connections.connections.collectAsStateWithLifecycle()
     val total by graph.connections.total.collectAsStateWithLifecycle()
@@ -234,15 +234,19 @@ private fun ConnectionsTab(graph: AppGraph, state: RunState, sheets: SheetContro
     val nodeId: String? = remember(cfg, state.groups, settings.savedSelections) {
         cfg?.let { DefaultProxyResolver.view(it, state.groups, settings.savedSelections[it.id].orEmpty()).selectedNodeId }
     }
+    val latencyNode = nodeId?.let { id -> cfg?.nodes?.firstOrNull { it.id == id } }
+    val latencyProfileId = state.runningProfileId ?: cfg?.id
     ActivityCard(
         traffic = traffic,
         elapsedMs = state.startedAtMs?.let { (now - it).coerceAtLeast(0) } ?: 0L,
         connections = total,
-        latency = nodeId?.let { speed[it] },
+        latency = latencyNode?.let { connectivity.stateFor(latencyProfileId ?: it.id, it) },
         showStrip = false,
         onOpenConnections = null,
         live = live,
-        onTestLatency = nodeId?.let { id -> { graph.controller.testNodes(listOf(id)) } },
+        onTestLatency = nodeId?.let { id ->
+            latencyProfileId?.let { pid -> { graph.connectivityTester.testNode(pid, id) } }
+        },
     )
     if (list.isEmpty()) {
         HintText("暂无活动连接")

@@ -1,6 +1,5 @@
 package com.wisp.app.ui
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,46 +23,48 @@ import androidx.compose.ui.unit.sp
 import com.wisp.app.data.SpeedState
 
 /**
- * The single latency control shared by home and node rows (PRD §3.5 A):
- * gauge when untested → in-place progress while testing → `86 ms` on success → `重试` when
- * every built-in source failed. Tapping it only tests; it never selects a node.
+ * Single latency control shared by home, node rows and default proxy picker (PRD §3.7 A).
+ * Reads unified manual connectivity results and works whether or not the VPN is connected.
+ * Untested → gauge; testing → spinner; success → `86 ms`; failed → `失败`; cancelled → `取消`.
+ * Tapping only tests one entry; it never selects a node or switches profiles.
  */
 @Composable
 fun LatencySlot(
     state: SpeedState?,
-    live: Boolean,
     onTest: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalWispColors.current
     val testing = state is SpeedState.Testing
-    val label = when {
-        state is SpeedState.Testing -> "正在测速"
-        state is SpeedState.Success -> "${state.delayMs} 毫秒，点击重测"
-        state is SpeedState.Failed -> "测速失败，点击重试"
+    val label = when (state) {
+        is SpeedState.Testing -> "正在测速"
+        is SpeedState.Success -> "${state.delayMs} 毫秒，点击重测"
+        is SpeedState.Failed -> "测速失败，点击重试"
+        is SpeedState.Cancelled -> "上次测速已取消，点击重测"
         else -> "测试延迟"
     }
     Pressable(
         onClick = onTest,
-        enabled = live && !testing,
+        enabled = !testing,
         role = Role.Button,
         modifier = modifier
             .heightIn(min = 48.dp)
-            .widthIn(min = 58.dp)
+            .widthIn(min = 64.dp)
             .semantics {
                 contentDescription = label
-                stateDescription = when {
-                    testing -> "测速中"
-                    state is SpeedState.Success -> "已测速"
-                    state is SpeedState.Failed -> "失败"
+                stateDescription = when (state) {
+                    is SpeedState.Testing -> "测速中"
+                    is SpeedState.Success -> "已测速"
+                    is SpeedState.Failed -> "失败"
+                    is SpeedState.Cancelled -> "已取消"
                     else -> "未测速"
                 }
             },
     ) {
         Box(Modifier.heightIn(min = 48.dp).padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
-            when {
-                testing -> SmallSpinner(color = c.accent, size = 18.dp)
-                state is SpeedState.Success -> Row(verticalAlignment = Alignment.Bottom) {
+            when (state) {
+                is SpeedState.Testing -> SmallSpinner(color = c.accent, size = 18.dp)
+                is SpeedState.Success -> Row(verticalAlignment = Alignment.Bottom) {
                     Text(
                         state.delayMs.toString(),
                         style = WispType.stat,
@@ -78,17 +79,24 @@ fun LatencySlot(
                         modifier = Modifier.padding(bottom = 2.dp),
                     )
                 }
-                state is SpeedState.Failed -> Text(
-                    "重试",
+                is SpeedState.Failed -> Text(
+                    "失败",
                     style = WispType.label,
                     fontWeight = FontWeight.Medium,
-                    color = if (live) c.warn else c.quiet,
+                    color = c.warn,
+                    maxLines = 1,
+                )
+                is SpeedState.Cancelled -> Text(
+                    "取消",
+                    style = WispType.label,
+                    fontWeight = FontWeight.Medium,
+                    color = c.mid,
                     maxLines = 1,
                 )
                 else -> Icon(
                     WispIcons.Gauge,
                     contentDescription = null,
-                    tint = if (live) c.accent else c.quiet,
+                    tint = c.accent,
                     modifier = Modifier.size(21.dp),
                 )
             }

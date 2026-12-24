@@ -107,7 +107,7 @@ fun ActivityCard(
             if (onTestLatency != null) {
                 Column(Modifier.weight(0.95f), horizontalAlignment = Alignment.Start) {
                     StatLabel("延迟")
-                    LatencySlot(state = latency, live = live, onTest = onTestLatency)
+                    LatencySlot(state = latency, onTest = onTestLatency)
                 }
             } else {
                 Column(Modifier.weight(0.95f)) {
