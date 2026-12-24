@@ -26,6 +26,8 @@ import com.wisp.app.data.Redactor
 import com.wisp.app.data.SettingsResolver
 import com.wisp.app.data.SettingsStore
 import com.wisp.app.data.SpeedTester
+import com.wisp.app.data.TrafficSampler
+import com.wisp.app.data.TrafficSnapshot
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.PerAppMode
 import com.wisp.core.compile.ProxyMode
@@ -75,6 +77,10 @@ class RunController(
     private val _permissionRequests = MutableSharedFlow<Intent>(extraBufferCapacity = 2)
     val permissionRequests: SharedFlow<Intent> = _permissionRequests
 
+    private val trafficSampler = TrafficSampler()
+    private val _traffic = MutableStateFlow(TrafficSnapshot())
+    val traffic: StateFlow<TrafficSnapshot> = _traffic.asStateFlow()
+
     private val gate = Mutex()
     private var transitionJob: Job? = null
     private var cleanupJob: Job? = null
@@ -123,6 +129,21 @@ class RunController(
         scope.launch {
             _state.collect { s -> updateNotification(s) }
         }
+        // One sample per second for the current session only; cleared on connect/disconnect/reload.
+        scope.launch {
+            while (true) {
+                delay(1_000L)
+                val s = _state.value
+                if (s.phase == ConnPhase.CONNECTED) {
+                    _traffic.value = trafficSampler.tick(System.currentTimeMillis(), s.status, s.statusAtMs)
+                }
+            }
+        }
+    }
+
+    private fun clearTraffic() {
+        trafficSampler.reset()
+        _traffic.value = TrafficSnapshot()
     }
 
     private fun modeOf(value: String): ProxyMode = when (value) {
@@ -242,6 +263,11 @@ class RunController(
         cleanupJob?.join()
     }
 
+    /** Clears the current error panel without touching the connection. */
+    fun dismissError() {
+        _state.update { if (it.error != null) it.copy(error = null) else it }
+    }
+
     fun setMode(newMode: ProxyMode) {
         scope.launch { handleSetMode(newMode) }
     }
@@ -336,6 +362,69 @@ class RunController(
     suspend fun updateProfile(id: String, replacementText: String?): ImportReport =
         changeProfile { repository.prepareUpdate(id, replacementText) }
 
+    /**
+     * Manual subscription refresh from the UI (PRD §3.3 C). Keeps in-place progress and the
+     * failure reason in [RunState.update]; a failure never changes the last success time and
+     * identical content never restarts the running session.
+     */
+    suspend fun updateProfileFromUi(id: String) {
+        val previous = _state.value.update
+        if (previous?.profileId == id && previous.busy) return
+        _state.update { it.copy(update = UpdateUi(profileId = id, busy = true)) }
+        logStore.add(LogStore.LEVEL_INFO, "开始更新订阅")
+        try {
+            withContext(Dispatchers.Main.immediate) {
+                profileWrites.withLock {
+                    val outcome = try {
+                        repository.prepareUpdate(id, null)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        logStore.add(LogStore.LEVEL_ERROR, "订阅更新失败：${Redactor.sanitize(t.message ?: t.javaClass.simpleName)}")
+                        PrepareOutcome.Failed(listOf(Diagnostic(Codes.E_SUB_005, "subscription", "订阅更新失败", Diagnostic.SEV_ERROR)))
+                    }
+                    when (outcome) {
+                        is PrepareOutcome.Failed -> {
+                            val first = outcome.errors.firstOrNull()
+                            val err = ErrorCatalog.describe(first?.code ?: Codes.E_SUB_005, first?.message)
+                            _state.update { it.copy(update = UpdateUi(profileId = id, busy = false, ok = false, error = err)) }
+                            logStore.add(LogStore.LEVEL_WARN, "订阅更新失败：${err.title}")
+                        }
+                        is PrepareOutcome.Unchanged -> {
+                            repository.markUnchanged(id, outcome.fetchedAt, outcome.userinfo, outcome.refreshUserinfo)
+                            _state.update { it.copy(update = UpdateUi(profileId = id, busy = false, ok = true, unchanged = true)) }
+                            logStore.add(LogStore.LEVEL_INFO, "订阅内容无变化，已刷新状态")
+                        }
+                        is PrepareOutcome.Ready -> {
+                            val candidate = outcome.prepared
+                            val report = try {
+                                gate.withLock { withContext(NonCancellable) { commitProfile(candidate) } }
+                            } finally {
+                                withContext(NonCancellable) { repository.discardIfUncommitted(candidate) }
+                            }
+                            if (report.ok) {
+                                _state.update { it.copy(update = UpdateUi(profileId = id, busy = false, ok = true)) }
+                                logStore.add(LogStore.LEVEL_INFO, "订阅已更新：${candidate.config.name}")
+                            } else {
+                                val first = report.errors.firstOrNull()
+                                val err = ErrorCatalog.describe(first?.code ?: Codes.E_SUB_005, first?.message)
+                                _state.update { it.copy(update = UpdateUi(profileId = id, busy = false, ok = false, error = err)) }
+                                logStore.add(LogStore.LEVEL_WARN, "订阅更新未生效：${err.title}")
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (ce: CancellationException) {
+            _state.update { it.copy(update = UpdateUi(profileId = id, busy = false, ok = false, error = ErrorCatalog.describe(Codes.E_SUB_005, "更新已取消"))) }
+            throw ce
+        } catch (t: Throwable) {
+            logStore.add(LogStore.LEVEL_ERROR, "订阅更新失败：${Redactor.sanitize(t.message ?: t.javaClass.simpleName)}")
+            val err = ErrorCatalog.describe(Codes.E_APP_003, t.message)
+            _state.update { it.copy(update = UpdateUi(profileId = id, busy = false, ok = false, error = err)) }
+        }
+    }
+
     suspend fun importProfile(text: String, name: String?, sourceUrl: String?): ImportReport =
         changeProfile { repository.prepareNew(text, name, sourceUrl) }
 
@@ -345,6 +434,12 @@ class RunController(
                 try {
                     when (val outcome = prepare()) {
                         is PrepareOutcome.Failed -> ImportReport(false, warnings = outcome.warnings, errors = outcome.errors)
+                        is PrepareOutcome.Unchanged -> {
+                            repository.markUnchanged(
+                                outcome.profileId, outcome.fetchedAt, outcome.userinfo, outcome.refreshUserinfo,
+                            )
+                            ImportReport(true, profileId = outcome.profileId, warnings = outcome.warnings)
+                        }
                         is PrepareOutcome.Ready -> {
                             val candidate = outcome.prepared
                             try {
@@ -594,6 +689,7 @@ class RunController(
         pendingConnect = null
         speedTester.beginSession()
         connections.clear()
+        clearTraffic()
         _state.update {
             it.copy(
                 phase = ConnPhase.CONNECTING,
@@ -601,6 +697,7 @@ class RunController(
                 runningProfileId = profile.summary.id,
                 runningProfileName = profile.config.name,
                 status = null,
+                statusAtMs = null,
                 groups = emptyList(),
                 outbounds = emptyList(),
                 runtimeWarnings = compiled.warnings,
@@ -786,6 +883,7 @@ class RunController(
 
     private fun resetToDisconnected(error: UiError? = null, banner: String? = null) {
         val s = _state.value
+        clearTraffic()
         _state.value = RunState(
             phase = ConnPhase.DISCONNECTED,
             mode = s.mode,
@@ -793,6 +891,7 @@ class RunController(
             runningProfileId = null,
             runningProfileName = null,
             status = null,
+            statusAtMs = null,
             groups = emptyList(),
             outbounds = emptyList(),
             runtimeWarnings = emptyList(),
@@ -1003,7 +1102,8 @@ class RunController(
             bridge.stopClient()
             speedTester.beginSession()
             connections.clear()
-            _state.update { it.copy(groups = emptyList(), outbounds = emptyList(), status = null) }
+            clearTraffic()
+            _state.update { it.copy(groups = emptyList(), outbounds = emptyList(), status = null, statusAtMs = null) }
             bridge.startOrReloadService(runtime.configJson)
             ensureEpoch(session.epoch)
             // The connection event stream belongs to the old service and must be resubscribed.
@@ -1060,7 +1160,7 @@ class RunController(
 
     override fun onStatus(status: CoreStatus) {
         if (active == null) return
-        _state.update { it.copy(status = status) }
+        _state.update { it.copy(status = status, statusAtMs = System.currentTimeMillis()) }
     }
 
     override fun onGroups(groups: List<CoreGroup>) {

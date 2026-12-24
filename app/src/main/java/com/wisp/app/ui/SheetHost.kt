@@ -1,0 +1,199 @@
+package com.wisp.app.ui
+
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.activity.compose.BackHandler
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+
+/**
+ * Draws the topmost sheet from [stack] over the page: scrim + bottom sheet with 29dp top corners
+ * (docs/preview/style.css .sheet). Scrim and system back close the sheet.
+ */
+@Composable
+fun SheetHost(stack: List<SheetSpec>, controller: SheetController) {
+    val current = stack.lastOrNull() ?: return
+    val c = LocalWispColors.current
+    BackHandler(onBack = { controller.close() })
+    var shown by remember(current.id) { mutableStateOf(false) }
+    LaunchedEffect(current.id) { shown = true }
+    val progress by animateFloatAsState(if (shown) 1f else 0f, label = "sheet")
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(c.scrim.copy(alpha = c.scrim.alpha * progress.coerceIn(0f, 1f)))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = { controller.close() },
+            ),
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .padding(top = 64.dp),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(topStart = 29.dp, topEnd = 29.dp))
+                    .background(c.paper)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { },
+                    )
+                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 28.dp),
+            ) {
+                current.sheet(controller)
+            }
+        }
+    }
+}
+
+/** Sheet header: title on the left, one 48dp close button on the right. */
+@Composable
+fun SheetHeader(title: String, controller: SheetController, subtitle: String? = null) {
+    val c = LocalWispColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 2.dp, end = 0.dp, bottom = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = WispType.sheetTitle, color = c.ink)
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(subtitle, style = WispType.caption, color = c.mid)
+            }
+        }
+        CloseButton(onClick = { controller.close() })
+    }
+}
+
+@Composable
+fun CloseButton(onClick: () -> Unit) {
+    Pressable(
+        onClick = onClick,
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .semantics { contentDescription = "关闭" },
+    ) {
+        Box(Modifier.heightIn(min = 48.dp).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+            androidx.compose.material3.Icon(
+                WispIcons.Close,
+                contentDescription = null,
+                tint = LocalWispColors.current.mid,
+                modifier = Modifier.height(24.dp),
+            )
+        }
+    }
+}
+
+/** Panel drawn inside a sheet: full width, no page margin. */
+@Composable
+fun SheetPanel(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Panel(
+        modifier = modifier,
+        padding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+        content = content,
+    )
+}
+
+/** Row in a sheet whose content already sits inside [LocalPageHorizontalPadding]. */
+@Composable
+fun SheetRow(
+    title: String,
+    subtitle: String? = null,
+    value: String? = null,
+    checked: Boolean? = null,
+    trailing: (@Composable RowScope.() -> Unit)? = null,
+    onClick: (() -> Unit)? = null,
+) {
+    val pad = LocalPageHorizontalPadding.current
+    val c = LocalWispColors.current
+    val base = Modifier.fillMaxWidth().heightIn(min = 57.dp)
+    val mod = if (onClick != null) {
+        base.clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            role = if (checked != null) Role.RadioButton else Role.Button,
+            onClick = onClick,
+        )
+    } else base
+    Row(
+        modifier = mod.padding(horizontal = pad, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (checked != null) {
+            if (checked) {
+                androidx.compose.material3.Icon(
+                    WispIcons.Check,
+                    contentDescription = "已选中",
+                    tint = c.accent,
+                    modifier = Modifier.padding(end = 2.dp).height(21.dp),
+                )
+            } else {
+                Spacer(Modifier.width(21.dp))
+            }
+        }
+        GrowText(title = title, subtitle = subtitle, modifier = Modifier.weight(1f), titleColor = c.ink)
+        if (value != null) {
+            Text(value, style = WispType.value, color = c.mid, maxLines = 1)
+        }
+        trailing?.invoke(this)
+    }
+}
+
+/** Muted explanatory paragraph inside a sheet. [top] leaves room above the first paragraph. */
+@Composable
+fun SheetHint(text: String, modifier: Modifier = Modifier, top: Int = 0) {
+    val c = LocalWispColors.current
+    Text(
+        text,
+        style = WispType.label,
+        color = c.mid,
+        lineHeight = 24.sp,
+        modifier = modifier.padding(start = 4.dp, end = 4.dp, top = (12 + top).dp, bottom = 2.dp),
+    )
+}

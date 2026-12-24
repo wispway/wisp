@@ -35,23 +35,29 @@ class WispHttp {
         const val MAX_RESOURCE_BYTES = 5 * 1024 * 1024
     }
 
-    suspend fun fetchSubscription(url: String): String = withContext(Dispatchers.IO) {
+    /** Subscription download result: body text plus the raw `Subscription-Userinfo` header, if any. */
+    data class SubscriptionResponse(val text: String, val userinfoHeader: String?)
+
+    suspend fun fetchSubscription(url: String): String = fetchSubscriptionWithHeader(url).text
+
+    suspend fun fetchSubscriptionWithHeader(url: String): SubscriptionResponse = withContext(Dispatchers.IO) {
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
             throw SubFetchException(Codes.E_SUB_005, "订阅地址必须以 http:// 或 https:// 开头")
         }
         try {
-            val request = Request.Builder().url(url).header("User-Agent", "Wisp/0.1.0").build()
+            val request = Request.Builder().url(url).header("User-Agent", "Wisp/0.2.0").build()
             subscriptionClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
                     throw SubFetchException(Codes.E_SUB_002, "订阅服务器返回 HTTP ${response.code}")
                 }
+                val header = response.header("Subscription-Userinfo")
                 val body = response.body ?: throw SubFetchException(Codes.E_SUB_004, "订阅响应为空")
                 val bytes = readLimited(body.byteStream(), MAX_SUBSCRIPTION_BYTES)
                     ?: throw SubFetchException(Codes.E_SUB_003, "订阅内容超过 10 MB 上限")
                 if (bytes.isEmpty()) throw SubFetchException(Codes.E_SUB_004, "订阅响应为空")
                 val text = bytes.toString(Charsets.UTF_8)
                 if (text.isBlank()) throw SubFetchException(Codes.E_SUB_004, "订阅响应为空")
-                text
+                SubscriptionResponse(text, header)
             }
         } catch (e: SubFetchException) {
             throw e
@@ -70,7 +76,7 @@ class WispHttp {
     suspend fun fetchResource(url: String): ByteArray? = withContext(Dispatchers.IO) {
         if (!url.startsWith("http://") && !url.startsWith("https://")) return@withContext null
         try {
-            val request = Request.Builder().url(url).header("User-Agent", "Wisp/0.1.0").build()
+            val request = Request.Builder().url(url).header("User-Agent", "Wisp/0.2.0").build()
             resourceClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@withContext null
                 val body = response.body ?: return@withContext null

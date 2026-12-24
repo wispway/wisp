@@ -1,53 +1,49 @@
 package com.wisp.app.feature.home
 
-import com.wisp.app.ui.*
-
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wisp.app.AppGraph
-import com.wisp.app.corebridge.CoreGroup
-import com.wisp.app.corebridge.CoreGroupItem
+import com.wisp.app.data.AppSettings
+import com.wisp.app.data.DefaultProxyResolver
 import com.wisp.app.data.ProfileSummary
+import com.wisp.app.data.SpeedState
 import com.wisp.app.service.ConnPhase
 import com.wisp.app.service.RunState
-import com.wisp.app.service.formatBytes
-import com.wisp.app.service.formatDuration
-import com.wisp.app.service.label
+import com.wisp.app.ui.ActivityCard
+import com.wisp.app.ui.Chevron
+import com.wisp.app.ui.GroupTitle
+import com.wisp.app.ui.Panel
+import com.wisp.app.ui.PowerToggle
+import com.wisp.app.ui.Pressable
+import com.wisp.app.ui.RowAction
+import com.wisp.app.ui.RowDivider
+import com.wisp.app.ui.WispPage
+import com.wisp.app.ui.WispSegment
+import com.wisp.app.ui.WispType
+import com.wisp.app.ui.LocalWispColors
+import com.wisp.app.ui.latencyFor
+import com.wisp.app.ui.relativeTime
 import com.wisp.core.compile.ProxyMode
 import com.wisp.core.model.WispConfig
 import kotlinx.coroutines.delay
@@ -59,256 +55,345 @@ fun HomeScreen(
     state: RunState,
     config: WispConfig?,
     summary: ProfileSummary?,
+    settings: AppSettings,
     onOpenProfiles: () -> Unit,
+    onOpenConnections: () -> Unit,
+    onOpenProxy: () -> Unit,
     onOpenSettings: () -> Unit,
+    onPickDefault: () -> Unit,
+    onImport: (HomeImport) -> Unit,
 ) {
-    val speedResults by graph.speedTester.results.collectAsStateWithLifecycle()
-    val connTotal by graph.connections.total.collectAsStateWithLifecycle()
+    val c = LocalWispColors.current
     val scope = rememberCoroutineScope()
-    val budget by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = com.wisp.app.data.AppSettings())
+    val speed by graph.speedTester.results.collectAsStateWithLifecycle()
+    val traffic by graph.controller.traffic.collectAsStateWithLifecycle()
+    val connTotal by graph.connections.total.collectAsStateWithLifecycle()
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(state.phase) {
-        while (state.phase == ConnPhase.CONNECTED) {
-            delay(1000)
+        while (state.phase != ConnPhase.DISCONNECTED) {
             now = System.currentTimeMillis()
+            delay(1_000)
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(vertical = 8.dp),
+    val direct = state.mode == ProxyMode.DIRECT
+    val live = state.phase == ConnPhase.CONNECTED
+    val busy = state.phase == ConnPhase.CONNECTING
+    val status = when {
+        direct && state.phase == ConnPhase.DISCONNECTED -> "直连 · VPN 已关"
+        busy -> "连接中"
+        live -> "已连接"
+        else -> "未连接"
+    }
+    val checked = if (direct && state.phase == ConnPhase.DISCONNECTED) false else live || busy
+
+    WispPage(
+        title = "Wisp",
+        backgroundTint = true,
+        actions = {
+            PowerToggle(
+                status = status,
+                checked = checked,
+                onClick = {
+                    if (config == null) onImport(HomeImport.ADD)
+                    else graph.controller.toggleConnection()
+                },
+            )
+        },
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text("Wisp", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Text(
-                state.phase.let {
-                    when (it) {
-                        ConnPhase.CONNECTED -> "已连接"
-                        ConnPhase.CONNECTING -> "连接中…"
-                        ConnPhase.DISCONNECTED -> "未连接"
+        if (config == null) {
+            GroupTitle("添加配置", Modifier.padding(start = 0.dp, top = 4.dp))
+            Panel(padding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+                ImportOptions(onPick = onImport)
+            }
+            return@WispPage
+        }
+
+        // ---- network activity (one line when not connected; full card when connected)
+        if (!live) {
+            Panel(padding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+                HomeRow(title = "网络活动", onClick = onOpenConnections) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("0 个连接", style = WispType.value, color = c.mid)
+                        Spacer(Modifier.padding(start = 8.dp))
+                        Chevron()
                     }
-                },
-                style = MaterialTheme.typography.labelLarge,
-                color = when (state.phase) {
-                    ConnPhase.CONNECTED -> MaterialTheme.colorScheme.primary
-                    ConnPhase.CONNECTING -> MaterialTheme.colorScheme.tertiary
-                    ConnPhase.DISCONNECTED -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            }
+        } else {
+            val view = remember(config, state.groups, settings.savedSelections) {
+                DefaultProxyResolver.view(config, state.groups, settings.savedSelections[config.id].orEmpty())
+            }
+            val nodeId = view.selectedNodeId
+            val manual = nodeId?.let { speed[it] }
+            val delay = latencyFor(state, speed, nodeId)
+            val testing = manual is SpeedState.Testing
+            ActivityCard(
+                traffic = traffic,
+                elapsedMs = state.startedAtMs?.let { (now - it).coerceAtLeast(0) } ?: 0L,
+                connections = connTotal,
+                delayMs = delay,
+                testing = testing,
+                showStrip = true,
+                onOpenConnections = onOpenConnections,
+                onTestLatency = {
+                    if (nodeId != null) graph.controller.testNodes(listOf(nodeId))
                 },
             )
         }
 
-        // Connect control
-        Card(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = if (state.phase == ConnPhase.CONNECTED) MaterialTheme.colorScheme.primaryContainer
-                else MaterialTheme.colorScheme.surface,
-            ),
-        ) {
-            Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                Text(
-                    when (state.phase) {
-                        ConnPhase.CONNECTED -> "已连接 · ${(state.activeMode ?: state.mode).label()}模式"
-                        ConnPhase.CONNECTING -> "正在建立隧道…"
-                        ConnPhase.DISCONNECTED -> if (config == null) "还没有可用配置" else "点击连接"
-                    },
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    when {
-                        config == null -> "请先导入 Clash 订阅、分享链接或 Wisp JSON。"
-                        state.phase == ConnPhase.CONNECTED -> "${state.runningProfileName ?: config.name} · ${state.groups.size} 个策略组"
-                        else -> "连接前会检查配置、应用名单并请求 VPN 授权。"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(12.dp))
-                if (config == null) {
-                    Button(onClick = onOpenProfiles, modifier = Modifier.fillMaxWidth()) {
-                        Text("去导入配置")
-                    }
-                } else {
-                    Button(
-                        onClick = { graph.controller.toggleConnection() },
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                        colors = if (state.phase == ConnPhase.CONNECTED) ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.error,
-                            contentColor = MaterialTheme.colorScheme.onError,
-                        ) else ButtonDefaults.buttonColors(),
-                    ) {
-                        Icon(
-                            if (state.phase == ConnPhase.CONNECTED) Icons.Filled.Warning else Icons.Filled.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.size(6.dp))
-                        Text(
-                            when (state.phase) {
-                                ConnPhase.CONNECTED -> "断开"
-                                ConnPhase.CONNECTING -> "取消连接"
-                                ConnPhase.DISCONNECTED -> "连接"
-                            },
-                        )
-                    }
-                }
-            }
-        }
-
-        // Mode selection (FR-05)
-        SectionCard("模式") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(ProxyMode.RULE, ProxyMode.GLOBAL, ProxyMode.DIRECT).forEach { m ->
-                    FilterChip(
-                        selected = state.mode == m,
-                        onClick = { graph.controller.setMode(m) },
-                        label = { Text((m.label()) + "模式") },
-                    )
-                }
-            }
-            Spacer(Modifier.height(4.dp))
-            Text(
-                when (state.mode) {
-                    ProxyMode.RULE -> "按配置规则顺序匹配，未命中走兜底 MATCH；范围内应用流量走规则与默认代理。"
-                    ProxyMode.GLOBAL -> "忽略业务分流规则，范围内应用全部走默认代理；默认代理永远指向代理节点。"
-                    ProxyMode.DIRECT -> "停止内核并关闭 VPN，不接管任何流量。再次连接会恢复上次的规则或全局模式。"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (state.mode == ProxyMode.DIRECT) {
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "切回规则/全局后${if (budget.autoReconnect) "会自动重连（可在设置中关闭）" else "不会自动重连（设置已关闭切模式自动重连）"}。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-
-        budget.startNotice?.let { notice ->
-            Card(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
-            ) {
-                Row(
-                    modifier = Modifier.padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        notice,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onTertiaryContainer,
-                        modifier = Modifier.weight(1f),
-                    )
-                    androidx.compose.material3.TextButton(onClick = {
-                        scope.launch { graph.settingsStore.setStartNotice(null) }
-                    }) { Text("知道了") }
-                }
-            }
-        }
-
-        // Error card
         state.error?.let { err ->
-            Card(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
-            ) {
-                Column(Modifier.padding(14.dp)) {
-                    Text(err.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onErrorContainer)
-                    Spacer(Modifier.height(4.dp))
-                    Text(err.hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        buildString {
-                            if (err.code.isNotBlank()) append("错误码 ${err.code}")
-                            if (!err.detail.isNullOrBlank()) {
-                                if (isNotEmpty()) append(" · ")
-                                append(err.detail)
-                            }
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f),
-                    )
-                }
-            }
+            Spacer(Modifier.height(12.dp))
+            ErrorPanel(
+                title = err.title,
+                hint = err.hint,
+                detail = buildString {
+                    if (err.code.isNotBlank()) append("错误码 ${err.code}")
+                    if (!err.detail.isNullOrBlank()) {
+                        if (isNotEmpty()) append(" · ")
+                        append(err.detail)
+                    }
+                },
+                dismiss = { graph.controller.dismissError() },
+            )
         }
+        Spacer(Modifier.height(16.dp))
+        val view = remember(config, state.groups, settings.savedSelections) {
+            DefaultProxyResolver.view(config, state.groups, settings.savedSelections[config.id].orEmpty())
+        }
+        val nodeId = view.selectedNodeId
+        val delay = latencyFor(state, speed, nodeId)
+        val testing = speed[nodeId] is SpeedState.Testing
 
-        // Status card (FR-10)
-        if (config != null) {
-            val groups: List<CoreGroup> = state.groups
-            val outbounds: List<CoreGroupItem> = state.outbounds
-            val actualId = remember(config, groups) { resolveActualNodeId(config, groups) }
-            val defaultName = remember(config) {
-                val g = config.groups.firstOrNull { it.id == config.defaultProxy }
-                g?.name ?: kernelTargetName(config, config.defaultProxy)
-            }
-            val actualName = when {
-                state.phase != ConnPhase.CONNECTED -> "连接后显示"
-                actualId == null -> "未知"
-                else -> kernelTargetName(config, actualId)
-            }
-            val delayMs = if (state.phase == ConnPhase.CONNECTED) delayForNode(actualId, outbounds, groups, speedResults[actualId]) else null
-            val speed = state.status?.let { s ->
-                if (s.trafficAvailable) "↑ ${formatBytes(s.uplink)}/s  ↓ ${formatBytes(s.downlink)}/s" else null
-            }
-            val elapsed = state.startedAtMs?.takeIf { state.phase == ConnPhase.CONNECTED }?.let { (now - it).coerceAtLeast(0) }
-
-            SectionCard("当前状态") {
-                InfoRow("配置", state.runningProfileName ?: config.name)
-                InfoRow("模式", (state.activeMode ?: state.mode).label())
-                InfoRow("默认代理", defaultName)
-                InfoRow("实际节点", actualName)
-                InfoRow("最近延迟", when {
-                    state.phase != ConnPhase.CONNECTED -> "—"
-                    delayMs != null -> "$delayMs ms"
-                    speedResults[actualId] == com.wisp.app.data.SpeedState.Failed -> "失败"
-                    speedResults[actualId] == com.wisp.app.data.SpeedState.Testing -> "测速中…"
-                    else -> "未测"
-                })
-                InfoRow("上行速率", if (state.phase == ConnPhase.CONNECTED) speed?.substringBefore("  ")?.removePrefix("↑ ") ?: "—" else "—")
-                InfoRow("下行速率", if (state.phase == ConnPhase.CONNECTED) speed?.substringAfter("↓ ") ?: "—" else "—")
-                InfoRow("活动连接", if (state.phase == ConnPhase.CONNECTED) "$connTotal 条" else "—")
-                InfoRow("运行时长", elapsed?.let { formatDuration(it) } ?: "—")
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "“已连接”表示隧道与内核已就绪；默认代理不等于所有流量的实际出口，实际走向以规则、策略组和活动连接为准。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+        Panel(padding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+            Column(Modifier.padding(horizontal = 20.dp).padding(top = 16.dp)) {
+                WispSegment(
+                    options = listOf("规则", "全局", "直连"),
+                    selectedIndex = when (state.mode) {
+                        ProxyMode.RULE -> 0
+                        ProxyMode.GLOBAL -> 1
+                        ProxyMode.DIRECT -> 2
+                    },
+                    onSelect = { index ->
+                        val target = when (index) {
+                            0 -> ProxyMode.RULE
+                            1 -> ProxyMode.GLOBAL
+                            else -> ProxyMode.DIRECT
+                        }
+                        graph.controller.setMode(target)
+                    },
                 )
+                Spacer(Modifier.height(5.dp))
             }
-
-            if (state.runtimeWarnings.isNotEmpty()) {
-                Card(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                ) {
-                    Column(Modifier.padding(14.dp)) {
-                        Text("运行期提示（${state.runtimeWarnings.size}）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        Spacer(Modifier.height(4.dp))
-                        state.runtimeWarnings.take(6).forEach { w ->
-                            Text("${w.code} ${w.message}", style = MaterialTheme.typography.labelSmall)
+            // Default proxy: single direct node tests latency in place; multi-member opens the sheet.
+            val singleTestable = view.singleNodeId != null
+            HomeRow(
+                title = "默认代理",
+                trailingValue = view.label,
+                onClick = {
+                    when {
+                        singleTestable -> if (live && nodeId != null && !testing) graph.controller.testNodes(listOf(nodeId))
+                        view.canQuickPick -> onPickDefault()
+                        else -> onOpenProxy()
+                    }
+                },
+            ) {
+                if (singleTestable && live) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        when {
+                            testing -> Text("测速中", style = WispType.value, color = c.mid)
+                            delay != null && delay > 0 -> Text("$delay ms", style = WispType.value.copy(color = c.accent, fontWeight = FontWeight.Medium))
+                            speed[nodeId] == SpeedState.Failed -> Text("失败", style = WispType.value, color = c.warn)
+                            else -> Text("测速", style = WispType.value.copy(color = c.accent, fontWeight = FontWeight.Medium))
                         }
                     }
+                } else {
+                    Text(view.label, style = WispType.value, color = c.mid, maxLines = 1)
+                    Spacer(Modifier.padding(start = 8.dp))
+                    Chevron()
                 }
             }
-
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedButton(onClick = onOpenProfiles, modifier = Modifier.weight(1f)) { Text("管理配置") }
-                OutlinedButton(onClick = onOpenSettings, modifier = Modifier.weight(1f)) { Text("设置") }
+            RowDivider(Modifier.padding(horizontal = 20.dp))
+            HomeRow(title = "当前配置", trailingValue = summary?.name ?: config.name, onClick = onOpenProfiles) {
+                Text(summary?.name ?: config.name, style = WispType.value, color = c.mid, maxLines = 1)
+                Spacer(Modifier.padding(start = 8.dp))
+                Chevron()
             }
         }
-        Spacer(Modifier.height(12.dp))
+
+        Spacer(Modifier.height(16.dp))
+        SubscriptionPanel(
+            graph = graph,
+            summary = summary,
+            state = state,
+            onOpenProfiles = onOpenProfiles,
+            onOpenProxy = onOpenProxy,
+            onOpenSettings = onOpenSettings,
+        )
     }
 }
+
+enum class HomeImport { ADD, SCAN, PHOTO, URL, PASTE, FILE }
+
+@Composable
+fun ImportOptions(onPick: (HomeImport) -> Unit) {
+    val c = LocalWispColors.current
+    val items = listOf(
+        "扫描二维码" to HomeImport.SCAN,
+        "从图片识别二维码" to HomeImport.PHOTO,
+        "订阅地址" to HomeImport.URL,
+        "从剪贴板导入" to HomeImport.PASTE,
+        "选择文件" to HomeImport.FILE,
+    )
+    Column(Modifier.fillMaxWidth()) {
+        items.forEachIndexed { i, (label, kind) ->
+            if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
+            Pressable(
+                onClick = { onPick(kind) },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 57.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 57.dp).padding(horizontal = 20.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(label, style = WispType.bodyStrong.copy(color = c.accent), modifier = Modifier.weight(1f))
+                    Chevron()
+                }
+            }
+        }
+    }
+}
+
+/** Standard 57dp home row: title left, trailing value, optional chevron handled by caller. */
+@Composable
+private fun HomeRow(
+    title: String,
+    onClick: (() -> Unit)? = null,
+    trailingValue: String? = null,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    val c = LocalWispColors.current
+    val base = Modifier.fillMaxWidth().heightIn(min = 57.dp)
+    val rowModifier = if (onClick != null) {
+        base.then(
+            Modifier.clickableNoRipple(onClick),
+        )
+    } else base
+    Row(
+        modifier = rowModifier.padding(horizontal = 20.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, style = WispType.bodyStrong, color = c.ink, modifier = Modifier.weight(1f))
+        if (trailing != null) trailing()
+        else if (trailingValue != null) {
+            Text(trailingValue, style = WispType.value, color = c.mid, maxLines = 1)
+            Spacer(Modifier.padding(start = 8.dp))
+            Chevron()
+        }
+    }
+}
+
+@Composable
+private fun Modifier.clickableNoRipple(onClick: () -> Unit): Modifier {
+    val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    return this.then(
+        Modifier.clickable(
+            interactionSource = interaction,
+            indication = null,
+            role = androidx.compose.ui.semantics.Role.Button,
+            onClick = onClick,
+        ),
+    )
+}
+
+@Composable
+private fun ErrorPanel(title: String, hint: String, detail: String, dismiss: () -> Unit) {
+    val c = LocalWispColors.current
+    Panel(padding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, style = WispType.bodyStrong, color = c.warn, modifier = Modifier.weight(1f))
+                RowAction("知道了", dismiss)
+            }
+            Text(hint, style = WispType.label, color = c.mid, lineHeight = 22.sp)
+            if (detail.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(detail, style = WispType.caption, color = c.mid)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubscriptionPanel(
+    graph: AppGraph,
+    summary: ProfileSummary?,
+    state: RunState,
+    onOpenProfiles: () -> Unit,
+    onOpenProxy: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val c = LocalWispColors.current
+    val isSubscription = summary != null && !summary.sourceUrl.isNullOrBlank()
+    val update = state.update?.takeIf { it.profileId == summary?.id }
+    val scope = rememberCoroutineScope()
+    Panel(padding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(if (isSubscription) "订阅" else "本地配置", style = WispType.caption, color = c.mid)
+                Spacer(Modifier.height(3.dp))
+                val sub = summary
+                val headline = when {
+                    update?.busy == true -> "正在更新…"
+                    update?.ok == false -> "更新失败"
+                    summary == null -> "—"
+                    summary.sourceUrl.isNullOrBlank() -> "上次更新 ${relativeTime(summary.updatedAt)}"
+                    else -> quotaLineOrSummary(summary)
+                }
+                Text(
+                    headline,
+                    style = WispType.body.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (update?.ok == false) c.warn else c.ink,
+                )
+            }
+            if (isSubscription && summary != null) {
+                val busy = update?.busy == true
+                val label = when {
+                    busy -> "更新中…"
+                    update?.ok == true -> "已更新"
+                    update?.ok == false -> "重试"
+                    else -> "更新"
+                }
+                RowAction(
+                    text = label,
+                    onClick = {
+                        scope.launch { graph.controller.updateProfileFromUi(summary.id) }
+                    },
+                    enabled = !busy,
+                    busy = false,
+                )
+            }
+        }
+        val err = update?.error
+        if (update?.ok == false && err != null && summary != null) {
+            RowDivider(Modifier.padding(horizontal = 20.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(err.title, style = WispType.label, color = c.warn)
+                    Text("已保留原配置", style = WispType.caption, color = c.mid)
+                }
+                RowAction("重试", {
+                    scope.launch { graph.controller.updateProfileFromUi(summary.id) }
+                })
+            }
+        }
+    }
+}
+
+private fun quotaLineOrSummary(summary: ProfileSummary): String = "上次更新 ${relativeTime(summary.updatedAt)}"

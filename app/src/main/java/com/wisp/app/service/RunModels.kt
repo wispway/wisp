@@ -49,6 +49,17 @@ object ErrorCatalog {
     }
 }
 
+/** In-place state of a manual subscription update (PRD §3.3). Failure keeps the last success time. */
+data class UpdateUi(
+    val profileId: String,
+    val busy: Boolean = false,
+    /** null while busy; true on success; false on failure. */
+    val ok: Boolean? = null,
+    /** Downloaded content produced no change; the running session was not restarted. */
+    val unchanged: Boolean = false,
+    val error: UiError? = null,
+)
+
 data class RunState(
     val phase: ConnPhase = ConnPhase.DISCONNECTED,
     /** Device-selected mode (persisted in preferences). */
@@ -62,12 +73,16 @@ data class RunState(
     val outbounds: List<CoreGroupItem> = emptyList(),
     val runtimeWarnings: List<Diagnostic> = emptyList(),
     val startedAtMs: Long? = null,
+    /** Arrival time of [status]; stale or missing readings are drawn as gaps, never as zero. */
+    val statusAtMs: Long? = null,
     val error: UiError? = null,
     val banner: String? = null,
     /** Settings that would be used if connecting right now with the selected profile. */
     val desiredEffective: EffectiveSettings? = null,
     /** Settings currently applied to the running session. */
     val appliedEffective: EffectiveSettings? = null,
+    /** Latest manual subscription update attempt, kept for in-place feedback and retry. */
+    val update: UpdateUi? = null,
 )
 
 data class ConnectionUi(

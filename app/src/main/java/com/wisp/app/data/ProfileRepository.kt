@@ -12,6 +12,7 @@ import com.wisp.core.model.ImportReport
 import com.wisp.core.model.ProfileSource
 import com.wisp.core.model.ResourceKind
 import com.wisp.core.model.WispConfig
+import com.wisp.core.model.WispJson
 import com.wisp.core.parse.ClashImporter
 import com.wisp.core.parse.ProfileParser
 import com.wisp.core.parse.WispJsonImporter
@@ -48,10 +49,22 @@ data class PreparedProfile(
     val config: WispConfig,
     val manifest: List<CachedResource>,
     val warnings: List<Diagnostic>,
+    /** `Subscription-Userinfo` parsed from this fetch when [refreshUserinfo] is true. */
+    val userinfo: SubscriptionUserinfo? = null,
+    /** True when the subscription was fetched now; replaces any stored userinfo (even with null). */
+    val refreshUserinfo: Boolean = false,
 )
 
 sealed class PrepareOutcome {
     data class Ready(val prepared: PreparedProfile) : PrepareOutcome()
+    /** Downloaded content is equivalent to the stored revision: refresh metadata only, no reload. */
+    data class Unchanged(
+        val profileId: String,
+        val fetchedAt: String,
+        val userinfo: SubscriptionUserinfo?,
+        val refreshUserinfo: Boolean,
+        val warnings: List<Diagnostic> = emptyList(),
+    ) : PrepareOutcome()
     data class Failed(val errors: List<Diagnostic>, val warnings: List<Diagnostic> = emptyList()) : PrepareOutcome()
 }
 
@@ -164,6 +177,10 @@ class ProfileRepository(
         name: String,
         sourceUrl: String?,
         previousManifest: List<CachedResource>,
+        previousConfig: WispConfig? = null,
+        fetchedAt: String? = null,
+        userinfo: SubscriptionUserinfo? = null,
+        refreshUserinfo: Boolean = false,
     ): PrepareOutcome {
         val format = ProfileParser.detect(text)
         var providerWarnings: List<Diagnostic> = emptyList()
@@ -187,6 +204,18 @@ class ProfileRepository(
             }
         }
         if (config.name != name) config = config.copy(name = name)
+
+        // A fetched subscription with identical content only refreshes metadata (PRD §3.3 C:
+        // no change must not restart the running session).
+        if (replacementEquivalent(previousConfig, config, fetchedAt)) {
+            return PrepareOutcome.Unchanged(
+                profileId = profileId,
+                fetchedAt = fetchedAt!!,
+                userinfo = userinfo,
+                refreshUserinfo = refreshUserinfo,
+                warnings = providerWarnings + outcome.warnings,
+            )
+        }
 
         val resolved = resources.resolve(outcome.resourceNeeds, previousManifest)
         val warnings = (providerWarnings + outcome.warnings + resolved.warnings).toMutableList()
@@ -233,8 +262,22 @@ class ProfileRepository(
                 config = config,
                 manifest = resolved.entries,
                 warnings = warnings,
+                userinfo = userinfo,
+                refreshUserinfo = refreshUserinfo,
             ),
         )
+    }
+
+    /**
+     * Compares the semantic content of two revisions, ignoring timestamps and the source URL.
+     * Normalized nodes/groups/rules/DNS and name are what the user actually runs.
+     */
+    private fun replacementEquivalent(previous: WispConfig?, incoming: WispConfig, fetchedAt: String?): Boolean {
+        if (previous == null || fetchedAt == null) return false
+        if (previous.name != incoming.name) return false
+        val a = WispJson.compact.encodeToString(WispConfig.serializer(), previous.copy(updatedAt = "", source = ProfileSource()))
+        val b = WispJson.compact.encodeToString(WispConfig.serializer(), incoming.copy(updatedAt = "", source = ProfileSource()))
+        return a == b
     }
 
     suspend fun prepareNew(text: String, requestedName: String?, sourceUrl: String?): PrepareOutcome = mutex.withLock {
@@ -250,9 +293,16 @@ class ProfileRepository(
         name: String,
         sourceUrl: String?,
         previousManifest: List<CachedResource>,
+        previousConfig: WispConfig? = null,
+        fetchedAt: String? = null,
+        userinfo: SubscriptionUserinfo? = null,
+        refreshUserinfo: Boolean = false,
     ): PrepareOutcome {
         return withContext(Dispatchers.Default) {
-            parseAndResolve(text, profileId, name, sourceUrl, previousManifest)
+            parseAndResolve(
+                text, profileId, name, sourceUrl, previousManifest,
+                previousConfig, fetchedAt, userinfo, refreshUserinfo,
+            )
         }
     }
 
@@ -260,11 +310,14 @@ class ProfileRepository(
         val index = _index.value
         val summary = index.profiles.firstOrNull { it.id == id }
             ?: return@withLock PrepareOutcome.Failed(listOf(error(Codes.E_APP_003, "profiles", "配置不存在")))
-        withContext(Dispatchers.IO) { store.readConfig(id, summary.revision) }
+        val previousConfig = withContext(Dispatchers.IO) { store.readConfig(id, summary.revision) }
             ?: return@withLock PrepareOutcome.Failed(listOf(error(Codes.E_APP_003, "profiles", "当前配置内容不可读")))
         val previousManifest = withContext(Dispatchers.IO) { store.readManifest(id, summary.revision) }
 
-        val text: String
+        var text: String
+        var fetchedAt: String? = null
+        var userinfo: SubscriptionUserinfo? = null
+        var refreshUserinfo = false
         if (replacementText != null) {
             text = replacementText
         } else {
@@ -272,8 +325,12 @@ class ProfileRepository(
                 ?: return@withLock PrepareOutcome.Failed(
                     listOf(error(Codes.E_SUB_005, "subscription", "该配置没有订阅地址，请重新选择文件或粘贴内容")),
                 )
-            text = try {
-                http.fetchSubscription(url)
+            try {
+                val response = http.fetchSubscriptionWithHeader(url)
+                text = response.text
+                fetchedAt = Instant.now().toString()
+                refreshUserinfo = true
+                userinfo = SubscriptionUserinfo.parse(response.userinfoHeader)
             } catch (e: SubFetchException) {
                 return@withLock PrepareOutcome.Failed(listOf(Diagnostic(e.code, "subscription", e.message ?: "订阅更新失败", Diagnostic.SEV_ERROR)))
             } catch (e: Throwable) {
@@ -281,13 +338,23 @@ class ProfileRepository(
             }
         }
         val name = ProfileStore.sanitizeName(summary.name, summary.name)
-        prepareLocked(text, id, name, summary.sourceUrl, previousManifest)
+        prepareLocked(
+            text, id, name, summary.sourceUrl, previousManifest,
+            previousConfig = previousConfig, fetchedAt = fetchedAt,
+            userinfo = userinfo, refreshUserinfo = refreshUserinfo,
+        )
     }
 
     /** Links a prepared revision in index.json atomically. */
     suspend fun promote(prepared: PreparedProfile, selection: SelectionResult) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val index = store.readIndex()
+            val existing = index.profiles.firstOrNull { it.id == prepared.profileId }
+            val lastSuccessAt = when {
+                prepared.refreshUserinfo -> Instant.now().toString()
+                else -> existing?.lastSuccessAt ?: prepared.config.updatedAt
+            }
+            val userinfo = if (prepared.refreshUserinfo) prepared.userinfo else existing?.userinfo
             val summary = ProfileSummary(
                 id = prepared.profileId,
                 name = prepared.config.name,
@@ -301,6 +368,8 @@ class ProfileRepository(
                 ruleSets = prepared.config.ruleSets.size,
                 revision = prepared.revision,
                 warningCount = prepared.warnings.count { it.severity == Diagnostic.SEV_WARNING },
+                lastSuccessAt = lastSuccessAt,
+                userinfo = userinfo,
             )
             val others = index.profiles.filter { it.id != prepared.profileId }
             val newProfiles = (others + summary).sortedBy { it.id }
@@ -318,6 +387,26 @@ class ProfileRepository(
             }
         }
     }
+
+    /**
+     * A subscription update returned identical content: refresh only the success time and userinfo.
+     * The stored revision and running session stay untouched (PRD §3.3 C: no change, no reconnect).
+     */
+    suspend fun markUnchanged(id: String, fetchedAt: String, userinfo: SubscriptionUserinfo?, refreshUserinfo: Boolean) =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                val index = store.readIndex()
+                if (index.profiles.none { it.id == id }) return@withLock
+                val newProfiles = index.profiles.map { p ->
+                    if (p.id != id) p else p.copy(
+                        lastSuccessAt = fetchedAt,
+                        userinfo = if (refreshUserinfo) userinfo else p.userinfo,
+                    )
+                }
+                store.writeIndex(index.copy(profiles = newProfiles))
+                _index.value = ProfileIndex(index.currentId, newProfiles)
+            }
+        }
 
     fun isCommitted(prepared: PreparedProfile): Boolean = _index.value.profiles.any {
         it.id == prepared.profileId && it.revision == prepared.revision
