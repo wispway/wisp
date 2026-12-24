@@ -45,8 +45,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -56,8 +54,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.graphics.drawable.toBitmap
 import com.wisp.app.BuildConfig
+import com.wisp.app.data.AppEntry
 import com.wisp.app.data.AppSettings
 import com.wisp.core.compile.PerAppMode
 import com.wisp.core.util.NetUtil
@@ -478,7 +476,7 @@ private fun PerAppSheet(graph: com.wisp.app.AppGraph, settings: AppSettings, con
     var loading by remember { mutableStateOf(true) }
 
     LaunchedEffect(Unit) {
-        apps = withContext(Dispatchers.IO) { loadApps(context) }
+        apps = withContext(Dispatchers.IO) { com.wisp.app.data.loadInstalledApps(context) }
         loading = false
     }
 
@@ -621,29 +619,6 @@ private fun PerAppSheet(graph: com.wisp.app.AppGraph, settings: AppSettings, con
         modifier = Modifier.padding(top = 14.dp),
     )
     SheetHint("Wisp 自身始终不进入 VPN；保存后若已连接会立即重载内核，否则下次连接生效。名单为空时连接会被拒绝，不会自动变成代理全部。")
-}
-
-private data class AppEntry(
-    val packageName: String,
-    val label: String,
-    val icon: ImageBitmap?,
-)
-
-private fun loadApps(context: android.content.Context): List<AppEntry> {
-    val pm = context.packageManager
-    val self = context.packageName
-    val result = mutableListOf<AppEntry>()
-    runCatching {
-        val installed = pm.getInstalledApplications(0)
-        for (info in installed) {
-            if (info.packageName == self) continue
-            if (!info.enabled) continue
-            val label = runCatching { pm.getApplicationLabel(info).toString() }.getOrDefault(info.packageName)
-            val icon = runCatching { info.loadIcon(pm).toBitmap(48, 48).asImageBitmap() }.getOrNull()
-            result += AppEntry(info.packageName, label, icon)
-        }
-    }
-    return result.sortedBy { it.label.lowercase() }
 }
 
 @Composable

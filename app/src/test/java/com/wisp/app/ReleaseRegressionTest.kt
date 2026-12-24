@@ -13,6 +13,7 @@ import com.wisp.app.data.SubscriptionUserinfo
 import com.wisp.app.data.TrafficSampler
 import com.wisp.app.data.resourceWarnings
 import com.wisp.app.data.warningPath
+import com.wisp.app.feature.connections.displayRule
 import com.wisp.app.feature.connections.routeLine
 import com.wisp.app.feature.profiles.QrDecoder
 import com.wisp.app.feature.profiles.packLuma
@@ -140,6 +141,14 @@ class ReleaseRegressionTest {
         assertEquals("未知", routeLine(config, event.copy(chain = emptyList())))
         assertEquals("MATCH → B", routeLine(config, event.copy(rule = "match", outbound = "n2")))
         assertEquals("直连", routeLine(config, event.copy(outbound = "direct")))
+        assertEquals(
+            "应用 com.android.shell → A",
+            routeLine(config, event.copy(rule = "package_name=com.android.shell", outbound = "n1")),
+        )
+        assertEquals("进程 curl", displayRule("process_name=curl"))
+        assertEquals("IP 10.0.2.2/32", displayRule("ip_cidr=10.0.2.2/32"))
+        assertEquals("域名后缀 example.com", displayRule("domain_suffix=example.com"))
+        assertEquals("自定义规则", displayRule("自定义规则"))
     }
 
     @Test

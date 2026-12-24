@@ -94,6 +94,8 @@ data class RunState(
     val appliedEffective: EffectiveSettings? = null,
     /** Latest manual subscription update attempt, kept for in-place feedback and retry. */
     val updates: Map<String, UpdateUi> = emptyMap(),
+    /** True when policy edits were saved while connected and have not been reloaded yet. */
+    val policyDirty: Boolean = false,
 )
 
 data class ConnectionUi(

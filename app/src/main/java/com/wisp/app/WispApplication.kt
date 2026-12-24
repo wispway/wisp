@@ -7,6 +7,7 @@ import com.wisp.app.corebridge.KernelProbeTransport
 import com.wisp.app.data.ConnectionStore
 import com.wisp.app.data.LogStore
 import com.wisp.app.data.NodeProbe
+import com.wisp.app.data.PolicyStore
 import com.wisp.app.data.ProfileRepository
 import com.wisp.app.data.ProfileStore
 import com.wisp.app.data.ResourceService
@@ -25,6 +26,7 @@ class AppGraph(val app: Application) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val http = WispHttp()
     val settingsStore = SettingsStore(app)
+    val policyStore = PolicyStore(app.filesDir)
     val store = ProfileStore(app.filesDir)
     val resources = ResourceService(store, http)
     val bridge = CoreBridge(app)
@@ -39,6 +41,7 @@ class AppGraph(val app: Application) {
         resources = resources,
         http = http,
         settingsStore = settingsStore,
+        policyStore = policyStore,
         kernelCheck = { json -> bridge.checkConfig(json) },
     )
     val controller = RunController(
@@ -60,6 +63,7 @@ class AppGraph(val app: Application) {
         scope.launch(Dispatchers.IO) {
             try {
                 runCatching { settingsStore.ensureProbeSecret() }
+                runCatching { policyStore.initialize() }
                 runCatching { bridge.ensureSetup() }
                     .onFailure { logStore.add(LogStore.LEVEL_WARN, "内核初始化失败：${it.message}") }
                 repository.initialize()

@@ -47,6 +47,7 @@ import com.wisp.app.data.ProfileSummary
 import com.wisp.app.data.Redactor
 import com.wisp.app.data.SubFetchException
 import com.wisp.app.data.SubscriptionUserinfo
+import com.wisp.app.data.activeResourceWarnings
 import com.wisp.app.feature.home.ImportOptions
 import com.wisp.app.service.ConnPhase
 import com.wisp.app.service.ImportOutcome
@@ -352,9 +353,9 @@ fun ProfilesScreen(
         )
         sorted.forEach { p ->
             val update = state.updates[p.id]
-            val issues = remember(p.resourceWarnings, p.id, state.runtimeWarnings, state.runningProfileId) {
+            val issues = remember(p.resourceWarnings, p.scheme, p.id, state.runtimeWarnings, state.runningProfileId) {
                 val runtime = if (state.runningProfileId == p.id) state.runtimeWarnings else emptyList()
-                ImportOutcomeMapper.map(ImportReport(true, warnings = p.resourceWarnings + runtime)).resourceIssues
+                ImportOutcomeMapper.map(ImportReport(true, warnings = p.activeResourceWarnings() + runtime)).resourceIssues
             }
             ProfileCard(
                 profile = p,

@@ -16,6 +16,17 @@ import com.wisp.core.model.Targets
 import com.wisp.core.model.TlsConfig
 import com.wisp.core.model.Transport
 import com.wisp.core.model.WispConfig
+import com.wisp.core.policy.AdSettings
+import com.wisp.core.policy.BundledPolicyData
+import com.wisp.core.policy.DomainRuleSet
+import com.wisp.core.policy.EffectivePolicy
+import com.wisp.core.policy.PolicyCondition
+import com.wisp.core.policy.PolicyData
+import com.wisp.core.policy.PolicyEngine
+import com.wisp.core.policy.PolicyEntry
+import com.wisp.core.policy.PolicyTargetKind
+import com.wisp.core.policy.ProfilePolicy
+import com.wisp.core.policy.Scheme
 import com.wisp.core.util.NetUtil
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -37,6 +48,10 @@ object Compiler {
     const val DNS_FAKEIP = "dns-fakeip"
     const val GEOSITE_CN_TAG = "geosite-cn"
     const val DEFAULT_URLTEST_URL = "https://www.gstatic.com/generate_204"
+    const val POLICY_DOMESTIC_DOMAINS_TAG = "policy-domestic-domains"
+    const val POLICY_DOMESTIC_IPS_TAG = "policy-domestic-ips"
+    const val POLICY_AD_BLOCK_TAG = "policy-ad-block"
+    const val POLICY_AD_ALLOW_TAG = "policy-ad-allow"
     private const val FAKEIP_RANGE = "198.18.0.0/15"
 
     fun compile(
@@ -45,6 +60,10 @@ object Compiler {
         settings: EffectiveSettings,
         selections: Map<String, String> = emptyMap(),
         resources: ResourceSnapshot = ResourceSnapshot(),
+        policy: ProfilePolicy = ProfilePolicy(),
+        adSettings: AdSettings = AdSettings(),
+        scheme: String? = null,
+        policyData: PolicyData = BundledPolicyData.data,
     ): CompileResult {
         require(mode != ProxyMode.DIRECT) { "direct mode does not compile a config" }
         val warnings = mutableListOf<Diagnostic>()
@@ -75,39 +94,150 @@ object Compiler {
             else -> target
         }
 
-        // Business rules (rule mode only).
+        val effective: EffectivePolicy? = if (ruleMode) {
+            PolicyEngine.build(config, scheme, policy, adSettings, policyData).also { warnings += it.warnings }
+        } else null
+        var useDomesticDomainsSet = false
+        var useDomesticIpsSet = false
+        var useAdBlockSet = false
+        var useAdAllowSet = false
+
+        // Single effective policy -> ordered route rules (same plan rule queries consume).
         val businessRules = mutableListOf<JsonObject>()
         var finalTag = defaultProxyTag
         var matchIsReject = false
         var resolveAdded = false
-        if (ruleMode) {
-            for (rule in config.rules) {
-                if (rule.type == RuleTypes.MATCH) {
-                    if (rule.target == Targets.REJECT) matchIsReject = true else finalTag = tagFor(rule.target)
-                    continue
-                }
-                val compiled = compileRule(
-                    rule, config, resources, availableGeoip, availableGeosite, convertedRuleSets,
-                    declaredGeoip, declaredGeosite, declaredRuleSets, warnings,
-                ) ?: continue
-                // Kernel Lookup follows DNS rules but excludes Fake-IP. Place it only after
-                // preceding domain/no-resolve rules, and never for an unavailable rule set.
-                if (!resolveAdded && rule.noResolve != true) {
-                    val matchesIp = rule.type in RuleTypes.IP_TYPES || (rule.type == RuleTypes.RULE_SET &&
-                        convertedRuleSets[rule.value]?.matchesIp == true)
-                    if (matchesIp) {
-                        businessRules += buildJsonObject { put("action", "resolve") }
-                        resolveAdded = true
+        if (ruleMode && effective != null) {
+            val ad = effective.adFilter
+            if (ad != null && ad.hasAnyBlock) {
+                val blockJson = domainRuleSetJson(ad.builtin, ad.customBlock)
+                ruleSetFiles["$ruleSetDirPrefix/policy-ad-block.json"] = blockJson!!.toByteArray()
+                useAdBlockSet = true
+                val allowJson = domainRuleSetJson(DomainRuleSet(), ad.allow)
+                if (allowJson != null) {
+                    ruleSetFiles["$ruleSetDirPrefix/policy-ad-allow.json"] = allowJson.toByteArray()
+                    useAdAllowSet = true
+                    businessRules += buildJsonObject {
+                        put("type", "logical")
+                        put("mode", "and")
+                        putJsonArray("rules") {
+                            add(buildJsonObject { putJsonArray("rule_set") { add(JsonPrimitive(POLICY_AD_BLOCK_TAG)) } })
+                            add(buildJsonObject {
+                                putJsonArray("rule_set") { add(JsonPrimitive(POLICY_AD_ALLOW_TAG)) }
+                                put("invert", true)
+                            })
+                        }
+                        put("action", "reject")
+                    }
+                } else {
+                    businessRules += buildJsonObject {
+                        putJsonArray("rule_set") { add(JsonPrimitive(POLICY_AD_BLOCK_TAG)) }
+                        put("action", "reject")
                     }
                 }
-                businessRules += compiled
+            }
+            for (entry in effective.entries) {
+                val cond = entry.condition
+                val fields = when (cond) {
+                    is PolicyCondition.DomainExact -> mapOf("domain" to listOf(cond.value))
+                    is PolicyCondition.DomainSuffix -> mapOf("domain_suffix" to listOf(cond.value))
+                    is PolicyCondition.DomainKeyword -> mapOf("domain_keyword" to listOf(cond.value))
+                    is PolicyCondition.IpCidr -> mapOf("ip_cidr" to listOf(cond.value))
+                    is PolicyCondition.AppPackage -> mapOf("package_name" to listOf(cond.packageName))
+                    PolicyCondition.BundledDomesticDomains -> {
+                        if (!effective.domesticDomainsAvailable) {
+                            warnings += Diagnostic(
+                                Codes.W_POLICY_DATA_MISSING, "policy.smart",
+                                "国内域名数据不可用，已跳过国内域名直连",
+                            )
+                            continue
+                        }
+                        useDomesticDomainsSet = true
+                        mapOf("rule_set" to listOf(POLICY_DOMESTIC_DOMAINS_TAG))
+                    }
+                    PolicyCondition.BundledDomesticIps -> {
+                        if (!effective.domesticIpsAvailable) {
+                            warnings += Diagnostic(
+                                Codes.W_POLICY_DATA_MISSING, "policy.smart",
+                                "国内 IP 数据不可用，已跳过国内 IP 直连",
+                            )
+                            continue
+                        }
+                        useDomesticIpsSet = true
+                        mapOf("rule_set" to listOf(POLICY_DOMESTIC_IPS_TAG))
+                    }
+                    is PolicyCondition.GeoIp -> {
+                        val code = cond.code
+                        if (code !in availableGeoip) {
+                            warnings += Diagnostic(
+                                Codes.W_COMPILE_RESOURCE_MISSING, policyWhere(entry),
+                                "缺少 geoip-$code 资源，已跳过该规则",
+                            )
+                            continue
+                        }
+                        declaredGeoip += code
+                        mapOf("rule_set" to listOf("geoip-$code"))
+                    }
+                    is PolicyCondition.GeoSite -> {
+                        val code = cond.code
+                        if (code !in availableGeosite) {
+                            warnings += Diagnostic(
+                                Codes.W_COMPILE_RESOURCE_MISSING, policyWhere(entry),
+                                "缺少 geosite-$code 资源，已跳过该规则",
+                            )
+                            continue
+                        }
+                        declaredGeosite += code
+                        mapOf("rule_set" to listOf("geosite-$code"))
+                    }
+                    is PolicyCondition.RuleSet -> {
+                        val id = cond.id
+                        if (id !in convertedRuleSets) {
+                            warnings += Diagnostic(
+                                Codes.W_COMPILE_RESOURCE_MISSING, policyWhere(entry),
+                                "规则集内容不可用，已跳过该规则",
+                            )
+                            continue
+                        }
+                        declaredRuleSets += id
+                        mapOf("rule_set" to listOf(id))
+                    }
+                }
+                val target = PolicyEngine.outboundTag(entry.target, config) ?: config.defaultProxy
+                val ruleJson = policyRuleJson(fields, target)
+                val matchesIp = when (cond) {
+                    is PolicyCondition.IpCidr, is PolicyCondition.GeoIp -> true
+                    is PolicyCondition.RuleSet -> convertedRuleSets[cond.id]?.matchesIp == true
+                    else -> false
+                }
+                // Kernel Lookup follows DNS rules but excludes Fake-IP. Place it before the first
+                // IP rule that needs resolution; bundled smart IP data never resolves domains.
+                if (!resolveAdded && matchesIp && entry.layer != com.wisp.core.policy.PolicyLayer.APP &&
+                    cond != PolicyCondition.BundledDomesticIps && entry.layer != com.wisp.core.policy.PolicyLayer.SCHEME &&
+                    entry.noResolve != true
+                ) {
+                    businessRules += buildJsonObject { put("action", "resolve") }
+                    resolveAdded = true
+                }
+                businessRules += ruleJson
+            }
+            val finalOutbound = PolicyEngine.outboundTag(effective.finalTarget, config) ?: config.defaultProxy
+            if (finalOutbound == Targets.REJECT) {
+                matchIsReject = true
+                finalTag = defaultProxyTag
+            } else {
+                finalTag = tagFor(finalOutbound)
             }
         }
 
-        // DNS direct-exception for geosite-cn in rule mode.
+        // DNS direct-exception: bundled domestic domains for smart scheme, geosite-cn otherwise.
         var dnsDirectException = false
+        var dnsUsesBundled = false
         if (ruleMode) {
-            if ("cn" in availableGeosite) {
+            if (effective?.scheme == Scheme.SMART && effective.domesticDomainsAvailable) {
+                dnsDirectException = true
+                dnsUsesBundled = true
+            } else if ("cn" in availableGeosite) {
                 dnsDirectException = true
                 declaredGeosite += "cn"
             } else {
@@ -118,6 +248,22 @@ object Compiler {
             }
         }
         val routeRuleSets = mutableListOf<JsonObject>()
+        if (useDomesticDomainsSet || dnsUsesBundled) {
+            ruleSetFiles["$ruleSetDirPrefix/policy-domestic-domains.json"] =
+                domainRuleSetJson(policyData.domesticDomains, DomainRuleSet())!!.toByteArray()
+            routeRuleSets += localSourceRuleSet(POLICY_DOMESTIC_DOMAINS_TAG, "$ruleSetDirPrefix/policy-domestic-domains.json")
+        }
+        if (useDomesticIpsSet) {
+            ruleSetFiles["$ruleSetDirPrefix/policy-domestic-ips.json"] =
+                ipRuleSetJson(policyData.domesticIps.map { it.text }).toByteArray()
+            routeRuleSets += localSourceRuleSet(POLICY_DOMESTIC_IPS_TAG, "$ruleSetDirPrefix/policy-domestic-ips.json")
+        }
+        if (useAdBlockSet) {
+            routeRuleSets += localSourceRuleSet(POLICY_AD_BLOCK_TAG, "$ruleSetDirPrefix/policy-ad-block.json")
+        }
+        if (useAdAllowSet) {
+            routeRuleSets += localSourceRuleSet(POLICY_AD_ALLOW_TAG, "$ruleSetDirPrefix/policy-ad-allow.json")
+        }
         for (code in declaredGeoip.sorted()) {
             ruleSetFiles["$ruleSetDirPrefix/geoip-$code.srs"] = resources.geoipFiles.getValue(code)
             routeRuleSets += localBinaryRuleSet("geoip-$code", "$ruleSetDirPrefix/geoip-$code.srs")
@@ -153,7 +299,7 @@ object Compiler {
         }
 
         // DNS.
-        val dns = compileDns(config, ruleMode, settings, dnsDirectException, defaultProxyTag)
+        val dns = compileDns(config, ruleMode, settings, dnsDirectException, dnsUsesBundled, defaultProxyTag)
 
         // Route actions. Probe traffic is matched first so no business rule can reroute it.
         val routeRules = mutableListOf<JsonObject>()
@@ -235,66 +381,43 @@ object Compiler {
         put("path", path)
     }
 
-    private fun compileRule(
-        rule: Rule, config: WispConfig, resources: ResourceSnapshot,
-        availableGeoip: Set<String>, availableGeosite: Set<String>,
-        convertedRuleSets: Map<String, RuleSetConverter.Converted>,
-        declaredGeoip: LinkedHashSet<String>, declaredGeosite: LinkedHashSet<String>,
-        declaredRuleSets: LinkedHashSet<String>, warnings: MutableList<Diagnostic>,
-    ): JsonObject? {
-        fun skip(code: String, message: String): JsonObject? {
-            warnings += Diagnostic(code, "rules.${rule.id}", message)
-            return null
-        }
-        return when (rule.type) {
-            RuleTypes.DOMAIN, RuleTypes.DOMAIN_SUFFIX, RuleTypes.DOMAIN_KEYWORD -> {
-                val field = when (rule.type) {
-                    RuleTypes.DOMAIN -> "domain"
-                    RuleTypes.DOMAIN_SUFFIX -> "domain_suffix"
-                    else -> "domain_keyword"
-                }
-                ruleWithTarget(rule, mapOf(field to listOf(rule.value ?: "")))
-            }
-            RuleTypes.IP_CIDR, RuleTypes.IP_CIDR6 -> ruleWithTarget(rule, mapOf("ip_cidr" to listOf(rule.value ?: "")))
-            RuleTypes.GEOIP -> {
-                val code = rule.value ?: ""
-                if (code !in availableGeoip) {
-                    skip(Codes.W_COMPILE_RESOURCE_MISSING, "缺少 geoip-$code 资源，已跳过该规则")
-                } else {
-                    declaredGeoip += code
-                    ruleWithTarget(rule, mapOf("rule_set" to listOf("geoip-$code")))
-                }
-            }
-            RuleTypes.GEOSITE -> {
-                val code = rule.value ?: ""
-                if (code !in availableGeosite) {
-                    skip(Codes.W_COMPILE_RESOURCE_MISSING, "缺少 geosite-$code 资源，已跳过该规则")
-                } else {
-                    declaredGeosite += code
-                    ruleWithTarget(rule, mapOf("rule_set" to listOf("geosite-$code")))
-                }
-            }
-            RuleTypes.RULE_SET -> {
-                val rsId = rule.value ?: ""
-                if (rsId !in convertedRuleSets) {
-                    skip(Codes.W_COMPILE_RESOURCE_MISSING, "规则集内容不可用，已跳过该规则")
-                } else {
-                    declaredRuleSets += rsId
-                    ruleWithTarget(rule, mapOf("rule_set" to listOf(rsId)))
-                }
-            }
-            else -> null
-        }
-    }
+    private fun policyWhere(entry: PolicyEntry): String =
+        if (entry.ruleId != null) "rules.${entry.ruleId}" else "policy.${entry.layer.name.lowercase()}"
 
-    private fun ruleWithTarget(rule: Rule, match: Map<String, List<String>>): JsonObject = buildJsonObject {
-        for ((k, v) in match) putJsonArray(k) { v.forEach { add(JsonPrimitive(it)) } }
-        if (rule.target == Targets.REJECT) {
+    private fun policyRuleJson(fields: Map<String, List<String>>, target: String): JsonObject = buildJsonObject {
+        for ((k, v) in fields) putJsonArray(k) { v.forEach { add(JsonPrimitive(it)) } }
+        if (target == Targets.REJECT) {
             put("action", "reject")
         } else {
             put("action", "route")
-            put("outbound", if (rule.target == Targets.DIRECT) Reserved.DIRECT_OUTBOUND else rule.target)
+            put("outbound", if (target == Targets.DIRECT) Reserved.DIRECT_OUTBOUND else target)
         }
+    }
+
+    private fun domainRuleSetJson(primary: DomainRuleSet, extra: DomainRuleSet): String? {
+        val suffixes = (primary.suffixes + extra.suffixes).distinct()
+        val exact = (primary.exact + extra.exact).distinct()
+        if (suffixes.isEmpty() && exact.isEmpty()) return null
+        val rules = buildJsonArray {
+            add(buildJsonObject {
+                if (suffixes.isNotEmpty()) putJsonArray("domain_suffix") { suffixes.forEach { add(JsonPrimitive(it)) } }
+                if (exact.isNotEmpty()) putJsonArray("domain") { exact.forEach { add(JsonPrimitive(it)) } }
+            })
+        }
+        return buildJsonObject {
+            put("version", 1)
+            put("rules", rules)
+        }.toString()
+    }
+
+    private fun ipRuleSetJson(cidrs: List<String>): String {
+        val rules = buildJsonArray {
+            add(buildJsonObject { putJsonArray("ip_cidr") { cidrs.forEach { add(JsonPrimitive(it)) } } })
+        }
+        return buildJsonObject {
+            put("version", 1)
+            put("rules", rules)
+        }.toString()
     }
 
     private fun compileNode(node: Node): JsonObject = buildJsonObject {
@@ -425,7 +548,7 @@ object Compiler {
 
     private fun compileDns(
         config: WispConfig, ruleMode: Boolean, settings: EffectiveSettings,
-        dnsDirectException: Boolean, defaultProxyTag: String,
+        dnsDirectException: Boolean, dnsUsesBundled: Boolean, defaultProxyTag: String,
     ): JsonObject {
         val dnsSettings = DnsConfig(
             fakeIp = settings.fakeIp,
@@ -460,7 +583,7 @@ object Compiler {
         val rules = mutableListOf<JsonObject>()
         if (ruleMode && dnsDirectException) {
             rules += buildJsonObject {
-                put("rule_set", GEOSITE_CN_TAG)
+                put("rule_set", if (dnsUsesBundled) POLICY_DOMESTIC_DOMAINS_TAG else GEOSITE_CN_TAG)
                 put("server", DNS_DIRECT)
             }
         }

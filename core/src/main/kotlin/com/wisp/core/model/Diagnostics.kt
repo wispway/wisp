@@ -126,6 +126,8 @@ object Codes {
     // Compile warnings
     const val W_COMPILE_RESOURCE_MISSING = "W-COMPILE-001"
     const val W_COMPILE_GEOSITE_CN_MISSING = "W-COMPILE-002"
+    const val W_POLICY_TARGET_FALLBACK = "W-POLICY-001"
+    const val W_POLICY_DATA_MISSING = "W-POLICY-002"
 
     // Import / validation errors
     const val E_IMPORT_001 = "E-IMPORT-001"

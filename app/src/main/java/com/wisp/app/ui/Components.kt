@@ -454,6 +454,43 @@ fun lerpColor(a: Color, b: Color, t: Float): Color = Color(
     alpha = a.alpha + (b.alpha - a.alpha) * t,
 )
 
+/** Compact selection chip used for filters and option sets. */
+@Composable
+fun ChoiceChip(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val c = LocalWispColors.current
+    Pressable(
+        onClick = onClick,
+        enabled = enabled,
+        role = Role.RadioButton,
+        stateDescription = if (selected) "已选中" else "未选中",
+        modifier = modifier
+            .heightIn(min = 36.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(if (selected) c.focus else c.track),
+    ) {
+        Row(
+            modifier = Modifier.heightIn(min = 36.dp).padding(horizontal = 14.dp),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+        ) {
+            Text(
+                text,
+                style = WispType.label,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (selected) c.accent else c.ink,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
 /** Segmented control used for modes and for the active/logs switch. */
 @Composable
 fun WispSegment(

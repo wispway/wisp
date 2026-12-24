@@ -1,0 +1,199 @@
+package com.wisp.core.policy
+
+import com.wisp.core.compile.EffectiveSettings
+import com.wisp.core.compile.PerAppMode
+import com.wisp.core.compile.ProxyMode
+import com.wisp.core.model.WispConfig
+import java.net.URI
+
+/** Input for rule query: a host/IP and optional app context (CONTRACT §10 B). */
+data class PolicyQueryInput(
+    val host: String,
+    val appPackage: String? = null,
+)
+
+data class PolicyQueryResult(
+    /** Final predicted target, null when the input is invalid. */
+    val target: PolicyTarget? = null,
+    val targetLabel: String = "",
+    /** Which rule/layer decided the outcome. */
+    val source: String = "",
+    /** Conditions that make this prediction provisional (actual resolution, missing app, resource). */
+    val conditions: List<String> = emptyList(),
+    val error: String? = null,
+) {
+    val ok: Boolean get() = error == null && target != null
+    val conditional: Boolean get() = conditions.isNotEmpty()
+}
+
+object PolicyQuery {
+    fun evaluate(
+        config: WispConfig?,
+        mode: ProxyMode,
+        scheme: String?,
+        policy: ProfilePolicy,
+        adSettings: AdSettings,
+        settings: EffectiveSettings,
+        input: PolicyQueryInput,
+        data: PolicyData = BundledPolicyData.data,
+    ): PolicyQueryResult {
+        if (config == null) return PolicyQueryResult(error = "没有可用配置")
+        val raw = normalizeQueryHost(input.host) ?: return PolicyQueryResult(error = "请输入域名或 IP")
+        val ip = parseIpAddress(raw)
+        val isIp = ip != null
+        val domain = if (isIp) "" else normalizeDomain(raw)
+        val app = input.appPackage?.trim()?.takeIf { it.isNotEmpty() }
+        val scope: Boolean? = when (settings.perAppMode) {
+            PerAppMode.ALL -> true
+            PerAppMode.ALLOW -> if (app == null) null else app in settings.allowPackages
+            PerAppMode.DISALLOW -> if (app == null) null else app !in settings.disallowPackages
+        }
+
+        fun finish(target: PolicyTarget, source: String, conditions: List<String>, cfg: WispConfig = config) =
+            PolicyQueryResult(
+                target = target,
+                targetLabel = PolicyEngine.targetLabel(cfg, target),
+                source = source,
+                conditions = conditions.distinct(),
+            )
+
+        if (mode == ProxyMode.DIRECT) {
+            return finish(PolicyTarget.DIRECT, "直连模式（未启用 VPN）", emptyList())
+        }
+        if (mode == ProxyMode.GLOBAL) {
+            if (scope == false) return finish(PolicyTarget.DIRECT, "接管范围外（分应用代理）", emptyList())
+            val conditions = mutableListOf<String>()
+            if (scope == null) conditions += "未指定应用：结果取决于该应用是否在接管范围内"
+            return finish(PolicyTarget.PROXY, "全局模式", conditions)
+        }
+
+        if (scope == false) return finish(PolicyTarget.DIRECT, "接管范围外（分应用代理）", emptyList())
+        val conditions = mutableListOf<String>()
+        if (scope == null) conditions += "未指定应用：若在接管范围外将直连"
+
+        val effective = PolicyEngine.build(config, scheme, policy, adSettings, data)
+
+        // 1. Ad layer: allow list only skips this layer; then custom reject, then built-in reject.
+        val ad = effective.adFilter
+        if (ad != null) {
+            if (isIp) {
+                conditions += "广告规则仅按域名匹配，IP 查询跳过广告层"
+            } else {
+                if (ad.allow.matches(domain)) {
+                    conditions += "广告过滤已放行该域名，继续后续规则"
+                } else if (!ad.customBlock.isEmpty && ad.customBlock.matches(domain)) {
+                    return finish(PolicyTarget.REJECT, "广告过滤 · 自定义拦截", conditions)
+                } else if (ad.builtinAvailable && !ad.builtin.isEmpty && ad.builtin.matches(domain)) {
+                    return finish(PolicyTarget.REJECT, "广告过滤 · 内置规则", conditions)
+                } else if (!ad.builtinAvailable && ad.customBlock.isEmpty) {
+                    conditions += "内置广告域名数据不可用，广告拦截未生效"
+                }
+            }
+        }
+
+        // 2. Ordered entries: personal -> app -> scheme/original.
+        var appNoteAdded = false
+        for (entry in effective.entries) {
+            val cond = entry.condition
+            var matched = false
+            when (cond) {
+                is PolicyCondition.AppPackage -> {
+                    if (app == null) {
+                        if (!appNoteAdded) {
+                            conditions += "未指定应用：应用策略未参与判断"
+                            appNoteAdded = true
+                        }
+                        continue
+                    }
+                    matched = cond.packageName == app
+                }
+                is PolicyCondition.DomainExact -> matched = !isIp && domain == cond.value
+                is PolicyCondition.DomainSuffix -> matched = !isIp && (domain == cond.value || domain.endsWith(".${cond.value}"))
+                is PolicyCondition.DomainKeyword -> matched = !isIp && domain.contains(cond.value)
+                is PolicyCondition.IpCidr -> {
+                    if (!isIp) {
+                        conditions += "按域名查询：实际解析若命中「${entry.source}」将得到该规则去向"
+                        continue
+                    }
+                    if (entry.layer == PolicyLayer.ORIGINAL || entry.layer == PolicyLayer.PERSONAL) {
+                        matched = IpPrefix.parse(cond.value)?.contains(ip!!) == true
+                    }
+                }
+                is PolicyCondition.GeoIp -> {
+                    conditions += if (isIp) "GEOIP 规则「${cond.code}」依赖已生效资源，无法离线判定"
+                    else "按域名查询：GEOIP 规则「${cond.code}」依赖实际解析与已生效资源"
+                    continue
+                }
+                is PolicyCondition.GeoSite -> {
+                    conditions += "GEOSITE 规则「${cond.code}」依赖已生效资源，无法离线判定"
+                    continue
+                }
+                is PolicyCondition.RuleSet -> {
+                    conditions += "规则集「${cond.id}」依赖已生效资源，无法离线判定"
+                    continue
+                }
+                PolicyCondition.BundledDomesticDomains -> {
+                    if (isIp) continue
+                    if (!effective.domesticDomainsAvailable) continue
+                    matched = effective.domesticDomainsAvailable && data.domesticDomains.matches(domain)
+                }
+                PolicyCondition.BundledDomesticIps -> {
+                    if (!isIp) continue
+                    if (!effective.domesticIpsAvailable) continue
+                    matched = data.domesticIps.any { it.contains(ip!!) }
+                }
+            }
+            if (matched) {
+                if (entry.fallback) conditions += "「${entry.source}」的目标已不存在，已回退到默认代理"
+                return finish(entry.target, entry.source, conditions, config)
+            }
+        }
+
+        // 3. Scheme fallback.
+        val source = when (effective.scheme) {
+            Scheme.SMART -> "智能分流 · 其余流量"
+            Scheme.PROXY_ONLY -> "仅指定代理 · 其余直连"
+            else -> "原配置 · 其他流量"
+        }
+        if (effective.scheme == Scheme.SMART && !effective.domesticDomainsAvailable && !effective.domesticIpsAvailable && !isIp) {
+            conditions += "国内分流数据不可用，无法判定的流量按默认代理处理"
+        }
+        return finish(effective.finalTarget, source, conditions, config)
+    }
+
+    /**
+     * Accepts a hostname, IP literal, host:port or full URL and returns a bare host or IPv6 literal.
+     * Returns null when the value is empty or obviously invalid.
+     */
+    fun normalizeQueryHost(raw: String): String? {
+        var s = raw.trim()
+        if (s.isEmpty()) return null
+        if (s.contains("://")) {
+            s = runCatching { URI(s).host }.getOrNull()?.trim().orEmpty()
+            if (s.isEmpty()) return null
+        }
+        if (s.startsWith("[")) {
+            val end = s.indexOf(']')
+            if (end <= 1) return null
+            val inside = s.substring(1, end)
+            rip(inside)?.let { return it }
+            return null
+        }
+        val colonCount = s.count { it == ':' }
+        if (colonCount == 1) {
+            val host = s.substringBefore(':')
+            val port = s.substringAfter(':')
+            if (port.isNotEmpty() && port.all { it.isDigit() } && host.isNotEmpty()) s = host
+        }
+        s = s.trimEnd('.')
+        if (s.isEmpty()) return null
+        if (parseIpAddress(s) != null) return s
+        val lower = s.lowercase()
+        if (lower.length > 253) return null
+        if (!lower.matches(Regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$"))) return null
+        if (!lower.contains('.')) return null
+        return lower
+    }
+
+    private fun rip(value: String): String? = if (parseIpAddress(value) != null) value else null
+}

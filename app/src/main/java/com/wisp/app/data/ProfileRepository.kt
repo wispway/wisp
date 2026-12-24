@@ -14,6 +14,10 @@ import com.wisp.core.model.ProfileSource
 import com.wisp.core.model.ResourceKind
 import com.wisp.core.model.WispConfig
 import com.wisp.core.model.WispJson
+import com.wisp.core.policy.AdSettings
+import com.wisp.core.policy.BundledPolicyData
+import com.wisp.core.policy.PolicyData
+import com.wisp.core.policy.ProfilePolicy
 import com.wisp.core.policy.Scheme
 import com.wisp.core.parse.ClashImporter
 import com.wisp.core.parse.ProfileParser
@@ -49,6 +53,18 @@ internal fun List<Diagnostic>.resourceWarnings(): List<Diagnostic> = filter {
     it.where.startsWith("resources.") || it.where.startsWith("proxy-providers.") ||
         it.code == Codes.W_COMPILE_GEOSITE_CN_MISSING
 }.map { Diagnostic(it.code, it.where) }.distinct()
+
+/**
+ * Resource warnings that still apply to the profile's current scheme. Smart scheme resolves
+ * domestic DNS exceptions from bundled policy data, so a stored geosite-cn warning from an
+ * earlier original-scheme compile is stale and must not surface as a resource problem.
+ */
+internal fun ProfileSummary.activeResourceWarnings(policyData: PolicyData = BundledPolicyData.data): List<Diagnostic> =
+    resourceWarnings.filterNot { w ->
+        val staleGeositeCn = w.code == Codes.W_COMPILE_GEOSITE_CN_MISSING ||
+            (w.code == Codes.W_IMPORT_RESOURCE_SKIPPED && w.where == "resources.geosite.cn")
+        staleGeositeCn && Scheme.normalize(scheme) == Scheme.SMART && policyData.hasDomesticDomains
+    }
 
 data class PreparedProfile(
     val profileId: String,
@@ -94,6 +110,7 @@ class ProfileRepository(
     private val resources: ResourceService,
     private val http: WispHttp,
     private val settingsStore: SettingsStore,
+    private val policyStore: PolicyStore,
     private val kernelCheck: suspend (String) -> Unit,
 ) {
     private val mutex = Mutex()
@@ -219,7 +236,11 @@ class ProfileRepository(
         val scheme = if (preserveScheme) fixedScheme else if (outcome.explicitMatch) Scheme.ORIGINAL else Scheme.SMART
 
         // Referenced rule sets can change even when the subscription itself is byte-identical.
-        val resolved = resources.resolve(outcome.resourceNeeds, previousManifest)
+        // Smart scheme uses bundled domestic data and its own DNS exception, so geosite-cn is not required.
+        val needs = if (scheme == Scheme.SMART && BundledPolicyData.data.hasDomesticDomains) {
+            outcome.resourceNeeds.filterNot { it.kind == ResourceKind.GEOSITE && it.key == "cn" }
+        } else outcome.resourceNeeds
+        val resolved = resources.resolve(needs, previousManifest)
         val warnings = (providerWarnings + outcome.warnings + resolved.warnings).toMutableList()
         if (replacementEquivalent(previousConfig, config, fetchedAt) && resolved.entries.toSet() == previousManifest.toSet()) {
             return PrepareOutcome.Unchanged(profileId, fetchedAt, userinfo, refreshUserinfo, warnings)
@@ -242,7 +263,7 @@ class ProfileRepository(
         // Validate the profile independently of a temporarily empty device allowlist.
         val effective = SettingsResolver.effectiveSettings(config, settings).copy(perAppMode = com.wisp.core.compile.PerAppMode.ALL)
         val cleaned = SettingsResolver.cleanSelections(config, settings.savedSelections[profileId].orEmpty())
-        val compiled = compileWith(config, resolved.entries, ProxyMode.RULE, effective, cleaned.selections, RuntimeSlot.VERIFY)
+        val compiled = compileWith(config, resolved.entries, ProxyMode.RULE, effective, cleaned.selections, RuntimeSlot.VERIFY, scheme = scheme)
         val checkError = try {
             writeRuntimeFiles(compiled)
             kernelCheck(compiled.configJson)
@@ -389,7 +410,10 @@ class ProfileRepository(
         val config = withContext(Dispatchers.IO) { store.readConfig(id, summary.revision) }
             ?: return@withLock PrepareOutcome.Failed(listOf(error(Codes.E_APP_003, "profiles", "当前配置内容不可读")))
         val previousManifest = withContext(Dispatchers.IO) { store.readManifest(id, summary.revision) }
-        val needs = Normalizer.buildResourceNeeds(config)
+        val rawNeeds = Normalizer.buildResourceNeeds(config)
+        val needs = if (Scheme.normalize(summary.scheme) == Scheme.SMART && BundledPolicyData.data.hasDomesticDomains) {
+            rawNeeds.filterNot { it.kind == ResourceKind.GEOSITE && it.key == "cn" }
+        } else rawNeeds
         if (needs.isEmpty()) {
             return@withLock PrepareOutcome.Failed(listOf(error(Codes.W_IMPORT_RESOURCE_SKIPPED, "resources", "该配置没有需要下载的资源")))
         }
@@ -495,6 +519,7 @@ class ProfileRepository(
             store.writeIndex(index.copy(currentId = newCurrent, profiles = remaining))
             store.deleteProfile(id)
             runCatching { settingsStore.clearSelections(id) }
+            runCatching { policyStore.clearProfile(id) }
             _index.value = store.readIndex()
             _currentConfig.value = newCurrent?.let { cid ->
                 remaining.firstOrNull { it.id == cid }?.let { store.readConfig(cid, it.revision) }
@@ -581,6 +606,9 @@ class ProfileRepository(
         settings: EffectiveSettings,
         selections: Map<String, String>,
         slot: RuntimeSlot,
+        scheme: String? = null,
+        policy: ProfilePolicy? = null,
+        adSettings: AdSettings? = null,
     ): CompiledRuntime = withContext(Dispatchers.Default) {
         val entries = resources.readEntries(manifest)
         val geoip = LinkedHashMap<String, ByteArray>()
@@ -593,6 +621,7 @@ class ProfileRepository(
                 SummaryFields.KIND_RULESET -> entry.ruleSetId?.let { ruleSets[it] = bytes.toString(Charsets.UTF_8) }
             }
         }
+        val effectiveScheme = scheme ?: _index.value.profiles.firstOrNull { it.id == config.id }?.scheme
         val result: CompileResult = Compiler.compile(
             config = config,
             mode = mode,
@@ -604,6 +633,9 @@ class ProfileRepository(
                 geositeFiles = geosite,
                 ruleSetContents = ruleSets,
             ),
+            policy = policy ?: policyStore.policyFor(config.id),
+            adSettings = adSettings ?: policyStore.adSettings(),
+            scheme = effectiveScheme,
         )
         CompiledRuntime(slot, result.configJson, result.ruleSetFiles, result.warnings)
     }

@@ -32,9 +32,11 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wisp.app.AppGraph
 import com.wisp.app.data.AppSettings
+import com.wisp.app.data.activeResourceWarnings
 import com.wisp.app.data.DefaultProxyResolver
 import com.wisp.app.data.ProfileSummary
 import com.wisp.app.data.SpeedState
+import com.wisp.app.feature.proxy.PolicyDirtyPanel
 import com.wisp.app.ui.formatTrafficAmount
 import com.wisp.app.service.ConnPhase
 import com.wisp.app.service.RunState
@@ -230,6 +232,10 @@ fun HomeScreen(
                 onRetryResources = { summary?.let { graph.controller.retryResourcesFromUi(it.id) } },
             )
         }
+        if (live && state.policyDirty) {
+            Spacer(Modifier.height(16.dp))
+            PolicyDirtyPanel(graph)
+        }
     }
 }
 
@@ -322,7 +328,7 @@ private fun ConfigRow(
     val interaction = remember { MutableInteractionSource() }
     val busy = update?.busy == true
     val failed = update?.ok == false
-    val hasResourceIssue = summary != null && summary.resourceWarnings.isNotEmpty()
+    val hasResourceIssue = summary != null && summary.activeResourceWarnings().isNotEmpty()
     Row(
         modifier = Modifier
             .fillMaxWidth()

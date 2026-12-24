@@ -278,16 +278,31 @@ class RunController(
         scope.launch { handleSelectProfile(id) }
     }
 
-    /** Rule-mode scheme is stored per profile; a connected session applies it like other policy edits. */
+    /**
+     * Rule-mode scheme is stored per profile. A running session keeps its compiled rules until the
+     * user explicitly reloads, so [RunState.policyDirty] is raised instead of silently reconnecting.
+     */
     fun setScheme(scheme: String) {
         scope.launch {
             val id = repository.index.value.currentId ?: return@launch
             val normalized = Scheme.normalize(scheme)
             if (repository.setScheme(id, normalized)) {
-                logStore.add(LogStore.LEVEL_INFO, "规则分流已切换为${Scheme.label(normalized)}")
-                if (_state.value.phase == ConnPhase.CONNECTED) reapplySettings()
+                logStore.add(LogStore.LEVEL_INFO, "规则分流已保存为${Scheme.label(normalized)}")
+                markPolicyChanged()
             }
         }
+    }
+
+    /** Called after personal rules, app policies or ad settings are saved. */
+    fun markPolicyChanged() {
+        if (_state.value.phase == ConnPhase.CONNECTED) {
+            _state.update { it.copy(policyDirty = true) }
+        }
+    }
+
+    /** Clears a one-shot banner once it has been shown, so activity recreation does not replay it. */
+    fun clearBanner() {
+        _state.update { if (it.banner == null) it else it.copy(banner = null) }
     }
 
     fun selectGroupMember(groupId: String, memberId: String) {
@@ -353,6 +368,7 @@ class RunController(
                                 runtimeWarnings = compiled.warnings,
                                 startedAtMs = System.currentTimeMillis(),
                                 error = null,
+                                policyDirty = false,
                                 banner = "设置已应用并重新加载内核",
                             )
                         }
@@ -753,6 +769,7 @@ class RunController(
                     activeMode = mode,
                     startedAtMs = System.currentTimeMillis(),
                     error = null,
+                    policyDirty = false,
                     appliedEffective = eff,
                 )
             }

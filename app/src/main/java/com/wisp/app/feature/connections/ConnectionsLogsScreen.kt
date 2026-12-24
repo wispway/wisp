@@ -1,5 +1,8 @@
 package com.wisp.app.feature.connections
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -55,6 +58,8 @@ import com.wisp.app.service.ConnPhase
 import com.wisp.app.service.ConnectionUi
 import com.wisp.app.service.RunState
 import com.wisp.app.service.UpdateUi
+import com.wisp.app.feature.proxy.PersonalRuleSheet
+import com.wisp.app.feature.proxy.ruleDraftForDestination
 import com.wisp.app.service.formatBytes
 import com.wisp.app.ui.ActivityCard
 import com.wisp.app.ui.Chevron
@@ -62,6 +67,7 @@ import com.wisp.app.ui.GroupTitle
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.Panel
 import com.wisp.app.ui.Pressable
+import com.wisp.app.ui.RowAction
 import com.wisp.app.ui.RowDivider
 import com.wisp.app.ui.SheetController
 import com.wisp.app.ui.SheetHeader
@@ -72,6 +78,7 @@ import com.wisp.app.ui.SheetSpec
 import com.wisp.app.ui.WispAlert
 import com.wisp.app.ui.WispPage
 import com.wisp.app.ui.WispSegment
+import com.wisp.app.ui.ChoiceChip
 import com.wisp.app.ui.WispType
 import com.wisp.app.ui.formatDurationHms
 import com.wisp.app.ui.formatTime
@@ -146,7 +153,51 @@ private fun ConnectionsTab(graph: AppGraph, state: RunState, sheets: SheetContro
         HintText("暂无活动连接")
         return
     }
-    GroupTitle("活动连接 · $total", Modifier.padding(start = 0.dp, top = 16.dp))
+    var query by rememberSaveable { mutableStateOf("") }
+    var filter by rememberSaveable { mutableIntStateOf(0) }
+    val shown = remember(list, query, filter, config) {
+        val q = query.trim()
+        list.filter { conn ->
+            (filter == 0 || outboundKind(conn) == filter) &&
+                (q.isEmpty() || conn.destination.contains(q, ignoreCase = true) ||
+                    conn.rule.contains(q, ignoreCase = true) ||
+                    resolveOutboundName(config, conn).contains(q, ignoreCase = true))
+        }
+    }
+    OutlinedTextField(
+        value = query,
+        onValueChange = { query = it },
+        placeholder = { Text("搜索目标、规则或节点", style = WispType.label, color = c.quiet) },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+        shape = RoundedCornerShape(14.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedTextColor = c.ink,
+            unfocusedTextColor = c.ink,
+            focusedContainerColor = c.panel,
+            unfocusedContainerColor = c.panel,
+            focusedBorderColor = c.accent,
+            unfocusedBorderColor = Color.Transparent,
+            cursorColor = c.accent,
+        ),
+        textStyle = WispType.label,
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        listOf(0 to "全部", 1 to "代理", 2 to "直连", 3 to "拒绝").forEach { (value, label) ->
+            ChoiceChip(text = label, selected = filter == value, onClick = { filter = value })
+        }
+    }
+    GroupTitle(
+        "活动连接 · ${shown.size}" + if (shown.size != list.size) " / ${list.size}" else "",
+        Modifier.padding(start = 0.dp, top = 8.dp),
+    )
+    if (shown.isEmpty()) {
+        HintText("没有匹配的活动连接")
+        return
+    }
     Panel(padding = PaddingValues(0.dp)) {
         if (total > list.size) {
             Text(
@@ -157,7 +208,7 @@ private fun ConnectionsTab(graph: AppGraph, state: RunState, sheets: SheetContro
             )
             RowDivider(Modifier.padding(horizontal = 20.dp))
         }
-        list.forEachIndexed { i, conn ->
+        shown.forEachIndexed { i, conn ->
             if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
             val route = routeLine(cfg, conn)
             Row(
@@ -193,10 +244,38 @@ private fun ConnectionsTab(graph: AppGraph, state: RunState, sheets: SheetContro
     }
 }
 
+/** 1 = proxy, 2 = direct, 3 = reject. Taken from actual outbound tags, never the current selection. */
+internal fun outboundKind(conn: ConnectionUi): Int {
+    val tags = listOf(conn.outbound) + conn.chain
+    return when {
+        tags.any { it == "reject" || it == "REJECT" } -> 3
+        tags.any { it == "direct" || it == "DIRECT" } -> 2
+        else -> 1
+    }
+}
+
+internal fun displayRule(rule: String): String {
+    val r = rule.trim()
+    val prefix = when {
+        r.startsWith("package_name=") -> "应用 "
+        r.startsWith("process_name=") -> "进程 "
+        r.startsWith("ip_cidr=") -> "IP "
+        r.startsWith("domain_suffix=") -> "域名后缀 "
+        r.startsWith("domain_keyword=") -> "关键词 "
+        r.startsWith("domain=") -> "域名 "
+        else -> return r
+    }
+    return prefix + r.substringAfter('=')
+}
+
 internal fun routeLine(config: WispConfig?, conn: ConnectionUi): String {
     val target = resolveOutboundName(config, conn)
     val rule = conn.rule.takeUnless { it.isBlank() || it == "未知" } ?: return target
-    return "${if (rule.equals("match", ignoreCase = true)) "MATCH" else rule} → $target"
+    val label = when {
+        rule.equals("match", ignoreCase = true) -> "MATCH"
+        else -> displayRule(rule)
+    }
+    return "$label → $target"
 }
 
 /** Use this connection's event, never the current selection: it may already have changed. */
@@ -234,13 +313,21 @@ private fun FlowSheet(
         }
     }
     val route = resolveOutboundName(config, current)
+    val context = LocalContext.current
+    val index by graph.repository.index.collectAsStateWithLifecycle()
+    val profileId = index.currentId ?: config?.id
+    val draft = remember(current.destination) { ruleDraftForDestination(current.destination) }
     SheetHeader(title = "连接详情", subtitle = current.destination, controller = controller)
     SheetPanel {
         SheetRow(title = "实际走向", value = route)
         RowDivider(Modifier.padding(horizontal = 20.dp))
-        SheetRow(title = "网络与协议", value = "${current.network} · ${current.protocol}")
+        val networkLine = listOf(current.network, current.protocol)
+            .filter { it.isNotBlank() }
+            .joinToString(" · ")
+            .ifBlank { "未知" }
+        SheetRow(title = "网络与协议", value = networkLine)
         RowDivider(Modifier.padding(horizontal = 20.dp))
-        SheetRow(title = "命中规则", value = current.rule)
+        SheetRow(title = "命中规则", value = displayRule(current.rule))
         if (current.chain.isNotEmpty()) {
             RowDivider(Modifier.padding(horizontal = 20.dp))
             SheetRow(title = "出站链", value = current.chain.joinToString(" → ") { tag ->
@@ -256,7 +343,38 @@ private fun FlowSheet(
         RowDivider(Modifier.padding(horizontal = 20.dp))
         SheetRow(title = "连接 ID", value = current.id, titleColor = c.mid)
     }
-    Spacer(Modifier.height(16.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RowAction("复制目标", {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            val ok = runCatching {
+                clipboard?.setPrimaryClip(ClipData.newPlainText("target", current.destination))
+            }.isSuccess
+            Toast.makeText(context, if (ok) "已复制目标" else "复制失败", Toast.LENGTH_SHORT).show()
+        })
+        Spacer(Modifier.weight(1f))
+        RowAction(
+            "以此目标新建规则",
+            {
+                if (draft != null && profileId != null) {
+                    controller.replace(SheetSpec("rule-from-conn-${current.id}") { ctl ->
+                        PersonalRuleSheet(
+                            graph = graph,
+                            profileId = profileId,
+                            config = config,
+                            controller = ctl,
+                            prefill = draft,
+                            fromConnection = true,
+                        )
+                    })
+                }
+            },
+            enabled = draft != null && profileId != null,
+        )
+    }
+    Spacer(Modifier.height(6.dp))
     // A red-text action on a plain panel, matching the prototype's .primary.danger
     Box(
         modifier = Modifier

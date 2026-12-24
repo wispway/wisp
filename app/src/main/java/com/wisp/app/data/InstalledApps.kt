@@ -1,0 +1,34 @@
+package com.wisp.app.data
+
+import android.content.Context
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.graphics.drawable.toBitmap
+
+/** One launchable/visible app entry used by per-app scope and per-app policy lists. */
+data class AppEntry(
+    val packageName: String,
+    val label: String,
+    val icon: ImageBitmap?,
+)
+
+/**
+ * Installed apps visible to the user, Wisp itself excluded. Called on an IO dispatcher;
+ * failures degrade to an empty list instead of crashing the picker.
+ */
+fun loadInstalledApps(context: Context): List<AppEntry> {
+    val pm = context.packageManager
+    val self = context.packageName
+    val result = mutableListOf<AppEntry>()
+    runCatching {
+        val installed = pm.getInstalledApplications(0)
+        for (info in installed) {
+            if (info.packageName == self) continue
+            if (!info.enabled) continue
+            val label = runCatching { pm.getApplicationLabel(info).toString() }.getOrDefault(info.packageName)
+            val icon = runCatching { info.loadIcon(pm).toBitmap(48, 48).asImageBitmap() }.getOrNull()
+            result += AppEntry(info.packageName, label, icon)
+        }
+    }
+    return result.sortedBy { it.label.lowercase() }
+}

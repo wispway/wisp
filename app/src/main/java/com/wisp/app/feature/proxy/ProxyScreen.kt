@@ -102,6 +102,9 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
     var segment by rememberSaveable(config.id) { mutableIntStateOf(initialSection) } // 0 节点, 1 策略组, 2 规则
     val speed by graph.speedTester.results.collectAsStateWithLifecycle()
     val settings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = AppSettings())
+    val index by graph.repository.index.collectAsStateWithLifecycle()
+    val profileId = index.currentId ?: config.id
+    val summary = index.profiles.firstOrNull { it.id == config.id }
     val live = state.phase == ConnPhase.CONNECTED
     val view: DefaultProxyView = remember(config, state.groups, settings.savedSelections) {
         DefaultProxyResolver.view(config, state.groups, settings.savedSelections[config.id].orEmpty())
@@ -141,8 +144,7 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
                     Chevron()
                 }
             }
-            val summary by graph.repository.index.collectAsStateWithLifecycle()
-            val scheme = Scheme.normalize(summary.profiles.firstOrNull { it.id == config.id }?.scheme)
+            val scheme = Scheme.normalize(summary?.scheme)
             RowDivider(Modifier.padding(horizontal = 20.dp))
             Row(
                 modifier = Modifier
@@ -182,7 +184,14 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
         when (segment) {
             0 -> NodesSection(graph, config, state, view, live, sheets)
             1 -> GroupsSection(graph, config, state)
-            else -> RulesSection(config, state)
+            else -> RulesSection(
+                graph = graph,
+                config = config,
+                profileId = profileId,
+                state = state,
+                settings = settings,
+                sheets = sheets,
+            )
         }
         Spacer(Modifier.height(12.dp))
     }
@@ -494,109 +503,15 @@ private fun GroupsSection(graph: AppGraph, config: WispConfig, state: RunState) 
 }
 
 @Composable
-private fun RulesSection(config: WispConfig, state: RunState) {
+private fun HintText(text: String) {
     val c = LocalWispColors.current
-    val match = config.rules.firstOrNull { it.type == RuleTypes.MATCH }
-    GroupTitle("兜底与默认代理", Modifier.padding(start = 0.dp, top = 8.dp))
-    Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 12.dp)) {
-        InfoLine("默认代理", kernelTargetName(config, config.defaultProxy))
-        RowDivider(Modifier.padding(horizontal = 20.dp))
-        InfoLine("兜底 MATCH", match?.let { kernelTargetName(config, it.target) } ?: "未单独设置")
-        RowDivider(Modifier.padding(horizontal = 20.dp))
-        InfoLine("配置 DNS", "Fake-IP=${if (config.dns.fakeIp) "开" else "关"} · 直连 ${config.dns.directDns}")
-        RowDivider(Modifier.padding(horizontal = 20.dp))
-        InfoLine("规则总数", "${config.rules.size} 条 · 规则集 ${config.ruleSets.size} 个")
-    }
-    val dns = state.appliedEffective ?: state.desiredEffective
-    if (dns != null) {
-        GroupTitle(if (state.appliedEffective == null) "下次连接设置" else "当前生效设置", Modifier.padding(start = 0.dp, top = 12.dp))
-        Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 12.dp)) {
-            InfoLine("Fake-IP", if (dns.fakeIp) "开启" else "关闭")
-            RowDivider(Modifier.padding(horizontal = 20.dp))
-            InfoLine("直连 DNS", dns.directDns)
-            RowDivider(Modifier.padding(horizontal = 20.dp))
-            InfoLine("远程 DoH", hostOfUrl(dns.remoteDoh) ?: "未设置")
-            RowDivider(Modifier.padding(horizontal = 20.dp))
-            InfoLine(
-                "分应用",
-                when (dns.perAppMode) {
-                    com.wisp.core.compile.PerAppMode.ALL -> "全部应用"
-                    com.wisp.core.compile.PerAppMode.ALLOW -> "仅代理所选（${dns.allowPackages.size}）"
-                    com.wisp.core.compile.PerAppMode.DISALLOW -> "排除所选（${dns.disallowPackages.size}）"
-                },
-            )
-            RowDivider(Modifier.padding(horizontal = 20.dp))
-            InfoLine("日志级别", dns.logLevel)
-        }
-    }
-    if (config.ruleSets.isNotEmpty()) {
-        GroupTitle("规则集", Modifier.padding(start = 0.dp, top = 12.dp))
-        Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 12.dp)) {
-            config.ruleSets.forEachIndexed { i, rs ->
-                if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
-                Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
-                    Text(rs.name.ifBlank { rs.id }, style = WispType.bodyStrong, color = c.ink)
-                    Spacer(Modifier.height(4.dp))
-                    Text("${rs.behavior} · ${rs.format} · ${hostOfUrl(rs.url) ?: "未知来源"}", style = WispType.caption, color = c.mid)
-                }
-            }
-        }
-    }
-    GroupTitle("规则 · ${config.rules.size}", Modifier.padding(start = 0.dp, top = 12.dp))
-    Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 12.dp)) {
-        if (config.rules.isEmpty()) {
-            Text("未设置规则", style = WispType.label, color = c.mid, modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp))
-        }
-        config.rules.forEachIndexed { idx, rule ->
-            if (idx > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 20.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("${idx + 1}", style = WispType.caption, color = c.quiet, modifier = Modifier.width(28.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        when (rule.type) {
-                            RuleTypes.MATCH -> RuleTypes.MATCH
-                            RuleTypes.RULE_SET -> "规则集 ${config.ruleSets.firstOrNull { it.id == rule.value }?.name ?: "未知"}"
-                            else -> "${rule.type} ${rule.value ?: ""}"
-                        },
-                        style = WispType.label,
-                        color = c.ink,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (rule.noResolve == true) {
-                        Spacer(Modifier.height(2.dp))
-                        Text("no-resolve", style = WispType.caption, color = c.mid)
-                    }
-                }
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    "→ ${kernelTargetName(config, rule.target)}",
-                    style = WispType.caption,
-                    color = c.accent,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 140.dp),
-                )
-            }
-        }
-    }
-    if (state.runtimeWarnings.isNotEmpty()) {
-        GroupTitle("运行期编译提示", Modifier.padding(start = 0.dp, top = 12.dp))
-        Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 12.dp)) {
-            state.runtimeWarnings.forEachIndexed { i, w ->
-                if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
-                Text(
-                    "${w.code} ${w.message}",
-                    style = WispType.caption,
-                    color = c.warn,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
-                )
-            }
-        }
-    }
+    Text(
+        text,
+        style = WispType.label,
+        color = c.mid,
+        lineHeight = 22.sp,
+        modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+    )
 }
 
 @Composable
@@ -616,18 +531,6 @@ private fun InfoLine(label: String, value: String) {
             modifier = Modifier.widthIn(max = 220.dp),
         )
     }
-}
-
-@Composable
-private fun HintText(text: String) {
-    val c = LocalWispColors.current
-    Text(
-        text,
-        style = WispType.label,
-        color = c.mid,
-        lineHeight = 22.sp,
-        modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-    )
 }
 
 private fun kernelTagOf(memberId: String): String =

@@ -107,7 +107,12 @@ fun WispApp(graph: AppGraph) {
         val b = state.banner
         if (!b.isNullOrBlank() && b != lastBanner) {
             lastBanner = b
-            runCatching { snackbar.showSnackbar(b) }
+            try {
+                snackbar.showSnackbar(b)
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                return@LaunchedEffect
+            }
+            if (graph.controller.state.value.banner == b) graph.controller.clearBanner()
         }
     }
     // The home page already shows errors in place; other tabs rely on the snackbar.
