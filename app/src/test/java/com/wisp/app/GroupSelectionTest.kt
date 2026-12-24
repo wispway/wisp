@@ -365,4 +365,43 @@ class GroupSelectionTest {
         assertEquals("n1", v2.selectedId)
         assertEquals("节点甲", v2.label)
     }
+
+    @Test fun manualSelectionCancelsInFlightPrioritySwitch() = runTest {
+        val cfg = config(listOf(node("a"), node("b")), listOf(group("g", listOf("a", "b"))))
+        val strategies = mutableMapOf(GroupStrategy.keyFor(cfg.id, "g") to
+            GroupStrategy(GroupStrategy.MODE_FALLBACK, listOf("b", "a")))
+        val (probe, host, coord) = coordinatorHarness(cfg, strategies)
+        coord.start()
+        coord.notifyStrategyChanged()
+        runCurrent()
+        assertEquals(2, probe.active)
+        strategies.clear()
+        coord.notifyStrategyChanged()
+        advanceTimeBy(2_000); runCurrent()
+        assertTrue(host.applied.isEmpty())
+        assertTrue(coord.uiStates.value.isEmpty())
+    }
+
+    @Test fun failedCandidateIsNotPromotedOnFirstProbeOrFromOldDelay() {
+        val priority = GroupHealthPolicy("g", listOf("a", "b"))
+        priority.recordRound(mapOf("a" to null, "b" to 110))
+        assertFalse(priority.decide(GroupStrategy(GroupStrategy.MODE_FALLBACK), "b", 0).changed)
+        val auto = GroupHealthPolicy("g", listOf("a", "b"))
+        auto.recordRound(mapOf("a" to 10, "b" to 210))
+        auto.recordRound(mapOf("a" to null, "b" to 210))
+        assertFalse(auto.decide(GroupStrategy(GroupStrategy.MODE_AUTO), "b", 0).changed)
+    }
+
+    @Test fun overlappingGroupsShareOneProbePerNodePerRound() = runTest {
+        val cfg = config(listOf(node("a"), node("b"), node("c")),
+            listOf(group("g", listOf("a", "b")), group("h", listOf("b", "c"))))
+        val (probe, _, coord) = coordinatorHarness(cfg, cfg.groups.associate {
+            GroupStrategy.keyFor(cfg.id, it.id) to GroupStrategy(GroupStrategy.MODE_AUTO)
+        })
+        coord.start()
+        coord.notifySessionChanged()
+        advanceTimeBy(1_500); runCurrent()
+        assertEquals(listOf("a", "b", "c"), probe.calls.sorted())
+        assertEquals(setOf("g", "h"), coord.uiStates.value.keys)
+    }
 }

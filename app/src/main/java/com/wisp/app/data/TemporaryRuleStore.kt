@@ -40,8 +40,10 @@ class TemporaryRuleStore(
     fun currentSessionToken(): String = sessionToken
 
     /** Non-suspend immediate invalidation on manual disconnect/revoke/timeout. */
-    fun invalidateSessionNow() {
+    fun invalidateSessionNow(): String {
+        val ended = sessionToken
         sessionToken = ""
+        return ended
     }
 
     fun beginVpnSession(token: String) {
@@ -67,10 +69,10 @@ class TemporaryRuleStore(
     }
 
     /** Called after manual disconnect / revoke / service loss: drops session-scoped items, keeps timed ones. */
-    suspend fun endSessionCleanup() = withContext(Dispatchers.IO) {
+    suspend fun endSessionCleanup(ended: String = invalidateSessionNow()) = withContext(Dispatchers.IO) {
         mutex.withLock {
-            sessionToken = ""
-            val kept = _items.value.filter { it.expiresAtMs != null }
+            // Cleanup may run after the next session has already started.
+            val kept = _items.value.filterNot { it.expiresAtMs == null && it.sessionId == ended }
             if (kept != _items.value) writeLocked(kept)
         }
     }
@@ -105,8 +107,12 @@ class TemporaryRuleStore(
         }
     }
 
-    suspend fun replaceAll(snapshot: List<TemporaryException>): Boolean = withContext(Dispatchers.IO) {
-        mutex.withLock { writeLocked(snapshot) }
+    suspend fun restoreProfile(profileId: String, snapshot: List<TemporaryException>): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val restored = snapshot.filter { it.profileId == profileId && (it.expiresAtMs != null || it.sessionId == sessionToken) }
+            val others = _items.value.filterNot { it.profileId == profileId }
+            writeLocked(others + restored)
+        }
     }
 
     suspend fun clearForProfile(profileId: String): Boolean = withContext(Dispatchers.IO) {

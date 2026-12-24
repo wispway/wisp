@@ -24,7 +24,7 @@ data class NetworkSnapshot(
     val changeKey: String get() = "$networkId|${transport.name}|${ssid.orEmpty()}"
 }
 
-enum class RecoveryPhase { IDLE, WAITING_NETWORK, CONFIRMING, RECOVERING, BACKOFF, RECOVERED, FAILED }
+enum class RecoveryPhase { IDLE, WAITING_NETWORK, CONFIRMING, RECOVERING, BACKOFF, RECOVERED, UNCONFIRMED, FAILED }
 
 data class RecoveryUiState(
     val phase: RecoveryPhase = RecoveryPhase.IDLE,
@@ -39,16 +39,15 @@ data class RecoveryUiState(
     /** Override scheme actually applied in the running kernel. */
     val appliedOverrideScheme: String? = null,
 ) {
-    /** Inline home banner only during active recovery, link wait or actionable failure. */
+    /** Routine probes run silently; only a lost link or an actionable failure needs a row. */
     val showInline: Boolean
-        get() = phase == RecoveryPhase.WAITING_NETWORK || phase == RecoveryPhase.CONFIRMING ||
-            phase == RecoveryPhase.RECOVERING || phase == RecoveryPhase.BACKOFF ||
-            (phase == RecoveryPhase.FAILED && statusText != null)
+        get() = phase == RecoveryPhase.WAITING_NETWORK || phase == RecoveryPhase.FAILED
 
     val settingsSummary: String
         get() = when (phase) {
             RecoveryPhase.WAITING_NETWORK -> "等待网络"
             RecoveryPhase.CONFIRMING, RecoveryPhase.RECOVERING, RecoveryPhase.BACKOFF -> "恢复中"
+            RecoveryPhase.UNCONFIRMED -> "未确认可达"
             RecoveryPhase.FAILED -> "需重试"
             else -> lastRecoveryMs?.let { "${it} ms · 重试 $lastRetries 次" } ?: "自动监控"
         }

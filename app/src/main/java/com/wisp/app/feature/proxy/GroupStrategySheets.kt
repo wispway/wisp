@@ -72,7 +72,7 @@ fun GroupStrategySheet(
 
     SheetHeader(
         title = group.name,
-        subtitle = "分组选择策略 · 仅当前运行生效，不改订阅本身",
+        subtitle = "手选节点将切回手动模式",
         controller = controller,
     )
 
@@ -83,9 +83,9 @@ fun GroupStrategySheet(
 
     SheetPanel {
         val options = listOf(
-            Triple(GroupStrategy.MODE_MANUAL, "手动选择", "完全按你的选择，不做后台自动切换"),
-            Triple(GroupStrategy.MODE_FALLBACK, "优先级故障转移", "按优先级顺序使用；当前节点连续 2 轮失败才切走，高优先级连续 2 轮恢复后切回"),
-            Triple(GroupStrategy.MODE_AUTO, "延迟自动优选", "多目标延迟优选，新节点需领先超过 ${GroupStrategy.DEFAULT_TOLERANCE_MS}ms 容差才切换，减少来回抖动"),
+            Triple(GroupStrategy.MODE_MANUAL, "手动选择", "不自动切换"),
+            Triple(GroupStrategy.MODE_FALLBACK, "优先级故障转移", "按顺序切换，恢复后优先使用靠前的节点"),
+            Triple(GroupStrategy.MODE_AUTO, "延迟自动优选", "优先使用延迟更低的可用节点"),
         )
         options.forEachIndexed { i, (mode, title, sub) ->
             if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
@@ -94,6 +94,7 @@ fun GroupStrategySheet(
                 subtitle = sub,
                 checked = stored.mode == mode,
                 onClick = {
+                    if (mode == stored.mode) return@SheetRow
                     when (mode) {
                         GroupStrategy.MODE_MANUAL -> save(GroupStrategy.manual())
                         GroupStrategy.MODE_FALLBACK -> {
@@ -137,13 +138,7 @@ fun GroupStrategySheet(
                 )
             }
         }
-        SheetHint("优先级按节点身份保存：重命名或同名节点重排不会串位；已删除节点会自动跳过。恢复后切回高优先级需连续 2 轮探测成功。")
     }
-
-    SheetHint(
-        "手动点选任意成员会切回「手动选择」并作为持久手选保存；优先级与自动优选切换只改运行时选择，内部重载后仍保持，重连应用时恢复你保存的手选或上次持久手选。若全部成员暂时不可达，保持当前选择绝不改走直连。" +
-            (if (state.phase == ConnPhase.CONNECTED) "" else "\n当前未连接：分组策略已保存，连接后将按策略确认健康状态。"),
-    )
 }
 
 @Composable
@@ -158,11 +153,9 @@ fun CrossProfileSwitchSheet(
     val fromName = state.runningProfileName ?: index.profiles.firstOrNull { it.id == (state.runningProfileId ?: index.currentId) }?.name ?: "当前未选配置"
     val live = state.phase == ConnPhase.CONNECTED
 
-    SheetHeader(title = "跨订阅切换确认", subtitle = "确认后再切换，不会静默替换你的当前配置", controller = controller)
+    SheetHeader(title = "切换配置", controller = controller)
     SheetPanel {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
-            Text("来源影响", style = WispType.caption, color = c.quiet)
-            Spacer(Modifier.height(8.dp))
             Text("当前配置：$fromName", style = WispType.label, color = c.mid)
             Spacer(Modifier.height(4.dp))
             Text("切换为：${hit.profileName}", style = WispType.bodyStrong, color = c.ink)
@@ -176,13 +169,7 @@ fun CrossProfileSwitchSheet(
             )
         }
     }
-    SheetHint(
-        if (live) {
-            "切换影响：当前 VPN 保持开启，但运行配置会从「$fromName」切换到「${hit.profileName}」，业务规则、DNS 与默认代理由新配置接管。事务会先编译并检查新配置再提交；若新配置失败会自动恢复原配置，不会留下半截切换。"
-        } else {
-            "当前未连接：将把当前配置设为「${hit.profileName}」并保存目标节点选择，下次手动连接时生效。"
-        },
-    )
+    if (live) SheetHint("将使用新配置的规则和 DNS，现有连接可能中断。")
     Spacer(Modifier.height(12.dp))
     PrimaryButton(
         text = if (hit.targetGroupId != null) (if (live) "切换配置并选入该节点" else "切换并保存选择") else "仅切换到此配置",

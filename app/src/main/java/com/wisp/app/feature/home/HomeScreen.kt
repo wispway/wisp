@@ -1,8 +1,5 @@
 package com.wisp.app.feature.home
 
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -13,8 +10,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -24,8 +19,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -35,7 +28,6 @@ import com.wisp.app.data.AppSettings
 import com.wisp.app.data.activeResourceWarnings
 import com.wisp.app.data.DefaultProxyResolver
 import com.wisp.app.data.ProfileSummary
-import com.wisp.app.data.SpeedState
 import com.wisp.app.feature.proxy.PolicyDirtyPanel
 import com.wisp.app.ui.formatTrafficAmount
 import com.wisp.app.service.ConnPhase
@@ -45,27 +37,25 @@ import com.wisp.app.ui.ActivityCard
 import com.wisp.app.ui.Chevron
 import com.wisp.app.ui.GroupTitle
 import com.wisp.app.ui.IconTool
-import com.wisp.app.ui.LatencySlot
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.Panel
 import com.wisp.app.ui.PowerToggle
 import com.wisp.app.ui.Pressable
 import com.wisp.app.ui.RowDivider
-import com.wisp.app.ui.SchemeSheet
 import com.wisp.app.ui.SheetController
-import com.wisp.app.ui.SheetHeader
-import com.wisp.app.ui.SheetPanel
-import com.wisp.app.ui.SheetRow
 import com.wisp.app.ui.SheetSpec
 import com.wisp.app.ui.SmallSpinner
 import com.wisp.app.ui.WispIcons
 import com.wisp.app.ui.WispPage
-import com.wisp.app.ui.WispSegment
+import com.wisp.app.service.label
+import com.wisp.app.service.network.RecoveryPhase
+import com.wisp.app.ui.RoutingSheet
+import com.wisp.app.ui.WispRow
+import com.wisp.app.ui.pressFeedback
 import com.wisp.app.ui.WispType
 import com.wisp.app.ui.relativeTime
 import com.wisp.core.compile.ProxyMode
 import com.wisp.core.model.WispConfig
-import com.wisp.core.policy.Scheme
 import kotlinx.coroutines.delay
 
 @Composable
@@ -135,13 +125,7 @@ fun HomeScreen(
         // ---- session activity: one quiet row when disconnected, full card when connected
         if (!live) {
             Panel(padding = PaddingValues(0.dp)) {
-                HomeRow(title = "网络活动", onClick = onOpenConnections) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("${connTotal} 个连接", style = WispType.value, color = c.mid)
-                        Spacer(Modifier.width(6.dp))
-                        Chevron()
-                    }
-                }
+                WispRow(title = "网络活动", value = "$connTotal 个连接", onClick = onOpenConnections)
             }
         } else {
             val latencyState = nodeId?.let { speed[it] }
@@ -179,60 +163,28 @@ fun HomeScreen(
 
         Spacer(Modifier.height(16.dp))
         Panel(padding = PaddingValues(0.dp)) {
-            Column(Modifier.padding(horizontal = 20.dp).padding(top = 14.dp)) {
-                WispSegment(
-                    options = listOf("规则", "全局", "直连"),
-                    selectedIndex = when (state.mode) {
-                        ProxyMode.RULE -> 0
-                        ProxyMode.GLOBAL -> 1
-                        ProxyMode.DIRECT -> 2
-                    },
-                    onSelect = { index ->
-                        graph.controller.setMode(
-                            when (index) {
-                                0 -> ProxyMode.RULE
-                                1 -> ProxyMode.GLOBAL
-                                else -> ProxyMode.DIRECT
-                            },
-                        )
-                    },
-                )
-                Spacer(Modifier.height(4.dp))
-            }
-            if (state.recovery.showInline) {
-                HomeRow(
-                    title = "网络恢复",
-                    trailingValue = state.recovery.statusText ?: "正在恢复…",
-                    onClick = { graph.controller.recoverNow() },
+            WispRow(
+                title = "全局路由",
+                value = state.mode.label(),
+                onClick = {
+                    sheets.open(SheetSpec("home-route") { ctl -> RoutingSheet(graph, config.id, ctl) })
+                },
+            )
+            RowDivider(Modifier.padding(horizontal = 20.dp))
+            if (live && state.recovery.showInline) {
+                val failed = state.recovery.phase == RecoveryPhase.FAILED
+                WispRow(
+                    title = if (failed) "网络恢复失败" else "等待网络",
+                    value = if (failed) "重试" else null,
+                    valueColor = c.accent,
+                    chevron = false,
+                    onClick = if (failed) ({ graph.controller.recoverNow() }) else null,
                 )
                 RowDivider(Modifier.padding(horizontal = 20.dp))
             }
-            if (state.mode == ProxyMode.RULE) {
-                val scheme = Scheme.normalize(summary?.scheme)
-                val appliedScheme = if (live) Scheme.normalize(state.appliedPolicy?.scheme ?: scheme) else scheme
-                val hasAutoOverride = live && state.recovery.appliedOverrideScheme != null
-                HomeRow(
-                    title = "分流",
-                    trailingValue = Scheme.label(appliedScheme) + if (hasAutoOverride) " · 自动" else "",
-                    onClick = {
-                        sheets.open(SheetSpec("home-scheme") { ctl ->
-                            SchemeSheet(
-                                current = appliedScheme,
-                                reload = live && state.activeMode == ProxyMode.RULE,
-                                onSelect = { chosen ->
-                                    ctl.close()
-                                    graph.controller.setScheme(config.id, chosen)
-                                },
-                                controller = ctl,
-                            )
-                        })
-                    },
-                )
-                RowDivider(Modifier.padding(horizontal = 20.dp))
-            }
-            HomeRow(
+            WispRow(
                 title = "默认代理",
-                trailingValue = view.label,
+                value = view.label,
                 onClick = {
                     if (view.canQuickPick || view.singleNodeId != null) onPickDefault() else onOpenProxy(view.complex)
                 },
@@ -281,46 +233,6 @@ fun ImportOptions(onPick: (HomeImport) -> Unit) {
     }
 }
 
-/** Standard 57dp row: title left, trailing value or custom content, optional chevron. */
-@Composable
-private fun HomeRow(
-    title: String,
-    onClick: (() -> Unit)? = null,
-    trailingValue: String? = null,
-    trailing: (@Composable () -> Unit)? = null,
-) {
-    val c = LocalWispColors.current
-    val interaction = remember { MutableInteractionSource() }
-    val base = Modifier.fillMaxWidth().heightIn(min = 57.dp)
-    val rowModifier = if (onClick != null) {
-        base.clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
-    } else base
-    Row(
-        modifier = rowModifier.padding(horizontal = 20.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(title, style = WispType.bodyStrong, color = c.ink)
-        Spacer(Modifier.width(12.dp))
-        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-            if (trailing != null) trailing()
-            else if (trailingValue != null) {
-                Text(
-                    trailingValue,
-                    style = WispType.value,
-                    color = c.mid,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (onClick != null) {
-                    Spacer(Modifier.width(6.dp))
-                    Chevron()
-                }
-            }
-        }
-    }
-}
-
 /**
  * Current config row merged with subscription status (PRD §3.5 A): name plus one compact
  * second line ("12 分钟前 · 剩余 12.5 GB") and a single refresh icon for subscriptions.
@@ -336,7 +248,6 @@ private fun ConfigRow(
 ) {
     val c = LocalWispColors.current
     val isSubscription = !summary?.sourceUrl.isNullOrBlank()
-    val interaction = remember { MutableInteractionSource() }
     val busy = update?.busy == true
     val failed = update?.ok == false
     val pending = summary?.pendingUpdate != null
@@ -345,7 +256,7 @@ private fun ConfigRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 57.dp)
-            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onOpenProfiles)
+            .pressFeedback(onOpenProfiles)
             .padding(start = 20.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

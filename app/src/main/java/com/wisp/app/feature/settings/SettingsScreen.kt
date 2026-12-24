@@ -150,7 +150,6 @@ fun SettingsScreen(
                 onChange = { on ->
                     scope.launch {
                         graph.settingsStore.setNetworkAutoScheme(on)
-                        graph.controller.recoveryCoordinator?.notifySettingsChanged()
                     }
                 },
             )
@@ -200,10 +199,10 @@ fun SettingsScreen(
             RowDivider(Modifier.padding(horizontal = 20.dp))
             WispRow(
                 title = "切网恢复",
-                value = state.recovery.settingsSummary,
+                value = if (state.phase == com.wisp.app.service.ConnPhase.CONNECTED) state.recovery.settingsSummary else "未连接",
                 onClick = {
                     sheets.open(SheetSpec("settings-recovery") { ctl ->
-                        RecoveryStatusSheet(graph = graph, settings = settings, state = state, controller = ctl)
+                        RecoveryStatusSheet(graph, ctl)
                     })
                 },
             )
@@ -220,24 +219,25 @@ fun SettingsScreen(
 
         GroupTitle("外观", Modifier.padding(start = 0.dp, top = 0.dp))
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 16.dp)) {
-            val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
-            val darkOn = settings.darkTheme ?: systemDark
-            ToggleRow(
-                title = "深色模式",
-                checked = darkOn,
-                onChange = { on ->
-                    scope.launch { graph.settingsStore.setDarkTheme(on) }
+            val themes = listOf(null to "跟随系统", false to "浅色", true to "深色")
+            WispRow(
+                title = "主题",
+                value = themes.first { it.first == settings.darkTheme }.second,
+                onClick = {
+                    sheets.open(SheetSpec("settings-theme") { ctl ->
+                        SheetHeader(title = "主题", controller = ctl)
+                        SheetPanel {
+                            themes.forEachIndexed { i, (dark, name) ->
+                                if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
+                                SheetRow(title = name, checked = settings.darkTheme == dark, onClick = {
+                                    ctl.close()
+                                    if (settings.darkTheme != dark) scope.launch { graph.settingsStore.setDarkTheme(dark) }
+                                })
+                            }
+                        }
+                    })
                 },
             )
-            if (settings.darkTheme != null) {
-                RowDivider(Modifier.padding(horizontal = 20.dp))
-                WispRow(
-                    title = "恢复跟随系统",
-                    onClick = {
-                        scope.launch { graph.settingsStore.setDarkTheme(null) }
-                    },
-                )
-            }
         }
 
         GroupTitle("诊断与关于", Modifier.padding(start = 0.dp, top = 0.dp))
@@ -444,7 +444,6 @@ private fun BackgroundSheet(controller: SheetController) {
             }.onFailure { toast("无法打开应用详情") }
         }, color = c.accent)
     }
-    SheetHint("部分系统需要手动允许自启动；Wisp 不会尝试绕过系统限制。")
 }
 
 @Composable
@@ -469,14 +468,14 @@ private fun LogLevelSheet(graph: com.wisp.app.AppGraph, settings: AppSettings, c
                     scope.launch {
                         graph.settingsStore.setLogLevel(lvl)
                         graph.controller.reapplySettings()
-                        Toast.makeText(context, "日志级别已设为 $lvl（内核级别重连/应用设置后生效）", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "日志级别：$lvl", Toast.LENGTH_SHORT).show()
                         controller.close()
                     }
                 },
             )
         }
     }
-    SheetHint("默认 info。配置编译的内核日志级别在重连/应用设置后生效，页面日志筛选即时生效。")
+    SheetHint("内核日志级别将在重连或应用设置后生效。")
 }
 
 @Composable

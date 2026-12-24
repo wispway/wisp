@@ -228,6 +228,7 @@ class NetworkRecoveryTest {
         val (env, host, coord) = harness()
         host.probeScript.addAll(listOf(false, false, false, false, false))
         coord.onSessionEpochStarted(7L)
+        coord.recoverNow()
         advanceTimeBy(1_200); runCurrent()
         assertTrue(coord.state.value.phase != RecoveryPhase.IDLE)
 
@@ -363,5 +364,69 @@ class NetworkRecoveryTest {
         assertEquals("smart", host.session?.appliedScheme)
         assertEquals("smart", coord.state.value.appliedOverrideScheme)
         assertEquals("original", host.session?.persistedScheme)
+    }
+
+    @Test fun retryDoesNotUndoUsersManualSchemeOnSameWifi() = runTest {
+        val (_, host, coord) = harness(settings = AppSettings(networkAutoScheme = true, wifiSchemeMap = mapOf("Office" to "smart")))
+        coord.onSessionEpochStarted(7)
+        advanceTimeBy(1_000); runCurrent()
+        host.session = session(persisted = "proxy_only")
+        coord.onManualSchemeSelected()
+        advanceTimeBy(1_000); runCurrent()
+        coord.recoverNow()
+        advanceTimeBy(1_000); runCurrent()
+        assertEquals("proxy_only", host.session?.appliedScheme)
+    }
+
+    @Test fun sameEpochProfileSwitchDoesNotInheritAutoBadgeOrHealth() = runTest {
+        val (_, host, coord) = harness()
+        coord.onSessionEpochStarted(7)
+        advanceTimeBy(1_000); runCurrent()
+        host.session = session().copy(profileId = "other", activeNodeId = "node_b")
+        coord.onSessionEpochStarted(7)
+        advanceTimeBy(1_000); runCurrent()
+        assertEquals(2, host.probes.size)
+    }
+
+    @Test fun passiveFailureDoesNotInterruptWorkingTrafficButExplicitRetryCanRepair() = runTest {
+        val (env, host, coord) = harness()
+        host.probeHook = { false }
+        coord.onSessionEpochStarted(7L)
+        advanceTimeBy(60_000); runCurrent()
+        assertTrue(host.reloads.isEmpty())
+        assertEquals(RecoveryPhase.UNCONFIRMED, coord.state.value.phase)
+        assertFalse(coord.state.value.showInline)
+        env.emitDuplicate()
+        advanceTimeBy(1_000); runCurrent()
+        assertEquals(1, host.probes.size)
+        coord.recoverNow()
+        advanceTimeBy(60_000); runCurrent()
+        assertEquals(NetworkPolicyRules.MAX_ROUNDS + 1, host.probes.size)
+        assertTrue(host.reloads.size in 1..NetworkPolicyRules.MAX_RELOADS_PER_CYCLE)
+        assertEquals(RecoveryPhase.FAILED, coord.state.value.phase)
+        assertTrue(coord.state.value.showInline)
+        host.probeHook = { true }
+        host.session = session().copy(activeNodeId = "n_b")
+        coord.onGroupsChanged()
+        assertFalse(coord.state.value.showInline)
+        advanceTimeBy(1_000); runCurrent()
+        assertEquals(RecoveryPhase.IDLE, coord.state.value.phase)
+    }
+
+    @Test fun nodeSwitchCancelsPreviousOutboundRecovery() = runTest {
+        val (_, host, coord) = harness()
+        coord.onSessionEpochStarted(7L)
+        advanceTimeBy(500); runCurrent()
+        host.probeHook = { false }
+        coord.recoverNow()
+        advanceTimeBy(400); runCurrent()
+        assertEquals(RecoveryPhase.BACKOFF, coord.state.value.phase)
+        host.session = session().copy(activeNodeId = "n_b")
+        host.probeHook = { true }
+        coord.onGroupsChanged()
+        advanceTimeBy(30_000); runCurrent()
+        assertTrue(host.reloads.isEmpty())
+        assertEquals(3, host.probes.size)
+        assertEquals(RecoveryPhase.IDLE, coord.state.value.phase)
     }
 }

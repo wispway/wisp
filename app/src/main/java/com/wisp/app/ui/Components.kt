@@ -245,6 +245,17 @@ fun Pressable(
     checked: Boolean? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    Box(modifier.pressFeedback(onClick, enabled, role, stateDescription, checked), content = content)
+}
+
+@Composable
+internal fun Modifier.pressFeedback(
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    role: Role = Role.Button,
+    stateDescription: String? = null,
+    checked: Boolean? = null,
+): Modifier {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -262,17 +273,12 @@ fun Pressable(
     } else {
         Modifier.toggleable(checked, interaction, indication = null, enabled = enabled, role = role) { onClick() }
     }
-    Box(
-        modifier = modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                this.alpha = alpha
-            }
-            .then(action).then(
-                if (stateDescription != null) Modifier.semantics { this.stateDescription = stateDescription } else Modifier,
-            ),
-        content = content,
+    return graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+        this.alpha = alpha
+    }.then(action).then(
+        if (stateDescription != null) Modifier.semantics { this.stateDescription = stateDescription } else Modifier,
     )
 }
 
@@ -313,17 +319,7 @@ fun WispRow(
     val c = LocalWispColors.current
     val pad = LocalPageHorizontalPadding.current
     val base = modifier.fillMaxWidth().heightIn(min = 57.dp)
-    val rowModifier = if (onClick != null) {
-        base.then(
-            Modifier.clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                enabled = enabled,
-                role = Role.Button,
-                onClick = onClick,
-            ), // WispRow keeps layout-stable clicks
-        )
-    } else base
+    val rowModifier = if (onClick != null) base.pressFeedback(onClick, enabled) else base
     Row(
         modifier = rowModifier.padding(horizontal = pad, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,

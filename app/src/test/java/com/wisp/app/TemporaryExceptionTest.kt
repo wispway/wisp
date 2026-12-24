@@ -10,13 +10,14 @@ import com.wisp.core.policy.ProfilePolicy
 import com.wisp.core.policy.TemporaryException
 import com.wisp.core.policy.TemporaryRules
 import java.io.File
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 
 class TemporaryExceptionTest {
     private class TempDir {
-        val dir = createTempDir(prefix = "wisp-temp-test")
+        val dir = kotlin.io.path.createTempDirectory("wisp-temp-test").toFile()
         fun cleanup() = dir.deleteRecursively()
     }
 
@@ -24,6 +25,7 @@ class TemporaryExceptionTest {
         var ctx: TemporaryRuleCoordinator.ActiveContext? = TemporaryRuleCoordinator.ActiveContext(7L, "tok1", "prof1", true),
         var mode: String = "ok", // ok | no_commit_fail | fail_after_commit
     ) : TemporaryRuleCoordinator.Host {
+        var beforeCommit: suspend () -> Unit = {}
         val calls = mutableListOf<List<TemporaryException>>()
         val policies = mutableListOf<ProfilePolicy>()
         val logs = mutableListOf<String>()
@@ -40,6 +42,7 @@ class TemporaryExceptionTest {
             calls.add(candidateTemp)
             policies.add(candidatePolicy)
             if (mode == "no_commit_fail") return false
+            beforeCommit()
             commit()
             if (mode == "fail_after_commit") return false
             return true
@@ -254,5 +257,104 @@ class TemporaryExceptionTest {
         } finally {
             td.cleanup()
         }
+    }
+
+    @Test fun revokeDuringExpiryWindowStillRemovesLiveRoute() = runBlocking {
+        val td = TempDir()
+        try {
+            var now = 1_000L
+            val ts = store(td.dir) { now }
+            ts.initialize(); ts.beginVpnSession("tok1")
+            val ps = PolicyStore(td.dir); ps.initialize()
+            val host = FakeHost()
+            val coord = TemporaryRuleCoordinator(ts, ps, host) { now }
+            assertTrue(coord.create("prof1", "expired.example", Targets.DIRECT, 500L).ok)
+            val item = ts.items.value.single()
+            now += 501L
+            assertFalse(coord.convertToPermanent(item.id).ok)
+            assertTrue(coord.revoke(item.id).ok)
+            assertTrue(host.calls.last().isEmpty())
+            assertTrue(ps.policyFor("prof1").personalRules.isEmpty())
+        } finally { td.cleanup() }
+    }
+
+    @Test fun expiryAndCreateCannotApplySnapshotsOutOfOrder() = runBlocking {
+        val td = TempDir()
+        try {
+            var now = 1_000L
+            val ts = store(td.dir) { now }
+            ts.initialize(); ts.beginVpnSession("tok1")
+            val ps = PolicyStore(td.dir); ps.initialize()
+            val host = FakeHost()
+            val coord = TemporaryRuleCoordinator(ts, ps, host) { now }
+            assertTrue(coord.create("prof1", "expire.example", Targets.REJECT, 500L).ok)
+            val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val resume = kotlinx.coroutines.CompletableDeferred<Unit>()
+            host.beforeCommit = { entered.complete(Unit); resume.await() }
+            val pending = async { coord.create("prof1", "new.example", Targets.DIRECT, null) }
+            entered.await()
+            now += 501
+            val tick = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { coord.pruneExpiredNow() }
+            resume.complete(Unit)
+            assertTrue(pending.await().ok); tick.await()
+            assertEquals(listOf("new.example"), host.calls.last().map { it.value })
+        } finally { td.cleanup() }
+    }
+
+    @Test fun delayedDisconnectCleanupDoesNotInvalidateANewSession() = runBlocking {
+        val td = TempDir()
+        try {
+            val ts = store(td.dir) { 100L }; ts.initialize()
+            ts.beginVpnSession("old")
+            val ended = ts.invalidateSessionNow()
+            ts.beginVpnSession("new")
+            ts.upsert(TemporaryRules.create("te_new", "prof1", "new.example", Targets.DIRECT, 100L, null, "new")!!)
+            ts.endSessionCleanup(ended)
+            assertEquals("new", ts.currentSessionToken())
+            assertEquals(1, ts.activeFor("prof1").size)
+        } finally { td.cleanup() }
+    }
+
+    @Test fun conversionRetainsPriorityOverAnEarlierBlockRule() = runBlocking {
+        val td = TempDir()
+        try {
+            val ts = store(td.dir) { 100L }; ts.initialize(); ts.beginVpnSession("tok1")
+            val ps = PolicyStore(td.dir); ps.initialize()
+            ps.upsertPersonalRule("prof1", PersonalRule("old", "DOMAIN", "test.example", Targets.REJECT))
+            val host = FakeHost()
+            val coord = TemporaryRuleCoordinator(ts, ps, host) { 100L }
+            assertTrue(coord.create("prof1", "test.example", Targets.DIRECT, null).ok)
+            assertTrue(coord.convertToPermanent(ts.items.value.single().id).ok)
+            assertEquals(listOf(Targets.DIRECT, Targets.REJECT), ps.policyFor("prof1").personalRules.map { it.target })
+            assertEquals(host.policies.last(), ps.policyFor("prof1"))
+        } finally { td.cleanup() }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun firstDeadlineWakesIdleWorkerAndAnEarlierOnePreemptsIt() = kotlinx.coroutines.test.runTest {
+        val td = TempDir()
+        try {
+            fun now() = 1_000L + testScheduler.currentTime
+            val ts = store(td.dir, ::now)
+            ts.initialize(); ts.beginVpnSession("tok1")
+            val ps = PolicyStore(td.dir); ps.initialize()
+            val host = FakeHost()
+            val coord = TemporaryRuleCoordinator(ts, ps, host, ::now)
+            coord.start(backgroundScope)
+            testScheduler.runCurrent()
+            // Keep virtual time frozen while the store commits on a real IO dispatcher.
+            runBlocking { assertTrue(coord.create("prof1", "long.example", Targets.DIRECT, 60_000L).ok) }
+            testScheduler.runCurrent()
+            runBlocking { assertTrue(coord.create("prof1", "short.example", Targets.DIRECT, 300L).ok) }
+            val shortId = ts.items.value.single { it.value == "short.example" }.id
+            testScheduler.advanceTimeBy(299L)
+            assertEquals(2, host.calls.size)
+            testScheduler.advanceTimeBy(1L)
+            testScheduler.runCurrent()
+            assertEquals("long.example", host.calls.last().single().value)
+            // Wait for any IO in the expiry transaction to finish before removing the fixture.
+            assertFalse(coord.convertToPermanent(shortId).ok)
+            assertEquals("long.example", ts.items.value.single().value)
+        } finally { td.cleanup() }
     }
 }

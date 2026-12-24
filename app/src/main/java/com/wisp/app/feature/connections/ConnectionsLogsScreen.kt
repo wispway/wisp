@@ -450,10 +450,10 @@ private fun FlowSheet(
         SheetRow(
             title = "来源应用",
             value = appLabel,
-            subtitle = current.packageNames.joinToString("、").takeIf { it.isNotEmpty() } ?: "内核未上报可确认的包名",
+            subtitle = current.packageNames.joinToString("、").takeIf { it.isNotEmpty() },
         )
         RowDivider(Modifier.padding(horizontal = 20.dp))
-        SheetRow(title = "源地址（含端口）", value = current.source.ifBlank { "未知" })
+        SheetRow(title = "源地址", value = current.source.ifBlank { "未知" })
         RowDivider(Modifier.padding(horizontal = 20.dp))
         SheetRow(
             title = "目标地址",
@@ -461,19 +461,12 @@ private fun FlowSheet(
             subtitle = when {
                 current.domain.isNotBlank() && isFakeDest -> "连接原始地址为 Fake-IP 映射，真实域名：${current.domain}"
                 isFakeDest -> "Fake-IP 虚拟地址，非真实目标（不能据此创建规则）"
-                else -> "内核事件上报的原始目标"
+                else -> null
             },
         )
         RowDivider(Modifier.padding(horizontal = 20.dp))
         SheetRow(title = "连接 ID", value = current.id, titleColor = c.mid)
     }
-    Text(
-        "命中规则与实际走向取自内核连接事件（非规则查询预测）。下方临时例外只影响新建连接，不会自动断开这条连接。",
-        style = WispType.caption,
-        color = c.mid,
-        lineHeight = 19.sp,
-        modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp),
-    )
     // Temporary exception section (PRD §3.6 C)
     run {
         val st by graph.controller.state.collectAsStateWithLifecycle()
@@ -490,11 +483,11 @@ private fun FlowSheet(
             } else h.lowercase().removeSuffix(".")
         }
         val isLiveRule = st.phase == ConnPhase.CONNECTED && (st.activeMode ?: st.mode) == ProxyMode.RULE
-        GroupTitle("临时改一次 · 仅规则模式生效", Modifier.padding(start = 0.dp, top = 12.dp, bottom = 6.dp))
+        GroupTitle("临时例外", Modifier.padding(start = 0.dp, top = 12.dp, bottom = 6.dp))
         if (domainHost != null && ipHost != null) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 4.dp)) {
                 ChoiceChip(text = "精确域名", selected = hostKind == 0, onClick = { hostKind = 0 })
-                ChoiceChip(text = "精确 IP（/32）", selected = hostKind == 1, onClick = { hostKind = 1 })
+                ChoiceChip(text = "精确 IP", selected = hostKind == 1, onClick = { hostKind = 1 })
             }
         }
         if (isLiveRule && chosenHost != null) {
@@ -524,8 +517,8 @@ private fun FlowSheet(
         } else {
             HintText(
                 when {
-                    !isLiveRule -> "临时直连、代理或拒绝只在已连接的规则模式下创建；当前模式不生效。"
-                    else -> "当前仅有 Fake-IP 虚拟地址且没有可确认域名，不能据此建规则。"
+                    !isLiveRule -> "请使用规则模式连接。"
+                    else -> "无法确认真实目标。"
                 }
             )
         }

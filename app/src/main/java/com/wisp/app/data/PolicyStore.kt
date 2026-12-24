@@ -61,12 +61,12 @@ class PolicyStore(filesDir: File) {
             st.copy(profiles = st.profiles + (profileId to current.copy(personalRules = rules)))
         }
 
-    suspend fun upsertPersonalRule(profileId: String, rule: PersonalRule): Boolean =
+    suspend fun upsertPersonalRule(profileId: String, rule: PersonalRule, first: Boolean = false): Boolean =
         mutate { st ->
             val current = st.profiles[profileId] ?: ProfilePolicy()
             val list = current.personalRules.toMutableList()
             val idx = list.indexOfFirst { it.id == rule.id }
-            if (idx >= 0) list[idx] = rule else list += rule
+            if (idx >= 0) list[idx] = rule else if (first) list.add(0, rule) else list += rule
             st.copy(profiles = st.profiles + (profileId to current.copy(personalRules = list)))
         }
 

@@ -113,17 +113,21 @@ class GroupHealthPolicy(
             return@synchronized Decision(currentSelectedNodeId, allDown = true, changed = false)
         }
 
+        // One missed round is not enough to evict the current node, but a new target
+        // must have actually answered this round. An old EWMA is not proof of reachability.
+        val eligible = nonDown.filter { it == current || health[it]?.okStreak?.let { n -> n > 0 } == true }
+        if (eligible.isEmpty()) return@synchronized Decision(currentSelectedNodeId, allDown = false, changed = false)
         if (strategy.mode == GroupStrategy.MODE_FALLBACK) {
-            val target = nonDown.first()
+            val target = eligible.first()
             return@synchronized Decision(target, allDown = false, changed = current != target)
         }
 
         // AUTO: lowest EWMA delay beyond tolerance, or immediately away from a Down current node.
         val tolerance = strategy.toleranceMs.coerceIn(0, 1_000).toDouble()
-        val withDelay = nonDown.filter { health[it]?.ewmaDelayMs != null }
+        val withDelay = eligible.filter { health[it]?.ewmaDelayMs != null }
         val best: String = if (withDelay.isNotEmpty()) {
             withDelay.minBy { health[it]?.ewmaDelayMs ?: Double.MAX_VALUE }
-        } else nonDown.first()
+        } else eligible.first()
 
         val currentHealth = current?.let { health[it] }
         val curDelay = currentHealth?.ewmaDelayMs

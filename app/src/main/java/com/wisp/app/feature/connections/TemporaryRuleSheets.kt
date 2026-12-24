@@ -79,13 +79,12 @@ fun TemporaryExceptionSheet(
             isIp && !TemporaryRules.isFakeIpHost(h) -> {
                 val b = com.wisp.core.policy.parseIpAddress(h)!!
                 val cidr = runCatching { java.net.InetAddress.getByAddress(b).hostAddress }.getOrNull()
-                (if (b.size == 4) "$cidr/32" else "$cidr/128") to "精确 IP（单个地址）"
+                (if (b.size == 4) "$cidr/32" else "$cidr/128") to "精确 IP"
             }
             !isIp -> (h.lowercase().removeSuffix(".") to "精确域名（不含子域名）")
             else -> null
         }
     }
-    val previewValue = preview?.first.orEmpty()
 
     SheetHeader(
         title = "新建临时例外",
@@ -98,8 +97,6 @@ fun TemporaryExceptionSheet(
         SheetRow(title = "生效配置", value = config?.name ?: state.runningProfileName ?: "当前配置")
         RowDivider(Modifier.padding(horizontal = 20.dp))
         SheetRow(title = "当前实际走向", value = actualRouteLabel)
-        RowDivider(Modifier.padding(horizontal = 20.dp))
-        SheetRow(title = "匹配顺序", value = "广告过滤后 · 个人规则前")
     }
 
     GroupTitle("临时走向", Modifier.padding(top = 14.dp, bottom = 6.dp, start = 4.dp))
@@ -112,12 +109,6 @@ fun TemporaryExceptionSheet(
             ChoiceChip(text = label, selected = target == v, onClick = { target = v }, enabled = !busy)
         }
     }
-    Text(
-        if (target == PolicyTargets.PROXY) "代理指向默认代理（按当前分组选择出站），不改你的持久手选。" else "只改变该精确目标的新建连接去向。",
-        style = WispType.caption,
-        color = c.mid,
-        modifier = Modifier.padding(start = 4.dp, top = 6.dp),
-    )
 
     GroupTitle("有效期", Modifier.padding(top = 14.dp, bottom = 6.dp, start = 4.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -130,11 +121,7 @@ fun TemporaryExceptionSheet(
             ChoiceChip(text = label, selected = durationMs == dur, onClick = { durationMs = dur }, enabled = !busy)
         }
     }
-    SheetHint(
-        "默认限本次 VPN 会话：切网恢复、策略调整等内部重载不会清除，手动断开或重新连接后失效；限时项按到期时间失效，重启不延长。" +
-            "临时例外只作用于新建连接，不会自动断开你正在看的这条连接；如需立即重连可在详情里手动关闭原连接。" +
-            (if (!liveRule) "\n当前未处于已连接的规则模式：临时例外只在规则模式下创建并生效。" else ""),
-    )
+    SheetHint(if (liveRule) "仅影响新连接。重新加载时，现有连接可能中断。" else "请使用规则模式连接。")
     if (error != null) {
         Text(
             error!!,
@@ -145,7 +132,7 @@ fun TemporaryExceptionSheet(
     }
     Spacer(Modifier.height(10.dp))
     PrimaryButton(
-        text = if (busy) "正在应用…" else "确认并应用到新连接",
+        text = if (busy) "正在应用…" else "应用",
         enabled = !busy && liveRule && preview != null,
         onClick = {
             if (busy) return@PrimaryButton

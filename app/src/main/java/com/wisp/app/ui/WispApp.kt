@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -88,7 +89,6 @@ fun WispApp(graph: AppGraph) {
     val profileScope = rememberCoroutineScope()
     val profileBusy = remember { mutableStateOf<String?>(null) }
     val snackbar = remember { SnackbarHostState() }
-    var lastBanner by remember { mutableStateOf<String?>(null) }
     var lastErrorTitle by remember { mutableStateOf<String?>(null) }
 
     val sheetStack = remember { mutableStateListOf<SheetSpec>() }
@@ -114,8 +114,7 @@ fun WispApp(graph: AppGraph) {
     }
     LaunchedEffect(state.banner) {
         val b = state.banner
-        if (!b.isNullOrBlank() && b != lastBanner) {
-            lastBanner = b
+        if (!b.isNullOrBlank()) {
             try {
                 snackbar.showSnackbar(b)
             } catch (_: kotlinx.coroutines.CancellationException) {
@@ -125,7 +124,11 @@ fun WispApp(graph: AppGraph) {
         }
     }
     LaunchedEffect(state.error, tab) {
-        val e = state.error ?: return@LaunchedEffect
+        val e = state.error
+        if (e == null) {
+            lastErrorTitle = null
+            return@LaunchedEffect
+        }
         if (tab == 0) return@LaunchedEffect
         val key = e.code + "|" + e.title
         if (key != lastErrorTitle) {
@@ -232,10 +235,10 @@ fun WispApp(graph: AppGraph) {
                 val c = LocalWispColors.current
                 Box(
                     Modifier
-                        .fillMaxWidth()
-                        .shadow(10.dp, RoundedCornerShape(16.dp))
+                        .widthIn(max = 320.dp)
+                        .shadow(3.dp, RoundedCornerShape(16.dp))
                         .background(c.ink, RoundedCornerShape(16.dp))
-                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
                 ) {
                     Text(data.visuals.message, style = WispType.label, color = c.paper)
                 }

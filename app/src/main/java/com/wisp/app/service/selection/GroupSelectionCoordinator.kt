@@ -17,6 +17,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -69,19 +70,21 @@ class GroupSelectionCoordinator(
     private val wakeups = Channel<Unit>(Channel.CONFLATED)
     private val generation = AtomicLong(0L)
     @Volatile private var roundJob: Job? = null
-    @Volatile private var started = false
+    private var worker: Job? = null
 
     private val policies = mutableMapOf<String, GroupHealthPolicy>()
     private val nextRoundAt = mutableMapOf<String, Long>()
 
     fun start() {
-        if (started) return
-        started = true
-        scope.launch {
+        if (worker?.isActive == true) return
+        worker = scope.launch {
             while (isActive) {
                 val waitMs = computeWaitMs()
                 // Wait on timer or an explicit wakeup, whichever comes first.
-                val woken = withTimeoutOrNull(waitMs) { wakeups.receive(); true } ?: false
+                val woken = if (waitMs == null) {
+                    wakeups.receive()
+                    true
+                } else withTimeoutOrNull(waitMs) { wakeups.receive(); true } ?: false
                 if (!woken) {
                     // Drain any queued burst so we never spin.
                     while (wakeups.tryReceive().isSuccess) Unit
@@ -100,16 +103,15 @@ class GroupSelectionCoordinator(
         }
     }
 
-    private fun computeWaitMs(): Long {
-        if (nextRoundAt.isEmpty()) return 1_000L
-        val now = clock()
-        val minAt = nextRoundAt.values.minOrNull() ?: return roundIntervalMs
-        return (minAt - now).coerceIn(100L, 5_000L)
+    private fun computeWaitMs(): Long? {
+        val minAt = nextRoundAt.values.minOrNull() ?: return null
+        return (minAt - clock()).coerceIn(100L, allDownBackoffMs.coerceAtLeast(roundIntervalMs))
     }
 
     fun stop() {
         onSessionCancelled()
-        started = false
+        worker?.cancel()
+        worker = null
     }
 
     fun onSessionCancelled() {
@@ -122,14 +124,16 @@ class GroupSelectionCoordinator(
     }
 
     fun notifySessionChanged() {
-        policies.clear()
-        nextRoundAt.clear()
+        onSessionCancelled()
         wakeups.trySend(Unit)
     }
 
     fun notifyStrategyChanged() {
-        // Immediate re-check on strategy edits so choosing fallback/auto starts probing promptly.
+        // An earlier result must not switch a group after the user has chosen Manual.
+        generation.incrementAndGet()
+        roundJob?.cancel()
         nextRoundAt.clear()
+        _uiStates.value = emptyMap()
         wakeups.trySend(Unit)
     }
 
@@ -145,7 +149,11 @@ class GroupSelectionCoordinator(
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
+            if (gen != generation.get()) return
             host.recordEvent("分组健康检查异常：${t.message ?: t.javaClass.simpleName}", isWarning = true)
+            // A failed first pass has no scheduled groups yet. Retry unless superseded.
+            delay(5_000L)
+            if (gen == generation.get()) wakeups.trySend(Unit)
         }
     }
 
@@ -159,7 +167,8 @@ class GroupSelectionCoordinator(
             }
             return
         }
-        val allStrategies = runCatching { strategyProvider() }.getOrDefault(emptyMap())
+        val allStrategies = strategyProvider()
+        if (!isSessionCurrent(gen, session.epoch, session.profileId)) return
         val nodeIds = session.config.nodes.map { it.id }.toSet()
         val managed = session.config.groups.filter { g ->
             if (g.type != GroupType.SELECT) return@filter false
@@ -184,6 +193,7 @@ class GroupSelectionCoordinator(
         val due = managed.filter { (nextRoundAt[it.id] ?: 0L) <= now }
         if (due.isEmpty()) return
 
+        val roundResults = mutableMapOf<String, Int?>()
         for (group in due) {
             if (!isSessionCurrent(gen, session.epoch, session.profileId)) return
             val st = allStrategies[GroupStrategy.keyFor(session.profileId, group.id)] ?: GroupStrategy.manual()
@@ -195,7 +205,7 @@ class GroupSelectionCoordinator(
             // with bounded concurrency so manual tests and network recovery keep probe slots.
             val semaphore = Semaphore(probeConcurrency.coerceIn(1, 2))
             val results: Map<String, Int?> = coroutineScope {
-                members.map { nodeId ->
+                members.distinct().filterNot { it in roundResults }.map { nodeId ->
                     async {
                         semaphore.withPermit {
                             val v = runCatching { probe.testNode(nodeId, NodeProbe.SPEED_TARGETS, probeTimeoutMs) }
@@ -212,7 +222,8 @@ class GroupSelectionCoordinator(
             // Discard stale probe results if session changed while probing.
             if (!isSessionCurrent(gen, session.epoch, session.profileId)) return
 
-            policy.recordRound(results)
+            roundResults.putAll(results)
+            policy.recordRound(roundResults)
             val currentSelectedId = session.kernelGroups.firstOrNull { it.tag == group.id }?.selected?.takeIf { it.isNotBlank() }
                 ?: session.selections[group.id]?.takeIf { it in group.members }
                 ?: group.members.firstOrNull()
@@ -234,6 +245,7 @@ class GroupSelectionCoordinator(
                 }
             }
 
+            if (!isSessionCurrent(gen, session.epoch, session.profileId)) return
             val healthSnap = policy.snapshotHealth()
             val nextUi = _uiStates.value.toMutableMap()
             nextUi[group.id] = GroupSelectionUi(

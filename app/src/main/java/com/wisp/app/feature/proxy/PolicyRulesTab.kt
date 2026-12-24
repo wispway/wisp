@@ -104,7 +104,7 @@ fun RulesSection(
     val c = LocalWispColors.current
     val scope = rememberCoroutineScope()
     val index by graph.repository.index.collectAsStateWithLifecycle()
-    val scheme = Scheme.normalize(index.profiles.firstOrNull { it.id == profileId }?.scheme)
+    val scheme = Scheme.normalize(state.appliedPolicy?.scheme ?: index.profiles.firstOrNull { it.id == profileId }?.scheme)
     val policyState by graph.policyStore.state.collectAsStateWithLifecycle()
     val policy = policyState.profiles[profileId] ?: ProfilePolicy()
     val ads = policyState.adSettings

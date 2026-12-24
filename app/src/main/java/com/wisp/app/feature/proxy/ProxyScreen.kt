@@ -146,7 +146,7 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
                     Chevron()
                 }
             }
-            val scheme = Scheme.normalize(summary?.scheme)
+            val scheme = Scheme.normalize(state.appliedPolicy?.scheme ?: summary?.scheme)
             RowDivider(Modifier.padding(horizontal = 20.dp))
             Row(
                 modifier = Modifier
@@ -265,6 +265,7 @@ private fun NodesSection(
     var sortMode by rememberSaveable(config.id) { mutableIntStateOf(0) } // 0 默认, 1 名称, 2 延迟
     var allProfiles by rememberSaveable(config.id) { mutableStateOf(false) }
     val index by graph.repository.index.collectAsStateWithLifecycle()
+    val crossSearch = searching && allProfiles && index.profiles.size > 1
     val shown = remember(config.nodes, query, sortMode, speed, prefMap) {
         val q = query.trim()
         val filtered = if (q.isEmpty()) config.nodes else config.nodes.filter {
@@ -290,7 +291,7 @@ private fun NodesSection(
     val choiceIds = remember(view.choices) { view.choices.map { it.id }.toSet() }
 
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        GroupTitle("节点 · ${config.nodes.size}", Modifier.weight(1f))
+        GroupTitle(if (crossSearch) "全部配置" else "节点 · ${config.nodes.size}", Modifier.weight(1f))
         if (config.nodes.size > 1 || index.profiles.size > 1 || searching) {
             IconTool(
                 WispIcons.Search,
@@ -302,10 +303,10 @@ private fun NodesSection(
                 tint = if (searching) c.accent else c.mid,
             )
         }
-        if (config.nodes.size > 1) {
+        if (config.nodes.size > 1 && !crossSearch) {
             IconTool(
                 WispIcons.Gauge,
-                "全部测速",
+                "测试当前配置的节点",
                 onClick = { graph.controller.testNodes() },
                 enabled = live,
                 tint = if (live) c.accent else c.quiet,
@@ -316,7 +317,7 @@ private fun NodesSection(
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text(if (allProfiles && index.profiles.size > 1) "搜索全部订阅的节点名称、协议或服务器" else "搜索名称、协议或服务器", style = WispType.label, color = c.quiet) },
+            placeholder = { Text(if (crossSearch) "搜索全部订阅的节点名称、协议或服务器" else "搜索名称、协议或服务器", style = WispType.label, color = c.quiet) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
             shape = RoundedCornerShape(14.dp),
@@ -339,7 +340,7 @@ private fun NodesSection(
                 modifier = Modifier.padding(bottom = 8.dp),
             )
         }
-        if (!allProfiles) Row(
+        if (!crossSearch) Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -366,7 +367,7 @@ private fun NodesSection(
         }
     }
 
-    if (allProfiles && index.profiles.size > 1) {
+    if (crossSearch) {
         CrossProfileSearchContent(graph, config, query, sheets)
         return
     }
@@ -473,9 +474,8 @@ private fun GroupsSection(graph: AppGraph, config: WispConfig, state: RunState, 
         val nodeMembers = group.members.filter { m -> config.nodes.any { it.id == m } }
         val gStrategy = strategies[GroupStrategy.keyFor(config.id, group.id)] ?: GroupStrategy()
         val showStrategyControls = !isAuto && group.type == GroupType.SELECT && nodeMembers.size >= 2
-        val strategyLabel = if (isAuto) "自动优选" else if (showStrategyControls) GroupStrategy.label(gStrategy.mode) else "手动选择"
         GroupTitle(
-            "${group.name} · $strategyLabel" + if (isDefault) " · 默认代理" else "",
+            group.name + (if (isAuto) " · 自动优选" else "") + if (isDefault) " · 默认代理" else "",
             Modifier.padding(start = 0.dp, top = 16.dp),
         )
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 12.dp)) {

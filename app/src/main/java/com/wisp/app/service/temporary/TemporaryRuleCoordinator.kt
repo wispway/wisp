@@ -2,12 +2,16 @@ package com.wisp.app.service.temporary
 
 import com.wisp.app.data.PolicyStore
 import com.wisp.app.data.TemporaryRuleStore
-import com.wisp.core.policy.PersonalRule
 import com.wisp.core.policy.ProfilePolicy
 import com.wisp.core.policy.TemporaryException
 import com.wisp.core.policy.TemporaryRules
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -52,9 +56,27 @@ class TemporaryRuleCoordinator(
     fun start(scope: CoroutineScope) {
         scope.launch {
             while (isActive) {
-                val hasTimed = store.items.value.any { it.expiresAtMs != null }
-                runCatching { pruneExpiredNow() }
-                delay(if (hasTimed) 1_500L else 10_000L)
+                // A first or earlier deadline must wake the worker, even after a long idle period.
+                val snapshot = store.items.value
+                val expiry = snapshot.mapNotNull { it.expiresAtMs }.minOrNull()
+                if (expiry == null) {
+                    store.items.first { it != snapshot }
+                    continue
+                }
+                val remaining = expiry - clock()
+                if (remaining > 0) {
+                    // Recheck wall clock periodically in case the device time changes.
+                    withTimeoutOrNull(minOf(remaining, 60_000L)) { store.items.first { it != snapshot } }
+                    continue
+                }
+                try {
+                    pruneExpiredNow()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    host.log("临时例外清理失败，将自动重试", true)
+                }
+                if (store.items.value == snapshot) delay(1_500L)
             }
         }
     }
@@ -85,14 +107,15 @@ class TemporaryRuleCoordinator(
         } + item
         val basePolicy = policyStore.policyFor(profileId)
         val prevTempSnapshot = store.items.value
-        val prevPersonal = basePolicy.personalRules
+        var wroteTemp = false
         val ok = runCatching {
             host.applyCandidate(ctx.epoch, profileId, candidate, basePolicy) {
                 check(store.upsert(item)) { "临时例外写入存储失败" }
+                wroteTemp = true
             }
         }.getOrDefault(false)
         if (!ok) {
-            rollbackStores(profileId, prevTempSnapshot, prevPersonal)
+            if (wroteTemp) restore(profileId, prevTempSnapshot)
             return@withLock Outcome(false, "内核未能应用临时例外，已保留原规则")
         }
         host.log("已添加临时例外：${item.value} → ${TemporaryRules.targetLabel(item.target)}（${if (expiresAt == null) "本次会话" else "限时"}）", false)
@@ -102,8 +125,8 @@ class TemporaryRuleCoordinator(
     suspend fun revoke(id: String): Outcome = mutex.withLock {
         val existing = store.items.value.firstOrNull { it.id == id } ?: return@withLock Outcome(true)
         val ctx = host.activeContext()
-        val liveForCurrent = ctx != null && ctx.isRuleMode && ctx.profileId == existing.profileId &&
-            store.activeFor(existing.profileId).any { it.id == id }
+        // An expired item may still be in the kernel until its scheduled cleanup has committed.
+        val liveForCurrent = ctx != null && ctx.isRuleMode && ctx.profileId == existing.profileId
         if (!liveForCurrent) {
             return@withLock if (store.remove(id)) Outcome(true) else Outcome(false, "撤销失败：本地保存未完成")
         }
@@ -111,14 +134,15 @@ class TemporaryRuleCoordinator(
         val candidate = store.activeFor(existing.profileId, now).filterNot { it.id == id }
         val basePolicy = policyStore.policyFor(existing.profileId)
         val prevTempSnapshot = store.items.value
-        val prevPersonal = basePolicy.personalRules
+        var wroteTemp = false
         val ok = runCatching {
             host.applyCandidate(ctx!!.epoch, existing.profileId, candidate, basePolicy) {
                 check(store.remove(id)) { "临时例外删除失败" }
+                wroteTemp = true
             }
         }.getOrDefault(false)
         if (!ok) {
-            rollbackStores(existing.profileId, prevTempSnapshot, prevPersonal)
+            if (wroteTemp) restore(existing.profileId, prevTempSnapshot)
             return@withLock Outcome(false, "撤销未能应用到内核，已保留原规则")
         }
         host.log("已撤销临时例外：${existing.value}", false)
@@ -126,41 +150,43 @@ class TemporaryRuleCoordinator(
     }
 
     suspend fun convertToPermanent(id: String): Outcome = mutex.withLock {
-        val existing = store.items.value.firstOrNull { it.id == id } ?: return@withLock Outcome(true)
+        val existing = store.items.value.firstOrNull { it.id == id } ?: return@withLock Outcome(false, "例外已失效")
+        if (store.activeFor(existing.profileId, clock()).none { it.id == id }) return@withLock Outcome(false, "例外已失效")
         val personal = TemporaryRules.toPersonalRule(
             existing, "pr_${UUID.randomUUID().toString().replace("-", "").take(14)}",
         ) ?: return@withLock Outcome(false, "带端口限制的临时例外不能直接转永久（会扩大匹配范围）")
         val ctx = host.activeContext()
-        val liveForCurrent = ctx != null && ctx.isRuleMode && ctx.profileId == existing.profileId &&
-            store.activeFor(existing.profileId).any { it.id == id }
+        val liveForCurrent = ctx != null && ctx.isRuleMode && ctx.profileId == existing.profileId
         val basePolicy = policyStore.policyFor(existing.profileId)
-        val prevTempSnapshot = store.items.value
-        val prevPersonal = basePolicy.personalRules
-        if (!liveForCurrent) {
-            val ok = policyStore.upsertPersonalRule(existing.profileId, personal) && store.remove(id)
-            if (!ok) {
-                rollbackStores(existing.profileId, prevTempSnapshot, prevPersonal)
-                return@withLock Outcome(false, "转永久保存失败，已恢复原状态")
-            }
-            return@withLock Outcome(true)
-        }
+        val snapshot = store.items.value
         val candidate = store.activeFor(existing.profileId).filterNot { it.id == id }
-        val candidatePolicy = basePolicy.copy(personalRules = basePolicy.personalRules + personal)
+        // Preserve the exception's precedence over existing broad personal rules.
+        val next = basePolicy.copy(personalRules = listOf(personal) + basePolicy.personalRules)
+        var wrotePersonal = false
+        var removed = false
+        suspend fun commit() {
+            check(!existing.isExpired(clock()))
+            check(policyStore.upsertPersonalRule(existing.profileId, personal, first = true))
+            wrotePersonal = true
+            check(store.remove(id))
+            removed = true
+        }
         val ok = runCatching {
-            host.applyCandidate(ctx!!.epoch, existing.profileId, candidate, candidatePolicy) {
-                check(policyStore.upsertPersonalRule(existing.profileId, personal)) { "个人规则保存失败" }
-                check(store.remove(id)) { "临时例外清理失败" }
-            }
+            if (liveForCurrent) host.applyCandidate(ctx!!.epoch, existing.profileId, candidate, next) { commit() }
+            else withContext(NonCancellable) { commit(); true }
         }.getOrDefault(false)
         if (!ok) {
-            rollbackStores(existing.profileId, prevTempSnapshot, prevPersonal)
-            return@withLock Outcome(false, "转永久未能应用到内核，已保留原状态")
+            withContext(NonCancellable) {
+                if (wrotePersonal) policyStore.deletePersonalRule(existing.profileId, personal.id)
+                if (removed) restore(existing.profileId, snapshot)
+            }
+            return@withLock Outcome(false, "转永久失败")
         }
         host.log("临时例外已转为个人规则：${existing.value}", false)
         Outcome(true)
     }
 
-    suspend fun pruneExpiredNow(): Int {
+    suspend fun pruneExpiredNow(): Int = mutex.withLock {
         if (!store.initialized) return 0
         val now = clock()
         val expired = store.items.value.filter { it.isExpired(now) }
@@ -172,14 +198,15 @@ class TemporaryRuleCoordinator(
             val candidate = store.activeFor(ctx.profileId, now).filterNot { it.id in expiredIds }
             val basePolicy = policyStore.policyFor(ctx.profileId)
             val prevTempSnapshot = store.items.value
-            val prevPersonal = basePolicy.personalRules
+            var wroteTemp = false
             val ok = runCatching {
                 host.applyCandidate(ctx.epoch, ctx.profileId, candidate, basePolicy) {
                     check(store.pruneExpired(now)) { "过期临时例外清理失败" }
+                    wroteTemp = true
                 }
             }.getOrDefault(false)
             if (!ok) {
-                rollbackStores(ctx.profileId, prevTempSnapshot, prevPersonal)
+                if (wroteTemp) restore(ctx.profileId, prevTempSnapshot)
                 // Still clean non-current profiles' expired items (no effect on live kernel).
                 store.removeMany(expired.filterNot { it.profileId == ctx.profileId }.map { it.id })
                 return 0
@@ -190,12 +217,7 @@ class TemporaryRuleCoordinator(
         return if (store.removeMany(expiredIds)) expired.size else 0
     }
 
-    private suspend fun rollbackStores(
-        profileId: String,
-        tempSnapshot: List<TemporaryException>,
-        personalSnapshot: List<PersonalRule>,
-    ) {
-        runCatching { store.replaceAll(tempSnapshot) }
-        runCatching { policyStore.setPersonalRules(profileId, personalSnapshot) }
+    private suspend fun restore(profileId: String, snapshot: List<TemporaryException>) = withContext(NonCancellable) {
+        if (!store.restoreProfile(profileId, snapshot)) host.log("临时例外恢复失败", true)
     }
 }

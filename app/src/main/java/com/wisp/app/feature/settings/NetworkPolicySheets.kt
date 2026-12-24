@@ -23,7 +23,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.wisp.app.data.AppSettings
-import com.wisp.app.service.RunState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.wisp.app.service.ConnPhase
+import com.wisp.app.service.network.RecoveryPhase
 import com.wisp.app.service.network.AndroidNetworkEnvironment
 import com.wisp.app.service.network.NetworkSnapshot
 import com.wisp.app.ui.GroupTitle
@@ -61,6 +63,7 @@ fun WifiSchemeSheet(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val liveSettings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = settings)
     val c = LocalWispColors.current
     val env = remember(context) { AndroidNetworkEnvironment(context.applicationContext) }
     val current = rememberLiveNetwork(env)
@@ -76,7 +79,7 @@ fun WifiSchemeSheet(
 
     SheetHeader(
         title = if (editingSsid == null) "Wi-Fi 分流方案" else "指定方案",
-        subtitle = if (editingSsid == null) "按网络自动分流 · 仅对规则模式生效" else editingSsid,
+        subtitle = if (editingSsid == null) "仅在规则模式下生效" else editingSsid,
         controller = controller,
     )
 
@@ -94,18 +97,17 @@ fun WifiSchemeSheet(
                         Scheme.ORIGINAL -> "使用订阅自带规则与兜底"
                         else -> "仅显式指定流量走代理，其余直连"
                     },
-                    checked = if (opt == null) settings.wifiSchemeMap[target] == null else settings.wifiSchemeMap[target] == opt,
+                    checked = if (opt == null) liveSettings.wifiSchemeMap[target] == null else liveSettings.wifiSchemeMap[target] == opt,
                     onClick = {
                         scope.launch {
                             graph.settingsStore.setWifiScheme(target, opt)
-                            graph.controller.recoveryCoordinator?.notifySettingsChanged()
                             editingSsid = null
                         }
                     },
                 )
             }
         }
-        SheetHint("选择后立即对当前匹配网络生效（已连接时内部重载一次），不会改动配置里保存的默认分流方案。")
+        SheetHint("切换当前网络的方案可能中断连接。")
         SheetRow(title = "返回列表", onClick = { editingSsid = null })
         return
     }
@@ -116,7 +118,7 @@ fun WifiSchemeSheet(
                 Text("Wi-Fi 名称需要位置权限才能读取", style = WispType.bodyStrong, color = c.ink)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "拒绝或名称不可读时不会报错，会自动沿用你选择的方案。仅授权读取名称，不获取或上传位置。",
+                    "仅用于识别 Wi-Fi，不上传位置。无法读取时沿用默认方案。",
                     style = WispType.label, color = c.mid,
                 )
                 Spacer(Modifier.height(12.dp))
@@ -137,26 +139,21 @@ fun WifiSchemeSheet(
                 current.ssid != null -> current.ssid!!
                 else -> "名称不可读"
             },
-            subtitle = if (current != null && current.transport.name == "WIFI" && current.ssid != null) {
-                "点下方「添加当前 Wi-Fi」快速指定方案"
+            onClick = current?.ssid?.takeIf { current.transport.name == "WIFI" }?.let { ssid ->
+                { editingSsid = ssid }
+            },
+            trailing = if (current?.ssid != null && current.transport.name == "WIFI") {
+                { com.wisp.app.ui.Chevron() }
             } else null,
         )
-        if (current != null && current.transport.name == "WIFI" && current.ssid != null) {
-            RowDivider(Modifier.padding(horizontal = 20.dp))
-            SheetRow(
-                title = "添加当前 Wi-Fi（${current.ssid}）",
-                value = if (settings.wifiSchemeMap.containsKey(current.ssid)) "修改" else "指定方案",
-                onClick = { editingSsid = current.ssid },
-            )
-        }
     }
 
     GroupTitle("已指定的 Wi-Fi", Modifier.padding(top = 14.dp, bottom = 8.dp))
-    if (settings.wifiSchemeMap.isEmpty()) {
-        SheetHint("还没有指定任何 Wi-Fi。可添加当前 Wi-Fi，或在下方手动输入 SSID。")
+    if (liveSettings.wifiSchemeMap.isEmpty()) {
+        SheetHint("点当前 Wi-Fi 或输入名称来添加。")
     } else {
         SheetPanel {
-            val entries = settings.wifiSchemeMap.entries.sortedBy { it.key }
+            val entries = liveSettings.wifiSchemeMap.entries.sortedBy { it.key }
             entries.forEachIndexed { index, (ssid, scheme) ->
                 if (index > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
                 SheetRow(
@@ -187,7 +184,7 @@ fun WifiSchemeSheet(
             editingSsid = clean
         },
     )
-    SheetHint("匹配不到或 Wi-Fi 名称不可读时，沿用你在首页选择的方案；离开指定 Wi-Fi 后自动恢复。手动在首页切换方案会优先于自动规则，直到下一次网络变化。")
+    SheetHint("手动选择优先，直到下次切网。")
 }
 
 @Composable
@@ -197,7 +194,8 @@ fun CellularSchemeSheet(
     controller: SheetController,
 ) {
     val scope = rememberCoroutineScope()
-    SheetHeader(title = "蜂窝网络方案", subtitle = "移动到数据网络时生效", controller = controller)
+    val liveSettings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = settings)
+    SheetHeader(title = "蜂窝网络方案", subtitle = "仅在规则模式下生效", controller = controller)
     SheetPanel {
         val options = listOf<Pair<String?, String>>(
             null to "不切换，沿用你的选择",
@@ -210,38 +208,39 @@ fun CellularSchemeSheet(
             SheetRow(
                 title = pair.first?.let { Scheme.label(it) } ?: "沿用默认方案",
                 subtitle = pair.second,
-                checked = settings.cellularScheme == pair.first,
+                checked = liveSettings.cellularScheme == pair.first,
                 onClick = {
                     scope.launch {
                         graph.settingsStore.setCellularScheme(pair.first)
-                        graph.controller.recoveryCoordinator?.notifySettingsChanged()
                         controller.close()
                     }
                 },
             )
         }
     }
-    SheetHint("切换方案为本次运行的临时覆盖，不改持久保存的默认方案；仅规则模式生效，切回 Wi-Fi 或未匹配网络自动恢复。")
+    SheetHint("切换当前网络的方案可能中断连接。")
 }
 
 @Composable
 fun RecoveryStatusSheet(
     graph: com.wisp.app.AppGraph,
-    settings: AppSettings,
-    state: RunState,
     controller: SheetController,
 ) {
     val context = LocalContext.current
     val env = remember(context) { AndroidNetworkEnvironment(context.applicationContext) }
     val current = rememberLiveNetwork(env)
+    val state by graph.controller.state.collectAsStateWithLifecycle()
+    val connected = state.phase == ConnPhase.CONNECTED
     val r = state.recovery
-    SheetHeader(title = "切网恢复", subtitle = "底层网络与代理可达分开确认", controller = controller)
+    SheetHeader(title = "切网恢复", controller = controller)
     SheetPanel {
         SheetRow(title = "当前底层网络", value = current?.label ?: "无可用网络")
         RowDivider(Modifier.padding(horizontal = 20.dp))
-        SheetRow(title = "当前状态", value = r.statusText ?: when (r.phase) {
-            com.wisp.app.service.network.RecoveryPhase.RECOVERED -> "已恢复"
-            else -> "正常监控"
+        SheetRow(title = "当前状态", value = when {
+            !connected -> "未连接"
+            r.phase == RecoveryPhase.RECOVERED -> "已恢复"
+            r.phase == RecoveryPhase.FAILED -> "恢复失败"
+            else -> r.statusText ?: "自动监控"
         })
         RowDivider(Modifier.padding(horizontal = 20.dp))
         SheetRow(
@@ -252,14 +251,11 @@ fun RecoveryStatusSheet(
             } ?: "尚无恢复记录",
         )
     }
-    if (r.appliedOverrideScheme != null) {
-        SheetHint("当前网络自动分流正在生效：${Scheme.label(r.appliedOverrideScheme)}（临时覆盖，未改动保存的方案）。")
+    if (connected && r.appliedOverrideScheme != null) {
+        SheetHint("当前网络：${Scheme.label(r.appliedOverrideScheme)} · 自动")
     }
-    Spacer(Modifier.height(12.dp))
-    PrimaryButton(
-        text = if (state.phase.name == "CONNECTED") "立即检查代理并恢复" else "未连接（连接后自动检查）",
-        enabled = state.phase.name == "CONNECTED",
-        onClick = { graph.controller.recoverNow() },
-    )
-    SheetHint("Wi-Fi 与移动网络互切、断网再恢复时：合并重复回调 → 确认链路可用 → 多目标确认当前代理 → 仅在代理不可达时做一次内部软重载并退避重试。手动断开、撤权或切直连会立即取消恢复，绝不自动重新连接。")
+    if (connected) {
+        Spacer(Modifier.height(12.dp))
+        PrimaryButton(text = "重新检查", onClick = { graph.controller.recoverNow() })
+    }
 }

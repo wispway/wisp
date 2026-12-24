@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Confirms underlying link first, then active proxy reachability, and only then performs a soft reload.
@@ -56,10 +57,13 @@ class NetworkRecoveryCoordinator(
     @Volatile private var cycleJob: Job? = null
     @Volatile private var manualSchemeHold: Boolean = false
     @Volatile private var forceCheck: Boolean = false
+    private var retryRequested = false
+    private var observedNode: String? = null
     private var lastNetworkKey: String? = null
     @Volatile private var observedNetworkKey: String? = null
     private var lastHealthyKey: String? = null
-    private var lastAnnouncedEpoch: Long? = null
+    private var lastAnnouncedSession: Pair<Long, String>? = null
+    private var worker: Job? = null
     private var unregisterEnv: (() -> Unit)? = null
     @Volatile private var started = false
 
@@ -78,7 +82,7 @@ class NetworkRecoveryCoordinator(
             }
             trigger()
         }
-        scope.launch {
+        worker = scope.launch {
             for (ignored in wakeups) {
                 delay(debounceMs)
                 while (wakeups.tryReceive().isSuccess) { /* merge burst */ }
@@ -95,6 +99,8 @@ class NetworkRecoveryCoordinator(
 
     fun stop() {
         onSessionCancelled()
+        worker?.cancel()
+        worker = null
         unregisterEnv?.invoke()
         unregisterEnv = null
         started = false
@@ -108,7 +114,9 @@ class NetworkRecoveryCoordinator(
         manualSchemeHold = false
         forceCheck = false
         lastHealthyKey = null
-        lastAnnouncedEpoch = null
+        lastAnnouncedSession = null
+        retryRequested = false
+        observedNode = null
         _state.update {
             it.copy(
                 phase = RecoveryPhase.IDLE,
@@ -121,8 +129,15 @@ class NetworkRecoveryCoordinator(
     }
 
     fun onSessionEpochStarted(epoch: Long) {
-        if (lastAnnouncedEpoch == epoch) return
-        lastAnnouncedEpoch = epoch
+        val session = host.activeSession() ?: return
+        if (session.epoch != epoch) return
+        val identity = epoch to session.profileId
+        if (lastAnnouncedSession == identity) return
+        lastAnnouncedSession = identity
+        observedNode = session.activeNodeId
+        lastNetworkKey = observedNetworkKey
+        retryRequested = false
+        _state.value = RecoveryUiState()
         generation.incrementAndGet()
         cycleJob?.cancel()
         lastHealthyKey = null
@@ -130,20 +145,37 @@ class NetworkRecoveryCoordinator(
         trigger()
     }
 
+    fun onGroupsChanged() {
+        val session = host.activeSession() ?: return
+        if (lastAnnouncedSession != (session.epoch to session.profileId) || observedNode == session.activeNodeId) return
+        observedNode = session.activeNodeId
+        lastHealthyKey = null
+        retryRequested = false
+        _state.update { it.copy(phase = RecoveryPhase.IDLE, statusText = null, attempt = 0) }
+        notifySettingsChanged()
+    }
+
     fun onManualSchemeSelected() {
+        generation.incrementAndGet()
+        cycleJob?.cancel()
         manualSchemeHold = true
+        lastNetworkKey = observedNetworkKey
+        _state.update { it.copy(phase = RecoveryPhase.IDLE, statusText = null, overrideScheme = null, appliedOverrideScheme = null) }
         trigger()
     }
 
     fun notifyNetworkOrPermissionChanged() = trigger()
 
     fun notifySettingsChanged() {
+        generation.incrementAndGet()
+        cycleJob?.cancel()
         forceCheck = true
         trigger()
     }
 
     fun recoverNow() {
-        manualSchemeHold = false
+        if (host.activeSession() == null) return
+        retryRequested = true
         forceCheck = true
         trigger()
     }
@@ -155,7 +187,7 @@ class NetworkRecoveryCoordinator(
     private fun isCurrent(gen: Long, epoch: Long): Boolean {
         if (generation.get() != gen || !scope.isActive) return false
         val s = host.activeSession() ?: return false
-        return s.epoch == epoch
+        return s.epoch == epoch && lastAnnouncedSession == (epoch to s.profileId)
     }
 
     private suspend fun runCycleSafely() {
@@ -178,12 +210,15 @@ class NetworkRecoveryCoordinator(
             _state.update { it.copy(phase = RecoveryPhase.IDLE, statusText = null, overrideScheme = null, appliedOverrideScheme = null) }
             return
         }
+        if (!isCurrent(gen, initialSession.epoch)) return
         val cycleStart = clock()
         var net = env.current()
         val netKey = net?.changeKey
         val previousKey = lastNetworkKey
         lastNetworkKey = netKey
         val networkChanged = previousKey != netKey
+        val repair = networkChanged || retryRequested || state.value.phase == RecoveryPhase.WAITING_NETWORK
+        retryRequested = false
         val force = forceCheck
         forceCheck = false
         if (networkChanged) manualSchemeHold = false
@@ -192,10 +227,16 @@ class NetworkRecoveryCoordinator(
         var backoffIndex = 0
         var reloads = 0
         var didReload = false
-        val wasHealthyBefore = lastHealthyKey == netKey && !networkChanged && !force
+        val wasHealthyBefore = lastHealthyKey == netKey && !repair && !force
         val settingsAtStart = settingsProvider()
+        if (!isCurrent(gen, initialSession.epoch)) return
         val initialTarget = NetworkPolicyRules.resolveTargetScheme(net, settingsAtStart, initialSession.persistedScheme, manualSchemeHold)
 
+        // Repeated OS callbacks must not restart a failed or inconclusive check on the same link.
+        if (!repair && !force && net?.connected == true &&
+            (state.value.phase == RecoveryPhase.UNCONFIRMED || state.value.phase == RecoveryPhase.FAILED) &&
+            (initialSession.mode != ProxyMode.RULE || initialSession.appliedScheme == initialTarget)
+        ) return
         // Duplicate callbacks on an already-confirmed network with the right scheme: no probe, no reload.
         if (wasHealthyBefore && net?.connected == true &&
             (initialSession.mode != ProxyMode.RULE || initialSession.appliedScheme == initialTarget)
@@ -219,6 +260,7 @@ class NetworkRecoveryCoordinator(
                 return
             }
             val settings = settingsProvider()
+            if (!isCurrent(gen, session.epoch)) return
             net = env.current()
             val label = net?.label ?: "无可用网络"
             val targetScheme = NetworkPolicyRules.resolveTargetScheme(net, settings, session.persistedScheme, manualSchemeHold)
@@ -249,6 +291,8 @@ class NetworkRecoveryCoordinator(
                         overrideScheme = overrideTarget,
                     )
                 }
+                if (reloads >= NetworkPolicyRules.MAX_RELOADS_PER_CYCLE) break
+                reloads++
                 val ok = host.softReload(session.epoch, targetScheme, "按网络调整分流")
                 if (!isCurrent(gen, session.epoch)) return
                 if (!ok) {
@@ -265,41 +309,55 @@ class NetworkRecoveryCoordinator(
 
             // 3. Confirm active proxy reachability through multi-target probe.
             val nodeId = session.activeNodeId
-            if (nodeId != null) {
+            if (nodeId == null) {
+                _state.update { it.copy(phase = RecoveryPhase.IDLE, statusText = null, networkLabel = label,
+                    overrideScheme = overrideTarget, appliedOverrideScheme = overrideTarget) }
+                return
+            }
+            _state.update {
+                it.copy(
+                    phase = RecoveryPhase.CONFIRMING,
+                    networkLabel = label,
+                    statusText = if (retries == 0) "正在确认代理连接…" else "正在重试代理确认（第 $retries 次）…",
+                    overrideScheme = overrideTarget,
+                )
+            }
+            val reachable = host.probeProxy(nodeId, probeTimeoutMs)
+            if (!isCurrent(gen, session.epoch)) return
+            if (reachable) {
+                lastHealthyKey = net?.changeKey
+                val countsAsRecovery = networkChanged || retries > 0 || didReload
+                val elapsed = (clock() - cycleStart).coerceAtLeast(0L)
                 _state.update {
                     it.copy(
-                        phase = RecoveryPhase.CONFIRMING,
+                        phase = if (countsAsRecovery) RecoveryPhase.RECOVERED else RecoveryPhase.IDLE,
                         networkLabel = label,
-                        statusText = if (retries == 0) "正在确认代理连接…" else "正在重试代理确认（第 $retries 次）…",
+                        statusText = null,
+                        attempt = retries,
+                        lastRecoveryMs = if (countsAsRecovery) elapsed else it.lastRecoveryMs,
+                        lastRetries = if (countsAsRecovery) retries else it.lastRetries,
+                        lastRecoveryAtMs = if (countsAsRecovery) clock() else it.lastRecoveryAtMs,
                         overrideScheme = overrideTarget,
+                        appliedOverrideScheme = overrideTarget,
                     )
                 }
-                val reachable = host.probeProxy(nodeId, probeTimeoutMs)
-                if (!isCurrent(gen, session.epoch)) return
-                if (reachable) {
-                    lastHealthyKey = net?.changeKey
-                    val countsAsRecovery = networkChanged || retries > 0 || didReload
-                    val elapsed = (clock() - cycleStart).coerceAtLeast(0L)
-                    _state.update {
-                        it.copy(
-                            phase = if (countsAsRecovery) RecoveryPhase.RECOVERED else RecoveryPhase.IDLE,
-                            networkLabel = label,
-                            statusText = null,
-                            attempt = retries,
-                            lastRecoveryMs = if (countsAsRecovery) elapsed else it.lastRecoveryMs,
-                            lastRetries = if (countsAsRecovery) retries else it.lastRetries,
-                            lastRecoveryAtMs = if (countsAsRecovery) clock() else it.lastRecoveryAtMs,
-                            overrideScheme = overrideTarget,
-                            appliedOverrideScheme = overrideTarget,
-                        )
-                    }
-                    if (countsAsRecovery) {
-                        host.recordEvent("切网恢复完成：耗时 ${elapsed} ms，重试 $retries 次" + if (reloads > 0) "，软重载 $reloads 次" else "")
-                    }
-                    return
+                if (countsAsRecovery) {
+                    host.recordEvent("切网恢复完成：耗时 ${elapsed} ms，重试 $retries 次" + if (reloads > 0) "，软重载 $reloads 次" else "")
                 }
+                return
             }
 
+            // Test sites can be unavailable even while the user's connections work. A passive
+            // check (including first connect or a new outbound) must not restart the service.
+            if (!repair) {
+                _state.update { it.copy(
+                    phase = RecoveryPhase.UNCONFIRMED,
+                    statusText = "测试目标未响应",
+                    appliedOverrideScheme = overrideTarget,
+                ) }
+                return
+            }
+            lastHealthyKey = null
             // Probe failed: retry with backoff and at most a few soft reloads; never fall back silently to DIRECT.
             retries++
             if (retries >= NetworkPolicyRules.MAX_ROUNDS) break
@@ -313,10 +371,10 @@ class NetworkRecoveryCoordinator(
                         attempt = retries,
                     )
                 }
+                reloads++
                 val ok = host.softReload(session.epoch, targetScheme, "切网恢复")
                 if (!isCurrent(gen, session.epoch)) return
                 if (ok) {
-                    reloads++
                     didReload = true
                     _state.update { it.copy(appliedOverrideScheme = overrideTarget) }
                 } else {
@@ -350,20 +408,14 @@ class NetworkRecoveryCoordinator(
 
     /** Returns true to continue retry loop, false if session cancelled while backing off. */
     private suspend fun backoffOrInterrupt(waitMs: Long): Boolean {
-        var remaining = waitMs.coerceAtLeast(1L)
-        while (remaining > 0L) {
-            if (!scope.isActive || coroutineContextJobCancelled()) return false
-            val step = minOf(60L, remaining)
-            delay(step)
-            remaining -= step
-            if (wakeups.tryReceive().isSuccess) {
-                while (wakeups.tryReceive().isSuccess) { /* drain burst */ }
-                break
-            }
+        val interrupted = withTimeoutOrNull(waitMs.coerceAtLeast(1L)) {
+            do { wakeups.receive() } while (!forceCheck)
+            true
+        }
+        if (interrupted == true) {
+            trigger()
+            return false
         }
         return host.activeSession() != null
     }
-
-    private fun coroutineContextJobCancelled(): Boolean =
-        cycleJob?.let { !it.isActive && it.isCancelled } == true
 }

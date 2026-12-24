@@ -42,6 +42,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 
 /**
  * Draws the topmost sheet from [stack] over the page: scrim + bottom sheet with 29dp top corners
@@ -190,12 +191,8 @@ fun SheetRow(
     val c = LocalWispColors.current
     val base = Modifier.fillMaxWidth().heightIn(min = 57.dp)
     val mod = if (onClick != null) {
-        base.clickable(
-            interactionSource = remember { MutableInteractionSource() },
-            indication = null,
-            role = if (checked != null) Role.RadioButton else Role.Button,
-            onClick = onClick,
-        )
+        base.pressFeedback(onClick, role = if (checked != null) Role.RadioButton else Role.Button)
+            .then(if (checked != null) Modifier.semantics { selected = checked } else Modifier)
     } else base
     Row(
         modifier = mod.padding(horizontal = pad, vertical = 12.dp),
@@ -206,7 +203,7 @@ fun SheetRow(
             if (checked) {
                 androidx.compose.material3.Icon(
                     WispIcons.Check,
-                    contentDescription = "已选中",
+                    contentDescription = null,
                     tint = c.accent,
                     modifier = Modifier.padding(end = 2.dp).height(21.dp),
                 )
