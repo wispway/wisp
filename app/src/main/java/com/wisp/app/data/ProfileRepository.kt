@@ -135,6 +135,7 @@ class ProfileRepository(
     private val policyStore: PolicyStore,
     private val nodePrefs: NodePrefsStore,
     private val kernelCheck: suspend (String) -> Unit,
+    private val temporaryRuleStore: TemporaryRuleStore? = null,
 ) {
     private val mutex = Mutex()
     private val _index = MutableStateFlow(ProfileIndex())
@@ -143,6 +144,8 @@ class ProfileRepository(
     val currentConfig: StateFlow<WispConfig?> = _currentConfig.asStateFlow()
 
     fun exportsDir() = store.exportsDir()
+
+    fun exposePolicyStore(): PolicyStore = policyStore
 
     private fun effective(config: WispConfig): WispConfig = config.withNodePrefs(nodePrefs.prefsFor(config.id))
 
@@ -796,7 +799,9 @@ class ProfileRepository(
         selections: Map<String, String>,
         slot: RuntimeSlot = RuntimeSlot.FIRST,
         scheme: String? = null,
-    ): CompiledRuntime = compileWith(config, manifest, mode, settings, selections, slot, scheme = scheme)
+        policy: ProfilePolicy? = null,
+        temporaryRules: List<com.wisp.core.policy.TemporaryException>? = null,
+    ): CompiledRuntime = compileWith(config, manifest, mode, settings, selections, slot, scheme = scheme, policy = policy, temporaryRules = temporaryRules)
 
     /** Only for an inactive slot: never overwrite the current service's rules or cache. */
     suspend fun writeRuntimeFiles(compiled: CompiledRuntime) = withContext(Dispatchers.IO) {
@@ -822,6 +827,7 @@ class ProfileRepository(
         scheme: String? = null,
         policy: ProfilePolicy? = null,
         adSettings: AdSettings? = null,
+        temporaryRules: List<com.wisp.core.policy.TemporaryException>? = null,
     ): CompiledRuntime = withContext(Dispatchers.Default) {
         val entries = resources.readEntries(manifest)
         val geoip = LinkedHashMap<String, ByteArray>()
@@ -849,6 +855,7 @@ class ProfileRepository(
             policy = policy ?: policyStore.policyFor(config.id),
             adSettings = adSettings ?: policyStore.adSettings(),
             scheme = effectiveScheme,
+            temporaryRules = temporaryRules ?: temporaryRuleStore?.activeFor(config.id).orEmpty(),
         )
         CompiledRuntime(slot, result.configJson, result.ruleSetFiles, result.warnings, result.appliedPolicy)
     }

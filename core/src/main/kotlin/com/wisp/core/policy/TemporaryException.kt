@@ -1,0 +1,143 @@
+package com.wisp.core.policy
+
+import com.wisp.core.model.RuleTypes
+import com.wisp.core.model.Targets
+import java.net.InetAddress
+import kotlinx.serialization.Serializable
+
+/**
+ * Per-profile temporary routing exception (PRD §3.6 C, CONTRACT §11 C).
+ * Applies only in rule mode, after the ad layer and before personal rules.
+ * - expiresAtMs == null: scoped to one VPN session ([sessionId]); internal reloads keep it,
+ *   manual disconnect / reconnect / revoke ends it.
+ * - expiresAtMs != null: absolute deadline; process restarts never extend it.
+ */
+@Serializable
+data class TemporaryException(
+    val id: String,
+    val profileId: String,
+    /** RuleTypes.DOMAIN (exact domain) or RuleTypes.IP_CIDR (/32 or /128 literal). */
+    val type: String,
+    val value: String,
+    /** Targets.DIRECT, Targets.REJECT or PolicyTargets.PROXY. */
+    val target: String,
+    val port: Int? = null,
+    val expiresAtMs: Long? = null,
+    val sessionId: String = "",
+) {
+    fun isExpired(nowMs: Long): Boolean = expiresAtMs != null && nowMs >= expiresAtMs
+}
+
+object TemporaryRules {
+    val allowedTargets = setOf(Targets.DIRECT, Targets.REJECT, PolicyTargets.PROXY)
+    private val fakeRange = requireNotNull(IpPrefix.parse("198.18.0.0/15"))
+
+    fun isFakeIpHost(host: String): Boolean {
+        val bytes = parseIpAddress(host.trim().removeSurrounding("[", "]")) ?: return false
+        return fakeRange.contains(bytes)
+    }
+
+    /** Extracts a bare host from `domain:443`, `ip:port`, `[v6]:port`, URL or bare literal. */
+    fun extractHost(raw: String): String? {
+        var s = raw.trim()
+        if (s.isEmpty() || s == "未知") return null
+        if (s.contains("://")) {
+            return PolicyQuery.normalizeQueryHost(s)
+        }
+        if (s.startsWith("[")) {
+            val end = s.indexOf(']')
+            if (end <= 1) return null
+            val inside = s.substring(1, end)
+            return inside.takeIf { parseIpAddress(it) != null }
+        }
+        val colons = s.count { it == ':' }
+        if (colons == 1) {
+            val p = s.substringAfter(':')
+            if (p.all { it.isDigit() } && p.isNotEmpty()) s = s.substringBefore(':')
+        }
+        return s.takeIf { it.isNotEmpty() }
+    }
+
+    /**
+     * Builds an exact temporary exception. Never builds from Fake-IP space; domains are exact
+     * (not suffix), IP literals become /32 (IPv4) or /128 (IPv6).
+     */
+    fun create(
+        id: String,
+        profileId: String,
+        host: String,
+        target: String,
+        nowMs: Long,
+        expiresAtMs: Long?,
+        sessionId: String,
+        port: Int? = null,
+    ): TemporaryException? {
+        if (profileId.isBlank() || id.isBlank()) return null
+        if (target !in allowedTargets) return null
+        if (port != null && port !in 1..65535) return null
+        if (expiresAtMs != null && expiresAtMs <= nowMs) return null
+        val rawBare = extractHost(host) ?: return null
+        // Accept a canonical single-host CIDR (e.g. UI preview "10.0.2.2/32") without ever widening.
+        val bare = if (rawBare.contains('/')) {
+            val prefix = IpPrefix.parse(rawBare) ?: return null
+            val hostBits = if (prefix.bytes.size == 4) 32 else 128
+            if (prefix.bits != hostBits) return null
+            val addr = InetAddress.getByAddress(prefix.bytes).hostAddress ?: return null
+            addr
+        } else {
+            rawBare
+        }
+        val ip = parseIpAddress(bare)
+        if (ip != null) {
+            if (fakeRange.contains(ip)) return null
+            val canonical = runCatching { InetAddress.getByAddress(ip).hostAddress }.getOrNull() ?: return null
+            val cidr = "$canonical/" + if (ip.size == 4) "32" else "128"
+            IpPrefix.parse(cidr) ?: return null
+            return TemporaryException(
+                id = id,
+                profileId = profileId,
+                type = RuleTypes.IP_CIDR,
+                value = cidr,
+                target = target,
+                port = port,
+                expiresAtMs = expiresAtMs,
+                sessionId = sessionId,
+            )
+        }
+        val domain = PolicyQuery.normalizeQueryHost(bare) ?: return null
+        return TemporaryException(
+            id = id,
+            profileId = profileId,
+            type = RuleTypes.DOMAIN,
+            value = domain,
+            target = target,
+            port = port,
+            expiresAtMs = expiresAtMs,
+            sessionId = sessionId,
+        )
+    }
+
+    /** Active rules for one profile: timed items by absolute expiry, session items by current VPN session token. */
+    fun activeFor(
+        all: List<TemporaryException>,
+        profileId: String,
+        sessionId: String,
+        nowMs: Long,
+    ): List<TemporaryException> = all.filter { item ->
+        item.profileId == profileId && !item.isExpired(nowMs) &&
+            (item.expiresAtMs != null || (sessionId.isNotEmpty() && item.sessionId == sessionId))
+    }
+
+    fun targetLabel(target: String): String = when (target) {
+        Targets.DIRECT -> "直连"
+        Targets.REJECT -> "拒绝"
+        PolicyTargets.PROXY -> "代理"
+        else -> target
+    }
+
+    /** Converts to a permanent personal rule; port-restricted items cannot be widened silently. */
+    fun toPersonalRule(item: TemporaryException, newId: String): PersonalRule? {
+        if (item.port != null) return null
+        return PersonalRule(id = newId, type = item.type, value = item.value, target = item.target, enabled = true)
+    }
+}

@@ -127,6 +127,9 @@ fun RulesSection(
         sheets = sheets,
     )
 
+    // ---- temporary exceptions (after ad layer, before personal rules)
+    com.wisp.app.feature.connections.TemporaryRuleListPanel(graph, profileId, config)
+
     // ---- personal rules
     Row(verticalAlignment = Alignment.CenterVertically) {
         GroupTitle("个人规则 · ${policy.personalRules.size}", Modifier.weight(1f))
@@ -311,7 +314,11 @@ private fun PolicyQueryPanel(
     val eff = (if (live) state.appliedEffective else state.desiredEffective) ?: remember(config, settings) {
         SettingsResolver.effectiveSettings(config, settings)
     }
-    val result = remember(config, scheme, mode, policy, ads, eff, query, queryApp, applied) {
+    val tempItems by graph.temporaryRuleStore.items.collectAsStateWithLifecycle()
+    val activeTemp = remember(tempItems, profileId, graph.temporaryRuleStore.currentSessionToken()) {
+        graph.temporaryRuleStore.activeFor(profileId)
+    }
+    val result = remember(config, scheme, mode, policy, ads, eff, query, queryApp, applied, activeTemp) {
         if (query.isBlank()) null
         else PolicyQuery.evaluate(
             config = config,
@@ -322,6 +329,7 @@ private fun PolicyQueryPanel(
             settings = eff,
             input = PolicyQueryInput(query, queryApp.ifEmpty { null }),
             appliedPolicy = applied,
+            temporaryRules = activeTemp,
         )
     }
 

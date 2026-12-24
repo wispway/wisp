@@ -27,6 +27,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import com.wisp.core.compile.ProxyMode
+import com.wisp.core.model.Targets
+import com.wisp.core.policy.TemporaryRules
+import com.wisp.core.policy.parseIpAddress
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -406,6 +412,8 @@ private fun FlowSheet(
     val index by graph.repository.index.collectAsStateWithLifecycle()
     val profileId = index.currentId ?: config?.id
     val draft = remember(current.destination) { ruleDraftForDestination(current.destination) }
+    val rawDestHost = remember(current.destinationAddress) { TemporaryRules.extractHost(current.destinationAddress) }
+    val isFakeDest = remember(rawDestHost) { rawDestHost != null && TemporaryRules.isFakeIpHost(rawDestHost) }
     SheetHeader(title = "连接详情", subtitle = current.destination, controller = controller)
     SheetPanel {
         SheetRow(title = "实际走向", value = route)
@@ -416,7 +424,7 @@ private fun FlowSheet(
             .ifBlank { "未知" }
         SheetRow(title = "网络与协议", value = networkLine)
         RowDivider(Modifier.padding(horizontal = 20.dp))
-        SheetRow(title = "命中规则", value = displayRule(current.rule))
+        SheetRow(title = "命中规则", value = current.rule.takeIf { it.isNotBlank() && it != "未知" }?.let { displayRule(it) } ?: "未知（事件未上报）")
         if (current.chain.isNotEmpty()) {
             RowDivider(Modifier.padding(horizontal = 20.dp))
             SheetRow(title = "出站链", value = current.chain.joinToString(" → ") { tag ->
@@ -430,8 +438,98 @@ private fun FlowSheet(
         RowDivider(Modifier.padding(horizontal = 20.dp))
         SheetRow(title = "开始时间", value = formatTime(current.createdAtMs))
         RowDivider(Modifier.padding(horizontal = 20.dp))
+        val pm = context.packageManager
+        val appLabel by produceState(initialValue = "未知", current.packageNames) {
+            value = if (current.packageNames.isEmpty()) "未知" else kotlinx.coroutines.withContext(Dispatchers.IO) {
+                current.packageNames.joinToString("、") { pkg ->
+                    runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
+                }
+            }
+        }
+        SheetRow(
+            title = "来源应用",
+            value = appLabel,
+            subtitle = current.packageNames.joinToString("、").takeIf { it.isNotEmpty() } ?: "内核未上报可确认的包名",
+        )
+        RowDivider(Modifier.padding(horizontal = 20.dp))
+        SheetRow(title = "源地址（含端口）", value = current.source.ifBlank { "未知" })
+        RowDivider(Modifier.padding(horizontal = 20.dp))
+        SheetRow(
+            title = "目标地址",
+            value = current.destinationAddress.ifBlank { current.destination },
+            subtitle = when {
+                current.domain.isNotBlank() && isFakeDest -> "连接原始地址为 Fake-IP 映射，真实域名：${current.domain}"
+                isFakeDest -> "Fake-IP 虚拟地址，非真实目标（不能据此创建规则）"
+                else -> "内核事件上报的原始目标"
+            },
+        )
+        RowDivider(Modifier.padding(horizontal = 20.dp))
         SheetRow(title = "连接 ID", value = current.id, titleColor = c.mid)
     }
+    Text(
+        "命中规则与实际走向取自内核连接事件（非规则查询预测）。下方临时例外只影响新建连接，不会自动断开这条连接。",
+        style = WispType.caption,
+        color = c.mid,
+        lineHeight = 19.sp,
+        modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp),
+    )
+    // Temporary exception section (PRD §3.6 C)
+    run {
+        val st by graph.controller.state.collectAsStateWithLifecycle()
+        val runProfileId = st.runningProfileId ?: profileId
+        val domainHost = current.domain.trim().takeIf { it.isNotEmpty() && parseIpAddress(it) == null && !TemporaryRules.isFakeIpHost(it) }
+        val ipHost = rawDestHost?.takeIf { parseIpAddress(it) != null && !TemporaryRules.isFakeIpHost(it) }
+        var hostKind by remember(current.id, domainHost, ipHost) { mutableStateOf(if (domainHost != null) 0 else 1) }
+        val chosenHost = if (hostKind == 0 && domainHost != null) domainHost else (ipHost ?: domainHost)
+        val chosenExact = chosenHost?.let { h ->
+            if (parseIpAddress(h) != null) {
+                val b = parseIpAddress(h)!!
+                val ipStr = runCatching { java.net.InetAddress.getByAddress(b).hostAddress }.getOrNull()
+                (if (b.size == 4) "$ipStr/32" else "$ipStr/128")
+            } else h.lowercase().removeSuffix(".")
+        }
+        val isLiveRule = st.phase == ConnPhase.CONNECTED && (st.activeMode ?: st.mode) == ProxyMode.RULE
+        GroupTitle("临时改一次 · 仅规则模式生效", Modifier.padding(start = 0.dp, top = 12.dp, bottom = 6.dp))
+        if (domainHost != null && ipHost != null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 4.dp)) {
+                ChoiceChip(text = "精确域名", selected = hostKind == 0, onClick = { hostKind = 0 })
+                ChoiceChip(text = "精确 IP（/32）", selected = hostKind == 1, onClick = { hostKind = 1 })
+            }
+        }
+        if (isLiveRule && chosenHost != null) {
+            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+                listOf(Targets.DIRECT to "临时直连", com.wisp.core.policy.PolicyTargets.PROXY to "临时代理", Targets.REJECT to "临时拒绝").forEach { (tgt, label) ->
+                    RowAction(label, onClick = {
+                        if (runProfileId != null) {
+                            controller.replace(SheetSpec("temp-new-${current.id}-$tgt") { ctl ->
+                                TemporaryExceptionSheet(
+                                    graph = graph,
+                                    profileId = runProfileId,
+                                    config = config,
+                                    hostValue = chosenHost,
+                                    initialTarget = tgt,
+                                    actualRouteLabel = route,
+                                    controller = ctl,
+                                )
+                            })
+                        }
+                    })
+                    Spacer(Modifier.width(16.dp))
+                }
+            }
+            if (runProfileId != null && chosenExact != null) {
+                TemporaryRuleListPanel(graph, runProfileId, config, onlyValue = chosenExact, showTitle = false)
+            }
+        } else {
+            HintText(
+                when {
+                    !isLiveRule -> "临时直连、代理或拒绝只在已连接的规则模式下创建；当前模式不生效。"
+                    else -> "当前仅有 Fake-IP 虚拟地址且没有可确认域名，不能据此建规则。"
+                }
+            )
+        }
+    }
+    Spacer(Modifier.height(8.dp))
     Row(
         modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
         verticalAlignment = Alignment.CenterVertically,

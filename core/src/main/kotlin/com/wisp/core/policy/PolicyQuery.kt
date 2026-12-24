@@ -10,6 +10,7 @@ import java.net.URI
 data class PolicyQueryInput(
     val host: String,
     val appPackage: String? = null,
+    val port: Int? = null,
 )
 
 data class PolicyQueryResult(
@@ -40,6 +41,7 @@ object PolicyQuery {
         input: PolicyQueryInput,
         data: PolicyData = BundledPolicyData.data,
         appliedPolicy: EffectivePolicy? = null,
+        temporaryRules: List<TemporaryException> = emptyList(),
     ): PolicyQueryResult {
         if (config == null) return PolicyQueryResult(error = "没有可用配置")
         val raw = normalizeQueryHost(input.host) ?: return PolicyQueryResult(error = "请输入域名或 IP")
@@ -80,7 +82,7 @@ object PolicyQuery {
         if (ip != null && settings.fakeIp && isFakeIp(ip)) {
             return PolicyQueryResult(error = "虚拟 IP 无法判断走向，请查询原域名")
         }
-        val effective = appliedPolicy ?: PolicyEngine.build(config, scheme, policy, adSettings, data, settings.appRoutingSupported)
+        val effective = appliedPolicy ?: PolicyEngine.build(config, scheme, policy, adSettings, data, settings.appRoutingSupported, temporaryRules)
 
         // 1. Ad layer: allow list only skips this layer; then custom reject, then built-in reject.
         val ad = effective.adFilter
@@ -131,7 +133,7 @@ object PolicyQuery {
                         conditions += "按域名查询：实际解析若命中「${entry.source}」将得到该规则去向"
                         continue
                     }
-                    if (entry.layer == PolicyLayer.ORIGINAL || entry.layer == PolicyLayer.PERSONAL) {
+                    if (entry.layer == PolicyLayer.ORIGINAL || entry.layer == PolicyLayer.PERSONAL || entry.layer == PolicyLayer.TEMPORARY) {
                         matched = IpPrefix.parse(cond.value)?.contains(ip!!) == true
                     }
                 }
@@ -170,6 +172,13 @@ object PolicyQuery {
                         continue
                     }
                     matched = data.domesticIps.any { it.contains(ip!!) }
+                }
+            }
+            if (matched && entry.port != null) {
+                if (input.port != null && input.port != entry.port) {
+                    matched = false
+                } else if (input.port == null) {
+                    conditions += "临时例外限端口 ${entry.port}（查询未指定端口）"
                 }
             }
             if (matched) {

@@ -64,6 +64,7 @@ object Compiler {
         adSettings: AdSettings = AdSettings(),
         scheme: String? = null,
         policyData: PolicyData = BundledPolicyData.data,
+        temporaryRules: List<com.wisp.core.policy.TemporaryException> = emptyList(),
     ): CompileResult {
         require(mode != ProxyMode.DIRECT) { "direct mode does not compile a config" }
         val warnings = mutableListOf<Diagnostic>()
@@ -95,7 +96,8 @@ object Compiler {
         }
 
         val effective: EffectivePolicy? = if (ruleMode) {
-            PolicyEngine.build(config, scheme, policy, adSettings, policyData, settings.appRoutingSupported).also { warnings += it.warnings }
+            PolicyEngine.build(config, scheme, policy, adSettings, policyData, settings.appRoutingSupported, temporaryRules)
+                .also { warnings += it.warnings }
         } else null
         var useDomesticDomainsSet = false
         var useDomesticIpsSet = false
@@ -206,7 +208,7 @@ object Compiler {
                     }
                 }
                 val target = PolicyEngine.outboundTag(entry.target, config) ?: config.defaultProxy
-                val ruleJson = policyRuleJson(fields, target)
+                val ruleJson = policyRuleJson(fields, target, entry.port)
                 val matchesIp = when (cond) {
                     is PolicyCondition.IpCidr, is PolicyCondition.GeoIp -> true
                     is PolicyCondition.RuleSet -> convertedRuleSets[cond.id]?.matchesIp == true
@@ -390,8 +392,13 @@ object Compiler {
     private fun policyWhere(entry: PolicyEntry): String =
         if (entry.ruleId != null) "rules.${entry.ruleId}" else "policy.${entry.layer.name.lowercase()}"
 
-    private fun policyRuleJson(fields: Map<String, List<String>>, target: String): JsonObject = buildJsonObject {
+    private fun policyRuleJson(
+        fields: Map<String, List<String>>,
+        target: String,
+        port: Int? = null,
+    ): JsonObject = buildJsonObject {
         for ((k, v) in fields) putJsonArray(k) { v.forEach { add(JsonPrimitive(it)) } }
+        if (port != null) putJsonArray("port") { add(JsonPrimitive(port)) }
         if (target == Targets.REJECT) {
             put("action", "reject")
         } else {

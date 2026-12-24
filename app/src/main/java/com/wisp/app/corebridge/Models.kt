@@ -51,6 +51,7 @@ data class CoreConnection(
     val upload: Long,
     val download: Long,
     val createdAtMs: Long,
+    val packageNames: List<String> = emptyList(),
 )
 
 interface CoreEventListener {

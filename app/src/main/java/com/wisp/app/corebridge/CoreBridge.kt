@@ -308,6 +308,16 @@ class CoreBridge(private val context: Context) {
                         while (chainIterator.hasNext()) chain += chainIterator.next() ?: ""
                     }
                     val created = c.getCreatedAt().let { if (it in 1..9_999_999_999L) it * 1000 else it }
+                    val packages = runCatching {
+                        val pi = c.getProcessInfo() ?: return@runCatching emptyList<String>()
+                        val pkgIt = pi.packageNames() ?: return@runCatching emptyList<String>()
+                        val out = LinkedHashSet<String>()
+                        while (pkgIt.hasNext()) {
+                            val p = pkgIt.next()?.trim().orEmpty()
+                            if (p.isNotEmpty()) out.add(p)
+                        }
+                        out.toList()
+                    }.getOrDefault(emptyList())
                     list += CoreConnection(
                         id = c.getID() ?: "",
                         inbound = c.getInbound() ?: "",
@@ -324,6 +334,7 @@ class CoreBridge(private val context: Context) {
                         upload = c.getUplinkTotal(),
                         download = c.getDownlinkTotal(),
                         createdAtMs = created,
+                        packageNames = packages,
                     )
                 }
                 if (active()) listener?.onConnections(list)

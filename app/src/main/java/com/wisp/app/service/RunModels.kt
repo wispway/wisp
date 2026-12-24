@@ -121,6 +121,14 @@ data class ConnectionUi(
     val upload: Long,
     val download: Long,
     val createdAtMs: Long,
+    /** Confirmed package names from the kernel processInfo event; empty = unknown. */
+    val packageNames: List<String> = emptyList(),
+    /** Kernel event's sniffed/real domain (blank when connecting by raw IP). */
+    val domain: String = "",
+    /** Raw event destination (ip:port or domain:port), kept distinct from Fake-IP mapping. */
+    val destinationAddress: String = "",
+    /** Raw event source (ip:port). */
+    val source: String = "",
 )
 
 fun CoreConnection.toUi(): ConnectionUi = ConnectionUi(
@@ -134,6 +142,10 @@ fun CoreConnection.toUi(): ConnectionUi = ConnectionUi(
     upload = upload,
     download = download,
     createdAtMs = createdAtMs,
+    packageNames = packageNames,
+    domain = domain,
+    destinationAddress = destination,
+    source = source,
 )
 
 fun formatBytes(bytes: Long): String {

@@ -7,7 +7,7 @@ import com.wisp.core.model.RuleTypes
 import com.wisp.core.model.Targets
 import com.wisp.core.model.WispConfig
 
-enum class PolicyLayer { PERSONAL, APP, SCHEME, ORIGINAL }
+enum class PolicyLayer { PERSONAL, APP, SCHEME, ORIGINAL, TEMPORARY }
 
 sealed interface PolicyCondition {
     data class DomainExact(val value: String) : PolicyCondition
@@ -52,6 +52,8 @@ data class PolicyEntry(
     val fallback: Boolean = false,
     /** Original rule's no-resolve option (null for personal/app entries). */
     val noResolve: Boolean? = null,
+    /** Optional exact destination port (used by temporary exceptions). */
+    val port: Int? = null,
 )
 
 data class AdFilterPlan(
@@ -92,6 +94,7 @@ object PolicyEngine {
         adSettings: AdSettings = AdSettings(),
         data: PolicyData = BundledPolicyData.data,
         appRoutingSupported: Boolean = true,
+        temporaryRules: List<TemporaryException> = emptyList(),
     ): EffectivePolicy {
         val normalizedScheme = Scheme.normalize(scheme)
         val warnings = mutableListOf<Diagnostic>()
@@ -144,6 +147,37 @@ object PolicyEngine {
         }
 
         val entries = mutableListOf<PolicyEntry>()
+
+        // 0. Temporary exceptions: emitted after ad layer by Compiler/PolicyQuery, before personal rules.
+        // Caller passes only active rules for this profile; exact match, never widened to suffix.
+        temporaryRules.forEach { rule ->
+            val value = rule.value.trim()
+            val condition: PolicyCondition? = when (rule.type) {
+                com.wisp.core.model.RuleTypes.DOMAIN ->
+                    if (value.isNotEmpty()) PolicyCondition.DomainExact(normalizeDomain(value)) else null
+                com.wisp.core.model.RuleTypes.IP_CIDR, com.wisp.core.model.RuleTypes.IP_CIDR6 ->
+                    if (IpPrefix.parse(value) != null) PolicyCondition.IpCidr(value) else null
+                else -> null
+            }
+            if (condition == null || rule.target !in TemporaryRules.allowedTargets) {
+                warnings += Diagnostic(
+                    Codes.W_POLICY_TARGET_FALLBACK, "policy.temporary.${rule.id}",
+                    "临时例外「${rule.value}」的匹配值或目标无效，已跳过",
+                )
+                return@forEach
+            }
+            entries += PolicyEntry(
+                layer = PolicyLayer.TEMPORARY,
+                condition = condition,
+                target = resolve(rule.target, "临时例外").let {
+                    if (rule.target == PolicyTargets.PROXY) PolicyTarget.PROXY else it.target
+                },
+                source = "临时例外 · ${TemporaryRules.targetLabel(rule.target)}",
+                ruleId = rule.id,
+                noResolve = if (condition is PolicyCondition.IpCidr) true else null,
+                port = rule.port,
+            )
+        }
 
         // 1. Personal rules, top to bottom.
         policy.personalRules.forEach { rule ->

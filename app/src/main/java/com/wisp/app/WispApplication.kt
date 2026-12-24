@@ -35,6 +35,7 @@ class AppGraph(val app: Application) {
     val settingsStore = SettingsStore(app)
     val groupStrategyStore = com.wisp.app.data.GroupStrategyStore(app)
     val policyStore = PolicyStore(app.filesDir)
+    val temporaryRuleStore = com.wisp.app.data.TemporaryRuleStore(app.filesDir)
     val store = ProfileStore(app.filesDir)
     val maintenanceStore = MaintenanceStore(app.filesDir)
     val nodePrefs = NodePrefsStore(app.filesDir)
@@ -58,6 +59,7 @@ class AppGraph(val app: Application) {
         policyStore = policyStore,
         nodePrefs = nodePrefs,
         kernelCheck = { json -> bridge.checkConfig(json) },
+        temporaryRuleStore = temporaryRuleStore,
     )
     val controller = RunController(
         app = app,
@@ -77,6 +79,7 @@ class AppGraph(val app: Application) {
         networkEnv = com.wisp.app.service.network.AndroidNetworkEnvironment(app),
         nodeProbe = nodeProbe,
         groupStrategyStore = groupStrategyStore,
+        temporaryRuleStore = temporaryRuleStore,
     )
     val ready = CompletableDeferred<Unit>()
 
@@ -88,6 +91,7 @@ class AppGraph(val app: Application) {
             try {
                 runCatching { settingsStore.ensureProbeSecret() }
                 runCatching { policyStore.initialize() }
+                runCatching { temporaryRuleStore.initialize() }
                 runCatching { maintenanceStore.initialize() }
                 runCatching { nodePrefs.initialize() }
                 runCatching { usageStore.initialize() }

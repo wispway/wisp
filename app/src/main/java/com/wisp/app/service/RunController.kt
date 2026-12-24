@@ -100,6 +100,7 @@ class RunController(
     private val nodeProbe: NodeProbe? = null,
     private val networkClock: () -> Long = { System.currentTimeMillis() },
     private val groupStrategyStore: GroupStrategyStore? = null,
+    private val temporaryRuleStore: com.wisp.app.data.TemporaryRuleStore? = null,
 ) : CoreEventListener {
     private val _state = MutableStateFlow(RunState())
     val state: StateFlow<RunState> = _state.asStateFlow()
@@ -302,11 +303,106 @@ class RunController(
         }
     }
 
+    val temporaryCoordinator: com.wisp.app.service.temporary.TemporaryRuleCoordinator? =
+        temporaryRuleStore?.let { store ->
+            repositoryPolicyStore()?.let { policyStore ->
+                com.wisp.app.service.temporary.TemporaryRuleCoordinator(
+                    store = store,
+                    policyStore = policyStore,
+                    host = TemporaryHost(),
+                    clock = networkClock,
+                )
+            }
+        }
+
+    private fun repositoryPolicyStore(): com.wisp.app.data.PolicyStore? =
+        repository.exposePolicyStore()
+
+    private inner class TemporaryHost : com.wisp.app.service.temporary.TemporaryRuleCoordinator.Host {
+        override fun activeContext(): com.wisp.app.service.temporary.TemporaryRuleCoordinator.ActiveContext? {
+            val s = _state.value
+            val session = active ?: return null
+            if (s.phase != ConnPhase.CONNECTED || sessionEpoch != session.epoch) return null
+            val token = temporaryRuleStore?.currentSessionToken().orEmpty()
+            return com.wisp.app.service.temporary.TemporaryRuleCoordinator.ActiveContext(
+                epoch = session.epoch,
+                sessionId = token,
+                profileId = session.profile.summary.id,
+                isRuleMode = session.mode == ProxyMode.RULE && (s.activeMode ?: session.mode) == ProxyMode.RULE,
+            )
+        }
+
+        override suspend fun applyCandidate(
+            epoch: Long,
+            profileId: String,
+            candidateTemp: List<com.wisp.core.policy.TemporaryException>,
+            candidatePolicy: com.wisp.core.policy.ProfilePolicy,
+            commit: suspend () -> Unit,
+        ): Boolean = gate.withLock {
+            val session = active ?: return@withLock false
+            if (sessionEpoch != epoch || session.epoch != epoch || _state.value.phase != ConnPhase.CONNECTED ||
+                session.mode != ProxyMode.RULE || session.profile.summary.id != profileId || transitionJob?.isActive == true
+            ) return@withLock false
+            // Preserve the runtime applied scheme (including per-network auto override) and uptime.
+            val appliedScheme = session.compiled.appliedPolicy?.scheme ?: _state.value.appliedPolicy?.scheme
+            val compiled = try {
+                repository.compileRuntime(
+                    session.profile.config, session.profile.manifest, session.mode, session.effective,
+                    session.selections, session.compiled.slot.alternate(), scheme = appliedScheme,
+                    policy = candidatePolicy, temporaryRules = candidateTemp,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                logStore.add(LogStore.LEVEL_WARN, "临时规则编译失败：${Redactor.sanitize(t.message ?: "")}")
+                return@withLock false
+            }
+            when (val ro = applyReload(session, compiled) {
+                commit()
+                check(isEpochCurrent(epoch)) { "连接已结束" }
+            }) {
+                is ReloadOutcome.Success -> {
+                    if (!isEpochCurrent(epoch)) return@withLock false
+                    active = session.copy(compiled = compiled, warnings = compiled.warnings)
+                    _state.update {
+                        it.copy(
+                            appliedPolicy = compiled.appliedPolicy,
+                            runtimeWarnings = compiled.warnings,
+                            policyDirty = false,
+                            error = null,
+                        )
+                    }
+                    true
+                }
+                is ReloadOutcome.FailedRestored -> {
+                    _state.update { it.copy(banner = "临时规则应用失败，已恢复原规则") }
+                    logStore.add(LogStore.LEVEL_WARN, "临时规则应用失败，已恢复原配置：${Redactor.sanitize(ro.reason)}")
+                    false
+                }
+                is ReloadOutcome.FailedUnrecoverable -> {
+                    fullStopUnrecoverable(ro.newReason, ro.restoreReason)
+                    false
+                }
+            }
+        }
+
+        override fun log(message: String, isWarning: Boolean) {
+            logStore.add(if (isWarning) LogStore.LEVEL_WARN else LogStore.LEVEL_INFO, message)
+        }
+    }
+
+    private fun endTemporarySession() {
+        val store = temporaryRuleStore ?: return
+        store.invalidateSessionNow()
+        scope.launch { store.endSessionCleanup() }
+    }
+
     fun recoverNow() {
         recoveryCoordinator?.recoverNow()
     }
 
     fun start() {
+        temporaryCoordinator?.start(scope)
         groupSelectionCoordinator?.let { gc ->
             gc.start()
             scope.launch {
@@ -478,6 +574,7 @@ class RunController(
 
     fun disconnect() {
         recoveryCoordinator?.onSessionCancelled()
+        endTemporarySession()
         val session = active
         val wasBusy = session != null || _state.value.phase != ConnPhase.DISCONNECTED ||
             pendingConnect != null || transitionJob?.isActive == true
@@ -1179,6 +1276,7 @@ class RunController(
             check(active?.profile?.summary?.id != id) { "配置正在使用中" }
             val next = repository.deleteProfile(id)
             runCatching { groupStrategyStore?.clearForProfile(id) }
+            runCatching { temporaryRuleStore?.clearForProfile(id) }
             val prefs = maintenanceStore.get(id)
             if (prefs.jobId != 0) runCatching { autoUpdateScheduler.cancel(prefs.jobId) }
             runCatching { maintenanceStore.removeProfile(id) }
@@ -1229,6 +1327,7 @@ class RunController(
 
     private fun handleRevoke() {
         recoveryCoordinator?.onSessionCancelled()
+        endTemporarySession()
         val session = active ?: return
         sessionEpoch++
         pendingConnect = null
@@ -1250,6 +1349,7 @@ class RunController(
 
     private suspend fun handleServiceLost() {
         recoveryCoordinator?.onSessionCancelled()
+        endTemporarySession()
         val session = active ?: return
         sessionEpoch++
         active = null
@@ -1330,6 +1430,7 @@ class RunController(
                 return
             }
         }
+        temporaryRuleStore?.beginVpnSession("vpn-${sessionEpoch + 1}")
         val compiled = try {
             repository.compileRuntime(profile.config, profile.manifest, effectiveMode, eff, selRes.selections)
         } catch (t: Throwable) {
@@ -1522,6 +1623,7 @@ class RunController(
 
     private suspend fun onConnectTimeout(epoch: Long) {
         if (!isEpochCurrent(epoch) || _state.value.phase != ConnPhase.CONNECTING) return
+        endTemporarySession()
         val session = active ?: return
         sessionEpoch++
         active = null
@@ -1540,6 +1642,7 @@ class RunController(
     }
 
     private suspend fun cleanupFailedStart(session: ActiveSession, error: UiError?) {
+        endTemporarySession()
         val stale = !isEpochCurrent(session.epoch)
         session.timeoutJob?.cancel()
         if (serviceAwait?.epoch == session.epoch) serviceAwait = null
@@ -1562,6 +1665,7 @@ class RunController(
     }
 
     private fun failConnectMessage(error: UiError?, t: Throwable?) {
+        endTemporarySession()
         if (t != null) logStore.add(LogStore.LEVEL_ERROR, "连接失败：${Redactor.sanitize(t.message ?: t.javaClass.simpleName)}")
         active = null
         _state.update {
