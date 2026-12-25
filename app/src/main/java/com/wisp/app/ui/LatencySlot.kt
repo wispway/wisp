@@ -73,20 +73,27 @@ fun LatencySlot(
         ) {
             when (state) {
                 is SpeedState.Testing -> SmallSpinner(color = c.accent, size = 18.dp)
-                is SpeedState.Success -> Row(verticalAlignment = Alignment.Bottom) {
-                    Text(
-                        state.delayMs.toString(),
-                        style = WispType.stat,
-                        color = c.ink,
-                        maxLines = 1,
-                    )
-                    Spacer(Modifier.width(2.dp))
-                    Text(
-                        "ms",
-                        style = WispType.caption.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                        color = c.mid,
-                        modifier = Modifier.padding(bottom = 2.dp),
-                    )
+                is SpeedState.Success -> {
+                    val delayColor = when {
+                        state.delayMs < 200 -> c.accent
+                        state.delayMs <= 500 -> c.ink
+                        else -> c.warn
+                    }
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            state.delayMs.toString(),
+                            style = WispType.stat,
+                            color = delayColor,
+                            maxLines = 1,
+                        )
+                        Spacer(Modifier.width(2.dp))
+                        Text(
+                            "ms",
+                            style = WispType.caption.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
+                            color = c.mid,
+                            modifier = Modifier.padding(bottom = 2.dp),
+                        )
+                    }
                 }
                 is SpeedState.Failed -> Text(
                     "失败",

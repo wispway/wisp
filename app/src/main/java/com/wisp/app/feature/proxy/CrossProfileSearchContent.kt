@@ -85,7 +85,7 @@ fun CrossProfileSearchContent(
             }
             else -> {
                 hits.forEachIndexed { i, hit ->
-                    if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
+                    if (i > 0) com.wisp.app.ui.InsetDivider(16.dp)
                     CrossHitRow(
                         hit = hit,
                         onClick = {

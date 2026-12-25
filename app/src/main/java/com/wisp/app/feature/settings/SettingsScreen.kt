@@ -395,7 +395,7 @@ private fun DnsSheet(
         },
         modifier = Modifier.padding(top = 16.dp),
     )
-    SheetHint("留空跟随配置。")
+    SheetHint("留空跟随配置")
 }
 
 @Composable
@@ -474,7 +474,7 @@ private fun AboutScreen(
             InsetDivider(16.dp)
             AboutLine("源码", "随分发提供对应版本源码")
             InsetDivider(16.dp)
-            AboutLine("隐私", "数据仅存本机，不上传使用记录或崩溃报告。")
+            AboutLine("隐私", "数据仅保存在本机，不上传使用记录或崩溃报告")
         }
     }
 }
@@ -600,7 +600,7 @@ internal fun PerAppSheet(graph: com.wisp.app.AppGraph, settings: AppSettings, co
     }
     val valid = mode != PerAppMode.ALLOW || allow.isNotEmpty()
     val changed = mode != settings.perAppMode || allow != settings.allowPackages || disallow != settings.disallowPackages
-    if (!valid) SheetHint("至少选择一个应用。")
+    if (!valid) SheetHint("至少选择一个应用")
     if (changed) {
         PrimaryButton(
             text = if (connected) "保存并重载" else "保存", enabled = valid,

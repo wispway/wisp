@@ -18,9 +18,8 @@ import com.wisp.app.data.DefaultProxyResolver
 import com.wisp.app.data.GroupStrategy
 import com.wisp.app.service.ConnPhase
 import com.wisp.app.ui.IconTool
+import com.wisp.app.ui.InsetDivider
 import com.wisp.app.ui.LocalWispColors
-import com.wisp.app.ui.PrimaryButton
-import com.wisp.app.ui.RowDivider
 import com.wisp.app.ui.SheetHeader
 import com.wisp.app.ui.SheetHint
 import com.wisp.app.ui.SheetPanel
@@ -77,18 +76,18 @@ fun GroupStrategySheet(
     )
 
     if (group.type != GroupType.SELECT || nodeMembers.size < 2) {
-        SheetHint("只有包含多个代理节点的手选策略组需要分组策略。")
+        SheetHint("仅包含多个节点的策略组支持分组策略")
         return
     }
 
     SheetPanel {
         val options = listOf(
             Triple(GroupStrategy.MODE_MANUAL, "手动选择", "不自动切换"),
-            Triple(GroupStrategy.MODE_FALLBACK, "优先级故障转移", "按顺序切换，恢复后优先使用靠前的节点"),
+            Triple(GroupStrategy.MODE_FALLBACK, "优先级故障转移", "按顺序切换，恢复后优先切回靠前节点"),
             Triple(GroupStrategy.MODE_AUTO, "延迟自动优选", "优先使用延迟更低的可用节点"),
         )
         options.forEachIndexed { i, (mode, title, sub) ->
-            if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
+            if (i > 0) InsetDivider(16.dp)
             SheetRow(
                 title = title,
                 subtitle = sub,
@@ -115,7 +114,7 @@ fun GroupStrategySheet(
         SheetPanel {
             priority.forEachIndexed { index, nodeId ->
                 val node = config.nodes.firstOrNull { it.id == nodeId } ?: return@forEachIndexed
-                if (index > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
+                if (index > 0) InsetDivider(16.dp)
                 SheetRow(
                     title = "${index + 1}. ${node.name}",
                     subtitle = node.server,

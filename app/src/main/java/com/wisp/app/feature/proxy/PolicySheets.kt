@@ -137,7 +137,7 @@ fun AdBlockSheet(graph: AppGraph, controller: SheetController) {
             }
         },
     )
-    SheetHint("放行只跳过广告过滤，不改变分流去向。", top = 4)
+    SheetHint("放行仅跳过广告拦截，不改变原有分流", top = 4)
 }
 
 // --------------------------------------------------------------------------- app policies
@@ -293,7 +293,7 @@ fun AppPolicySheet(
         opError?.let {
             WispInlineError(text = it, modifier = Modifier.padding(top = 8.dp))
         }
-        if (hasScopeRestriction) SheetHint("代理范围外的应用不进入 VPN，始终直连。", top = 4)
+        if (hasScopeRestriction) SheetHint("代理范围外的应用始终直连", top = 4)
     } else {
         Column(Modifier.padding(horizontal = 2.dp)) {
             WispSearchField(
@@ -380,14 +380,14 @@ fun AppPolicySheet(
         opError?.let {
             WispInlineError(text = it, modifier = Modifier.padding(top = 8.dp))
         }
-        if (hasScopeRestriction) SheetHint("代理范围外的应用不进入 VPN，始终直连。", top = 4)
+        if (hasScopeRestriction) SheetHint("代理范围外的应用始终直连", top = 4)
     }
 
     if (confirmReset) {
         val count = (profileApps.keys + globalApps.keys).size
         WispAlert(
             title = "恢复全部跟随",
-            message = "将清除 $count 个应用的通用及当前配置单独策略，之后按当前分流方案处理。",
+            message = "将清除 $count 个应用的单独分流策略，恢复按当前分流方案处理",
             confirmText = "恢复跟随",
             onConfirm = {
                 confirmReset = false

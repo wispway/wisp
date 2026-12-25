@@ -24,11 +24,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wisp.app.AppGraph
 import com.wisp.app.service.ConnPhase
 import com.wisp.app.ui.GroupTitle
+import com.wisp.app.ui.InsetDivider
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.Panel
 import com.wisp.app.ui.PrimaryButton
 import com.wisp.app.ui.RowAction
-import com.wisp.app.ui.RowDivider
 import com.wisp.app.ui.SheetController
 import com.wisp.app.ui.SheetHeader
 import com.wisp.app.ui.SheetHint
@@ -90,9 +90,9 @@ fun TemporaryExceptionSheet(
     )
     SheetPanel {
         SheetRow(title = "精确匹配", value = preview?.first ?: "无效目标")
-        RowDivider(Modifier.padding(horizontal = 20.dp))
+        InsetDivider(16.dp)
         SheetRow(title = "生效配置", value = config?.name ?: state.runningProfileName ?: "当前配置")
-        RowDivider(Modifier.padding(horizontal = 20.dp))
+        InsetDivider(16.dp)
         SheetRow(title = "当前实际走向", value = actualRouteLabel)
     }
 
@@ -113,7 +113,7 @@ fun TemporaryExceptionSheet(
         )
         if (picking == "target") {
             targets.forEach { (v, label) ->
-                RowDivider(Modifier.padding(horizontal = 20.dp))
+                InsetDivider(16.dp)
                 SheetRow(
                     title = label,
                     checked = target == v,
@@ -121,7 +121,7 @@ fun TemporaryExceptionSheet(
                 )
             }
         }
-        RowDivider(Modifier.padding(horizontal = 20.dp))
+        InsetDivider(16.dp)
         SheetRow(
             title = "有效期",
             value = durations.firstOrNull { it.second == durationMs }?.first ?: "本次会话",
@@ -129,7 +129,7 @@ fun TemporaryExceptionSheet(
         )
         if (picking == "dur") {
             durations.forEach { (label, dur) ->
-                RowDivider(Modifier.padding(horizontal = 20.dp))
+                InsetDivider(16.dp)
                 SheetRow(
                     title = label,
                     checked = durationMs == dur,
@@ -138,7 +138,7 @@ fun TemporaryExceptionSheet(
             }
         }
     }
-    if (!liveRule) SheetHint("请使用规则模式连接。")
+    if (!liveRule) SheetHint("仅在规则模式连接时可用")
     if (error != null) {
         Text(
             error!!,
@@ -208,8 +208,8 @@ fun TemporaryRuleListPanel(
     if (showTitle) GroupTitle("临时例外 · ${active.size}", modifier)
     Panel(padding = androidx.compose.foundation.layout.PaddingValues(0.dp), modifier = modifier.padding(top = 4.dp)) {
         active.forEachIndexed { idx, item ->
-            if (idx > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
-            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
+            if (idx > 0) InsetDivider(16.dp)
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(item.value, style = WispType.bodyStrong.copy(fontWeight = FontWeight.Medium), color = c.ink, modifier = Modifier.weight(1f))
                     Spacer(Modifier.width(8.dp))

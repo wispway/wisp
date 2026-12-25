@@ -178,7 +178,7 @@ private fun UsageTab(graph: AppGraph) {
     if (confirmClear) {
         WispAlert(
             title = "清空流量统计",
-            message = "将删除本机保存的今日、本周、本月汇总，无法恢复；当前连接继续从零累计。",
+            message = "将清除本地保存的今日、本周和本月流量统计，操作不可撤销",
             confirmText = "清空",
             danger = true,
             onConfirm = {
@@ -1174,7 +1174,7 @@ private fun LogsScreen(graph: AppGraph, onBack: () -> Unit) {
 
         if (filteredReversed.isEmpty()) {
             item(key = "log-empty") {
-                HintText(if (logs.isEmpty()) "暂无日志。" else "没有匹配筛选条件的日志。")
+                HintText(if (logs.isEmpty()) "暂无日志" else "没有匹配的日志")
             }
         } else {
             val totalFiltered = filteredReversed.size
@@ -1192,7 +1192,7 @@ private fun LogsScreen(graph: AppGraph, onBack: () -> Unit) {
     privacyAction?.let { action ->
         WispAlert(
             title = "隐私提示",
-            message = "日志文本可能包含访问的域名与节点地址。分享或保存前请确认接收方可信，并避免公开传播。",
+            message = "日志可能包含访问域名与节点地址，请仅分享给可信对象",
             confirmText = if (action == "save") "继续保存" else "继续分享",
             onConfirm = {
                 val text = graph.logStore.exportText(levelFilter, keyword)

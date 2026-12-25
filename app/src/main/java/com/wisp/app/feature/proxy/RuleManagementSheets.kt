@@ -104,7 +104,7 @@ fun PolicyAuditSheet(
 
     if (issues.isEmpty()) {
         SheetPanel {
-            WispEmptyRow("当前个人规则与应用分流没有失效、重复或被遮蔽项。")
+            WispEmptyRow("当前个人规则与应用分流没有异常项")
         }
         return
     }
@@ -435,6 +435,6 @@ fun RuleManageSheet(
         },
     )
     if (tab == 1 && draftProfile.any { !PolicyTargets.isGlobalAllowed(it.target) }) {
-        SheetHint("绑定到特定节点或策略组的规则仅支持保留在当前配置。", top = 2)
+        SheetHint("绑定节点或策略组的规则仅保留在当前配置", top = 2)
     }
 }

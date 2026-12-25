@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -175,19 +174,6 @@ fun policyTargetOptions(config: WispConfig?, includeFollow: Boolean, includeReje
     }
     return out
 }
-
-@Composable
-fun ruleFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedTextColor = LocalWispColors.current.ink,
-    unfocusedTextColor = LocalWispColors.current.ink,
-    focusedContainerColor = LocalWispColors.current.fieldBg,
-    unfocusedContainerColor = LocalWispColors.current.fieldBg,
-    focusedBorderColor = LocalWispColors.current.accent,
-    unfocusedBorderColor = LocalWispColors.current.edge,
-    focusedLabelColor = LocalWispColors.current.accent,
-    unfocusedLabelColor = LocalWispColors.current.mid,
-    cursorColor = LocalWispColors.current.accent,
-)
 
 // --------------------------------------------------------------------------- rule editor
 
@@ -444,13 +430,13 @@ fun PersonalRuleSheet(
         },
     )
     if (targetRequiresProfile) {
-        SheetHint("绑定到特定节点或策略组的规则仅在当前配置生效。", top = 2)
+        SheetHint("绑定节点或策略组的规则仅在当前配置生效", top = 2)
     }
 
     if (confirmDelete) {
         WispAlert(
             title = "删除个人规则",
-            message = "删除「${existing?.value.orEmpty()}」后，该目标将按方案与其他规则处理。",
+            message = "删除「${existing?.value.orEmpty()}」后将恢复按分流方案处理",
             confirmText = "删除",
             danger = true,
             onConfirm = {

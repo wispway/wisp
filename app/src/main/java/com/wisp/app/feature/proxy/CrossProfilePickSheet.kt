@@ -19,6 +19,7 @@ import com.wisp.app.AppGraph
 import com.wisp.app.service.MemberPick
 import com.wisp.app.data.NodePickResult
 import com.wisp.app.service.ConnPhase
+import com.wisp.app.ui.InsetDivider
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.PrimaryButton
 import com.wisp.app.ui.SheetController
@@ -26,7 +27,6 @@ import com.wisp.app.ui.SheetHeader
 import com.wisp.app.ui.SheetHint
 import com.wisp.app.ui.SheetPanel
 import com.wisp.app.ui.SheetRow
-import com.wisp.app.ui.RowDivider
 import com.wisp.app.ui.WispType
 import com.wisp.core.compile.ProxyMode
 import kotlinx.coroutines.launch
@@ -81,9 +81,9 @@ fun CrossProfilePickSheet(
     SheetHeader(title = "切换来源", controller = controller)
     SheetPanel {
         SheetRow(title = "当前来源", value = fromName)
-        RowDivider(Modifier.padding(horizontal = 20.dp))
+        InsetDivider(16.dp)
         SheetRow(title = "新来源", value = target.profileName)
-        RowDivider(Modifier.padding(horizontal = 20.dp))
+        InsetDivider(16.dp)
         SheetRow(
             title = "选择",
             subtitle = target.nodeName,

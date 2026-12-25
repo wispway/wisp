@@ -95,7 +95,7 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
                 Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp)) {
                     Text("还没有可用配置", style = WispType.bodyStrong, color = c.ink)
                     Spacer(Modifier.height(4.dp))
-                    Text("请先在“配置”页导入订阅、分享链接或本地文件。", style = WispType.label, color = c.mid)
+                    Text("请在配置页导入订阅、节点链接或文件", style = WispType.label, color = c.mid)
                 }
             }
         }
@@ -402,7 +402,7 @@ private fun GroupsSection(graph: AppGraph, config: WispConfig, state: RunState, 
     val connected = state.phase == ConnPhase.CONNECTED
     val groups = config.groups
     if (groups.isEmpty()) {
-        HintText("当前配置没有策略组。")
+        HintText("当前配置没有策略组")
         return
     }
     groups.forEach { group ->
@@ -431,7 +431,7 @@ private fun GroupsSection(graph: AppGraph, config: WispConfig, state: RunState, 
                         })
                     },
                 )
-                RowDivider(Modifier.padding(horizontal = 20.dp))
+                InsetDivider(16.dp)
                 val gUi = groupSelectionUi[group.id]
                 if (gUi?.allDown == true) {
                     Text(
@@ -440,12 +440,12 @@ private fun GroupsSection(graph: AppGraph, config: WispConfig, state: RunState, 
                         color = c.warn,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                     )
-                    RowDivider(Modifier.padding(horizontal = 20.dp))
+                    InsetDivider(16.dp)
                 }
             }
             if (actual != null) {
                 InfoLine("实际走向", kernelTargetName(config, actual))
-                RowDivider(Modifier.padding(horizontal = 20.dp))
+                InsetDivider(16.dp)
             }
             // url-test target/interval are built into compilation, not shown as parameter rows (PRD §3.7 B).
             if (group.members.isEmpty()) {

@@ -346,7 +346,7 @@ fun PolicyTransferScreen(
             )
         }
         Text(
-            "不含节点密码、订阅地址与连接记录，仅保存自定义规则、应用分流和广告名单。",
+            "不含节点密码、订阅地址和连接记录",
             style = WispType.caption,
             color = c.mid,
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
@@ -844,7 +844,7 @@ internal fun PolicyImportPreviewSheet(
 
     val removed = previewApplication.summary.removedItems
     if (plan.unsafeReplacement) {
-        SheetHint("备份有无效条目，请改用合并导入，以免清除本机规则。", top = 8)
+        SheetHint("备份含无效条目，建议改用合并导入", top = 8)
     } else if (removed > 0) {
         IssueRow(text = "替换将移除 $removed 项本机规则或应用分流")
     }
@@ -892,7 +892,7 @@ internal fun PolicyImportPreviewSheet(
         },
     )
     if (mode == PolicyImportMode.REPLACE) {
-        SheetHint("替换模式会覆盖所选层级的现有规则，未包含的层级保持不变。", top = 2)
+        SheetHint("替换模式仅覆盖所选层级，其余保持不变", top = 2)
     }
 }
 

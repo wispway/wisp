@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -29,16 +29,16 @@ import com.wisp.app.service.network.RecoveryPhase
 import com.wisp.app.service.network.AndroidNetworkEnvironment
 import com.wisp.app.service.network.NetworkSnapshot
 import com.wisp.app.ui.GroupTitle
+import com.wisp.app.ui.InsetDivider
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.PrimaryButton
-import com.wisp.app.ui.RowDivider
 import com.wisp.app.ui.SheetHeader
 import com.wisp.app.ui.SheetHint
 import com.wisp.app.ui.SheetPanel
 import com.wisp.app.ui.SheetRow
 import com.wisp.app.ui.SheetController
+import com.wisp.app.ui.WispTextField
 import com.wisp.app.ui.WispType
-import androidx.compose.material3.Text
 import com.wisp.core.policy.Scheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -88,14 +88,14 @@ fun WifiSchemeSheet(
         SheetPanel {
             val options = listOf<String?>(null, Scheme.SMART, Scheme.ORIGINAL, Scheme.PROXY_ONLY)
             options.forEachIndexed { index, opt ->
-                if (index > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
+                if (index > 0) InsetDivider(16.dp)
                 SheetRow(
                     title = opt?.let { Scheme.label(it) } ?: "移除该 Wi-Fi 规则",
                     subtitle = when (opt) {
-                        null -> "此 Wi-Fi 下沿用你选择的默认方案"
-                        Scheme.SMART -> "国内与局域网直连，其余走默认代理"
-                        Scheme.ORIGINAL -> "使用订阅自带规则与兜底"
-                        else -> "仅显式指定流量走代理，其余直连"
+                        null -> "此 Wi-Fi 下沿用默认方案"
+                        Scheme.SMART -> "国内与局域网直连，其余走代理"
+                        Scheme.ORIGINAL -> "使用配置自带规则"
+                        else -> "仅指定流量走代理，其余直连"
                     },
                     checked = if (opt == null) liveSettings.wifiSchemeMap[target] == null else liveSettings.wifiSchemeMap[target] == opt,
                     onClick = {
@@ -107,18 +107,18 @@ fun WifiSchemeSheet(
                 )
             }
         }
-        SheetHint("切换当前网络的方案可能中断连接。")
+        SheetHint("切换当前网络方案会重新加载连接")
         SheetRow(title = "返回列表", onClick = { editingSsid = null })
         return
     }
 
     if (!hasLocation) {
         SheetPanel {
-            Column(Modifier.padding(20.dp)) {
-                Text("Wi-Fi 名称需要位置权限才能读取", style = WispType.bodyStrong, color = c.ink)
+            Column(Modifier.padding(16.dp)) {
+                Text("读取 Wi-Fi 名称需要位置权限", style = WispType.bodyStrong, color = c.ink)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "仅用于识别 Wi-Fi，不上传位置。无法读取时沿用默认方案。",
+                    "仅用于识别当前 Wi-Fi，不上传位置",
                     style = WispType.label, color = c.mid,
                 )
                 Spacer(Modifier.height(12.dp))
@@ -150,12 +150,12 @@ fun WifiSchemeSheet(
 
     GroupTitle("已指定的 Wi-Fi", top = 14.dp, bottom = 8.dp)
     if (liveSettings.wifiSchemeMap.isEmpty()) {
-        SheetHint("点当前 Wi-Fi 或输入名称来添加。")
+        SheetHint("点击当前 Wi-Fi 或输入名称添加")
     } else {
         SheetPanel {
             val entries = liveSettings.wifiSchemeMap.entries.sortedBy { it.key }
             entries.forEachIndexed { index, (ssid, scheme) ->
-                if (index > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
+                if (index > 0) InsetDivider(16.dp)
                 SheetRow(
                     title = ssid,
                     value = Scheme.label(scheme),
@@ -167,12 +167,11 @@ fun WifiSchemeSheet(
     }
 
     Spacer(Modifier.height(12.dp))
-    OutlinedTextField(
+    WispTextField(
         value = manualSsid,
         onValueChange = { manualSsid = it },
-        modifier = Modifier.fillMaxWidth(),
-        label = { Text("手动输入 Wi-Fi 名称（SSID）") },
-        singleLine = true,
+        label = "手动输入 Wi-Fi 名称",
+        placeholder = "输入完整名称",
     )
     Spacer(Modifier.height(10.dp))
     PrimaryButton(
@@ -184,7 +183,7 @@ fun WifiSchemeSheet(
             editingSsid = clean
         },
     )
-    SheetHint("手动选择优先，直到下次切网。")
+    SheetHint("手动切换分流优先，直到下次切网")
 }
 
 @Composable
@@ -204,7 +203,7 @@ fun CellularSchemeSheet(
             Scheme.PROXY_ONLY to "仅显式指定流量走代理",
         )
         options.forEachIndexed { index, pair ->
-            if (index > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
+            if (index > 0) InsetDivider(16.dp)
             SheetRow(
                 title = pair.first?.let { Scheme.label(it) } ?: "沿用默认方案",
                 subtitle = pair.second,
@@ -218,7 +217,7 @@ fun CellularSchemeSheet(
             )
         }
     }
-    SheetHint("切换当前网络的方案可能中断连接。")
+    SheetHint("切换当前网络方案会重新加载连接")
 }
 
 @Composable
@@ -234,15 +233,15 @@ fun RecoveryStatusSheet(
     val r = state.recovery
     SheetHeader(title = "切网恢复", controller = controller)
     SheetPanel {
-        SheetRow(title = "当前底层网络", value = current?.label ?: "无可用网络")
-        RowDivider(Modifier.padding(horizontal = 20.dp))
+        SheetRow(title = "当前网络", value = current?.label ?: "无可用网络")
+        InsetDivider(16.dp)
         SheetRow(title = "当前状态", value = when {
             !connected -> "未连接"
             r.phase == RecoveryPhase.RECOVERED -> "已恢复"
             r.phase == RecoveryPhase.FAILED -> "恢复失败"
             else -> r.statusText ?: "自动监控"
         })
-        RowDivider(Modifier.padding(horizontal = 20.dp))
+        InsetDivider(16.dp)
         SheetRow(
             title = "上次恢复耗时",
             value = r.lastRecoveryMs?.let { ms ->

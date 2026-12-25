@@ -32,10 +32,10 @@ import com.wisp.app.data.DiagnosticsProxy
 import com.wisp.app.data.DiagnosticsRunner
 import com.wisp.app.service.ConnPhase
 import com.wisp.app.ui.IconTool
+import com.wisp.app.ui.InsetDivider
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.Panel
 import com.wisp.app.ui.RowAction
-import com.wisp.app.ui.RowDivider
 import com.wisp.app.ui.SmallSpinner
 import com.wisp.app.ui.WispIcons
 import com.wisp.app.ui.WispPage
@@ -169,13 +169,13 @@ private fun ReportContent(report: DiagnosisReport, onRetry: () -> Unit) {
         )
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.fillMaxWidth()) {
             items.forEachIndexed { i, item ->
-                if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
+                if (i > 0) InsetDivider(16.dp)
                 CheckRow(item)
             }
         }
     }
     Text(
-        "DNS 结果来自系统解析，不代表代理端解析。",
+        "DNS 结果来自系统解析，不代表代理端解析",
         style = WispType.caption,
         color = c.mid,
         lineHeight = 19.sp,
@@ -192,7 +192,7 @@ private fun CheckRow(item: DiagnosticCheck) {
         CheckStatus.FAIL -> c.red
         CheckStatus.SKIPPED -> c.mid
     }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 13.dp)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 item.label,

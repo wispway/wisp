@@ -555,7 +555,7 @@ internal fun AppRoutingSheet(
     if (confirmExclude) {
         WispAlert(
             title = "从代理范围排除",
-            message = "排除「${identity.label}」后，其流量与 DNS 将完全绕过 Wisp，对所有配置生效，且不会再出现在连接列表中。",
+            message = "排除「${identity.label}」后将完全绕过代理，对所有配置生效",
             confirmText = "确认排除",
             onConfirm = {
                 confirmExclude = false

@@ -6,9 +6,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -41,16 +38,17 @@ import com.wisp.app.data.withNodePrefs
 import com.wisp.app.data.ProbeRanking
 import com.wisp.app.ui.GroupTitle
 import com.wisp.app.ui.IconTool
+import com.wisp.app.ui.InsetDivider
 import com.wisp.app.ui.LatencySlot
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.ProbeSortFilterBar
-import com.wisp.app.ui.RowDivider
 import com.wisp.app.ui.SheetController
 import com.wisp.app.ui.SheetHeader
 import com.wisp.app.ui.SheetPanel
 import com.wisp.app.ui.SheetRow
 import com.wisp.app.ui.SheetSpec
 import com.wisp.app.ui.WispIcons
+import com.wisp.app.ui.WispSearchField
 import com.wisp.app.ui.WispType
 import com.wisp.app.ui.nodeProtocolLabel
 import com.wisp.core.model.GroupType
@@ -232,23 +230,11 @@ fun DefaultProxyPicker(
         }
     }
     if (searching) {
-        OutlinedTextField(
+        WispSearchField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("名称、来源、协议或服务器", style = WispType.label, color = c.quiet) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-            shape = RoundedCornerShape(14.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedTextColor = c.ink,
-                unfocusedTextColor = c.ink,
-                focusedContainerColor = c.panel,
-                unfocusedContainerColor = c.panel,
-                focusedBorderColor = c.accent,
-                unfocusedBorderColor = Color.Transparent,
-                cursorColor = c.accent,
-            ),
-            textStyle = WispType.label,
+            placeholder = "搜索名称、来源、协议或服务器",
+            modifier = Modifier.padding(bottom = 8.dp),
         )
     }
     if (menuOpen && canMenu) {
@@ -259,7 +245,7 @@ fun DefaultProxyPicker(
         SheetPanel {
             if (searchHits.isEmpty()) SheetRow(title = "没有匹配节点")
             searchHits.forEachIndexed { i, item ->
-                if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
+                if (i > 0) InsetDivider(16.dp)
                 val node = effectiveCatalog.firstOrNull { it.profileId == item.profileId }
                     ?.config?.nodes?.firstOrNull { it.id == item.nodeId }
                 val checked = item.isCurrentProfile && selected == item.nodeId
@@ -290,7 +276,7 @@ fun DefaultProxyPicker(
         SheetPanel {
             if (shownFavs.isEmpty()) SheetRow(title = "无匹配收藏")
             shownFavs.forEachIndexed { i, item ->
-                if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
+                if (i > 0) InsetDivider(16.dp)
                 val node = effectiveCatalog.firstOrNull { it.profileId == item.profileId }
                     ?.config?.nodes?.firstOrNull { it.id == item.nodeId }
                 val rowBusy = busyKey != null
@@ -327,7 +313,7 @@ fun DefaultProxyPicker(
         }
         if (visibleMembers.isEmpty()) SheetRow(title = if (groupMembers.isEmpty()) "没有可选节点" else "无匹配节点")
         visibleMembers.forEachIndexed { i, id ->
-            if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
+            if (i > 0) InsetDivider(16.dp)
             val node = nodesById[id]
             val subGroup = groupsById[id]
             val checked = selected == id

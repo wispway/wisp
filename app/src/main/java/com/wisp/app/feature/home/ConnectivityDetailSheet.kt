@@ -229,7 +229,7 @@ fun ConnectivityDetailSheet(graph: AppGraph, controller: SheetController) {
                 val kind = route?.kind ?: NodePickRouteKind.DETAIL_ONLY
                 val checked = selectedNodeId == entry.node.id
                 Column(Modifier.fillMaxWidth().background(c.panel, groupShape(first, last))) {
-                    if (!first) RowDivider(Modifier.padding(horizontal = 18.dp))
+                    if (!first) com.wisp.app.ui.InsetDivider(16.dp)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Row(
                             modifier = Modifier
