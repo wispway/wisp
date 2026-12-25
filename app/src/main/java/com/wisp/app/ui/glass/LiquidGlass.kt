@@ -371,7 +371,7 @@ private class LiquidGlassNode(
     }
 
     private fun DrawScope.drawSpecularRim(radiusPx: Float) {
-        val strokeWidth = 1.dp.toPx()
+        val strokeWidth = 0.65.dp.toPx()
         val r = radiusPx.coerceAtLeast(0f)
         val inset = strokeWidth / 2f
         drawRoundRect(

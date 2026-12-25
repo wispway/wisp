@@ -38,7 +38,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -54,29 +53,32 @@ import com.wisp.app.service.formatBytes
 import com.wisp.app.ui.Chevron
 import com.wisp.app.ui.CloseButton
 import com.wisp.app.ui.GroupTitle
+import com.wisp.app.ui.InsetDivider
 import com.wisp.app.ui.IssueRow
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.RowAction
-import com.wisp.app.ui.RowDivider
 import com.wisp.app.ui.SheetController
 import com.wisp.app.ui.SheetHeader
 import com.wisp.app.ui.SheetPanel
 import com.wisp.app.ui.SheetRow
 import com.wisp.app.ui.SheetSpec
 import com.wisp.app.ui.SmallSpinner
+import com.wisp.app.ui.StatusPill
+import com.wisp.app.ui.StatusTone
 import com.wisp.app.ui.WispAlert
 import com.wisp.app.ui.WispIcons
 import com.wisp.app.ui.WispRowMinHeight
+import com.wisp.app.ui.WispSegment
 import com.wisp.app.ui.WispType
-import com.wisp.app.ui.pressFeedback
+import com.wisp.app.ui.rowPressFeedback
 import com.wisp.core.compile.PerAppMode
 import com.wisp.core.compile.ProxyMode
 import com.wisp.core.model.Targets
 import com.wisp.core.model.WispConfig
 import com.wisp.core.policy.APP_FOLLOW
 import com.wisp.core.policy.PolicyEngine
+import com.wisp.core.policy.PolicyScope
 import com.wisp.core.policy.PolicyTargets
-import com.wisp.core.policy.ProfilePolicy
 import com.wisp.core.policy.Scheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -104,7 +106,7 @@ internal fun AppIconBadge(
                 .size(size)
                 .clip(shape)
                 .background(c.track)
-                .border(1.dp, c.edge, shape),
+                .border(0.5.dp, c.cardBorder, shape),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -118,8 +120,8 @@ internal fun AppIconBadge(
 }
 
 /**
- * Per-app detail, in-place routing override and post-change verification sheet (PRD §3.9, CONTRACT §14).
- * Stays open across soft reloads so the user can immediately observe new connections' actual exits.
+ * Per-app detail, two-tier in-place routing override and post-change verification sheet
+ * (PRD §3.9, §3.10, CONTRACT §14, §15). Stays open across soft reloads so new flows verify in place.
  */
 @Composable
 internal fun AppRoutingSheet(
@@ -151,8 +153,10 @@ internal fun AppRoutingSheet(
     val config = currentConfig?.takeIf { it.id == targetProfileId } ?: return
     val scheme = state.appliedPolicy?.scheme
         ?: index.profiles.firstOrNull { it.id == targetProfileId }?.scheme
-    val policy = policyState.profiles[targetProfileId] ?: ProfilePolicy()
-    val configuredRaw = policy.appPolicies[packageName]
+    val (configuredRaw, configuredScope) = remember(policyState, targetProfileId, packageName) {
+        policyState.effectiveAppPolicy(targetProfileId, packageName)
+    }
+    val globalRaw = policyState.global.appPolicies[packageName]
     val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
 
     var identity by remember(packageName) {
@@ -193,6 +197,9 @@ internal fun AppRoutingSheet(
     }
 
     var picking by rememberSaveable(packageName) { mutableStateOf(false) }
+    var chosenScope by rememberSaveable(packageName, configuredScope) {
+        mutableStateOf(configuredScope ?: PolicyScope.GLOBAL)
+    }
     var busy by remember { mutableStateOf(false) }
     var opError by remember { mutableStateOf<String?>(null) }
     var preChangeExpanded by rememberSaveable(packageName) { mutableStateOf(false) }
@@ -201,7 +208,6 @@ internal fun AppRoutingSheet(
 
     val options = remember(config, configuredRaw) {
         val raw = policyTargetOptions(config, includeFollow = true, includeReject = false)
-        // Avoid redundant single-node / default-group entries when there is only one proxy candidate.
         if (config.nodes.size <= 1 && config.groups.size <= 1) {
             raw.filter {
                 it.raw == APP_FOLLOW || it.raw == Targets.DIRECT || it.raw == PolicyTargets.PROXY || it.raw == configuredRaw
@@ -212,13 +218,19 @@ internal fun AppRoutingSheet(
         Scheme.normalize(scheme) == Scheme.SMART && packageName in PolicyEngine.smartDirectApps
     }
 
-    fun applyTarget(raw: String?) {
-        val pid = targetProfileId
+    fun applyTarget(raw: String?, targetScope: PolicyScope) {
         if (busy) return
         busy = true
         opError = null
         scope.launch {
-            val res = graph.controller.appPolicyCoordinator.setAppPolicy(pid, packageName, raw, config, requireCurrent = true)
+            val res = graph.controller.policyCoordinator.setAppPolicy(
+                profileId = targetProfileId,
+                packageName = packageName,
+                rawTarget = raw,
+                scope = targetScope,
+                shownConfig = config,
+                requireCurrent = true,
+            )
             busy = false
             if (res.ok) {
                 picking = false
@@ -228,23 +240,33 @@ internal fun AppRoutingSheet(
         }
     }
 
-    // Header: crisp app icon + name + close button (package name lives in expandable app info).
+    // Header: crisp app icon + name + scope badge + circular close button.
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 2.dp, bottom = 14.dp),
+            .padding(start = 2.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         AppIconBadge(icon = identity.icon, size = 40.dp)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(
-                identity.label,
-                style = WispType.sheetTitle,
-                color = c.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    identity.label,
+                    style = WispType.sheetTitle,
+                    color = c.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (configuredScope != null) {
+                    Spacer(Modifier.width(8.dp))
+                    StatusPill(
+                        text = if (configuredScope == PolicyScope.GLOBAL) "通用" else "当前配置",
+                        tone = if (configuredScope == PolicyScope.GLOBAL) StatusTone.ACCENT else StatusTone.NEUTRAL,
+                    )
+                }
+            }
             if (verification.postChangeConnections.isNotEmpty()) {
                 Spacer(Modifier.height(2.dp))
                 val activeCnt = verification.postChangeConnections.count { it.isActive }
@@ -271,7 +293,7 @@ internal fun AppRoutingSheet(
                         if (picking) WispIcons.ChevronUp else WispIcons.ChevronDown,
                         contentDescription = if (picking) "收起策略选项" else "选择应用分流策略",
                         tint = c.mid,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(16.dp),
                     )
                 }
             },
@@ -279,21 +301,34 @@ internal fun AppRoutingSheet(
         )
 
         if (picking && canEdit) {
+            InsetDivider(16.dp)
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                WispSegment(
+                    options = listOf("通用（全部配置）", "仅当前配置"),
+                    selectedIndex = if (chosenScope == PolicyScope.GLOBAL) 0 else 1,
+                    onSelect = { chosenScope = if (it == 0) PolicyScope.GLOBAL else PolicyScope.PROFILE },
+                )
+            }
             val currentChoice = configuredRaw ?: APP_FOLLOW
             options.forEach { option ->
-                RowDivider(Modifier.padding(horizontal = 20.dp))
+                InsetDivider(16.dp)
+                val profileOnly = option.raw != APP_FOLLOW && !PolicyTargets.isGlobalAllowed(option.raw)
                 val sub = when {
                     option.raw == APP_FOLLOW && smartDirect -> "智能分流 · 直连"
+                    option.raw == APP_FOLLOW && chosenScope == PolicyScope.PROFILE && globalRaw != null -> "仅当前配置取消通用覆盖"
                     option.raw == APP_FOLLOW -> null
+                    profileOnly && chosenScope == PolicyScope.GLOBAL -> listOfNotNull(option.sub, "仅当前配置生效").joinToString(" · ")
                     else -> option.sub
                 }
                 SheetRow(
                     title = option.label,
                     subtitle = sub,
-                    checked = currentChoice == option.raw,
+                    checked = currentChoice == option.raw && (configuredScope == null || configuredScope == chosenScope || profileOnly),
                     onClick = {
                         val next = option.raw.takeUnless { it == APP_FOLLOW }
-                        if (next == configuredRaw) picking = false else applyTarget(next)
+                        val effectiveScope = if (profileOnly) PolicyScope.PROFILE else chosenScope
+                        if (next == configuredRaw && effectiveScope == configuredScope) picking = false
+                        else applyTarget(next, effectiveScope)
                     },
                 )
             }
@@ -302,18 +337,18 @@ internal fun AppRoutingSheet(
         // Verification readouts: distinguish configured vs effective vs new-connection exit only as needed.
         if (verification.hasAnomaly) {
             if (verification.effectiveLabel != verification.configuredLabel) {
-                RowDivider(Modifier.padding(horizontal = 20.dp))
+                InsetDivider(16.dp)
                 SheetRow(title = "实际生效", value = verification.effectiveLabel)
             }
             if (!verification.newExitSummary.isEmpty) {
-                RowDivider(Modifier.padding(horizontal = 20.dp))
+                InsetDivider(16.dp)
                 SheetRow(
                     title = if (appliedGen != null) "新连接出口" else "当前出口",
                     value = verification.newExitSummary.label,
                 )
             }
             val issue = verification.issue!!
-            RowDivider(Modifier.padding(horizontal = 20.dp))
+            InsetDivider(16.dp)
             IssueRow(
                 text = issue.reason,
                 actionLabel = when (issue.action) {
@@ -339,17 +374,16 @@ internal fun AppRoutingSheet(
                 },
             )
         } else if (verification.awaitingNewConnections) {
-            RowDivider(Modifier.padding(horizontal = 20.dp))
+            InsetDivider(16.dp)
             SheetRow(title = "新连接出口", value = "等待新连接")
         } else if (appliedGen != null && !verification.newExitSummary.isEmpty) {
-            RowDivider(Modifier.padding(horizontal = 20.dp))
+            InsetDivider(16.dp)
             SheetRow(
                 title = "新连接出口",
                 value = verification.newExitSummary.label,
-                titleColor = c.ink,
             )
         } else if (!verification.newExitSummary.isEmpty) {
-            RowDivider(Modifier.padding(horizontal = 20.dp))
+            InsetDivider(16.dp)
             SheetRow(title = "当前出口", value = verification.newExitSummary.label)
         }
     }
@@ -363,17 +397,42 @@ internal fun AppRoutingSheet(
         )
     }
 
-    // One-tap restore to default when customized.
-    if (configuredRaw != null && supported) {
+    // One-tap promote-to-global (for abstract profile rules) & restore-to-default when customized.
+    val canPromote = configuredScope == PolicyScope.PROFILE &&
+        configuredRaw != null && PolicyTargets.isGlobalAllowed(configuredRaw) && supported
+    val canRestore = (configuredRaw != null || configuredScope == PolicyScope.PROFILE) && supported
+    if (canPromote || canRestore) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            RowAction(
-                text = "恢复跟随规则",
-                enabled = !busy,
-                onClick = { applyTarget(null) },
-            )
+            if (canPromote) {
+                RowAction(
+                    text = "设为通用",
+                    enabled = !busy,
+                    onClick = {
+                        busy = true
+                        opError = null
+                        scope.launch {
+                            val res = graph.controller.policyCoordinator.promoteAppPolicyToGlobal(targetProfileId, packageName)
+                            busy = false
+                            if (!res.ok) opError = res.message ?: "升级失败"
+                        }
+                    },
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            if (canRestore) {
+                val restoreGlobal = configuredScope == PolicyScope.PROFILE && globalRaw != null
+                RowAction(
+                    text = if (restoreGlobal) "恢复通用策略" else "恢复跟随规则",
+                    enabled = !busy,
+                    onClick = {
+                        if (restoreGlobal) applyTarget(globalRaw, PolicyScope.GLOBAL)
+                        else applyTarget(null, PolicyScope.GLOBAL)
+                    },
+                )
+            }
         }
     }
 
@@ -391,7 +450,7 @@ internal fun AppRoutingSheet(
         GroupTitle(primaryHeader, horizontal = 4.dp, top = 14.dp, bottom = 6.dp)
         SheetPanel {
             postConns.take(40).forEachIndexed { i, conn ->
-                if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
+                if (i > 0) InsetDivider(16.dp)
                 AppFlowItemRow(
                     conn = conn,
                     config = config,
@@ -415,14 +474,14 @@ internal fun AppRoutingSheet(
                         if (preChangeExpanded) WispIcons.ChevronUp else WispIcons.ChevronDown,
                         contentDescription = if (preChangeExpanded) "收起修改前连接" else "展开修改前连接",
                         tint = c.mid,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(16.dp),
                     )
                 },
                 onClick = { preChangeExpanded = !preChangeExpanded },
             )
             if (preChangeExpanded) {
                 preConns.take(30).forEach { conn ->
-                    RowDivider(Modifier.padding(horizontal = 20.dp))
+                    InsetDivider(16.dp)
                     AppFlowItemRow(
                         conn = conn,
                         config = config,
@@ -447,7 +506,7 @@ internal fun AppRoutingSheet(
                     if (infoExpanded) WispIcons.ChevronUp else WispIcons.ChevronDown,
                     contentDescription = if (infoExpanded) "收起应用信息" else "展开应用信息",
                     tint = c.mid,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(16.dp),
                 )
             },
             onClick = { infoExpanded = !infoExpanded },
@@ -460,7 +519,7 @@ internal fun AppRoutingSheet(
                     copiedPkg = false
                 }
             }
-            RowDivider(Modifier.padding(horizontal = 20.dp))
+            InsetDivider(16.dp)
             SheetRow(
                 title = "包名",
                 value = if (copiedPkg) "已复制" else packageName,
@@ -471,7 +530,7 @@ internal fun AppRoutingSheet(
                     }
                 },
             )
-            RowDivider(Modifier.padding(horizontal = 20.dp))
+            InsetDivider(16.dp)
             SheetRow(
                 title = "代理范围",
                 value = if (verification.inVpnScope) "已接管" else "未接管（始终直连）",
@@ -482,7 +541,7 @@ internal fun AppRoutingSheet(
                 packageName != context.packageName &&
                 (settings.perAppMode != PerAppMode.ALLOW || settings.allowPackages.size > 1)
             if (canExclude) {
-                RowDivider(Modifier.padding(horizontal = 20.dp))
+                InsetDivider(16.dp)
                 SheetRow(
                     title = "从代理范围排除",
                     subtitle = "彻底绕过 VPN 与 Fake-IP，不再显示在连接列表",
@@ -558,7 +617,7 @@ internal fun BucketConnectionsSheet(
     }
     SheetPanel {
         conns.take(50).forEachIndexed { i, conn ->
-            if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
+            if (i > 0) InsetDivider(16.dp)
             AppFlowItemRow(
                 conn = conn,
                 config = config,
@@ -587,12 +646,19 @@ private fun AppFlowItemRow(
         if (muted) previousRuleReason(conn) else translateRuleReason(conn, config, appliedPolicy, activeMode, labels)
     }
     val totalBytes = conn.upload + conn.download
+    val exitTone = when {
+        muted -> StatusTone.NEUTRAL
+        exit.kind == 0 -> StatusTone.WARN
+        exit.kind == 3 -> StatusTone.DANGER
+        exit.kind == 1 -> StatusTone.ACCENT
+        else -> StatusTone.NEUTRAL
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = WispRowMinHeight)
-            .pressFeedback(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 11.dp),
+            .rowPressFeedback(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -603,7 +669,7 @@ private fun AppFlowItemRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.height(3.dp))
+            Spacer(Modifier.height(2.dp))
             Text(
                 buildString {
                     append(reason.summary)
@@ -617,23 +683,13 @@ private fun AppFlowItemRow(
         }
         Spacer(Modifier.width(10.dp))
         Column(horizontalAlignment = Alignment.End) {
-            Text(
-                exit.label,
-                style = WispType.value,
-                color = when {
-                    muted -> c.mid
-                    exit.kind == 0 -> c.warn
-                    exit.kind == 3 -> c.red
-                    !conn.isActive -> c.mid
-                    else -> c.ink
-                },
-                textAlign = TextAlign.End,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            StatusPill(
+                text = exit.label,
+                tone = exitTone,
                 modifier = Modifier.widthIn(max = 120.dp),
             )
             if (totalBytes > 0L) {
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(3.dp))
                 Text(
                     formatBytes(totalBytes),
                     style = WispType.caption,

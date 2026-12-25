@@ -31,6 +31,6 @@ class StageCPresentationTest {
 
     @Test
     fun sharedRowHeightTokenMatchesListRhythm() {
-        assertEquals(56, WispRowMinHeight.value.toInt())
+        assertEquals(52, WispRowMinHeight.value.toInt())
     }
 }

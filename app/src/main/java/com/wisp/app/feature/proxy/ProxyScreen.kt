@@ -20,8 +20,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -50,6 +48,7 @@ import com.wisp.app.service.ConnPhase
 import com.wisp.app.service.RunState
 import com.wisp.app.ui.Chevron
 import com.wisp.app.ui.IconTool
+import com.wisp.app.ui.InsetDivider
 import com.wisp.app.ui.LatencySlot
 import com.wisp.app.ui.WispRow
 import com.wisp.app.ui.GroupTitle
@@ -65,10 +64,11 @@ import com.wisp.app.ui.SheetSpec
 import com.wisp.app.ui.WispIcons
 import com.wisp.app.ui.WispPage
 import com.wisp.app.ui.WispRowMinHeight
+import com.wisp.app.ui.WispSearchField
 import com.wisp.app.ui.WispSegment
 import com.wisp.app.ui.WispType
 import com.wisp.app.ui.kernelTargetName
-import com.wisp.app.ui.pressFeedback
+import com.wisp.app.ui.rowPressFeedback
 import com.wisp.app.ui.nodeProtocolLabel
 import com.wisp.app.ui.resolveFromGroup
 import com.wisp.core.model.Node
@@ -261,23 +261,11 @@ private fun NodesSection(
         }
     }
     if (searching) {
-        OutlinedTextField(
+        WispSearchField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("名称、协议或服务器", style = WispType.label, color = c.quiet) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-            shape = RoundedCornerShape(14.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedTextColor = c.ink,
-                unfocusedTextColor = c.ink,
-                focusedContainerColor = c.panel,
-                unfocusedContainerColor = c.panel,
-                focusedBorderColor = c.accent,
-                unfocusedBorderColor = Color.Transparent,
-                cursorColor = c.accent,
-            ),
-            textStyle = WispType.label,
+            placeholder = "名称、协议或服务器",
+            modifier = Modifier.padding(bottom = 8.dp),
         )
         if (index.profiles.size > 1) {
             WispSegment(
@@ -299,7 +287,7 @@ private fun NodesSection(
             Text("没有匹配的节点", style = WispType.label, color = c.mid, modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp))
         }
         shown.forEachIndexed { i, node ->
-            if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
+            if (i > 0) InsetDivider(38.dp)
             val st = speed[node.id]
             val manualSelected = !view.isAuto && view.selectedId == node.id
             val selectable = node.id in choiceIds
@@ -309,45 +297,46 @@ private fun NodesSection(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // Tap the node name to select it; tapping the latency slot tests only.
-                Pressable(
-                    onClick = {
-                        if (selectable && !manualSelected) graph.controller.selectGroupMember(config.id, view.groupId, node.id, node, requireDefault = true)
-                        else openDetail(node)
-                    },
-                    modifier = Modifier.weight(1f),
-                    stateDescription = if (manualSelected) "已选中" else "未选中",
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = WispRowMinHeight)
+                        .rowPressFeedback(
+                            onClick = {
+                                if (selectable && !manualSelected) graph.controller.selectGroupMember(config.id, view.groupId, node.id, node, requireDefault = true)
+                                else openDetail(node)
+                            },
+                            stateDescription = if (manualSelected) "已选中" else "未选中",
+                        )
+                        .padding(start = 14.dp, end = 2.dp, top = 9.dp, bottom = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = WispRowMinHeight).padding(start = 14.dp, end = 2.dp, top = 9.dp, bottom = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(Modifier.width(25.dp), contentAlignment = Alignment.CenterStart) {
-                            if (manualSelected) {
-                                Icon(WispIcons.Check, contentDescription = "已选中", tint = c.accent, modifier = Modifier.size(20.dp))
+                    Box(Modifier.width(24.dp), contentAlignment = Alignment.CenterStart) {
+                        if (manualSelected) {
+                            Icon(WispIcons.Check, contentDescription = "已选中", tint = c.accent, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                node.name,
+                                style = WispType.bodyStrong.copy(fontWeight = if (manualSelected) FontWeight.SemiBold else FontWeight.Medium),
+                                color = c.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (np?.pinned == true) {
+                                Spacer(Modifier.width(5.dp))
+                                Icon(WispIcons.Pin, contentDescription = "已置顶", tint = c.accent, modifier = Modifier.size(14.dp))
+                            }
+                            if (np?.favorite == true) {
+                                Spacer(Modifier.width(5.dp))
+                                Icon(WispIcons.Star, contentDescription = "已收藏", tint = c.accent, modifier = Modifier.size(14.dp))
                             }
                         }
-                        Column(Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    node.name,
-                                    style = WispType.bodyStrong.copy(fontWeight = if (manualSelected) FontWeight.SemiBold else FontWeight.Medium),
-                                    color = c.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                if (np?.pinned == true) {
-                                    Spacer(Modifier.width(5.dp))
-                                    Icon(WispIcons.Pin, contentDescription = "已置顶", tint = c.accent, modifier = Modifier.size(15.dp))
-                                }
-                                if (np?.favorite == true) {
-                                    Spacer(Modifier.width(5.dp))
-                                    Icon(WispIcons.Star, contentDescription = "已收藏", tint = c.accent, modifier = Modifier.size(15.dp))
-                                }
-                            }
-                            Spacer(Modifier.height(3.dp))
-                            Text(nodeProtocolLabel(node), style = WispType.caption, color = c.mid, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(nodeProtocolLabel(node), style = WispType.caption, color = c.mid, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 LatencySlot(
@@ -433,7 +422,7 @@ private fun GroupsSection(graph: AppGraph, config: WispConfig, state: RunState, 
                 Text("没有可用成员", style = WispType.label, color = c.warn, modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
             }
             group.members.forEachIndexed { mi, memberId ->
-                if (mi > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
+                if (mi > 0) InsetDivider(40.dp)
                 val isSelected = if (connected) kernelSelected == kernelTagOf(memberId) else effectiveSelected == memberId
                 val healthUi = if (gStrategy.isAutoManaged) groupSelectionUi[group.id] else null
                 val memberDown = healthUi?.nodeDown[memberId] == true
@@ -445,8 +434,8 @@ private fun GroupsSection(graph: AppGraph, config: WispConfig, state: RunState, 
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 54.dp)
-                        .pressFeedback(
+                        .heightIn(min = WispRowMinHeight)
+                        .rowPressFeedback(
                             enabled = !isAuto && group.type == GroupType.SELECT,
                             role = Role.RadioButton,
                             onClick = {

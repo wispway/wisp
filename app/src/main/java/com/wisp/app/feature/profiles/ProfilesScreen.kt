@@ -16,8 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -53,6 +51,7 @@ import com.wisp.app.service.ResourceIssue
 import com.wisp.app.service.RunState
 import com.wisp.app.ui.GroupTitle
 import com.wisp.app.ui.IconTool
+import com.wisp.app.ui.InsetDivider
 import com.wisp.app.ui.IssueRow
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.Panel
@@ -67,11 +66,12 @@ import com.wisp.app.ui.SmallSpinner
 import com.wisp.app.ui.WispAlert
 import com.wisp.app.ui.WispIcons
 import com.wisp.app.ui.WispPage
+import com.wisp.app.ui.WispTextField
 import com.wisp.app.ui.WispType
 import com.wisp.app.ui.changeSummaryText
 import com.wisp.app.ui.expireLabel
 import com.wisp.app.ui.formatTrafficAmount
-import com.wisp.app.ui.pressFeedback
+import com.wisp.app.ui.rowPressFeedback
 import com.wisp.app.ui.relativeTime
 import com.wisp.app.ui.suggestedExportName
 import com.wisp.app.ui.writeTextToUri
@@ -550,11 +550,11 @@ private fun ProfileCard(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .pressFeedback(role = Role.Button, enabled = !busy || isCurrent, onClick = {
+                    .rowPressFeedback(role = Role.Button, enabled = !busy || isCurrent, onClick = {
                         if (!isCurrent) onSelect() else onManage()
                     })
                     .semantics { contentDescription = if (isCurrent) "${profile.name}，当前配置，查看详情" else "${profile.name}，切换到此配置" }
-                    .padding(start = 20.dp, top = 12.dp, bottom = 12.dp),
+                    .padding(start = 16.dp, top = 12.dp, bottom = 12.dp),
             ) {
                 Text(profile.name, style = WispType.bodyStrong, color = c.ink, maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
@@ -594,13 +594,13 @@ private fun ProfileCard(
         }
         // quota / expiry block (only when the server provided valid values)
         if (userinfo != null && (userinfo.hasQuota || userinfo.hasExpire)) {
-            RowDivider(Modifier.padding(horizontal = 20.dp))
+            InsetDivider(16.dp)
             QuotaBlock(userinfo)
         }
         profile.pendingUpdate?.let { pending ->
-            RowDivider(Modifier.padding(horizontal = 20.dp))
+            InsetDivider(16.dp)
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
@@ -619,7 +619,7 @@ private fun ProfileCard(
         }
         // resource issue row (e.g. geosite-cn missing)
         if (issues.isNotEmpty() || retry?.busy == true || retry?.ok == false) {
-            RowDivider(Modifier.padding(horizontal = 20.dp))
+            InsetDivider(16.dp)
             val dns = issues.firstOrNull { it.isDomesticDns }
             IssueRow(
                 text = when {
@@ -746,26 +746,16 @@ private fun RenameDialog(initial: String, onDismiss: () -> Unit, onSave: (String
     var name by remember { mutableStateOf(initial) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = c.panel,
+        containerColor = c.sheetCard,
         titleContentColor = c.ink,
-        shape = RoundedCornerShape(21.dp),
+        shape = RoundedCornerShape(18.dp),
         title = { Text("重命名配置", style = WispType.sheetTitle, color = c.ink) },
         text = {
-            OutlinedTextField(
+            WispTextField(
                 value = name,
                 onValueChange = { name = it },
-                label = { Text("显示名称") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = c.ink,
-                    unfocusedTextColor = c.ink,
-                    focusedBorderColor = c.accent,
-                    unfocusedBorderColor = c.edge,
-                    focusedLabelColor = c.accent,
-                    unfocusedLabelColor = c.mid,
-                    cursorColor = c.accent,
-                ),
+                label = "显示名称",
+                placeholder = "输入配置名称",
             )
         },
         confirmButton = {

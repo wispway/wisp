@@ -1,5 +1,6 @@
 package com.wisp.app.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,7 +11,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -19,14 +19,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.wisp.app.data.SpeedState
 import com.wisp.app.data.TrafficHistory
 import com.wisp.app.data.TrafficSnapshot
-import com.wisp.app.data.SpeedState
 
 /**
- * Live network activity card shared by home and the connections page (PRD §3.3).
- * Rates, the 60-second chart and the session stats all come from the same running session.
- * When the kernel provides no measurement the readout shows "—" instead of zero.
+ * Live network activity dashboard card (PRD §3.3, v0.8.0 Surge-grade polish).
+ * Rates, smooth 60-second area chart and precision bottom metrics all come from one session.
  */
 @Composable
 fun ActivityCard(
@@ -42,31 +41,41 @@ fun ActivityCard(
 ) {
     val c = LocalWispColors.current
     val pad = LocalPageHorizontalPadding.current
+    val peak = maxOf(
+        traffic.up.maxOfOrNull { it ?: 0L } ?: 0L,
+        traffic.down.maxOfOrNull { it ?: 0L } ?: 0L,
+    )
     Panel(modifier = modifier, padding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = pad).padding(top = if (showStrip) 6.dp else 16.dp)) {
-            if (showStrip && onOpenConnections != null) {
-                Pressable(onClick = onOpenConnections, modifier = Modifier.fillMaxWidth().height(48.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text("网络活动", style = WispType.body.copy(fontWeight = FontWeight.Medium), color = c.mid)
-                        Icon(WispIcons.Right, contentDescription = null, tint = c.mid, modifier = Modifier.size(20.dp))
-                    }
+        if (showStrip && onOpenConnections != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+                    .rowPressFeedback(onOpenConnections)
+                    .padding(horizontal = pad),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("网络活动", style = WispType.groupLabel, color = c.mid, modifier = Modifier.weight(1f))
+                if (peak > 0L) {
+                    val (pn, pu) = TrafficHistory.formatRate(peak)
+                    Text("峰值 $pn $pu", style = WispType.caption.copy(fontSize = 11.5.sp), color = c.quiet)
+                    Spacer(Modifier.width(6.dp))
                 }
+                Chevron()
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal = pad).padding(top = if (showStrip) 2.dp else 14.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 RateColumn(
                     label = "下载",
-                    icon = WispIcons.Down,
+                    dotColor = c.lineDown,
                     labelColor = c.accent,
                     bytesPerSec = traffic.latestDown,
                     modifier = Modifier.weight(1f),
                 )
                 RateColumn(
                     label = "上传",
-                    icon = WispIcons.Up,
+                    dotColor = c.lineUp,
                     labelColor = c.uploadLabel,
                     bytesPerSec = traffic.latestUp,
                     modifier = Modifier.weight(1f),
@@ -76,45 +85,61 @@ fun ActivityCard(
             TrafficGraph(
                 up = traffic.up,
                 down = traffic.down,
-                maxBytesPerSec = maxOf(
-                    traffic.up.maxOfOrNull { it ?: 0L } ?: 0L,
-                    traffic.down.maxOfOrNull { it ?: 0L } ?: 0L,
-                ),
-                modifier = Modifier.padding(top = 4.dp),
+                maxBytesPerSec = peak,
             )
-            Spacer(Modifier.height(7.dp))
+            Spacer(Modifier.height(5.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("60 秒前", style = WispType.caption.copy(fontSize = 12.sp), color = c.mid)
-                Text("现在", style = WispType.caption.copy(fontSize = 12.sp), color = c.mid)
+                Text("60 秒前", style = WispType.caption.copy(fontSize = 11.sp), color = c.quiet)
+                Text("现在", style = WispType.caption.copy(fontSize = 11.sp), color = c.quiet)
             }
-            Spacer(Modifier.height(11.dp))
-            RowDivider()
+            Spacer(Modifier.height(10.dp))
         }
+        RowDivider()
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = pad, vertical = 14.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = pad, vertical = 12.dp),
             verticalAlignment = Alignment.Top,
         ) {
-            Column(Modifier.weight(1.3f)) {
+            Column(Modifier.weight(1.25f)) {
                 StatLabel("运行时间")
-                Text(formatDurationHms(elapsedMs), style = WispType.duration, color = c.ink)
+                Spacer(Modifier.height(4.dp))
+                Box(Modifier.height(26.dp), contentAlignment = Alignment.CenterStart) {
+                    Text(formatDurationHms(elapsedMs), style = WispType.duration, color = c.ink)
+                }
             }
-            Column(Modifier.weight(1f)) {
+            Box(Modifier.padding(top = 8.dp).width(0.5.dp).height(26.dp).background(c.edge))
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(0.95f)) {
                 StatLabel("连接数")
-                Text(connections.toString(), style = WispType.stat, color = c.ink)
+                Spacer(Modifier.height(4.dp))
+                Box(Modifier.height(26.dp), contentAlignment = Alignment.CenterStart) {
+                    Text(connections.toString(), style = WispType.stat, color = c.ink)
+                }
             }
+            Box(Modifier.padding(top = 8.dp).width(0.5.dp).height(26.dp).background(c.edge))
+            Spacer(Modifier.width(12.dp))
             if (onTestLatency != null) {
                 Column(Modifier.weight(0.95f), horizontalAlignment = Alignment.Start) {
                     StatLabel("延迟")
-                    LatencySlot(state = latency, onTest = onTestLatency, enabled = canTestLatency)
+                    Spacer(Modifier.height(4.dp))
+                    LatencySlot(
+                        state = latency,
+                        onTest = onTestLatency,
+                        enabled = canTestLatency,
+                        minHeight = 26.dp,
+                        alignStart = true,
+                    )
                 }
             } else {
                 Column(Modifier.weight(0.95f)) {
                     StatLabel("延迟")
-                    when (latency) {
-                        is SpeedState.Success -> Text("${latency.delayMs} ms", style = WispType.stat, color = c.ink)
-                        is SpeedState.Testing -> Text("测速中", style = WispType.duration.copy(fontSize = 15.sp), color = c.mid)
-                        is SpeedState.Failed -> Text("失败", style = WispType.duration.copy(fontSize = 15.sp), color = c.warn)
-                        else -> Text("—", style = WispType.stat, color = c.mid)
+                    Spacer(Modifier.height(4.dp))
+                    Box(Modifier.height(26.dp), contentAlignment = Alignment.CenterStart) {
+                        when (latency) {
+                            is SpeedState.Success -> Text("${latency.delayMs} ms", style = WispType.stat, color = c.ink)
+                            is SpeedState.Testing -> Text("测速中", style = WispType.duration.copy(fontSize = 14.sp), color = c.mid)
+                            is SpeedState.Failed -> Text("失败", style = WispType.duration.copy(fontSize = 14.sp), color = c.warn)
+                            else -> Text("—", style = WispType.stat, color = c.mid)
+                        }
                     }
                 }
             }
@@ -125,33 +150,33 @@ fun ActivityCard(
 @Composable
 private fun StatLabel(text: String) {
     val c = LocalWispColors.current
-    Text(text, style = WispType.caption, color = c.mid, lineHeight = 20.sp)
+    Text(text, style = WispType.caption.copy(fontSize = 11.5.sp), color = c.mid)
 }
 
 @Composable
 private fun RateColumn(
     label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    dotColor: Color,
     labelColor: Color,
     bytesPerSec: Long?,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalWispColors.current
     Column(modifier = modifier) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            Icon(icon, contentDescription = null, tint = labelColor, modifier = Modifier.size(16.dp))
-            Text(label, style = WispType.label.copy(fontWeight = FontWeight.Medium), color = labelColor)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Box(Modifier.size(6.dp).background(dotColor, androidx.compose.foundation.shape.CircleShape))
+            Text(label, style = WispType.caption.copy(fontWeight = FontWeight.Medium), color = labelColor)
         }
-        Spacer(Modifier.height(1.dp))
-        Box(Modifier.height(35.dp), contentAlignment = Alignment.CenterStart) {
+        Spacer(Modifier.height(2.dp))
+        Box(Modifier.height(33.dp), contentAlignment = Alignment.CenterStart) {
             if (bytesPerSec == null) {
                 Text("—", style = WispType.rate, color = c.mid)
             } else {
                 val (num, unit) = TrafficHistory.formatRate(bytesPerSec)
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(num, style = WispType.rate, color = c.ink)
-                    Spacer(Modifier.width(5.dp))
-                    Text(unit, style = WispType.unit, color = c.ink, modifier = Modifier.padding(bottom = 3.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(unit, style = WispType.unit, color = c.mid, modifier = Modifier.padding(bottom = 3.dp))
                 }
             }
         }

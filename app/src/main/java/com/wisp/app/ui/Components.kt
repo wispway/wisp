@@ -1,16 +1,18 @@
 package com.wisp.app.ui
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,17 +22,23 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -46,8 +54,8 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -61,13 +69,12 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wisp.app.AppGraph
 import com.wisp.app.WispApplication
-import com.wisp.app.ui.glass.liquidGlass
 
 @Composable
 fun rememberGraph(): AppGraph {
@@ -75,10 +82,11 @@ fun rememberGraph(): AppGraph {
     return remember(context) { (context.applicationContext as WispApplication).graph }
 }
 
-val LocalPageHorizontalPadding = staticCompositionLocalOf { 20.dp }
+/** Precision iOS inset-grouped horizontal margin (16dp gives crisp breathing room & wider labels). */
+val LocalPageHorizontalPadding = staticCompositionLocalOf { 16.dp }
 
-/** Shared list row minimum height so rows, toggles and sheet rows sit on one rhythm. */
-val WispRowMinHeight = 56.dp
+/** Shared list row minimum height so rows, toggles and sheet rows sit on one crisp rhythm (>= 48dp). */
+val WispRowMinHeight = 52.dp
 val LocalScrollToTop = staticCompositionLocalOf { {} }
 
 /** A bottom sheet route. [id] is stable for keying; [sheet] draws the content. */
@@ -102,17 +110,22 @@ class SheetController(private val stack: MutableList<SheetSpec>, private val onC
         onChange()
     }
 
-    fun closeToPage() {
-        stack.clear()
-        onChange()
-    }
-
     fun closeIfTop(id: String) {
         if (stack.lastOrNull()?.id == id) close()
     }
 
     fun close() {
         if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex)
+        onChange()
+    }
+
+    fun closeToPage() {
+        stack.clear()
+        onChange()
+    }
+
+    fun popToBottom() {
+        while (stack.size > 1) stack.removeAt(stack.lastIndex)
         onChange()
     }
 }
@@ -124,7 +137,7 @@ fun WispPage(
     modifier: Modifier = Modifier,
     actions: (@Composable RowScope.() -> Unit)? = null,
     backgroundTint: Boolean = false,
-    contentPadding: PaddingValues = PaddingValues(bottom = 118.dp),
+    contentPadding: PaddingValues = PaddingValues(bottom = 112.dp),
     scrollState: androidx.compose.foundation.ScrollState = rememberScrollState(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -147,32 +160,71 @@ fun WispPage(
                 .padding(contentPadding)
                 .padding(horizontal = pad),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 54.dp)
-                    .padding(top = 14.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    title,
-                    style = WispType.title,
-                    color = c.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (actions != null) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(start = 8.dp),
-                        content = actions,
-                    )
-                }
-            }
-            Spacer(Modifier.height(12.dp))
+            PageTitleBar(title = title, actions = actions)
+            Spacer(Modifier.height(10.dp))
             content()
+        }
+    }
+}
+
+/** Virtualized LazyColumn version of [WispPage] for large connection/log feeds (v0.8.0 perf). */
+@Composable
+fun WispLazyPage(
+    title: String,
+    modifier: Modifier = Modifier,
+    actions: (@Composable RowScope.() -> Unit)? = null,
+    listState: LazyListState = rememberLazyListState(),
+    content: LazyListScope.() -> Unit,
+) {
+    val c = LocalWispColors.current
+    val pad = LocalPageHorizontalPadding.current
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(c.paper),
+    ) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+            contentPadding = PaddingValues(start = pad, end = pad, bottom = 112.dp),
+        ) {
+            item(key = "__wisp_page_title__") {
+                PageTitleBar(title = title, actions = actions)
+                Spacer(Modifier.height(10.dp))
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+private fun PageTitleBar(title: String, actions: (@Composable RowScope.() -> Unit)?) {
+    val c = LocalWispColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 50.dp)
+            .padding(top = 12.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            title,
+            style = WispType.title,
+            color = c.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        if (actions != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(start = 8.dp),
+                content = actions,
+            )
         }
     }
 }
@@ -187,35 +239,40 @@ private fun PageTint() {
         drawRect(
             brush = androidx.compose.ui.graphics.Brush.radialGradient(
                 colors = listOf(c.tintA, Color.Transparent),
-                center = androidx.compose.ui.geometry.Offset(w * 1.10f, h * 0.58f),
-                radius = maxOf(w * 1.15f, h * 0.56f),
+                center = androidx.compose.ui.geometry.Offset(w * 1.08f, h * 0.42f),
+                radius = maxOf(w * 1.1f, h * 0.52f),
             ),
         )
         drawRect(
             brush = androidx.compose.ui.graphics.Brush.radialGradient(
                 colors = listOf(c.tintB, Color.Transparent),
-                center = androidx.compose.ui.geometry.Offset(0f, h * 0.46f),
-                radius = maxOf(w * 0.88f, h * 0.46f),
+                center = androidx.compose.ui.geometry.Offset(0f, h * 0.34f),
+                radius = maxOf(w * 0.85f, h * 0.42f),
             ),
         )
     }
 }
 
-/** Solid content panel; lists and body text stay crisp on opaque surfaces (PRD §3.4/§3.6). */
+/**
+ * Solid inset-grouped surface (v0.8.0 precision craft):
+ * Light mode relies on crisp contrast against cool-grey paper with a whisper 0.5dp rim;
+ * dark mode uses deep charcoal with a subtle 0.5dp edge, never a heavy 1dp wireframe box.
+ */
 @Composable
 fun Panel(
     modifier: Modifier = Modifier,
     padding: PaddingValues = PaddingValues(horizontal = LocalPageHorizontalPadding.current),
-    shape: RoundedCornerShape = RoundedCornerShape(21.dp),
+    shape: RoundedCornerShape = RoundedCornerShape(16.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = LocalWispColors.current
+    val fill = LocalPanelColor.current ?: c.panel
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .padding(padding)
-            .border(1.dp, c.edge, shape),
-        color = c.panel,
+            .border(0.5.dp, c.cardBorder, shape),
+        color = fill,
         shape = shape,
         shadowElevation = 0.dp,
         tonalElevation = 0.dp,
@@ -231,27 +288,40 @@ fun PanelDivider() {
         Modifier
             .fillMaxWidth()
             .padding(horizontal = LocalPageHorizontalPadding.current)
-            .height(1.dp)
+            .height(0.5.dp)
             .background(c.edge),
     )
 }
 
-/** Hairline between rows inside a panel. Pass [modifier] to inset it (e.g. horizontal 20dp). */
+/** True 0.5dp hairline between rows inside a panel. */
 @Composable
-fun RowDivider(modifier: Modifier = Modifier, indent: androidx.compose.ui.unit.Dp = 0.dp) {
+fun RowDivider(modifier: Modifier = Modifier, indent: Dp = 0.dp) {
     val c = LocalWispColors.current
     Box(
         modifier
             .fillMaxWidth()
             .padding(start = indent)
-            .height(1.dp)
+            .height(0.5.dp)
+            .background(c.edge),
+    )
+}
+
+/** Precision iOS-style hairline aligned to text axis on the left and flush to the right edge. */
+@Composable
+fun InsetDivider(start: Dp = 16.dp) {
+    val c = LocalWispColors.current
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = start)
+            .height(0.5.dp)
             .background(c.edge),
     )
 }
 
 /**
- * 48dp+ touch target with a bounded graphicsLayer press response (scale/dim only, never layout size).
- * Pure draw transforms cannot produce negative spacing during rapid reversals or at 0x animations.
+ * Tactile scale feedback for standalone pill buttons, switches and chips.
+ * Never used for inset-grouped list rows (which use [rowPressFeedback] for calm native highlight).
  */
 @Composable
 fun Pressable(
@@ -278,13 +348,13 @@ internal fun Modifier.pressFeedback(
     val pressed by interaction.collectIsPressedAsState()
     val anims = LocalWispAnimationsEnabled.current
     val scale by animateFloatAsState(
-        if (pressed && enabled) 0.976f else 1f,
-        animationSpec = wispSpringSpec(anims, stiffness = 680f, dampingRatio = 0.9f),
+        if (pressed && enabled) 0.978f else 1f,
+        animationSpec = wispSpringSpec(anims, stiffness = 700f, dampingRatio = 0.92f),
         label = "pressScale",
     )
     val alpha by animateFloatAsState(
-        if (pressed && enabled) 0.8f else 1f,
-        animationSpec = wispSpringSpec(anims, stiffness = 760f, dampingRatio = 1f),
+        if (pressed && enabled) 0.84f else 1f,
+        animationSpec = wispSpringSpec(anims, stiffness = 780f, dampingRatio = 1f),
         label = "pressAlpha",
     )
     val action = if (checked == null) {
@@ -301,7 +371,212 @@ internal fun Modifier.pressFeedback(
     )
 }
 
-/** Title + subtitle text block used in every row (one text axis, no leading icons). */
+/**
+ * Calm native table-row highlight (Surge / Shadowrocket / iOS HIG):
+ * Pressing fills with a soft surface highlight without shrinking or shifting row typography.
+ */
+@Composable
+internal fun Modifier.rowPressFeedback(
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    role: Role = Role.Button,
+    stateDescription: String? = null,
+    checked: Boolean? = null,
+): Modifier {
+    val c = LocalWispColors.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val anims = LocalWispAnimationsEnabled.current
+    val bg by animateColorAsState(
+        targetValue = if (pressed && enabled) c.press else Color.Transparent,
+        animationSpec = tween(durationMillis = if (!anims) 0 else if (pressed) 45 else 150),
+        label = "rowPressBg",
+    )
+    val action = if (checked == null) {
+        Modifier.clickable(interactionSource = interaction, indication = null, enabled = enabled, role = role, onClick = onClick)
+    } else {
+        Modifier.toggleable(checked, interaction, indication = null, enabled = enabled, role = role) { onClick() }
+    }
+    return background(bg).then(action).then(
+        if (stateDescription != null) Modifier.semantics { this.stateDescription = stateDescription } else Modifier,
+    )
+}
+
+/** Monochrome squircle icon anchor used sparingly on top-level control rows for quick visual scanning. */
+@Composable
+fun RowIconBadge(
+    icon: ImageVector,
+    modifier: Modifier = Modifier,
+    tint: Color = LocalWispColors.current.accent,
+    containerColor: Color = LocalWispColors.current.focus,
+    size: Dp = 28.dp,
+) {
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(8.dp))
+            .background(containerColor),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
+    }
+}
+
+/** Strictly blue / cool-grey / amber / red status semantics (never green). */
+enum class StatusTone { ACCENT, NEUTRAL, WARN, DANGER }
+
+@Composable
+fun StatusPill(
+    text: String,
+    tone: StatusTone,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalWispColors.current
+    val (bg, fg) = when (tone) {
+        StatusTone.ACCENT -> c.focus to c.accent
+        StatusTone.NEUTRAL -> c.neutralBg to c.mid
+        StatusTone.WARN -> c.warnBg to c.warn
+        StatusTone.DANGER -> c.redBg to c.red
+    }
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(7.dp))
+            .background(bg)
+            .padding(horizontal = 7.dp, vertical = 2.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, style = WispType.badge, color = fg, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+fun StatusDot(
+    tone: StatusTone,
+    modifier: Modifier = Modifier,
+    size: Dp = 6.dp,
+) {
+    val c = LocalWispColors.current
+    val color = when (tone) {
+        StatusTone.ACCENT -> c.accent
+        StatusTone.NEUTRAL -> c.quiet
+        StatusTone.WARN -> c.warn
+        StatusTone.DANGER -> c.red
+    }
+    Box(modifier = modifier.size(size).clip(CircleShape).background(color))
+}
+
+/** Compact recessed search field replacing clunky Material 3 OutlinedTextField across pages/sheets. */
+@Composable
+fun WispSearchField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalWispColors.current
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(42.dp)
+            .clip(shape)
+            .background(c.fieldBg)
+            .then(if (focused) Modifier.border(1.dp, c.accent.copy(alpha = 0.65f), shape) else Modifier)
+            .padding(start = 12.dp, end = if (value.isNotEmpty()) 4.dp else 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(WispIcons.Search, contentDescription = null, tint = c.quiet, modifier = Modifier.size(17.dp))
+        Spacer(Modifier.width(8.dp))
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            if (value.isEmpty()) {
+                Text(placeholder, style = WispType.label, color = c.quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                interactionSource = interaction,
+                textStyle = WispType.label.copy(color = c.ink),
+                cursorBrush = SolidColor(c.accent),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (value.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        role = Role.Button,
+                        onClick = { onValueChange("") },
+                    )
+                    .semantics { contentDescription = "清除搜索" },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier.size(18.dp).clip(CircleShape).background(c.quiet.copy(alpha = 0.28f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(WispIcons.Close, contentDescription = null, tint = c.ink, modifier = Modifier.size(11.dp))
+                }
+            }
+        }
+    }
+}
+
+/** Compact recessed single- or multi-line input field consistent with Wisp's design language. */
+@Composable
+fun WispTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    label: String? = null,
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    maxLines: Int = if (singleLine) 1 else 6,
+) {
+    val c = LocalWispColors.current
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(12.dp)
+    Column(modifier = modifier.fillMaxWidth()) {
+        if (!label.isNullOrBlank()) {
+            Text(label, style = WispType.caption, color = if (focused) c.accent else c.mid, modifier = Modifier.padding(start = 2.dp, bottom = 5.dp))
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = if (singleLine) 44.dp else 80.dp)
+                .clip(shape)
+                .background(c.fieldBg)
+                .then(if (focused) Modifier.border(1.dp, c.accent.copy(alpha = 0.7f), shape) else Modifier)
+                .padding(horizontal = 13.dp, vertical = if (singleLine) 11.dp else 10.dp),
+            contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
+        ) {
+            if (value.isEmpty()) {
+                Text(placeholder, style = WispType.label, color = c.quiet, maxLines = if (singleLine) 1 else 3, overflow = TextOverflow.Ellipsis)
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = singleLine,
+                minLines = minLines,
+                maxLines = maxLines,
+                interactionSource = interaction,
+                textStyle = WispType.body.copy(color = c.ink),
+                cursorBrush = SolidColor(c.accent),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+/** Title + subtitle text block used in every row. */
 @Composable
 fun GrowText(
     title: String,
@@ -315,7 +590,7 @@ fun GrowText(
     Column(modifier = modifier, verticalArrangement = Arrangement.Center) {
         Text(title, style = titleStyle, color = titleColor, maxLines = maxTitleLines, overflow = TextOverflow.Ellipsis)
         if (!subtitle.isNullOrBlank()) {
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(2.dp))
             Text(subtitle, style = WispType.caption, color = subtitleColor, maxLines = 3, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -323,10 +598,10 @@ fun GrowText(
 
 /** Leave room for the label and disclosure mark even on narrow screens. */
 @Composable
-internal fun rowValueWidth() = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp * 0.43f).dp
-    .coerceAtMost(190.dp)
+internal fun rowValueWidth() = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp * 0.44f).dp
+    .coerceAtMost(195.dp)
 
-/** Standard row: title, optional subtitle, optional trailing content and a chevron. */
+/** Standard row: optional monochrome leading icon, title/subtitle, trailing value/slot and sleek chevron. */
 @Composable
 fun WispRow(
     title: String,
@@ -335,6 +610,7 @@ fun WispRow(
     value: String? = null,
     valueColor: Color = LocalWispColors.current.mid,
     titleColor: Color = LocalWispColors.current.ink,
+    leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
     chevron: Boolean = true,
     enabled: Boolean = true,
@@ -343,11 +619,15 @@ fun WispRow(
     val c = LocalWispColors.current
     val pad = LocalPageHorizontalPadding.current
     val base = modifier.fillMaxWidth().heightIn(min = WispRowMinHeight)
-    val rowModifier = if (onClick != null) base.pressFeedback(onClick, enabled) else base
+    val rowModifier = if (onClick != null) base.rowPressFeedback(onClick, enabled) else base
     Row(
-        modifier = rowModifier.padding(horizontal = pad, vertical = 12.dp),
+        modifier = rowModifier.padding(horizontal = pad, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (leading != null) {
+            leading()
+            Spacer(Modifier.width(12.dp))
+        }
         GrowText(title = title, subtitle = subtitle, modifier = Modifier.weight(1f), titleColor = titleColor)
         if (!value.isNullOrBlank()) {
             Spacer(Modifier.width(10.dp))
@@ -363,15 +643,21 @@ fun WispRow(
         }
         trailing?.invoke()
         if (chevron) {
-            Spacer(Modifier.width(2.dp))
-            Icon(WispIcons.Right, contentDescription = null, tint = c.quiet.copy(alpha = 0.72f), modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(4.dp))
+            Chevron()
         }
     }
 }
 
+/** Quiet, refined 15dp disclosure chevron (never visually competes with row text). */
 @Composable
 fun Chevron() {
-    Icon(WispIcons.Right, contentDescription = null, tint = LocalWispColors.current.quiet.copy(alpha = 0.72f), modifier = Modifier.size(20.dp))
+    Icon(
+        WispIcons.Right,
+        contentDescription = null,
+        tint = LocalWispColors.current.quiet.copy(alpha = 0.56f),
+        modifier = Modifier.size(15.dp),
+    )
 }
 
 /** Blue text action with a 48dp minimum touch target. */
@@ -387,10 +673,10 @@ fun RowAction(
     Pressable(
         onClick = onClick,
         enabled = enabled && !busy,
-        modifier = modifier.heightIn(min = 48.dp),
+        modifier = modifier.heightIn(min = 44.dp),
     ) {
         Row(
-            modifier = Modifier.heightIn(min = 48.dp).padding(horizontal = 2.dp),
+            modifier = Modifier.heightIn(min = 44.dp).padding(horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (busy) {
@@ -400,7 +686,7 @@ fun RowAction(
                 text,
                 style = WispType.value,
                 fontWeight = FontWeight.Medium,
-                color = if (enabled) color else color.copy(alpha = 0.45f),
+                color = if (enabled) color else color.copy(alpha = 0.42f),
                 maxLines = 1,
                 softWrap = false,
             )
@@ -421,16 +707,16 @@ fun IconTool(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier
-            .size(48.dp)
+            .size(44.dp)
             .semantics { contentDescription = label },
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
         }
     }
 }
 
-/** Title-right connection switch: status text + toggle, same blue for selected/connected. */
+/** Title-right connection switch: subtle status dot + label + sleek toggle capsule. */
 @Composable
 fun PowerToggle(
     status: String,
@@ -447,27 +733,28 @@ fun PowerToggle(
         checked = checked,
         stateDescription = status,
         modifier = modifier
-            .heightIn(min = 48.dp)
+            .heightIn(min = 44.dp)
             .semantics { this.role = Role.Switch },
     ) {
-        // Solid capsule: glass is reserved for overlays (sheets) and bottom navigation (PRD §3.8 C).
-        val capsuleMod = Modifier
-            .background(if (checked) c.focus else c.panel, RoundedCornerShape(25.dp))
-            .border(1.dp, c.edge, RoundedCornerShape(25.dp))
+        val capsuleShape = RoundedCornerShape(22.dp)
         Row(
             modifier = Modifier
-                .heightIn(min = 48.dp)
-                .then(capsuleMod)
-                .padding(start = 13.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                .heightIn(min = 40.dp)
+                .clip(capsuleShape)
+                .background(if (checked) c.focus else c.panel)
+                .border(0.5.dp, if (checked) c.accent.copy(alpha = 0.24f) else c.cardBorder, capsuleShape)
+                .padding(start = 11.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            StatusDot(tone = if (checked) StatusTone.ACCENT else StatusTone.NEUTRAL, size = 6.dp)
+            Spacer(Modifier.width(7.dp))
             Text(
                 status,
                 style = WispType.label,
                 fontWeight = FontWeight.SemiBold,
                 color = if (checked) c.accent else c.ink,
                 maxLines = 1,
-                modifier = Modifier.padding(end = 10.dp),
+                modifier = Modifier.padding(end = 9.dp),
             )
             WispToggle(checked = checked)
         }
@@ -482,22 +769,21 @@ fun WispToggle(checked: Boolean, modifier: Modifier = Modifier, enabled: Boolean
         animationSpec = wispSpringSpec(LocalWispAnimationsEnabled.current, stiffness = 700f, dampingRatio = 1f),
         label = "toggle",
     )
-    // A spring can overshoot on reversal. Move the thumb without changing its measured size.
     val progress = animated.coerceIn(0f, 1f)
     val track = lerpColor(c.toggleTrack, c.toggleOn, progress)
     Box(
         modifier = modifier
-            .width(50.dp)
-            .height(30.dp)
-            .clip(RoundedCornerShape(20.dp))
+            .width(46.dp)
+            .height(27.dp)
+            .clip(RoundedCornerShape(14.dp))
             .background(if (enabled) track else track.copy(alpha = 0.5f))
             .padding(2.5.dp),
     ) {
         Box(
             Modifier
-                .offset(x = 20.dp * progress)
-                .size(25.dp)
-                .clip(RoundedCornerShape(50))
+                .offset(x = 19.dp * progress)
+                .size(22.dp)
+                .clip(CircleShape)
                 .background(Color.White),
         )
     }
@@ -520,19 +806,21 @@ fun ChoiceChip(
     enabled: Boolean = true,
 ) {
     val c = LocalWispColors.current
+    val shape = RoundedCornerShape(16.dp)
     Pressable(
         onClick = onClick,
         enabled = enabled,
         role = Role.RadioButton,
         stateDescription = if (selected) "已选中" else "未选中",
         modifier = modifier
-            .heightIn(min = 36.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(if (selected) c.focus else c.track),
+            .heightIn(min = 34.dp)
+            .clip(shape)
+            .background(if (selected) c.focus else c.track)
+            .then(if (selected) Modifier.border(0.5.dp, c.accent.copy(alpha = 0.25f), shape) else Modifier),
     ) {
         Row(
-            modifier = Modifier.heightIn(min = 36.dp).padding(horizontal = 14.dp),
-            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            modifier = Modifier.heightIn(min = 34.dp).padding(horizontal = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text,
@@ -547,7 +835,7 @@ fun ChoiceChip(
     }
 }
 
-/** Segmented control used for modes and for the active/logs switch. */
+/** Crisp iOS-style segmented control with smooth sliding pill and hairline rim (no muddy drop shadow). */
 @Composable
 fun WispSegment(
     options: List<String>,
@@ -560,29 +848,30 @@ fun WispSegment(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(11.dp))
             .background(c.track)
-            .padding(3.dp),
+            .padding(2.5.dp),
     ) {
-            val count = options.size.coerceAtLeast(1)
+        val count = options.size.coerceAtLeast(1)
         val boundedIndex = selectedIndex.coerceIn(0, count - 1)
         val indexAnim by animateFloatAsState(
             boundedIndex.toFloat(),
-            animationSpec = wispSpringSpec(LocalWispAnimationsEnabled.current, stiffness = 620f, dampingRatio = 0.86f),
+            animationSpec = wispSpringSpec(LocalWispAnimationsEnabled.current, stiffness = 620f, dampingRatio = 0.88f),
             label = "segmentIndex",
         )
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val cellWidth = maxWidth / count
+            val pillShape = RoundedCornerShape(8.5.dp)
             Box(
                 Modifier
                     .width(cellWidth)
-                    .heightIn(min = 40.dp)
+                    .heightIn(min = 34.dp)
                     .graphicsLayer {
                         translationX = indexAnim.coerceIn(0f, (count - 1).toFloat()) * size.width
                     }
-                    .shadow(3.dp, RoundedCornerShape(10.dp))
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(c.selected),
+                    .clip(pillShape)
+                    .background(c.selected)
+                    .border(0.5.dp, c.cardBorder, pillShape),
             )
             Row(Modifier.fillMaxWidth()) {
                 options.forEachIndexed { i, label ->
@@ -594,14 +883,14 @@ fun WispSegment(
                         stateDescription = if (active) "已选中" else "未选中",
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 40.dp),
+                            .heightIn(min = 34.dp),
                     ) {
-                        Box(Modifier.fillMaxWidth().heightIn(min = 40.dp), contentAlignment = Alignment.Center) {
+                        Box(Modifier.fillMaxWidth().heightIn(min = 34.dp), contentAlignment = Alignment.Center) {
                             Text(
                                 label,
-                                style = WispType.label.copy(fontSize = 14.8.sp),
+                                style = WispType.label,
                                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                color = c.ink,
+                                color = if (active) c.ink else c.mid,
                                 textAlign = TextAlign.Center,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -614,14 +903,14 @@ fun WispSegment(
     }
 }
 
-/** Section label outside panels; padding parameters compose cleanly instead of stacking with modifiers. */
+/** Section label outside panels. */
 @Composable
 fun GroupTitle(
     text: String,
     modifier: Modifier = Modifier,
-    horizontal: Dp = LocalPageHorizontalPadding.current,
-    top: Dp = 18.dp,
-    bottom: Dp = 9.dp,
+    horizontal: Dp = 4.dp,
+    top: Dp = 16.dp,
+    bottom: Dp = 7.dp,
 ) {
     val c = LocalWispColors.current
     Text(
@@ -634,38 +923,43 @@ fun GroupTitle(
     )
 }
 
-/** Small trailing toggle row. */
+/** Small trailing toggle row with calm native highlight. */
 @Composable
 fun ToggleRow(
     title: String,
     checked: Boolean,
     onChange: (Boolean) -> Unit,
     subtitle: String? = null,
+    leading: (@Composable () -> Unit)? = null,
     enabled: Boolean = true,
 ) {
-    val c = LocalWispColors.current
     val pad = LocalPageHorizontalPadding.current
-    Pressable(
-        onClick = { if (enabled) onChange(!checked) },
-        enabled = enabled,
-        role = Role.Switch,
-        checked = checked,
-        stateDescription = if (checked) "已开启" else "已关闭",
-        modifier = Modifier.fillMaxWidth().heightIn(min = WispRowMinHeight),
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = WispRowMinHeight)
+            .rowPressFeedback(
+                onClick = { if (enabled) onChange(!checked) },
+                enabled = enabled,
+                role = Role.Switch,
+                checked = checked,
+                stateDescription = if (checked) "已开启" else "已关闭",
+            )
+            .padding(horizontal = pad, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = WispRowMinHeight).padding(horizontal = pad, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            GrowText(title = title, subtitle = subtitle, modifier = Modifier.weight(1f), titleStyle = WispType.body)
+        if (leading != null) {
+            leading()
             Spacer(Modifier.width(12.dp))
-            WispToggle(checked = checked, enabled = enabled)
         }
+        GrowText(title = title, subtitle = subtitle, modifier = Modifier.weight(1f), titleStyle = WispType.body)
+        Spacer(Modifier.width(12.dp))
+        WispToggle(checked = checked, enabled = enabled)
     }
 }
 
 @Composable
-fun SmallSpinner(color: Color = LocalWispColors.current.accent, modifier: Modifier = Modifier, size: androidx.compose.ui.unit.Dp = 16.dp) {
+fun SmallSpinner(color: Color = LocalWispColors.current.accent, modifier: Modifier = Modifier, size: Dp = 16.dp) {
     androidx.compose.material3.CircularProgressIndicator(
         modifier = modifier.size(size),
         color = color,
@@ -685,11 +979,17 @@ fun IssueRow(
     val c = LocalWispColors.current
     val pad = LocalPageHorizontalPadding.current
     Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = pad, vertical = 10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 46.dp)
+            .padding(horizontal = pad, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        StatusDot(tone = StatusTone.WARN, size = 6.dp)
+        Spacer(Modifier.width(9.dp))
         Text(text, style = WispType.label, color = c.warn, modifier = Modifier.weight(1f))
         if (actionLabel != null && onAction != null) {
+            Spacer(Modifier.width(8.dp))
             RowAction(actionLabel, onAction, busy = busy, enabled = !busy)
         }
     }
@@ -705,25 +1005,22 @@ fun PrimaryButton(
     busy: Boolean = false,
 ) {
     val c = LocalWispColors.current
-    val interaction = remember { MutableInteractionSource() }
-    Box(
+    Pressable(
+        onClick = onClick,
+        enabled = enabled && !busy,
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 50.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(if (enabled) c.toggleOn else c.toggleTrack)
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                enabled = enabled && !busy,
-                role = Role.Button,
-                onClick = onClick,
-            ),
-        contentAlignment = Alignment.Center,
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (enabled) c.toggleOn else c.toggleTrack),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
             if (busy) {
-                SmallSpinner(color = c.onAccent, modifier = Modifier.padding(end = 8.dp), size = 18.dp)
+                SmallSpinner(color = c.onAccent, modifier = Modifier.padding(end = 8.dp), size = 16.dp)
             }
             Text(text, style = WispType.bodyStrong, fontWeight = FontWeight.SemiBold, color = c.onAccent, textAlign = TextAlign.Center)
         }
@@ -733,8 +1030,8 @@ fun PrimaryButton(
 @Composable
 fun LaterButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val c = LocalWispColors.current
-    Pressable(onClick = onClick, modifier = modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-        Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
+    Pressable(onClick = onClick, modifier = modifier.fillMaxWidth().heightIn(min = 46.dp)) {
+        Box(Modifier.fillMaxWidth().heightIn(min = 46.dp), contentAlignment = Alignment.Center) {
             Text(text, style = WispType.bodyStrong, color = c.accent, textAlign = TextAlign.Center)
         }
     }
@@ -747,7 +1044,7 @@ fun Hint(text: String, modifier: Modifier = Modifier, color: Color = LocalWispCo
         text,
         style = WispType.label,
         color = color,
-        lineHeight = 24.sp,
+        lineHeight = 22.sp,
         modifier = modifier.padding(horizontal = pad, vertical = 6.dp),
     )
 }
@@ -766,12 +1063,12 @@ fun WispAlert(
     val c = LocalWispColors.current
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = c.panel,
+        containerColor = c.sheetCard,
         titleContentColor = c.ink,
         textContentColor = c.mid,
-        shape = RoundedCornerShape(21.dp),
+        shape = RoundedCornerShape(18.dp),
         title = { Text(title, style = WispType.sheetTitle, color = c.ink) },
-        text = { Text(message, style = WispType.label, color = c.mid, lineHeight = 22.sp) },
+        text = { Text(message, style = WispType.label, color = c.mid, lineHeight = 20.sp) },
         confirmButton = {
             TextButton(onClick = onConfirm) {
                 Text(confirmText, color = if (danger) c.red else c.accent, fontWeight = FontWeight.SemiBold)
@@ -788,10 +1085,6 @@ fun formatTime(ms: Long): String {
     return java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.US).format(d)
 }
 
-/**
- * Legacy grouped panel kept only while the remaining pages migrate to the v0.2 layout.
- * Renders with the same tokens as [Panel]; removed once every page uses the new rows.
- */
 @Composable
 fun LockLtr(content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr, content = content)

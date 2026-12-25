@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wisp.app.data.SpeedState
@@ -34,6 +35,8 @@ fun LatencySlot(
     onTest: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    minHeight: Dp = 48.dp,
+    alignStart: Boolean = false,
 ) {
     val c = LocalWispColors.current
     val testing = state is SpeedState.Testing
@@ -49,8 +52,8 @@ fun LatencySlot(
         enabled = enabled && !testing,
         role = Role.Button,
         modifier = modifier
-            .heightIn(min = 48.dp)
-            .widthIn(min = 64.dp)
+            .heightIn(min = minHeight)
+            .widthIn(min = if (alignStart) 44.dp else 64.dp)
             .semantics {
                 contentDescription = if (enabled) label else label.substringBefore("，")
                 stateDescription = when (state) {
@@ -62,7 +65,12 @@ fun LatencySlot(
                 }
             },
     ) {
-        Box(Modifier.heightIn(min = 48.dp).padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier
+                .heightIn(min = minHeight)
+                .padding(horizontal = if (alignStart) 0.dp else 4.dp),
+            contentAlignment = if (alignStart) Alignment.CenterStart else Alignment.Center,
+        ) {
             when (state) {
                 is SpeedState.Testing -> SmallSpinner(color = c.accent, size = 18.dp)
                 is SpeedState.Success -> Row(verticalAlignment = Alignment.Bottom) {

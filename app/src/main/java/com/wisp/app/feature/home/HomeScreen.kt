@@ -41,11 +41,13 @@ import com.wisp.app.ui.ActivityCard
 import com.wisp.app.ui.Chevron
 import com.wisp.app.ui.GroupTitle
 import com.wisp.app.ui.IconTool
+import com.wisp.app.ui.InsetDivider
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.Panel
 import com.wisp.app.ui.PowerToggle
 import com.wisp.app.ui.Pressable
 import com.wisp.app.ui.RowDivider
+import com.wisp.app.ui.RowIconBadge
 import com.wisp.app.ui.SheetController
 import com.wisp.app.ui.SheetSpec
 import com.wisp.app.ui.SmallSpinner
@@ -55,7 +57,8 @@ import com.wisp.app.service.label
 import com.wisp.app.service.network.RecoveryPhase
 import com.wisp.app.ui.RoutingSheet
 import com.wisp.app.ui.WispRow
-import com.wisp.app.ui.pressFeedback
+import com.wisp.app.ui.WispRowMinHeight
+import com.wisp.app.ui.rowPressFeedback
 import com.wisp.app.ui.WispType
 import com.wisp.app.ui.relativeTime
 import com.wisp.core.compile.ProxyMode
@@ -175,35 +178,38 @@ fun HomeScreen(
                 dismiss = { graph.controller.dismissError() },
             )
         }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(14.dp))
         Panel(padding = PaddingValues(0.dp)) {
             WispRow(
                 title = "全局路由",
                 value = state.mode.label(),
+                leading = { RowIconBadge(WispIcons.Route, tint = c.accent, containerColor = c.focus) },
                 onClick = {
                     sheets.open(SheetSpec("home-route") { ctl -> RoutingSheet(graph, config.id, ctl) })
                 },
             )
-            RowDivider(Modifier.padding(horizontal = 20.dp))
+            InsetDivider(start = 56.dp)
             if (live && state.recovery.showInline) {
                 val failed = state.recovery.phase == RecoveryPhase.FAILED
                 WispRow(
                     title = if (failed) "网络恢复失败" else "等待网络",
                     value = if (failed) "重试" else null,
                     valueColor = c.accent,
+                    leading = { RowIconBadge(WispIcons.Wifi, tint = c.warn, containerColor = c.warnBg) },
                     chevron = false,
                     onClick = if (failed) ({ graph.controller.recoverNow() }) else null,
                 )
-                RowDivider(Modifier.padding(horizontal = 20.dp))
+                InsetDivider(start = 56.dp)
             }
             WispRow(
                 title = "默认代理",
                 value = view.label,
+                leading = { RowIconBadge(WispIcons.NodesOutline, tint = c.accent, containerColor = c.focus) },
                 onClick = {
                     if (view.canQuickPick || view.singleNodeId != null) onPickDefault() else onOpenProxy(view.complex)
                 },
             )
-            RowDivider(Modifier.padding(horizontal = 20.dp))
+            InsetDivider(start = 56.dp)
             ConnectivityTestRow(
                 connectivity = connectivity,
                 onTestAll = { graph.connectivityTester.testAll() },
@@ -213,7 +219,7 @@ fun HomeScreen(
                     })
                 },
             )
-            RowDivider(Modifier.padding(horizontal = 20.dp))
+            InsetDivider(start = 56.dp)
             ConfigRow(
                 summary = summary,
                 config = config,
@@ -238,24 +244,28 @@ private fun ConnectivityTestRow(
     val addressFailed = connectivity.addresses.values.any { it is com.wisp.app.data.AddressCheckState.Failed }
     val showIssue = !display.running && (addressFailed || connectivity.probeError != null)
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 57.dp)
-            .pressFeedback(if (display.running) onOpenDetails else onTestAll)
-            .padding(start = 20.dp),
+        Modifier.fillMaxWidth().heightIn(min = WispRowMinHeight)
+            .rowPressFeedback(if (display.running) onOpenDetails else onTestAll)
+            .padding(start = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        RowIconBadge(WispIcons.Gauge, tint = c.mid, containerColor = c.neutralBg)
+        Spacer(Modifier.width(12.dp))
         Text("连通性测试", style = WispType.bodyStrong, color = c.ink, modifier = Modifier.weight(1f))
         if (display.text == null) {
             Icon(WispIcons.Gauge, contentDescription = null, tint = c.accent,
-                modifier = Modifier.padding(end = 20.dp).size(22.dp))
+                modifier = Modifier.padding(end = 16.dp).size(19.dp))
         } else {
-            Pressable(
-                onClick = onOpenDetails,
-                modifier = Modifier.heightIn(min = 57.dp).semantics {
-                    contentDescription = display.contentDescription + if (addressFailed) "，订阅地址异常" else ""
-                },
+            Box(
+                modifier = Modifier
+                    .heightIn(min = WispRowMinHeight)
+                    .rowPressFeedback(onOpenDetails)
+                    .semantics {
+                        contentDescription = display.contentDescription + if (addressFailed) "，订阅地址异常" else ""
+                    },
             ) {
                 Row(
-                    Modifier.heightIn(min = 57.dp).padding(start = 8.dp, end = 20.dp),
+                    Modifier.heightIn(min = WispRowMinHeight).padding(start = 8.dp, end = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
@@ -329,11 +339,13 @@ private fun ConfigRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 57.dp)
-            .pressFeedback(onOpenProfiles)
-            .padding(start = 20.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+            .heightIn(min = WispRowMinHeight)
+            .rowPressFeedback(onOpenProfiles)
+            .padding(start = 16.dp, end = 8.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        RowIconBadge(WispIcons.FolderOutline, tint = c.mid, containerColor = c.neutralBg)
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 summary?.name ?: config.name,
@@ -342,7 +354,7 @@ private fun ConfigRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.height(3.dp))
+            Spacer(Modifier.height(2.dp))
             val (line, color) = when {
                 failed -> (update?.failureText ?: "更新失败，已保留当前配置") to c.warn
                 busy -> "正在更新…" to c.mid
@@ -353,13 +365,13 @@ private fun ConfigRow(
             Text(line, style = WispType.caption, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         when {
-            isSubscription && busy -> Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                SmallSpinner(color = c.accent, size = 18.dp)
+            isSubscription && busy -> Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                SmallSpinner(color = c.accent, size = 16.dp)
             }
             isSubscription && failed -> IconTool(WispIcons.Refresh, "重试更新", onRefresh)
             isSubscription -> IconTool(WispIcons.Refresh, "更新订阅", onRefresh)
             hasResourceIssue -> IconTool(WispIcons.Refresh, "重试资源", onRetryResources)
-            else -> Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) { Chevron() }
+            else -> Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) { Chevron() }
         }
     }
 }

@@ -53,11 +53,13 @@ import com.wisp.core.util.NetUtil
 import com.wisp.app.service.RunState
 import com.wisp.app.ui.WispSegment
 import com.wisp.app.ui.IconTool
+import com.wisp.app.ui.InsetDivider
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.Panel
 import com.wisp.app.ui.PrimaryButton
 import com.wisp.app.ui.RowAction
 import com.wisp.app.ui.RowDivider
+import com.wisp.app.ui.RowIconBadge
 import com.wisp.app.ui.SheetController
 import com.wisp.app.ui.SheetHeader
 import com.wisp.app.ui.SheetHint
@@ -69,6 +71,7 @@ import com.wisp.app.ui.ToggleRow
 import com.wisp.app.ui.WispIcons
 import com.wisp.app.ui.WispPage
 import com.wisp.app.ui.WispRow
+import com.wisp.app.ui.WispSearchField
 import com.wisp.app.ui.WispType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -108,20 +111,23 @@ fun SettingsScreen(
         PerAppMode.ALLOW -> "仅选 ${settings.allowPackages.size} 个"
         PerAppMode.DISALLOW -> "排除 ${settings.disallowPackages.size} 个"
     }
+    val c = LocalWispColors.current
     WispPage(title = "设置") {
-        Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 16.dp)) {
+        Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
             WispRow(
                 title = "代理范围",
                 value = scopeLabel,
+                leading = { RowIconBadge(WispIcons.AppIcon, tint = c.accent, containerColor = c.focus) },
                 onClick = {
                     sheets.open(SheetSpec("settings-perapp") { ctl ->
                         PerAppSheet(graph, settings, state.phase == com.wisp.app.service.ConnPhase.CONNECTED, ctl)
                     })
                 },
             )
-            RowDivider(Modifier.padding(horizontal = 20.dp))
+            InsetDivider(start = 56.dp)
             ToggleRow(
                 title = "按网络自动分流",
+                leading = { RowIconBadge(WispIcons.Wifi, tint = c.mid, containerColor = c.neutralBg) },
                 checked = settings.networkAutoScheme,
                 onChange = { on ->
                     scope.launch {
@@ -130,7 +136,7 @@ fun SettingsScreen(
                 },
             )
             if (settings.networkAutoScheme) {
-                RowDivider(Modifier.padding(horizontal = 20.dp))
+                InsetDivider(start = 56.dp)
                 WispRow(
                     title = "Wi-Fi 分流方案",
                     value = if (settings.wifiSchemeMap.isEmpty()) "未指定" else "${settings.wifiSchemeMap.size} 条",
@@ -140,7 +146,7 @@ fun SettingsScreen(
                         })
                     },
                 )
-                RowDivider(Modifier.padding(horizontal = 20.dp))
+                InsetDivider(start = 16.dp)
                 WispRow(
                     title = "蜂窝网络方案",
                     value = settings.cellularScheme?.let { com.wisp.core.policy.Scheme.label(it) } ?: "沿用默认方案",
@@ -153,17 +159,18 @@ fun SettingsScreen(
             }
         }
 
-        Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 16.dp)) {
+        Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
             val themes = listOf(null to "跟随系统", false to "浅色", true to "深色")
             WispRow(
                 title = "主题",
                 value = themes.first { it.first == settings.darkTheme }.second,
+                leading = { RowIconBadge(if (c.dark) WispIcons.Moon else WispIcons.Sun, tint = c.mid, containerColor = c.neutralBg) },
                 onClick = {
                     sheets.open(SheetSpec("settings-theme") { ctl ->
                         SheetHeader(title = "主题", controller = ctl)
                         SheetPanel {
                             themes.forEachIndexed { i, (dark, name) ->
-                                if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
+                                if (i > 0) InsetDivider(start = 16.dp)
                                 SheetRow(title = name, checked = settings.darkTheme == dark, onClick = {
                                     ctl.close()
                                     if (settings.darkTheme != dark) scope.launch { graph.settingsStore.setDarkTheme(dark) }
@@ -173,14 +180,16 @@ fun SettingsScreen(
                     })
                 },
             )
-            RowDivider(Modifier.padding(horizontal = 20.dp))
+            InsetDivider(start = 56.dp)
             WispRow(
                 title = "网络与运行",
+                leading = { RowIconBadge(WispIcons.Layers, tint = c.mid, containerColor = c.neutralBg) },
                 onClick = { showRuntime = true },
             )
-            RowDivider(Modifier.padding(horizontal = 20.dp))
+            InsetDivider(start = 56.dp)
             WispRow(
                 title = "网络诊断",
+                leading = { RowIconBadge(WispIcons.Shield, tint = c.mid, containerColor = c.neutralBg) },
                 onClick = { showDiagnostics = true },
             )
         }
@@ -188,6 +197,7 @@ fun SettingsScreen(
             WispRow(
                 title = "关于",
                 value = BuildConfig.VERSION_NAME,
+                leading = { RowIconBadge(WispIcons.Globe, tint = c.mid, containerColor = c.neutralBg) },
                 onClick = { showAbout = true },
             )
         }
@@ -507,15 +517,11 @@ internal fun PerAppSheet(graph: com.wisp.app.AppGraph, settings: AppSettings, co
         }
     }
     if (needsApps) SheetPanel(modifier = Modifier.padding(top = 12.dp)) {
-        Column(Modifier.padding(horizontal = 20.dp, vertical = 14.dp)) {
-            OutlinedTextField(
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+            WispSearchField(
                 value = query,
                 onValueChange = { query = it },
-                modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("应用名或包名", color = c.quiet) },
-                singleLine = true,
-                colors = settingsFieldColors(),
-                shape = RoundedCornerShape(14.dp),
+                placeholder = "搜索应用名或包名",
             )
             Spacer(Modifier.height(6.dp))
             if (loading) {
