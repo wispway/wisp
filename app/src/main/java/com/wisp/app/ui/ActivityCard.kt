@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -28,9 +29,10 @@ import com.wisp.app.data.TrafficHistory
 import com.wisp.app.data.TrafficSnapshot
 
 /**
- * Live network activity dashboard (v1.1.0 precision instrument craft).
- * Embeds cleanly inside the unified Home Hero card when [embedded] is true, or renders standalone.
- * Rates, smooth 60-second area chart and open three-column metrics all come from one session.
+ * Surge 6-inspired live network activity dashboard card (v1.2.0):
+ * - Bold tabular throughput counters paired with crisp uppercase small-caps units (KB/S, MB/S).
+ * - Bidirectional vertical-bar pulse waveform (blue down up, warm orange upload down).
+ * - Clean three-column session metrics footer (Duration, Connections, Current-Node Latency).
  */
 @Composable
 fun ActivityCard(
@@ -47,25 +49,29 @@ fun ActivityCard(
 ) {
     val c = LocalWispColors.current
     val pad = LocalPageHorizontalPadding.current
-    val peak = maxOf(
-        traffic.up.maxOfOrNull { it ?: 0L } ?: 0L,
-        traffic.down.maxOfOrNull { it ?: 0L } ?: 0L,
-    )
+    val peakDown = traffic.down.maxOfOrNull { it ?: 0L } ?: 0L
+    val peakUp = traffic.up.maxOfOrNull { it ?: 0L } ?: 0L
+    val peak = maxOf(peakDown, peakUp)
     val body: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth()) {
             if (showStrip && onOpenConnections != null) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(40.dp)
+                        .height(42.dp)
                         .rowPressFeedback(onOpenConnections)
                         .padding(horizontal = pad),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("实时流量", style = WispType.groupLabel, color = c.mid, modifier = Modifier.weight(1f))
+                    Text("网络活动", style = WispType.bodyStrong.copy(fontWeight = FontWeight.SemiBold), color = c.ink, modifier = Modifier.weight(1f))
                     if (peak > 0L) {
-                        val (pn, pu) = TrafficHistory.formatRate(peak)
-                        Text("峰值 $pn $pu", style = WispType.caption.copy(fontSize = 11.5.sp), color = c.quiet)
+                        val (dn, du) = TrafficHistory.formatRate(peakDown)
+                        val (un, uu) = TrafficHistory.formatRate(peakUp)
+                        Text(
+                            "峰值 ↓$dn$du  ↑$un$uu",
+                            style = WispType.caption.copy(fontSize = 11.sp),
+                            color = c.quiet,
+                        )
                         Spacer(Modifier.width(6.dp))
                     }
                     Chevron()
@@ -79,15 +85,13 @@ fun ActivityCard(
             ) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     RateColumn(
-                        label = "下载",
-                        dotColor = c.lineDown,
+                        label = "↓ 下载",
                         labelColor = c.accent,
                         bytesPerSec = traffic.latestDown,
                         modifier = Modifier.weight(1f),
                     )
                     RateColumn(
-                        label = "上传",
-                        dotColor = c.lineUp,
+                        label = "↑ 上传",
                         labelColor = c.uploadLabel,
                         bytesPerSec = traffic.latestUp,
                         modifier = Modifier.weight(1f),
@@ -101,7 +105,7 @@ fun ActivityCard(
                 )
                 Spacer(Modifier.height(5.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("60 秒前", style = WispType.caption.copy(fontSize = 11.sp), color = c.quiet)
+                    Text("-60 s", style = WispType.caption.copy(fontSize = 11.sp), color = c.quiet)
                     Text("现在", style = WispType.caption.copy(fontSize = 11.sp), color = c.quiet)
                 }
                 Spacer(Modifier.height(10.dp))
@@ -115,7 +119,7 @@ fun ActivityCard(
                 Column(Modifier.weight(1.25f)) {
                     StatLabel("运行时间")
                     Spacer(Modifier.height(3.dp))
-                    Box(Modifier.height(26.dp), contentAlignment = Alignment.CenterStart) {
+                    Box(Modifier.height(25.dp), contentAlignment = Alignment.CenterStart) {
                         Text(formatDurationHms(elapsedMs), style = WispType.duration, color = c.ink)
                     }
                 }
@@ -123,9 +127,9 @@ fun ActivityCard(
                     Modifier.pressFeedback(onClick = onOpenConnections)
                 } else Modifier
                 Column(Modifier.weight(0.95f).then(openConnMod)) {
-                    StatLabel("连接数")
+                    StatLabel("活动连接")
                     Spacer(Modifier.height(3.dp))
-                    Box(Modifier.height(26.dp), contentAlignment = Alignment.CenterStart) {
+                    Box(Modifier.height(25.dp), contentAlignment = Alignment.CenterStart) {
                         Text(connections.toString(), style = WispType.stat, color = c.ink)
                     }
                 }
@@ -135,9 +139,9 @@ fun ActivityCard(
                     onClick = test, enabled = canTestLatency && !testing,
                 ).semantics { contentDescription = "测试当前节点延迟" } else Modifier
                 Column(Modifier.weight(0.95f).then(action)) {
-                    StatLabel("延迟")
+                    StatLabel("当前延迟")
                     Spacer(Modifier.height(3.dp))
-                    Box(Modifier.heightIn(min = 26.dp), contentAlignment = Alignment.CenterStart) {
+                    Box(Modifier.heightIn(min = 25.dp), contentAlignment = Alignment.CenterStart) {
                         if (test == null) Text("—", style = WispType.stat, color = c.mid)
                         else if (latency == null || latency is SpeedState.Untested || latency is SpeedState.Cancelled) {
                             Icon(
@@ -168,19 +172,15 @@ private fun StatLabel(text: String) {
 @Composable
 private fun RateColumn(
     label: String,
-    dotColor: Color,
     labelColor: Color,
     bytesPerSec: Long?,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalWispColors.current
     Column(modifier = modifier) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            Box(Modifier.size(6.dp).background(dotColor, androidx.compose.foundation.shape.CircleShape))
-            Text(label, style = WispType.caption.copy(fontWeight = FontWeight.Medium), color = labelColor)
-        }
+        Text(label, style = WispType.caption.copy(fontWeight = FontWeight.SemiBold), color = labelColor)
         Spacer(Modifier.height(2.dp))
-        Box(Modifier.height(33.dp), contentAlignment = Alignment.CenterStart) {
+        Box(Modifier.height(32.dp), contentAlignment = Alignment.CenterStart) {
             if (bytesPerSec == null) {
                 Text("—", style = WispType.rate, color = c.mid)
             } else {
@@ -188,7 +188,7 @@ private fun RateColumn(
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(num, style = WispType.rate, color = c.ink)
                     Spacer(Modifier.width(4.dp))
-                    Text(unit, style = WispType.unit, color = c.mid, modifier = Modifier.padding(bottom = 3.dp))
+                    Text(unit.uppercase(), style = WispType.unit, color = c.mid, modifier = Modifier.padding(bottom = 4.dp))
                 }
             }
         }

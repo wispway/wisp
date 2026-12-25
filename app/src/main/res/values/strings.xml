@@ -5,4 +5,8 @@
     <string name="notification_channel_status">连接状态</string>
     <string name="notification_channel_status_desc">显示连接状态与快捷控制</string>
     <string name="action_disconnect">断开</string>
+    <string name="widget_small_label">Wisp 快捷开关</string>
+    <string name="widget_small_desc">快速切换连接并查看当前状态</string>
+    <string name="widget_medium_label">Wisp 网络仪表板</string>
+    <string name="widget_medium_desc">查看节点、实时速率并快速切换模式或暂停</string>
 </resources>

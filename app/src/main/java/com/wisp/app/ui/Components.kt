@@ -58,6 +58,9 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import com.wisp.app.ui.glass.LiquidGlassStyle
+import com.wisp.app.ui.glass.WispGlassState
+import com.wisp.app.ui.glass.liquidGlass
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -140,6 +143,7 @@ class SheetController(private val stack: MutableList<SheetSpec>, private val onC
 fun WispPage(
     title: String,
     modifier: Modifier = Modifier,
+    onBack: (() -> Unit)? = null,
     actions: (@Composable RowScope.() -> Unit)? = null,
     backgroundTint: Boolean = false,
     contentPadding: PaddingValues = PaddingValues(bottom = 112.dp),
@@ -165,7 +169,7 @@ fun WispPage(
                 .padding(contentPadding)
                 .padding(horizontal = pad),
         ) {
-            PageTitleBar(title = title, actions = actions)
+            PageTitleBar(title = title, onBack = onBack, actions = actions)
             Spacer(Modifier.height(10.dp))
             content()
         }
@@ -177,6 +181,7 @@ fun WispPage(
 fun WispLazyPage(
     title: String,
     modifier: Modifier = Modifier,
+    onBack: (() -> Unit)? = null,
     actions: (@Composable RowScope.() -> Unit)? = null,
     listState: LazyListState = rememberLazyListState(),
     content: LazyListScope.() -> Unit,
@@ -197,7 +202,7 @@ fun WispLazyPage(
             contentPadding = PaddingValues(start = pad, end = pad, bottom = 112.dp),
         ) {
             item(key = "__wisp_page_title__") {
-                PageTitleBar(title = title, actions = actions)
+                PageTitleBar(title = title, onBack = onBack, actions = actions)
                 Spacer(Modifier.height(10.dp))
             }
             content()
@@ -206,7 +211,11 @@ fun WispLazyPage(
 }
 
 @Composable
-private fun PageTitleBar(title: String, actions: (@Composable RowScope.() -> Unit)?) {
+private fun PageTitleBar(
+    title: String,
+    onBack: (() -> Unit)?,
+    actions: (@Composable RowScope.() -> Unit)?,
+) {
     val c = LocalWispColors.current
     Row(
         modifier = Modifier
@@ -216,14 +225,33 @@ private fun PageTitleBar(title: String, actions: (@Composable RowScope.() -> Uni
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text(
-            title,
-            style = WispType.title,
-            color = c.ink,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.weight(1f, fill = false),
-        )
+        ) {
+            if (onBack != null) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(c.tile)
+                        .border(0.5.dp, c.cardBorder, CircleShape)
+                        .rowPressFeedback(onClick = onBack, role = Role.Button, stateDescription = "返回"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(WispIcons.Back, contentDescription = "返回", tint = c.ink, modifier = Modifier.size(18.dp))
+                }
+                Spacer(Modifier.width(10.dp))
+            }
+            Text(
+                title,
+                style = WispType.title,
+                color = c.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        }
         if (actions != null) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -266,7 +294,7 @@ private fun PageTint() {
 fun Panel(
     modifier: Modifier = Modifier,
     padding: PaddingValues = PaddingValues(horizontal = LocalPageHorizontalPadding.current),
-    shape: RoundedCornerShape = RoundedCornerShape(18.dp),
+    shape: RoundedCornerShape = RoundedCornerShape(20.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = LocalWispColors.current
@@ -337,8 +365,8 @@ fun GroupedCardRow(
 ) {
     val c = LocalWispColors.current
     val fill = LocalPanelColor.current ?: c.panel
-    val topR = if (index == 0) 18.dp else 0.dp
-    val botR = if (index == count - 1) 18.dp else 0.dp
+    val topR = if (index == 0) 20.dp else 0.dp
+    val botR = if (index == count - 1) 20.dp else 0.dp
     val shape = RoundedCornerShape(topStart = topR, topEnd = topR, bottomStart = botR, bottomEnd = botR)
     val borderColor = c.cardBorder
     Column(
@@ -349,7 +377,7 @@ fun GroupedCardRow(
             .drawWithContent {
                 drawContent()
                 val stroke = 0.5.dp.toPx()
-                val r = 18.dp.toPx()
+                val r = 20.dp.toPx()
                 val half = stroke / 2f
                 if (count == 1) {
                     drawRoundRect(
@@ -560,8 +588,8 @@ fun RowIconBadge(
     }
 }
 
-/** Strictly blue / cool-grey / amber / red status semantics (never green). */
-enum class StatusTone { ACCENT, NEUTRAL, WARN, DANGER }
+/** Semantic tones calibrated to Surge 6 craft: brand blue, restrained emerald, amber, red, neutral. */
+enum class StatusTone { ACCENT, SUCCESS, NEUTRAL, WARN, DANGER }
 
 @Composable
 fun StatusPill(
@@ -572,6 +600,7 @@ fun StatusPill(
     val c = LocalWispColors.current
     val (bg, fg) = when (tone) {
         StatusTone.ACCENT -> c.focus to c.accent
+        StatusTone.SUCCESS -> c.successBg to c.success
         StatusTone.NEUTRAL -> c.neutralBg to c.mid
         StatusTone.WARN -> c.warnBg to c.warn
         StatusTone.DANGER -> c.redBg to c.red
@@ -596,12 +625,64 @@ fun StatusDot(
     val c = LocalWispColors.current
     val color = when (tone) {
         StatusTone.ACCENT -> c.accent
+        StatusTone.SUCCESS -> c.success
         StatusTone.NEUTRAL -> c.quiet
         StatusTone.WARN -> c.warn
         StatusTone.DANGER -> c.red
     }
     Box(modifier = modifier.size(size).clip(CircleShape).background(color))
 }
+
+/** Surge 6-inspired top-right Liquid Glass live status capsule (● 运行中 / 待确认 / 已暂停). */
+@Composable
+fun GlassStatusCapsule(
+    text: String,
+    tone: StatusTone,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalWispColors.current
+    val glassState = com.wisp.app.ui.glass.LocalWispGlassState.current
+    val glassStyle = com.wisp.app.ui.glass.rememberLiquidGlassStyle()
+    val shape = CircleShape
+    val shell = if (glassState != null) {
+        Modifier.com_wisp_glassCapsule(glassState, glassStyle)
+    } else {
+        Modifier.background(c.panel, shape)
+    }
+    val fg = when (tone) {
+        StatusTone.SUCCESS -> c.ink
+        StatusTone.ACCENT -> c.accent
+        StatusTone.WARN -> c.warn
+        StatusTone.DANGER -> c.red
+        StatusTone.NEUTRAL -> c.mid
+    }
+    Pressable(
+        onClick = onClick,
+        role = Role.Button,
+        stateDescription = text,
+        modifier = modifier.heightIn(min = 38.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .heightIn(min = 34.dp)
+                .clip(shape)
+                .then(shell)
+                .border(0.6.dp, if (c.dark) c.lip else c.cardBorder, shape)
+                .padding(horizontal = 13.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            StatusDot(tone = tone, size = 7.dp)
+            Spacer(Modifier.width(7.dp))
+            Text(text, style = WispType.label.copy(fontWeight = FontWeight.SemiBold), color = fg, maxLines = 1, softWrap = false)
+        }
+    }
+}
+
+private fun Modifier.com_wisp_glassCapsule(
+    state: WispGlassState,
+    style: LiquidGlassStyle,
+): Modifier = liquidGlass(state, cornerRadius = 18.dp, style = style, blurRadius = 16.dp, refraction = 8.dp)
 
 /** Compact recessed search field replacing clunky Material 3 OutlinedTextField across pages/sheets. */
 @Composable
@@ -868,18 +949,21 @@ fun PowerToggle(
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val bg = when (tone) {
         StatusTone.ACCENT -> c.focus
+        StatusTone.SUCCESS -> c.successBg
         StatusTone.WARN -> c.warnBg
         StatusTone.DANGER -> c.redBg
         StatusTone.NEUTRAL -> c.panel
     }
     val fg = when (tone) {
         StatusTone.ACCENT -> c.accent
+        StatusTone.SUCCESS -> c.success
         StatusTone.WARN -> c.warn
         StatusTone.DANGER -> c.red
         StatusTone.NEUTRAL -> c.ink
     }
     val border = when (tone) {
         StatusTone.ACCENT -> c.accent.copy(alpha = 0.24f)
+        StatusTone.SUCCESS -> c.success.copy(alpha = 0.28f)
         StatusTone.WARN -> c.warn.copy(alpha = 0.28f)
         StatusTone.DANGER -> c.red.copy(alpha = 0.28f)
         StatusTone.NEUTRAL -> c.cardBorder

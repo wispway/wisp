@@ -125,18 +125,53 @@ fun SettingsScreen(
     }
     val c = LocalWispColors.current
     WispPage(title = "设置") {
+        // Surge 6-inspired top Configure card with direct inline pills (zero duplicate rows below)
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
-            WispRow(
-                title = "代理范围",
-                value = scopeLabel,
-                leading = { RowSymbol(WispIcons.AppIcon, tint = c.mid) },
-                onClick = {
-                    sheets.open(SheetSpec("settings-perapp") { ctl ->
-                        PerAppSheet(graph, settings, state.phase == com.wisp.app.service.ConnPhase.CONNECTED, ctl)
-                    })
-                },
-            )
-            InsetDivider(start = 52.dp)
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 15.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "网络与控制",
+                        style = WispType.bodyStrong.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
+                        color = c.ink,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(scopeLabel, style = WispType.caption, color = c.mid)
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+                ) {
+                    SettingsInlinePill(
+                        label = "代理范围",
+                        accent = true,
+                        onClick = {
+                            sheets.open(SheetSpec("settings-perapp") { ctl ->
+                                PerAppSheet(graph, settings, state.phase == com.wisp.app.service.ConnPhase.CONNECTED, ctl)
+                            })
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    SettingsInlinePill(
+                        label = "网络诊断",
+                        accent = false,
+                        onClick = { showDiagnostics = true },
+                        modifier = Modifier.weight(1f),
+                    )
+                    SettingsInlinePill(
+                        label = "策略迁移",
+                        accent = false,
+                        onClick = { showPolicyTransfer = true },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+
+        Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
             ToggleRow(
                 title = "按网络自动分流",
                 leading = { RowSymbol(WispIcons.Wifi, tint = c.mid) },
@@ -169,9 +204,15 @@ fun SettingsScreen(
                     },
                 )
             }
+            InsetDivider(start = 52.dp)
+            WispRow(
+                title = "网络与运行",
+                leading = { RowSymbol(WispIcons.Layers, tint = c.mid) },
+                onClick = { showRuntime = true },
+            )
         }
 
-        Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
+        Panel(padding = PaddingValues(0.dp)) {
             val themes = listOf(null to "跟随系统", false to "浅色", true to "深色")
             WispRow(
                 title = "主题",
@@ -194,31 +235,40 @@ fun SettingsScreen(
             )
             InsetDivider(start = 52.dp)
             WispRow(
-                title = "网络与运行",
-                leading = { RowSymbol(WispIcons.Layers, tint = c.mid) },
-                onClick = { showRuntime = true },
-            )
-            InsetDivider(start = 52.dp)
-            WispRow(
-                title = "个人策略迁移",
-                leading = { RowSymbol(WispIcons.Transfer, tint = c.mid) },
-                onClick = { showPolicyTransfer = true },
-            )
-            InsetDivider(start = 52.dp)
-            WispRow(
-                title = "网络诊断",
-                leading = { RowSymbol(WispIcons.Shield, tint = c.mid) },
-                onClick = { showDiagnostics = true },
-            )
-        }
-        Panel(padding = PaddingValues(0.dp)) {
-            WispRow(
                 title = "关于",
                 value = BuildConfig.VERSION_NAME,
                 leading = { RowSymbol(WispIcons.Globe, tint = c.mid) },
                 onClick = { showAbout = true },
             )
         }
+    }
+}
+
+@Composable
+private fun SettingsInlinePill(
+    label: String,
+    accent: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalWispColors.current
+    val shape = RoundedCornerShape(12.dp)
+    Box(
+        modifier = modifier
+            .heightIn(min = 38.dp)
+            .clip(shape)
+            .background(if (accent) c.focus else c.tile)
+            .rowPressFeedback(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            style = WispType.caption.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
+            color = if (accent) c.accent else c.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -240,7 +290,7 @@ private fun NetworkRuntimeScreen(
     }
     WispPage(
         title = "网络与运行",
-        actions = { IconTool(WispIcons.Back, "返回设置", onBack) },
+        onBack = onBack,
     ) {
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
             ToggleRow(

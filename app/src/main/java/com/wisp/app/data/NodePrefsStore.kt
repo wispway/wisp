@@ -108,6 +108,24 @@ class NodePrefsStore(filesDir: File) {
         else st.copy(profiles = st.profiles + (profileId to current))
     }
 
+    suspend fun migrateNodeIds(profileId: String, idRemap: Map<String, String>): Boolean {
+        if (idRemap.isEmpty()) return true
+        return mutate { st ->
+            val existing = st.profiles[profileId] ?: return@mutate st
+            var changed = false
+            val updated = existing.toMutableMap()
+            for ((oldId, newId) in idRemap) {
+                val pref = updated[oldId] ?: continue
+                if (newId !in updated) {
+                    updated[newId] = pref
+                    updated.remove(oldId)
+                    changed = true
+                }
+            }
+            if (!changed) st else st.copy(profiles = st.profiles + (profileId to updated))
+        }
+    }
+
     suspend fun clearProfile(profileId: String): Boolean = mutate { st ->
         if (profileId in st.profiles) st.copy(profiles = st.profiles - profileId) else st
     }

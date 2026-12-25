@@ -87,6 +87,23 @@ class GroupStrategyStore(private val context: Context) {
         }
     }
 
+    suspend fun migrateNodeIds(profileId: String, idRemap: Map<String, String>) {
+        if (idRemap.isEmpty()) return
+        context.groupStrategyStoreData.edit { prefs ->
+            val current = decode(prefs[keyItems])
+            var changed = false
+            val next = current.mapValues { (k, st) ->
+                if (!k.startsWith("$profileId|") || st.priorityIds.isEmpty()) return@mapValues st
+                val mapped = st.priorityIds.map { idRemap[it] ?: it }.distinct()
+                if (mapped != st.priorityIds) {
+                    changed = true
+                    st.copy(priorityIds = mapped)
+                } else st
+            }
+            if (changed) prefs[keyItems] = json.encodeToString(next)
+        }
+    }
+
     suspend fun clearForProfile(profileId: String) {
         context.groupStrategyStoreData.edit { prefs ->
             val next = decode(prefs[keyItems]).filterKeys { !it.startsWith("$profileId|") }

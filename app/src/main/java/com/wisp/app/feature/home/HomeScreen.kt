@@ -1,18 +1,37 @@
 package com.wisp.app.feature.home
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -20,23 +39,37 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wisp.app.AppGraph
 import com.wisp.app.data.AppSettings
 import com.wisp.app.data.DefaultProxyResolver
+import com.wisp.app.data.LastSessionSummary
+import com.wisp.app.data.MissingNodeNotice
 import com.wisp.app.data.ProfileSummary
+import com.wisp.app.data.UsageAmount
 import com.wisp.app.data.activeResourceWarnings
 import com.wisp.app.feature.proxy.PolicyDirtyPanel
 import com.wisp.app.feature.settings.QuickDiagnosisSheet
@@ -46,13 +79,16 @@ import com.wisp.app.service.PauseDurations
 import com.wisp.app.service.RunState
 import com.wisp.app.service.UpdateUi
 import com.wisp.app.service.connectionHealth
+import com.wisp.app.service.formatBytes
 import com.wisp.app.service.label
 import com.wisp.app.ui.ActivityCard
 import com.wisp.app.ui.Chevron
 import com.wisp.app.ui.CloseButton
+import com.wisp.app.ui.GlassStatusCapsule
 import com.wisp.app.ui.GroupTitle
 import com.wisp.app.ui.IconTool
 import com.wisp.app.ui.InsetDivider
+import com.wisp.app.ui.LocalWispAnimationsEnabled
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.Panel
 import com.wisp.app.ui.Pressable
@@ -64,12 +100,12 @@ import com.wisp.app.ui.SheetController
 import com.wisp.app.ui.SheetSpec
 import com.wisp.app.ui.SmallSpinner
 import com.wisp.app.ui.StatusDot
+import com.wisp.app.ui.StatusPill
 import com.wisp.app.ui.StatusTone
 import com.wisp.app.ui.WispIcons
 import com.wisp.app.ui.WispPage
 import com.wisp.app.ui.WispRow
 import com.wisp.app.ui.WispRowMinHeight
-import com.wisp.app.ui.WispToggle
 import com.wisp.app.ui.WispType
 import com.wisp.app.ui.formatTrafficAmount
 import com.wisp.app.ui.relativeTime
@@ -77,7 +113,15 @@ import com.wisp.app.ui.rowPressFeedback
 import com.wisp.core.compile.ProxyMode
 import com.wisp.core.model.WispConfig
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
+/**
+ * Surge 6-inspired modular Bento Home Dashboard (v1.2.0):
+ * - Stopped: signature Slide/Tap-to-Start card + Last Session summary + 2-column Bento pair + quick controls.
+ * - Running: start card folds into top-right Liquid Glass status capsule (● 运行中), revealing the
+ *   bidirectional vertical-bar Activity card + 2-column Bento telemetry pair + compact controls.
+ */
 @Composable
 fun HomeScreen(
     graph: AppGraph,
@@ -94,9 +138,17 @@ fun HomeScreen(
 ) {
     val c = LocalWispColors.current
     val haptic = LocalHapticFeedback.current
+    val anims = LocalWispAnimationsEnabled.current
     val connectivity by graph.connectivityTester.ui.collectAsStateWithLifecycle()
     val traffic by graph.controller.traffic.collectAsStateWithLifecycle()
     val connTotal by graph.connections.total.collectAsStateWithLifecycle()
+    val rawUsage by graph.usageStore.state.collectAsStateWithLifecycle()
+    val usage = remember(rawUsage) { graph.usageStore.snapshot() }
+    val nodePrefs by graph.nodePrefs.state.collectAsStateWithLifecycle()
+    val favCount = remember(nodePrefs) {
+        nodePrefs.profiles.values.sumOf { map -> map.values.count { it.favorite } }
+    }
+
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(state.phase, state.pausedUntilMs) {
         while (state.phase != ConnPhase.DISCONNECTED || state.isPaused) {
@@ -112,28 +164,41 @@ fun HomeScreen(
     val health = state.connectionHealth()
     val status = when {
         paused -> "已暂停"
-        direct && state.phase == ConnPhase.DISCONNECTED -> "直连"
         busy -> "连接中"
         live && health == ConnectionHealth.WAITING_NETWORK -> "无网络"
         live && health == ConnectionHealth.RECOVERING -> "恢复中"
         live && health == ConnectionHealth.CHECKING -> "确认中"
         live && health == ConnectionHealth.UNCONFIRMED -> "待确认"
         live && health == ConnectionHealth.RECOVERY_FAILED -> "恢复未完成"
-        live -> "已连接"
+        live -> "运行中"
+        direct -> "直连"
         else -> "未连接"
     }
-    val checked = !(direct && state.phase == ConnPhase.DISCONNECTED) && (live || busy)
     val statusTone = when {
         paused -> StatusTone.WARN
+        busy -> StatusTone.ACCENT
+        live && health == ConnectionHealth.HEALTHY -> StatusTone.SUCCESS
         live && health == ConnectionHealth.CHECKING -> StatusTone.ACCENT
-        live && health != ConnectionHealth.HEALTHY -> StatusTone.WARN
-        checked -> StatusTone.ACCENT
+        live -> StatusTone.WARN
         else -> StatusTone.NEUTRAL
     }
+    val showTopCapsule = config != null && (live || busy || paused)
 
     WispPage(
         title = "Wisp",
         backgroundTint = true,
+        actions = if (showTopCapsule) {
+            {
+                GlassStatusCapsule(
+                    text = status,
+                    tone = statusTone,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        graph.controller.toggleConnection()
+                    },
+                )
+            }
+        } else null,
     ) {
         if (config == null) {
             Panel(padding = PaddingValues(0.dp)) {
@@ -144,7 +209,7 @@ fun HomeScreen(
                         Text("尚未配置节点", style = WispType.heroTitle, color = c.ink)
                     }
                     Spacer(Modifier.height(5.dp))
-                    Text("导入订阅、链接或本地文件即可开始连接", style = WispType.label, color = c.mid)
+                    Text("导入订阅、节点链接或本地配置文件即可启动", style = WispType.label, color = c.mid)
                 }
             }
             GroupTitle("导入配置", top = 16.dp)
@@ -179,74 +244,67 @@ fun HomeScreen(
             })
         }
 
-        val heroSubline = when {
-            paused -> {
+        // ---- 1. Stopped / Paused Hero vs Live Telemetry
+        if (!live && !busy) {
+            if (paused) {
                 val untilMs = state.pausedUntilMs ?: now
-                "剩余 ${PauseDurations.formatRemaining((untilMs - now).coerceAtLeast(0L))} 自动恢复"
-            }
-            direct -> "${summary?.name ?: config.name} · 直连模式"
-            else -> "${summary?.name ?: config.name} · ${view.label}"
-        }
-
-        // Unified Signature Connection Hero Card: anchors Home in both disconnected & connected states.
-        Panel(padding = PaddingValues(0.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 18.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        HeroStatusIndicator(tone = statusTone, active = live && health == ConnectionHealth.HEALTHY)
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            status,
-                            style = WispType.heroTitle,
-                            color = c.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                val remaining = PauseDurations.formatRemaining((untilMs - now).coerceAtLeast(0L))
+                Panel(padding = PaddingValues(0.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            StatusDot(tone = StatusTone.WARN, size = 8.dp)
+                            Spacer(Modifier.width(9.dp))
+                            Text("代理已临时暂停", style = WispType.heroTitle, color = c.ink, modifier = Modifier.weight(1f))
+                            StatusPill(text = remaining, tone = StatusTone.WARN)
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text("倒计时结束后将自动恢复当前配置连接", style = WispType.label, color = c.mid)
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 40.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(c.focus)
+                                    .rowPressFeedback(onClick = { graph.controller.resumeFromPause() }),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text("立即恢复", style = WispType.label.copy(fontWeight = FontWeight.SemiBold), color = c.accent)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 40.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(c.tile)
+                                    .rowPressFeedback(onClick = { graph.controller.cancelPause() }),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text("取消暂停", style = WispType.label.copy(fontWeight = FontWeight.Medium), color = c.ink)
+                            }
+                        }
                     }
-                    Spacer(Modifier.height(5.dp))
-                    Text(
-                        heroSubline,
-                        style = WispType.label,
-                        color = if (paused) c.warn else c.mid,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 }
-                Spacer(Modifier.width(14.dp))
-                Pressable(
-                    onClick = {
-                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+            } else {
+                SlideToStartCard(
+                    profileName = summary?.name ?: config.name,
+                    nodeLabel = if (direct) "直连模式" else view.label,
+                    onStart = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         graph.controller.toggleConnection()
                     },
-                    role = Role.Switch,
-                    checked = checked,
-                    stateDescription = status,
-                    modifier = Modifier.semantics { this.role = Role.Switch },
-                ) {
-                    WispToggle(checked = checked, large = true)
-                }
+                )
             }
 
-            // Contextual action strip: completely absent when healthy; surfaces direct recovery or diagnosis on issues.
-            if (paused) {
-                RowDivider(indent = 18.dp)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 18.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("代理已临时暂停", style = WispType.label, color = c.warn, modifier = Modifier.weight(1f))
-                    RowAction("立即恢复", onClick = { graph.controller.resumeFromPause() })
-                    IconTool(WispIcons.Close, "取消暂停", onClick = { graph.controller.cancelPause() }, tint = c.mid)
-                }
-            } else if (live && health != ConnectionHealth.HEALTHY && health != ConnectionHealth.CHECKING) {
-                RowDivider(indent = 18.dp)
+            // Surge 6 signature: Last Session summary when stopped!
+            usage.lastSession?.takeIf { it.isValid }?.let { last ->
+                Spacer(Modifier.height(12.dp))
+                LastSessionCard(last)
+            }
+        } else {
+            // Contextual exception strip (completely absent when healthy!)
+            if (live && health != ConnectionHealth.HEALTHY && health != ConnectionHealth.CHECKING) {
                 val issueText = when (health) {
                     ConnectionHealth.WAITING_NETWORK -> state.recovery.statusText ?: "等待网络恢复"
                     ConnectionHealth.RECOVERING -> "正在恢复连接"
@@ -254,62 +312,71 @@ fun HomeScreen(
                     ConnectionHealth.RECOVERY_FAILED -> "连接恢复未完成"
                     else -> ""
                 }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(issueText, style = WispType.label, color = c.warn, modifier = Modifier.weight(1f))
-                    when (health) {
-                        ConnectionHealth.RECOVERING -> SmallSpinner(color = c.warn, size = 16.dp)
-                        ConnectionHealth.WAITING_NETWORK -> RowAction("排查原因", onClick = ::openQuickDiagnosis)
-                        ConnectionHealth.UNCONFIRMED, ConnectionHealth.RECOVERY_FAILED -> {
-                            RowAction("排查原因", onClick = ::openQuickDiagnosis)
-                            Spacer(Modifier.width(12.dp))
-                            RowAction("重试", onClick = { graph.controller.recoverNow() })
+                Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        StatusDot(tone = StatusTone.WARN, size = 7.dp)
+                        Spacer(Modifier.width(9.dp))
+                        Text(issueText, style = WispType.label.copy(fontWeight = FontWeight.Medium), color = c.warn, modifier = Modifier.weight(1f))
+                        when (health) {
+                            ConnectionHealth.RECOVERING -> SmallSpinner(color = c.warn, size = 16.dp)
+                            ConnectionHealth.WAITING_NETWORK -> RowAction("排查原因", onClick = ::openQuickDiagnosis)
+                            ConnectionHealth.UNCONFIRMED, ConnectionHealth.RECOVERY_FAILED -> {
+                                RowAction("排查原因", onClick = ::openQuickDiagnosis)
+                                Spacer(Modifier.width(12.dp))
+                                RowAction("重试", onClick = { graph.controller.recoverNow() })
+                            }
+                            else -> Unit
                         }
-                        else -> Unit
                     }
                 }
             }
 
-            // Seamless live telemetry unfolding inside the unified Hero Card while connected.
-            val anims = com.wisp.app.ui.LocalWispAnimationsEnabled.current
-            androidx.compose.animation.AnimatedVisibility(
-                visible = live,
-                enter = if (anims) {
-                    androidx.compose.animation.expandVertically(
-                        animationSpec = androidx.compose.animation.core.spring(stiffness = 360f, dampingRatio = 0.92f),
-                        expandFrom = Alignment.Top,
-                    ) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180))
-                } else androidx.compose.animation.EnterTransition.None,
-                exit = if (anims) {
-                    androidx.compose.animation.shrinkVertically(
-                        animationSpec = androidx.compose.animation.core.spring(stiffness = 420f, dampingRatio = 0.95f),
-                        shrinkTowards = Alignment.Top,
-                    ) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(150))
-                } else androidx.compose.animation.ExitTransition.None,
-            ) {
-                Column(Modifier.fillMaxWidth()) {
-                    RowDivider(indent = 16.dp)
-                    ActivityCard(
-                        traffic = traffic,
-                        elapsedMs = state.startedAtMs?.let { (now - it).coerceAtLeast(0) } ?: 0L,
-                        connections = connTotal,
-                        latency = selectedNode?.let { connectivity.stateFor(config.id, it) },
-                        showStrip = true,
-                        embedded = true,
-                        onOpenConnections = onOpenConnections,
-                        canTestLatency = !connectivity.running,
-                        onTestLatency = nodeId?.let { id -> { graph.connectivityTester.testNode(config.id, id) } },
-                    )
+            if (busy && !live) {
+                Panel(padding = PaddingValues(0.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 18.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SmallSpinner(size = 18.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("正在建立连接", style = WispType.bodyStrong, color = c.ink)
+                            Spacer(Modifier.height(2.dp))
+                            Text("${summary?.name ?: config.name} · ${view.label}", style = WispType.caption, color = c.mid)
+                        }
+                    }
                 }
+            } else {
+                ActivityCard(
+                    traffic = traffic,
+                    elapsedMs = state.startedAtMs?.let { (now - it).coerceAtLeast(0) } ?: 0L,
+                    connections = connTotal,
+                    latency = selectedNode?.let { connectivity.stateFor(config.id, it) },
+                    showStrip = true,
+                    onOpenConnections = onOpenConnections,
+                    canTestLatency = !connectivity.running,
+                    onTestLatency = nodeId?.let { id -> { graph.connectivityTester.testNode(config.id, id) } },
+                )
             }
         }
 
+        // ---- Contextual Notices (only visible when actionable!)
+        state.missingNodeNotice?.takeIf { it.profileId == config.id }?.let { notice ->
+            Spacer(Modifier.height(12.dp))
+            MissingNodePanel(
+                notice = notice,
+                onPick = {
+                    graph.controller.dismissMissingNodeNotice()
+                    if (view.canQuickPick || view.singleNodeId != null) onPickDefault() else onOpenProxy(view.complex)
+                },
+                onDismiss = { graph.controller.dismissMissingNodeNotice() },
+            )
+        }
         if (live && (state.policyDirty || state.nodeDirty)) {
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
             PolicyDirtyPanel(graph)
         }
         state.error?.let { err ->
@@ -329,19 +396,34 @@ fun HomeScreen(
             )
         }
 
-        Spacer(Modifier.height(14.dp))
-        Panel(padding = PaddingValues(0.dp)) {
-            WispRow(
-                title = "全局路由",
-                value = state.mode.label(),
-                leading = { RowSymbol(WispIcons.Route, tint = c.accent) },
+        // ---- 2. Surge 6 2-Column Bento Telemetry & Control Pair
+        Spacer(Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OutboundBentoCard(
+                modeLabel = "${state.mode.label()}模式",
+                networkLabel = if (live) (state.recovery.networkLabel ?: "已连接网络") else (summary?.name ?: config.name),
+                active = live,
                 onClick = {
                     sheets.open(SheetSpec("home-route") { ctl -> RoutingSheet(graph, config.id, ctl) })
                 },
+                modifier = Modifier.weight(1f).fillMaxHeight(),
             )
-            InsetDivider(start = 52.dp)
+            TodayUsageBentoCard(
+                today = usage.day,
+                onClick = onOpenConnections,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+        }
+
+        // ---- 3. Compact Control & Profile Card
+        Spacer(Modifier.height(12.dp))
+        Panel(padding = PaddingValues(0.dp)) {
             WispRow(
                 title = "默认代理",
+                subtitle = if (favCount > 0) "已收藏 $favCount 个常用节点" else null,
                 value = view.label,
                 leading = { RowSymbol(WispIcons.NodesOutline, tint = c.accent) },
                 onClick = {
@@ -372,23 +454,278 @@ fun HomeScreen(
     }
 }
 
+/** Surge 6-inspired signature Slide-or-Tap Start Card with real drag physics and instant tap support. */
 @Composable
-private fun HeroStatusIndicator(tone: StatusTone, active: Boolean) {
+private fun SlideToStartCard(
+    profileName: String,
+    nodeLabel: String,
+    onStart: () -> Unit,
+) {
     val c = LocalWispColors.current
-    val halo = when (tone) {
-        StatusTone.ACCENT -> c.accent.copy(alpha = if (active) 0.16f else 0.10f)
-        StatusTone.WARN -> c.warn.copy(alpha = 0.16f)
-        StatusTone.DANGER -> c.red.copy(alpha = 0.16f)
-        StatusTone.NEUTRAL -> c.neutralBg
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val dragX = remember { Animatable(0f) }
+    val shape = RoundedCornerShape(22.dp)
+
+    Panel(padding = PaddingValues(0.dp), shape = shape) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .rowPressFeedback(onClick = onStart)
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+        ) {
+            val handlePx = with(density) { 50.dp.toPx() }
+            val maxDragPx = (with(density) { maxWidth.toPx() } - handlePx).coerceAtLeast(1f)
+            val progress = (dragX.value / maxDragPx).coerceIn(0f, 1f)
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .pointerInput(maxDragPx) {
+                        detectHorizontalDragGestures(
+                            onDragEnd = {
+                                if (dragX.value >= maxDragPx * 0.45f) {
+                                    onStart()
+                                }
+                                scope.launch { dragX.animateTo(0f, spring(stiffness = 500f, dampingRatio = 0.85f)) }
+                            },
+                            onDragCancel = {
+                                scope.launch { dragX.animateTo(0f, spring(stiffness = 500f, dampingRatio = 0.85f)) }
+                            },
+                            onHorizontalDrag = { _, delta ->
+                                scope.launch {
+                                    dragX.snapTo((dragX.value + delta).coerceIn(0f, maxDragPx))
+                                }
+                            },
+                        )
+                    },
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                // Center prompt that gently fades as handle slides across
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 64.dp, end = 12.dp),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        text = buildAnnotatedString {
+                            withStyle(SpanStyle(color = c.ink, fontWeight = FontWeight.SemiBold)) { append("滑动或轻触") }
+                            withStyle(SpanStyle(color = c.accent, fontWeight = FontWeight.Bold)) { append(" 启动") }
+                        },
+                        style = WispType.bodyStrong.copy(fontSize = 16.5.sp),
+                        maxLines = 1,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        "$profileName · $nodeLabel",
+                        style = WispType.caption,
+                        color = c.mid.copy(alpha = (1f - progress * 0.8f).coerceIn(0.2f, 1f)),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                // Vivid gradient circular starter handle
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(dragX.value.roundToInt(), 0) }
+                        .size(50.dp)
+                        .shadow(6.dp, CircleShape, ambientColor = c.accent.copy(alpha = 0.35f), spotColor = c.accent.copy(alpha = 0.35f))
+                        .clip(CircleShape)
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color(0xFF3399FF), c.accent),
+                            ),
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        WispIcons.ArrowRight,
+                        contentDescription = "启动代理",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+        }
     }
-    Box(
-        modifier = Modifier
-            .size(18.dp)
-            .clip(CircleShape)
-            .background(halo),
-        contentAlignment = Alignment.Center,
-    ) {
-        StatusDot(tone = tone, size = 8.dp)
+}
+
+/** Surge 6-inspired Last Session summary card displayed cleanly while disconnected. */
+@Composable
+private fun LastSessionCard(last: LastSessionSummary) {
+    val c = LocalWispColors.current
+    Panel(padding = PaddingValues(0.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("上次会话", style = WispType.bodyStrong.copy(fontWeight = FontWeight.SemiBold), color = c.ink, modifier = Modifier.weight(1f))
+                Text(
+                    relativeTime(java.time.Instant.ofEpochMilli(last.endedAtMs).toString()),
+                    style = WispType.caption,
+                    color = c.quiet,
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1.1f)) {
+                    Text("时长", style = WispType.caption, color = c.mid)
+                    Spacer(Modifier.height(3.dp))
+                    Text(formatCompactDuration(last.durationMs), style = WispType.stat, color = c.ink, maxLines = 1)
+                }
+                Column(Modifier.weight(1.1f)) {
+                    Text("流量", style = WispType.caption, color = c.mid)
+                    Spacer(Modifier.height(3.dp))
+                    Text(formatBytes(last.totalBytes), style = WispType.stat, color = c.ink, maxLines = 1)
+                    if (last.totalBytes > 0L) {
+                        Spacer(Modifier.height(1.dp))
+                        Text("↓${formatBytes(last.downBytes)}", style = WispType.caption.copy(fontSize = 11.sp), color = c.quiet, maxLines = 1)
+                    }
+                }
+                Column(Modifier.weight(0.8f)) {
+                    Text("峰值连接", style = WispType.caption, color = c.mid)
+                    Spacer(Modifier.height(3.dp))
+                    Text(last.peakConnections.toString(), style = WispType.stat, color = c.ink, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+private fun formatCompactDuration(ms: Long): String {
+    val sec = (ms / 1_000L).coerceAtLeast(1L)
+    val h = sec / 3600L
+    val m = (sec % 3600L) / 60L
+    val s = sec % 60L
+    return when {
+        h > 0L -> "${h} 时 ${m} 分"
+        m > 0L -> "${m} 分 ${s} 秒"
+        else -> "${s} 秒"
+    }
+}
+
+/** Left half of the 2-column Bento pair: Outbound Mode & active link overview. */
+@Composable
+private fun OutboundBentoCard(
+    modeLabel: String,
+    networkLabel: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalWispColors.current
+    Panel(modifier = modifier, padding = PaddingValues(0.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight()
+                .rowPressFeedback(onClick = onClick)
+                .padding(horizontal = 15.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("全局路由", style = WispType.caption.copy(fontWeight = FontWeight.Medium), color = c.mid, modifier = Modifier.weight(1f))
+                Icon(WispIcons.Route, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                modeLabel,
+                style = WispType.metricLarge.copy(fontSize = 19.sp),
+                color = c.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                StatusDot(tone = if (active) StatusTone.SUCCESS else StatusTone.NEUTRAL, size = 6.dp)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    networkLabel,
+                    style = WispType.caption,
+                    color = c.mid,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/** Right half of the 2-column Bento pair: Today's Usage with Surge-style down/up split bar. */
+@Composable
+private fun TodayUsageBentoCard(
+    today: UsageAmount,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalWispColors.current
+    val total = (today.up + today.down).coerceAtLeast(0L)
+    Panel(modifier = modifier, padding = PaddingValues(0.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight()
+                .rowPressFeedback(onClick = onClick)
+                .padding(horizontal = 15.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("今日用量", style = WispType.caption.copy(fontWeight = FontWeight.Medium), color = c.mid, modifier = Modifier.weight(1f))
+                Chevron()
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                formatBytes(total),
+                style = WispType.metricLarge.copy(fontSize = 19.sp),
+                color = c.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(CircleShape)
+                    .background(c.track),
+            ) {
+                if (total > 0L) {
+                    Row(Modifier.fillMaxWidth().fillMaxHeight()) {
+                        if (today.down > 0L) {
+                            Box(Modifier.weight(today.down.toFloat()).fillMaxHeight().background(c.lineDown))
+                        }
+                        if (today.up > 0L) {
+                            Box(Modifier.weight(today.up.toFloat()).fillMaxHeight().background(c.lineUp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MissingNodePanel(
+    notice: MissingNodeNotice,
+    onPick: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val c = LocalWispColors.current
+    Panel(padding = PaddingValues(0.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            StatusDot(tone = StatusTone.WARN, size = 7.dp)
+            Spacer(Modifier.width(9.dp))
+            Column(Modifier.weight(1f)) {
+                Text("原节点「${notice.lostNodeName}」已下线", style = WispType.label.copy(fontWeight = FontWeight.SemiBold), color = c.warn, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("已自动切至 ${notice.fallbackLabel}", style = WispType.caption, color = c.mid, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            RowAction("改选", onClick = onPick)
+            CloseButton(onClick = onDismiss)
+        }
     }
 }
 

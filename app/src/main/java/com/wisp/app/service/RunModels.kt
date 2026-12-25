@@ -112,6 +112,8 @@ data class RunState(
     /** Epoch millis when a temporary proxy pause auto-resumes; null when not paused. */
     val pausedUntilMs: Long? = null,
     val pauseProfileName: String? = null,
+    /** Shown on Home when a subscription update removes the user's previously active node. */
+    val missingNodeNotice: com.wisp.app.data.MissingNodeNotice? = null,
 ) {
     val isPaused: Boolean get() = phase == ConnPhase.DISCONNECTED && pausedUntilMs != null
     fun policyGeneration(pkg: String?): Int? = pkg?.let { appPolicyAppliedGen[it] } ?: rulesAppliedGen

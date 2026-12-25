@@ -193,26 +193,50 @@ private fun UsageTab(graph: AppGraph) {
 @Composable
 private fun UsageRow(label: String, amount: com.wisp.app.data.UsageAmount) {
     val c = LocalWispColors.current
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(label, style = WispType.body, color = c.ink, modifier = Modifier.weight(1f))
-        Spacer(Modifier.width(12.dp))
-        Column(horizontalAlignment = Alignment.End) {
+    val total = (amount.up + amount.down).coerceAtLeast(0L)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, style = WispType.bodyStrong, color = c.ink, modifier = Modifier.weight(1f))
             Text(
-                "↑ ${formatBytes(amount.up)}",
-                style = WispType.value,
-                color = if (amount.up > 0) c.warn else c.mid,
+                formatBytes(total),
+                style = WispType.stat,
+                color = if (total > 0L) c.ink else c.mid,
                 maxLines = 1,
             )
-            Spacer(Modifier.height(2.dp))
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(
                 "↓ ${formatBytes(amount.down)}",
-                style = WispType.value,
-                color = if (amount.down > 0) c.ink else c.mid,
+                style = WispType.caption,
+                color = if (amount.down > 0L) c.accent else c.quiet,
                 maxLines = 1,
             )
+            Text(
+                "↑ ${formatBytes(amount.up)}",
+                style = WispType.caption,
+                color = if (amount.up > 0L) c.uploadLabel else c.quiet,
+                maxLines = 1,
+            )
+        }
+        Spacer(Modifier.height(7.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(androidx.compose.foundation.shape.CircleShape)
+                .background(c.track),
+        ) {
+            if (total > 0L) {
+                Row(Modifier.fillMaxWidth().height(4.dp)) {
+                    if (amount.down > 0L) {
+                        Box(Modifier.weight(amount.down.toFloat()).height(4.dp).background(c.lineDown))
+                    }
+                    if (amount.up > 0L) {
+                        Box(Modifier.weight(amount.up.toFloat()).height(4.dp).background(c.lineUp))
+                    }
+                }
+            }
         }
     }
 }
@@ -307,6 +331,29 @@ private fun LiveConnectionsLazyPage(
         })
     }
 
+    fun openInspectorSheet(pkg: String? = null) {
+        sheets.open(SheetSpec("app-inspector-${pkg ?: "pick"}") { ctl ->
+            AppInspectorSheet(
+                graph = graph,
+                controller = ctl,
+                initialPackageName = pkg,
+                onOpenFlow = { openFlowSheet(it) },
+                onOpenFullAppRouting = { targetPkg ->
+                    ctl.replace(SheetSpec("app-$targetPkg") { appCtl ->
+                        AppRoutingSheet(
+                            graph = graph,
+                            packageName = targetPkg,
+                            sourceId = profileId,
+                            controller = appCtl,
+                            onOpenFlow = { openFlowSheet(it) },
+                            onOpenInspector = { openInspectorSheet(it) },
+                        )
+                    })
+                },
+            )
+        })
+    }
+
     fun openAppSheet(pkg: String) {
         sheets.open(SheetSpec("app-$pkg") { ctl ->
             AppRoutingSheet(
@@ -315,6 +362,7 @@ private fun LiveConnectionsLazyPage(
                 sourceId = profileId,
                 controller = ctl,
                 onOpenFlow = { openFlowSheet(it) },
+                onOpenInspector = { openInspectorSheet(it) },
             )
         })
     }
@@ -379,7 +427,13 @@ private fun LiveConnectionsLazyPage(
 
     WispLazyPage(
         title = "连接",
-        actions = { RowAction("日志", onShowLogs) },
+        actions = {
+            if (supportsAppView) {
+                RowAction("专项排查", { openInspectorSheet(null) })
+                Spacer(Modifier.width(12.dp))
+            }
+            RowAction("日志", onShowLogs)
+        },
     ) {
         item(key = "controls") {
             if (supportsAppView) {
@@ -1174,7 +1228,7 @@ private fun LogsScreen(graph: AppGraph, onBack: () -> Unit) {
 
     WispLazyPage(
         title = "日志",
-        actions = { IconTool(WispIcons.Back, "返回连接", onClick = onBack) },
+        onBack = onBack,
     ) {
         item(key = "log-controls") {
             logError?.let { msg ->

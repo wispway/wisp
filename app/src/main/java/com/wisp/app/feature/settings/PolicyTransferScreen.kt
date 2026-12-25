@@ -233,7 +233,7 @@ fun PolicyTransferScreen(
 
     WispPage(
         title = "个人策略迁移",
-        actions = { IconTool(WispIcons.Back, "返回设置", onBack) },
+        onBack = onBack,
     ) {
         statusNotice?.let { (title, sub) ->
             Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 12.dp)) {

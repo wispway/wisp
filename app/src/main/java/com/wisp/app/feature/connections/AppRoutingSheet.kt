@@ -130,6 +130,7 @@ internal fun AppRoutingSheet(
     sourceId: String?,
     controller: SheetController,
     onOpenFlow: (ConnectionUi) -> Unit,
+    onOpenInspector: ((String) -> Unit)? = null,
 ) {
     val c = LocalWispColors.current
     val context = LocalContext.current
@@ -412,11 +413,19 @@ internal fun AppRoutingSheet(
         activeAppConns.isNotEmpty() -> "断开连接 (${activeAppConns.size})"
         else -> null
     }
-    if (canPromote || canRestore || closeActionLabel != null) {
+    if (canPromote || canRestore || closeActionLabel != null || (onOpenInspector != null && state.phase == ConnPhase.CONNECTED)) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (onOpenInspector != null && state.phase == ConnPhase.CONNECTED) {
+                RowAction(
+                    text = "专项观察",
+                    enabled = !busy,
+                    onClick = { onOpenInspector(packageName) },
+                )
+                Spacer(Modifier.width(14.dp))
+            }
             if (closeActionLabel != null) {
                 RowAction(
                     text = closeActionLabel,

@@ -120,11 +120,16 @@ class RunController(
     val traffic: StateFlow<TrafficSnapshot> = _traffic.asStateFlow()
     private val usageTracker = UsageTracker()
     private var usageTicks = 0
+    @Volatile private var sessionUpBytes = 0L
+    @Volatile private var sessionDownBytes = 0L
+    @Volatile private var sessionPeakConns = 0
     @Volatile private var latestStatus: CoreStatus? = null
     @Volatile private var latestStatusAtMs: Long? = null
     @Volatile private var uiForeground = false
+    @Volatile private var screenInteractive = true
     @Volatile private var screenOffSinceMs: Long? = null
     @Volatile private var deviceIdleSinceMs: Long? = null
+    private var widgetRateTicks = 0
 
     fun setUiForeground(foreground: Boolean) {
         uiForeground = foreground
@@ -137,6 +142,7 @@ class RunController(
 
     /** Coordinates group probing throttle and gentle wake verification across screen-off / Doze cycles. */
     fun onDevicePowerStateChanged(screenInteractive: Boolean, deviceIdle: Boolean) {
+        this.screenInteractive = screenInteractive
         val now = networkClock()
         val prevIdleStart = deviceIdleSinceMs
         val prevScreenOffStart = screenOffSinceMs
@@ -751,6 +757,20 @@ class RunController(
                 if (content != null) updateNotification(content)
             }
         }
+        scope.launch {
+            _state.map { s ->
+                listOf(
+                    s.phase,
+                    s.activeMode ?: s.mode,
+                    s.runningProfileName,
+                    resolveActualNode(s),
+                    s.connectionHealth(),
+                    s.isPaused,
+                )
+            }.distinctUntilChanged().collect {
+                refreshWidgetsNow()
+            }
+        }
         // One sample per second for the current session only; cleared on connect/disconnect/reload.
         scope.launch {
             while (true) {
@@ -771,32 +791,89 @@ class RunController(
                         usageTicks = 0
                         if (usageStore.isDirty()) runCatching { usageStore.flush() }
                     }
+                    widgetRateTicks++
+                    if (widgetRateTicks >= 3) {
+                        widgetRateTicks = 0
+                        if (screenInteractive && com.wisp.app.widget.WispWidgetUpdater.hasAnyWidgets(app)) {
+                            refreshWidgetsNow(snap.latestDown, snap.latestUp)
+                        }
+                    }
+                } else {
+                    widgetRateTicks = 0
                 }
             }
         }
+    }
+
+    fun refreshWidgetsNow(
+        downRate: Long? = _traffic.value.latestDown,
+        upRate: Long? = _traffic.value.latestUp,
+    ) {
+        if (!com.wisp.app.widget.WispWidgetUpdater.hasAnyWidgets(app)) return
+        val s = _state.value
+        val profileName = s.runningProfileName ?: repository.currentConfig.value?.name
+        val nodeName = resolveActualNode(s) ?: run {
+            val cfg = repository.currentConfig.value
+            cfg?.groups?.firstOrNull { it.id == cfg.defaultProxy }?.name ?: cfg?.nodes?.firstOrNull()?.name
+        }
+        val snapshot = com.wisp.app.widget.WidgetPresentation.build(
+            state = s,
+            profileName = profileName,
+            activeNodeName = nodeName,
+            downBytesPerSec = downRate,
+            upBytesPerSec = upRate,
+        )
+        runCatching { com.wisp.app.widget.WispWidgetUpdater.refresh(app, snapshot) }
     }
 
     /** Adds one verified kernel session delta to the local usage totals; never guesses from rates. */
     private fun recordUsage(status: CoreStatus?, atMs: Long) {
         val st = status ?: return
         val at = if (atMs > 0L) atMs else System.currentTimeMillis()
+        val conns = connections.total.value.coerceAtLeast(st.connectionsIn)
+        if (conns > sessionPeakConns) sessionPeakConns = conns
         usageTracker.observe(st.trafficAvailable, st.uplinkTotal, st.downlinkTotal, at) { du, dd, whenMs ->
+            sessionUpBytes += du
+            sessionDownBytes += dd
             usageStore.record(du, dd, whenMs)
         }
     }
 
     private fun settleUsage() {
-        recordUsage(latestStatus, latestStatusAtMs ?: System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        recordUsage(latestStatus, latestStatusAtMs ?: now)
+        val started = _state.value.startedAtMs
+        val name = active?.profile?.config?.name ?: _state.value.runningProfileName.orEmpty()
+        if (started != null && started > 0L && now > started) {
+            usageStore.recordLastSession(
+                com.wisp.app.data.LastSessionSummary(
+                    profileName = name,
+                    startedAtMs = started,
+                    endedAtMs = now,
+                    durationMs = (now - started).coerceAtLeast(1_000L),
+                    upBytes = sessionUpBytes,
+                    downBytes = sessionDownBytes,
+                    peakConnections = sessionPeakConns,
+                ),
+            )
+        }
     }
 
     private fun clearTraffic() {
         latestStatus = null
         latestStatusAtMs = null
+        sessionUpBytes = 0L
+        sessionDownBytes = 0L
+        sessionPeakConns = 0
         trafficSampler.reset()
         _traffic.value = TrafficSnapshot()
         usageTracker.endSession()
         usageTicks = 0
         if (usageStore.isDirty()) scope.launch { runCatching { usageStore.flush() } }
+    }
+
+    fun dismissMissingNodeNotice() {
+        _state.update { it.copy(missingNodeNotice = null) }
     }
 
     /** Clears local usage totals and rebases the session tracker so pre-clear bytes are not re-added. */
@@ -1372,7 +1449,8 @@ class RunController(
             _state.update { it.copy(error = ErrorCatalog.describe(Codes.E_APP_001)) }
             return
         }
-        val selRes = SettingsResolver.cleanSelections(payload.config, settings.savedSelections[profileId].orEmpty())
+        val previousConfig = repository.loadProfile(profileId)?.config
+        val selRes = SettingsResolver.cleanSelections(payload.config, settings.savedSelections[profileId].orEmpty(), previousConfig)
         val session = active?.takeIf { it.profile.summary.id == profileId }
         if (session == null || _state.value.phase != ConnPhase.CONNECTED) {
             try {
@@ -1388,10 +1466,20 @@ class RunController(
                 _state.update { it.copy(error = ErrorCatalog.describe(Codes.E_APP_003, "待应用更新未能保存")) }
                 return
             }
+            if (selRes.remappedNodeIds.isNotEmpty()) {
+                runCatching { nodePrefs.migrateNodeIds(profileId, selRes.remappedNodeIds) }
+                runCatching { groupStrategyStore?.migrateNodeIds(profileId, selRes.remappedNodeIds) }
+                runCatching { repository.refreshEffective() }
+            }
             if (selRes.changed) runCatching { settingsStore.replaceSelections(profileId, selRes.selections) }
             clearUpdateResult(profileId)
             val isCurrent = repository.index.value.currentId == profileId
-            _state.update { it.copy(banner = if (isCurrent) "已应用更新，下次连接生效" else "已应用更新") }
+            _state.update {
+                it.copy(
+                    banner = if (isCurrent) "已应用更新，下次连接生效" else "已应用更新",
+                    missingNodeNotice = if (isCurrent) selRes.missingNodeNotice else it.missingNodeNotice,
+                )
+            }
             logStore.add(LogStore.LEVEL_INFO, "已应用更新：${payload.config.name}")
             evaluateReminders(profileId)
             return
@@ -1409,6 +1497,11 @@ class RunController(
         when (val ro = applyReload(session, compiled) {
             val ok = repository.promotePending(profileId, expected)
             check(ok) { "待应用更新已失效" }
+            if (selRes.remappedNodeIds.isNotEmpty()) {
+                runCatching { nodePrefs.migrateNodeIds(profileId, selRes.remappedNodeIds) }
+                runCatching { groupStrategyStore?.migrateNodeIds(profileId, selRes.remappedNodeIds) }
+                runCatching { repository.refreshEffective() }
+            }
             if (selRes.changed) runCatching { settingsStore.replaceSelections(profileId, selRes.selections) }
         }) {
             ReloadOutcome.Success -> {
@@ -1431,6 +1524,7 @@ class RunController(
                         policyDirty = false,
                         nodeDirty = false,
                         banner = null,
+                        missingNodeNotice = selRes.missingNodeNotice,
                         appPolicyAppliedGen = emptyMap(), rulesAppliedGen = null,
                     )
                 }
@@ -1707,13 +1801,25 @@ class RunController(
         val id = prepared.profileId
         // Group choices can change while a subscription downloads. Read them under the commit gate.
         val settings = settingsStore.current()
-        val sel = SettingsResolver.cleanSelections(prepared.config, settings.savedSelections[id].orEmpty())
+        val previousConfig = repository.loadProfile(id)?.config
+        val sel = SettingsResolver.cleanSelections(prepared.config, settings.savedSelections[id].orEmpty(), previousConfig)
         val report = repository.reportFor(prepared).copy(warnings = prepared.warnings + sel.warnings.map {
             Diagnostic(Codes.W_IMPORT_SELECTION_INVALID, "groups", it)
         })
+        suspend fun migrateRemappedIds() {
+            if (sel.remappedNodeIds.isNotEmpty()) {
+                runCatching { nodePrefs.migrateNodeIds(id, sel.remappedNodeIds) }
+                runCatching { groupStrategyStore?.migrateNodeIds(id, sel.remappedNodeIds) }
+                runCatching { repository.refreshEffective() }
+            }
+        }
         val session = active
         if (session == null || session.profile.summary.id != id) {
             repository.promote(prepared, sel)
+            migrateRemappedIds()
+            if (repository.index.value.currentId == id && sel.missingNodeNotice != null) {
+                _state.update { it.copy(missingNodeNotice = sel.missingNodeNotice) }
+            }
             logStore.add(LogStore.LEVEL_INFO, "已保存配置：${prepared.config.name}")
             return report
         }
@@ -1737,6 +1843,7 @@ class RunController(
         val result = try {
             applyReload(session, compiled) {
                 repository.promote(prepared, sel)
+                migrateRemappedIds()
             }
         } catch (_: CancellationException) {
             return if (repository.isCommitted(prepared)) report else failure(Codes.E_CORE_006, "连接已结束，未更新配置")
@@ -1753,6 +1860,7 @@ class RunController(
                     appliedEffective = eff, startedAtMs = System.currentTimeMillis(), error = null,
                     policyDirty = false, nodeDirty = false,
                     banner = null,
+                    missingNodeNotice = sel.missingNodeNotice,
                     appPolicyAppliedGen = emptyMap(), rulesAppliedGen = null,
                 ) }
                 groupSelectionCoordinator?.notifySessionChanged()

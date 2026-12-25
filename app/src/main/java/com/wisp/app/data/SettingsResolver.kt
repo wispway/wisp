@@ -6,13 +6,43 @@ import com.wisp.core.compile.PerAppMode
 import com.wisp.core.model.GroupType
 import com.wisp.core.model.WispConfig
 
+data class MissingNodeNotice(
+    val profileId: String,
+    val groupId: String,
+    val groupName: String,
+    val lostNodeName: String,
+    val fallbackLabel: String,
+)
+
 data class SelectionResult(
     val selections: Map<String, String>,
     val warnings: List<String>,
     val changed: Boolean,
+    val remappedNodeIds: Map<String, String> = emptyMap(),
+    val missingNodeNotice: MissingNodeNotice? = null,
 )
 
 object SettingsResolver {
+    /**
+     * Maps removed node IDs in [previousConfig] to their unique parameter-identical successor in
+     * [nextConfig] (matched strictly by [nodeParamHash]). Ambiguous duplicates are never guessed.
+     */
+    fun reconcileNodeIdMap(previousConfig: WispConfig?, nextConfig: WispConfig): Map<String, String> {
+        if (previousConfig == null || previousConfig.nodes.isEmpty() || nextConfig.nodes.isEmpty()) return emptyMap()
+        val nextIds = nextConfig.nodes.mapTo(HashSet()) { it.id }
+        val nextByHash = nextConfig.nodes.groupBy { nodeParamHash(it) }
+        val remap = LinkedHashMap<String, String>()
+        for (oldNode in previousConfig.nodes) {
+            if (oldNode.id in nextIds) continue
+            val candidates = nextByHash[nodeParamHash(oldNode)].orEmpty()
+            // Only preserve when parameter fingerprint maps uniquely to one surviving node.
+            if (candidates.size == 1) {
+                remap[oldNode.id] = candidates.single().id
+            }
+        }
+        return remap
+    }
+
     /** Only exclude the confirmed app. ALL may retain dormant lists from a previous mode. */
     internal fun excludingApp(settings: AppSettings, pkg: String, eligible: (String) -> Boolean): AppSettings? {
         if (pkg.isBlank() || !eligible(pkg)) return null
@@ -51,11 +81,24 @@ object SettingsResolver {
         )
     }
 
-    /** Keep only manual selections that still point at a direct member of a select group. */
-    fun cleanSelections(config: WispConfig, saved: Map<String, String>): SelectionResult {
-        if (saved.isEmpty()) return SelectionResult(emptyMap(), emptyList(), false)
+    /**
+     * Keep valid manual selections; if a node was renamed or re-ID'd with identical parameters,
+     * seamlessly migrate to the unique successor; if truly gone, report an actionable notice.
+     */
+    fun cleanSelections(
+        config: WispConfig,
+        saved: Map<String, String>,
+        previousConfig: WispConfig? = null,
+    ): SelectionResult {
+        val nodeRemap = reconcileNodeIdMap(previousConfig, config)
+        if (saved.isEmpty()) return SelectionResult(emptyMap(), emptyList(), false, nodeRemap, null)
         val cleaned = LinkedHashMap<String, String>()
         val warnings = mutableListOf<String>()
+        var missingNotice: MissingNodeNotice? = null
+        val prevNodesById = previousConfig?.nodes?.associateBy { it.id }.orEmpty()
+        val nextNodesById = config.nodes.associateBy { it.id }
+        val nextGroupsById = config.groups.associateBy { it.id }
+
         for (group in config.groups) {
             val chosen = saved[group.id] ?: continue
             if (group.type != GroupType.SELECT) {
@@ -64,13 +107,32 @@ object SettingsResolver {
             }
             if (chosen in group.members) {
                 cleaned[group.id] = chosen
-            } else {
-                warnings += "策略组「${group.name}」的原手选成员已失效，已回退为默认选择"
+                continue
+            }
+            val remapped = nodeRemap[chosen]
+            if (remapped != null && remapped in group.members) {
+                cleaned[group.id] = remapped
+                continue
+            }
+            val lostName = prevNodesById[chosen]?.name ?: chosen
+            val fallbackId = group.members.firstOrNull()
+            val fallbackLabel = fallbackId?.let { id ->
+                nextNodesById[id]?.name ?: nextGroupsById[id]?.name ?: if (id == com.wisp.core.model.Targets.DIRECT) "直连" else id
+            } ?: "默认节点"
+            warnings += "策略组「${group.name}」的原手选成员「$lostName」已失效，已回退为「$fallbackLabel」"
+            if (missingNotice == null || group.id == config.defaultProxy) {
+                missingNotice = MissingNodeNotice(
+                    profileId = config.id,
+                    groupId = group.id,
+                    groupName = group.name,
+                    lostNodeName = lostName,
+                    fallbackLabel = fallbackLabel,
+                )
             }
         }
         if (saved.keys.any { id -> config.groups.none { it.id == id } }) {
             warnings += "部分策略组已移除，对应手选记录已清理"
         }
-        return SelectionResult(cleaned, warnings, cleaned != saved)
+        return SelectionResult(cleaned, warnings, cleaned != saved, nodeRemap, missingNotice)
     }
 }

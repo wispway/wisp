@@ -119,7 +119,7 @@ fun QuickDiagnosisSheet(
         return
     }
     val tone = when (res.kind) {
-        DiagnosisKind.HEALTHY -> StatusTone.ACCENT
+        DiagnosisKind.HEALTHY -> StatusTone.SUCCESS
         DiagnosisKind.DISCONNECTED, DiagnosisKind.SITE_RESTRICTED -> StatusTone.WARN
         else -> StatusTone.DANGER
     }

@@ -11,6 +11,7 @@ data class AppEntry(
     val packageName: String,
     val label: String,
     val icon: ImageBitmap?,
+    val launchable: Boolean = true,
 )
 
 /**
@@ -30,7 +31,8 @@ fun loadInstalledApps(context: Context): List<AppEntry> {
             if (!info.enabled) continue
             val label = runCatching { pm.getApplicationLabel(info).toString() }.getOrDefault(info.packageName)
             val icon = runCatching { info.loadIcon(pm).toBitmap(px, px).asImageBitmap() }.getOrNull()
-            result += AppEntry(info.packageName, label, icon)
+            val launchable = runCatching { pm.getLaunchIntentForPackage(info.packageName) != null }.getOrDefault(false)
+            result += AppEntry(info.packageName, label, icon, launchable)
         }
     }
     return result.sortedBy { it.label.lowercase() }

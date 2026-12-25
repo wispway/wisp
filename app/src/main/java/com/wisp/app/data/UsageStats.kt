@@ -21,9 +21,23 @@ data class UsageAmount(val up: Long = 0, val down: Long = 0) {
     val isEmpty: Boolean get() = up == 0L && down == 0L
 }
 
+@Serializable
+data class LastSessionSummary(
+    val profileName: String = "",
+    val startedAtMs: Long = 0L,
+    val endedAtMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val upBytes: Long = 0L,
+    val downBytes: Long = 0L,
+    val peakConnections: Int = 0,
+) {
+    val totalBytes: Long get() = (upBytes + downBytes).coerceAtLeast(0L)
+    val isValid: Boolean get() = endedAtMs > 0L && durationMs > 0L
+}
+
 /**
- * Local traffic summary kept on disk (PRD §3.5 D): only today, this week (Monday start) and
- * this month totals of bytes handled by Wisp. No per-app, per-node or per-connection records.
+ * Local traffic summary kept on disk (PRD §3.5 D): only today, this week (Monday start),
+ * this month totals and aggregate last-session summary. No per-app, per-node or domain history.
  */
 @Serializable
 data class UsageData(
@@ -33,6 +47,7 @@ data class UsageData(
     val week: UsageAmount = UsageAmount(),
     val monthKey: String = "",
     val month: UsageAmount = UsageAmount(),
+    val lastSession: LastSessionSummary? = null,
 ) {
     val isEmpty: Boolean get() = day.isEmpty && week.isEmpty && month.isEmpty
 }
@@ -57,6 +72,7 @@ object UsagePeriods {
             week = if (data.weekKey == week) data.week else UsageAmount(),
             monthKey = month,
             month = if (data.monthKey == month) data.month else UsageAmount(),
+            lastSession = data.lastSession,
         )
     }
 
@@ -165,6 +181,15 @@ class UsageStore(
                 sequence++
             }
             return next
+        }
+    }
+
+    fun recordLastSession(summary: LastSessionSummary) {
+        if (!summary.isValid) return
+        synchronized(lock) {
+            _state.value = _state.value.copy(lastSession = summary)
+            dirty = true
+            sequence++
         }
     }
 

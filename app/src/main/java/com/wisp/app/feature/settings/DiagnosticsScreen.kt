@@ -128,7 +128,7 @@ fun DiagnosticsScreen(graph: AppGraph, onBack: () -> Unit) {
 
     WispPage(
         title = "网络诊断",
-        actions = { IconTool(WispIcons.Back, "返回设置", onBack) },
+        onBack = onBack,
     ) {
         when {
             running -> Panel(padding = PaddingValues(0.dp), modifier = Modifier.fillMaxWidth()) {
@@ -166,7 +166,7 @@ fun DiagnosticsScreen(graph: AppGraph, onBack: () -> Unit) {
 private fun ReportContent(report: DiagnosisReport, onRetry: () -> Unit) {
     val c = LocalWispColors.current
     val statusTone = when (report.kind) {
-        com.wisp.app.data.DiagnosisKind.HEALTHY -> com.wisp.app.ui.StatusTone.ACCENT
+        com.wisp.app.data.DiagnosisKind.HEALTHY -> com.wisp.app.ui.StatusTone.SUCCESS
         com.wisp.app.data.DiagnosisKind.DISCONNECTED,
         com.wisp.app.data.DiagnosisKind.SITE_RESTRICTED -> com.wisp.app.ui.StatusTone.WARN
         else -> com.wisp.app.ui.StatusTone.DANGER
