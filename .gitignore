@@ -5,6 +5,7 @@
 
 # Android / Gradle
 .gradle/
+.kotlin/
 build/
 **/build/
 local.properties
@@ -24,3 +25,7 @@ app/libs/*.aar
 
 # IDE/tool local state
 .serena/
+/.workbuddy/
+/mitm_mcp_traffic.db
+/mitm_mcp_traffic.db-*
+/*.miora
