@@ -9,6 +9,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,11 +19,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,12 +48,16 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.wisp.app.AppGraph
 import com.wisp.app.BuildConfig
 import com.wisp.app.R
+import com.wisp.app.data.AppUpdateLogic
 import com.wisp.app.data.UpdateCheckResult
 import com.wisp.app.data.UpdateDownloadResult
 import com.wisp.app.data.UpdateReleaseInfo
@@ -56,14 +65,7 @@ import com.wisp.app.service.formatBytes
 import com.wisp.app.ui.InsetDivider
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.Panel
-import com.wisp.app.ui.PrimaryButton
-import com.wisp.app.ui.RowAction
 import com.wisp.app.ui.RowSymbol
-import com.wisp.app.ui.SheetController
-import com.wisp.app.ui.SheetHeader
-import com.wisp.app.ui.SheetPanel
-import com.wisp.app.ui.SheetRow
-import com.wisp.app.ui.SheetSpec
 import com.wisp.app.ui.SmallSpinner
 import com.wisp.app.ui.StatusDot
 import com.wisp.app.ui.StatusPill
@@ -81,7 +83,6 @@ private const val WISP_GITHUB_URL = "https://github.com/wispway/wisp"
 @Composable
 internal fun AboutScreen(
     graph: AppGraph,
-    sheets: SheetController,
     onBack: () -> Unit,
 ) {
     val c = LocalWispColors.current
@@ -91,6 +92,7 @@ internal fun AboutScreen(
     var checkingUpdate by remember { mutableStateOf(false) }
     var upToDate by remember { mutableStateOf(false) }
     var availableRelease by remember { mutableStateOf<UpdateReleaseInfo?>(null) }
+    var dialogRelease by remember { mutableStateOf<UpdateReleaseInfo?>(null) }
 
     if (showLicense) {
         LicenseScreen { showLicense = false }
@@ -113,9 +115,7 @@ internal fun AboutScreen(
                 is UpdateCheckResult.Available -> {
                     upToDate = false
                     availableRelease = res.release
-                    sheets.open(SheetSpec("app-update-${res.release.tag}") { ctl ->
-                        AppUpdateSheet(graph = graph, release = res.release, controller = ctl)
-                    })
+                    dialogRelease = res.release
                 }
                 is UpdateCheckResult.Error -> {
                     Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
@@ -188,7 +188,7 @@ internal fun AboutScreen(
                 title = "检查更新",
                 value = when {
                     checkingUpdate -> "检查中"
-                    availableRelease != null -> "发现新版本 v${availableRelease!!.versionName}"
+                    availableRelease != null -> "有新版本 v${availableRelease!!.versionName}"
                     upToDate -> "已是最新"
                     else -> null
                 },
@@ -235,13 +235,26 @@ internal fun AboutScreen(
             )
         }
     }
+
+    dialogRelease?.let { release ->
+        AppUpdateDialog(
+            graph = graph,
+            release = release,
+            onDismiss = { dialogRelease = null },
+        )
+    }
 }
 
+/**
+ * Compact big-tech centered update dialog (v1.6.1):
+ * Keeps version metadata, sanitized release highlights (scroll-bounded), download progress,
+ * and dual primary/secondary actions in a crisp floating modal card.
+ */
 @Composable
-private fun AppUpdateSheet(
+private fun AppUpdateDialog(
     graph: AppGraph,
     release: UpdateReleaseInfo,
-    controller: SheetController,
+    onDismiss: () -> Unit,
 ) {
     val c = LocalWispColors.current
     val context = LocalContext.current
@@ -254,40 +267,196 @@ private fun AppUpdateSheet(
     var canInstall by remember { mutableStateOf(graph.updater.canRequestInstall()) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { canInstall = graph.updater.canRequestInstall() }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var downloadViaProxy by remember { mutableStateOf<String?>(null) }
 
-    SheetHeader(
-        title = "发现新版本 v${release.versionName}",
-        subtitle = "当前 v${BuildConfig.VERSION_NAME} · 来自 GitHub Releases",
-        controller = controller,
-    )
-
-    if (release.notes.isNotBlank()) {
-        SheetPanel {
-            Text(
-                text = release.notes.take(1200),
-                style = WispType.label,
-                color = c.ink,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-            )
-        }
-        Spacer(Modifier.height(12.dp))
+    val displayItems = remember(release.notes) {
+        AppUpdateLogic.formatDisplayNotes(release.notes, maxItems = 6)
     }
 
-    if (downloading) {
-        SheetPanel {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("正在下载安装包并校验签名…", style = WispType.label, color = c.ink, modifier = Modifier.weight(1f))
+    fun startDownload() {
+        if (release.apkUrl == null) {
+            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.htmlUrl))) }
+            return
+        }
+        downloading = true
+        downloadViaProxy = graph.controller.activeProxyForDiagnostics()?.name
+        errorMsg = null
+        progress = 0f
+        downloadedBytes = 0L
+        scope.launch {
+            val res = graph.updater.downloadAndVerify(release) { dl, total ->
+                downloadedBytes = dl
+                if (total > 0L) {
+                    totalBytes = total
+                    progress = (dl.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                }
+            }
+            downloading = false
+            when (res) {
+                is UpdateDownloadResult.Ready -> {
+                    readyFile = res.apkFile
+                    canInstall = graph.updater.canRequestInstall()
+                    if (canInstall && !graph.updater.launchInstall(res.apkFile)) {
+                        Toast.makeText(context, "无法拉起系统安装器，请重试", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                is UpdateDownloadResult.Error -> {
+                    errorMsg = res.message
+                }
+            }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = { if (!downloading) onDismiss() },
+        properties = DialogProperties(
+            dismissOnBackPress = !downloading,
+            dismissOnClickOutside = !downloading,
+            usePlatformDefaultWidth = false,
+        ),
+    ) {
+        val cardShape = RoundedCornerShape(24.dp)
+        val borderColor = if (c.dark) Color.White.copy(alpha = 0.09f) else Color(0xFF0D1017).copy(alpha = 0.06f)
+        val notesBg = if (c.dark) Color.White.copy(alpha = 0.045f) else Color(0xFFF3F6FA)
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 28.dp)
+                .widthIn(max = 336.dp)
+                .shadow(
+                    elevation = if (c.dark) 0.dp else 22.dp,
+                    shape = cardShape,
+                    ambientColor = Color.Black.copy(alpha = 0.14f),
+                    spotColor = Color.Black.copy(alpha = 0.16f),
+                )
+                .clip(cardShape)
+                .background(c.sheetCard)
+                .border(0.8.dp, borderColor, cardShape)
+                .padding(horizontal = 20.dp, vertical = 20.dp),
+        ) {
+            // Compact brand + version header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val iconShape = RoundedCornerShape(11.dp)
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(iconShape)
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color(0xFF42A1FF), Color(0xFF0A6CFF), Color(0xFF0648B8)),
+                            ),
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        painter = painterResource(R.drawable.ic_launcher_foreground),
+                        contentDescription = null,
+                        modifier = Modifier.size(40.dp).scale(1.26f),
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
                     Text(
-                        if (totalBytes > 0L) "${formatBytes(downloadedBytes)} / ${formatBytes(totalBytes)}"
+                        text = "发现新版本",
+                        style = WispType.bodyStrong.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold),
+                        color = c.ink,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(c.focus)
+                                .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                        ) {
+                            Text(
+                                text = "v${release.versionName}",
+                                style = WispType.caption.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
+                                color = c.accent,
+                            )
+                        }
+                        if (release.apkSizeBytes > 0L) {
+                            Text(
+                                text = formatBytes(release.apkSizeBytes),
+                                style = WispType.caption.copy(fontSize = 12.sp),
+                                color = c.mid,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            // Bounded, sanitized highlights box (never stretches full-screen)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(notesBg)
+                    .heightIn(max = 164.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 13.dp, vertical = 11.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                if (displayItems.isEmpty()) {
+                    Text(
+                        text = "包含体验优化与稳定性改进",
+                        style = WispType.caption.copy(fontSize = 13.sp, lineHeight = 19.sp),
+                        color = c.mid,
+                    )
+                } else {
+                    displayItems.forEach { item ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(top = 7.dp)
+                                    .size(4.5.dp)
+                                    .clip(CircleShape)
+                                    .background(c.accent.copy(alpha = 0.72f)),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = item,
+                                style = WispType.caption.copy(fontSize = 13.sp, lineHeight = 19.sp),
+                                color = c.ink,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Inline progress / ready / error indicator
+            if (downloading) {
+                Spacer(Modifier.height(14.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = if (!downloadViaProxy.isNullOrBlank()) "经由代理下载中" else "正在下载",
+                        style = WispType.caption.copy(fontSize = 12.sp),
+                        color = c.mid,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = if (totalBytes > 0L) "${formatBytes(downloadedBytes)} / ${formatBytes(totalBytes)}"
                         else formatBytes(downloadedBytes),
-                        style = WispType.caption,
+                        style = WispType.caption.copy(fontSize = 12.sp),
                         color = c.mid,
                     )
                 }
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(7.dp))
                 Box(
-                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(c.track),
+                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(c.track),
                 ) {
                     Box(
                         modifier = Modifier
@@ -296,94 +465,112 @@ private fun AppUpdateSheet(
                             .background(c.accent),
                     )
                 }
-            }
-        }
-    } else if (readyFile != null) {
-        SheetPanel {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                StatusDot(tone = StatusTone.SUCCESS, size = 7.dp)
-                Spacer(Modifier.width(9.dp))
-                Text(
-                    "已校验 SHA-256、包名、版本与签名，可覆盖安装",
-                    style = WispType.caption,
-                    color = c.success,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-        PrimaryButton(
-            text = if (canInstall) "立即安装更新" else "允许安装应用",
-            onClick = {
-                val file = readyFile ?: return@PrimaryButton
-                if (!graph.updater.canRequestInstall()) {
-                    if (!graph.updater.openInstallPermissionSettings()) {
-                        Toast.makeText(context, "请在系统设置中允许 Wisp 安装应用", Toast.LENGTH_SHORT).show()
-                    }
-                } else {
-                    if (!graph.updater.launchInstall(file)) {
-                        Toast.makeText(context, "无法拉起系统安装器", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            },
-        )
-    } else {
-        if (errorMsg != null) {
-            SheetPanel {
+            } else if (readyFile != null) {
+                Spacer(Modifier.height(12.dp))
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    StatusDot(tone = StatusTone.WARN, size = 7.dp)
-                    Spacer(Modifier.width(9.dp))
-                    Text(errorMsg!!, style = WispType.caption, color = c.warn, modifier = Modifier.weight(1f))
+                    StatusDot(tone = StatusTone.ACCENT, size = 6.dp)
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        text = "已校验签名与完整性，可覆盖安装",
+                        style = WispType.caption.copy(fontSize = 12.sp),
+                        color = c.accent,
+                    )
+                }
+            } else if (errorMsg != null) {
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    StatusDot(tone = StatusTone.WARN, size = 6.dp)
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        text = errorMsg!!,
+                        style = WispType.caption.copy(fontSize = 12.sp),
+                        color = c.warn,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
-            Spacer(Modifier.height(12.dp))
-        }
-        val sizeSuffix = if (release.apkSizeBytes > 0L) "（${formatBytes(release.apkSizeBytes)}）" else ""
-        PrimaryButton(
-            text = if (release.apkUrl != null) "下载并更新$sizeSuffix" else "前往 GitHub 下载",
-            onClick = {
-                if (release.apkUrl == null) {
-                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.htmlUrl))) }
-                    return@PrimaryButton
+
+            Spacer(Modifier.height(16.dp))
+
+            // Compact dual-button footer (big-tech standard)
+            if (downloading) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(c.neutralBg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "下载中…",
+                        style = WispType.bodyStrong.copy(fontSize = 14.sp),
+                        color = c.mid,
+                    )
                 }
-                downloading = true
-                errorMsg = null
-                progress = 0f
-                downloadedBytes = 0L
-                scope.launch {
-                    val res = graph.updater.downloadAndVerify(release) { dl, total ->
-                        downloadedBytes = dl
-                        if (total > 0L) {
-                            totalBytes = total
-                            progress = (dl.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                        }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(c.neutralBg)
+                            .clickable(onClick = onDismiss),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "稍后再说",
+                            style = WispType.bodyStrong.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+                            color = c.mid,
+                        )
                     }
-                    downloading = false
-                    when (res) {
-                        is UpdateDownloadResult.Ready -> {
-                            readyFile = res.apkFile
-                            canInstall = graph.updater.canRequestInstall()
-                            if (canInstall && !graph.updater.launchInstall(res.apkFile)) {
-                                Toast.makeText(context, "无法拉起系统安装器，请重试", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                        is UpdateDownloadResult.Error -> {
-                            errorMsg = res.message
-                        }
+                    val primaryLabel = when {
+                        readyFile != null && canInstall -> "立即安装"
+                        readyFile != null -> "允许安装"
+                        errorMsg != null -> "重试更新"
+                        release.apkUrl != null -> "立即更新"
+                        else -> "前往下载"
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1.35f)
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(c.accent)
+                            .clickable {
+                                val file = readyFile
+                                if (file != null) {
+                                    if (!graph.updater.canRequestInstall()) {
+                                        if (!graph.updater.openInstallPermissionSettings()) {
+                                            Toast.makeText(context, "请在系统设置中允许 Wisp 安装应用", Toast.LENGTH_SHORT).show()
+                                        }
+                                    } else if (!graph.updater.launchInstall(file)) {
+                                        Toast.makeText(context, "无法拉起系统安装器", Toast.LENGTH_SHORT).show()
+                                    }
+                                } else {
+                                    startDownload()
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = primaryLabel,
+                            style = WispType.bodyStrong.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                            color = Color.White,
+                        )
                     }
                 }
-            },
-        )
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.Center) {
-            RowAction("在浏览器中查看 Release", color = c.mid, onClick = {
-                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.htmlUrl))) }
-            })
+            }
         }
     }
 }

@@ -135,7 +135,7 @@ fun SettingsScreen(
         return
     }
     if (showAbout) {
-        AboutScreen(graph = graph, sheets = sheets) { showAbout = false }
+        AboutScreen(graph = graph) { showAbout = false }
         return
     }
     val scopeLabel = when (settings.perAppMode) {

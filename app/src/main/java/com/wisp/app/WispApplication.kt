@@ -52,7 +52,6 @@ class AppGraph(val app: Application) {
     val usageStore = UsageStore(app.filesDir)
     val appUsageStore = com.wisp.app.data.AppUsageStore(app.filesDir)
     val networkSceneStore = com.wisp.app.data.NetworkSceneStore(app.filesDir)
-    val updater = com.wisp.app.data.AppUpdater(app)
     val resources = ResourceService(store, http)
     val customRuleSetService = com.wisp.app.data.CustomRuleSetService(app.filesDir, http)
     val bridge = CoreBridge(app)
@@ -105,6 +104,11 @@ class AppGraph(val app: Application) {
         appUsageStore = appUsageStore,
         networkSceneStore = networkSceneStore,
         nodeQualityStore = nodeQualityStore,
+    )
+    val updater = com.wisp.app.data.AppUpdater(
+        context = app,
+        probeTransport = probeTransport,
+        activeProxyNodeId = { controller.activeProxyForDiagnostics()?.nodeId },
     )
     /** Cross-profile manual connectivity test over the isolated `:probe` process (PRD §3.7 A). */
     val connectivityTester = ConnectivityTester(

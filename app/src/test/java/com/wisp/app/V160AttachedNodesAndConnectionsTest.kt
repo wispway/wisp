@@ -4,13 +4,22 @@ import com.wisp.app.corebridge.CoreGroup
 import com.wisp.app.data.AppUpdateLogic
 import com.wisp.app.data.CompiledRuntime
 import com.wisp.app.data.GitHubAsset
-import com.wisp.app.data.RuntimeSlot
 import com.wisp.app.data.PolicyStore
+import com.wisp.app.data.ProbeEndpoint
 import com.wisp.app.data.ProbeHttpResponse
 import com.wisp.app.data.ProbeOutcome
+import com.wisp.app.data.ProxyRemoteDns
+import com.wisp.app.data.RuntimeSlot
 import com.wisp.app.data.SiteDiagnosisContext
 import com.wisp.app.data.SiteDiagnostics
 import com.wisp.app.data.SiteStepStatus
+import com.wisp.app.data.Socks5TunnelSocketFactory
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import com.wisp.app.feature.connections.ConnectionFilterState
 import com.wisp.app.feature.connections.filterConnections
 import com.wisp.app.feature.proxy.policyTargetOptions
@@ -76,6 +85,118 @@ class V160AttachedNodesAndConnectionsTest {
             "Wisp-v1.6.0-x86_64.apk",
             AppUpdateLogic.selectApkForAbis(assets, listOf("x86_64", "x86"))?.name,
         )
+    }
+
+    @Test
+    fun appUpdater_formatDisplayNotesStripsMarkdownAndChecksumSections() {
+        val raw = """
+            ## Wisp v1.6.1
+
+            ### 优化
+            - **紧凑更新弹窗**：重构发现新版本提示为居中卡片，精简排版并自动过滤技术字段。
+            - **多架构匹配**：修复部分 `armeabi-v7a` 设备识别问题。
+
+            ### 安装包与校验（Android 8.0+）
+            - `Wisp-1.6.1-arm64-v8a.apk`：`52d724d868c761296dd2e2770bd24b9f844c92221eb9df955974c06bf759386d`
+            正式签名证书指纹：`3ceafd53380c7be917ad60bf959a01367d500dfdd3ef7f4dae65b5f9a88c65e6`
+        """.trimIndent()
+        val items = AppUpdateLogic.formatDisplayNotes(raw)
+        assertEquals(
+            listOf(
+                "紧凑更新弹窗：重构发现新版本提示为居中卡片，精简排版并自动过滤技术字段",
+                "多架构匹配：修复部分 armeabi-v7a 设备识别问题",
+            ),
+            items,
+        )
+    }
+
+    @Test
+    fun socks5TunnelSocketFactory_authenticatesAndSendsRemoteDomainToProxy() {
+        val capturedAuth = AtomicReference<Pair<String, String>>()
+        val capturedTarget = AtomicReference<Pair<String, Int>>()
+        val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+        val worker = Thread {
+            server.use { ss ->
+                ss.accept().use { sock ->
+                    val input = sock.getInputStream()
+                    val out = sock.getOutputStream()
+                    fun readExact(n: Int): ByteArray {
+                        val b = ByteArray(n)
+                        var off = 0
+                        while (off < n) {
+                            val r = input.read(b, off, n - off)
+                            if (r < 0) throw IllegalStateException("EOF")
+                            off += r
+                        }
+                        return b
+                    }
+                    // Greeting: VER=5, NMETHODS=1, METHOD=2 (user/pass)
+                    val g = readExact(3)
+                    assertEquals(5, g[0].toInt() and 0xFF)
+                    assertEquals(2, g[2].toInt() and 0xFF)
+                    out.write(byteArrayOf(5, 2))
+                    out.flush()
+
+                    // RFC 1929 auth
+                    val v = readExact(1)[0].toInt() and 0xFF
+                    assertEquals(1, v)
+                    val ulen = readExact(1)[0].toInt() and 0xFF
+                    val user = String(readExact(ulen), Charsets.UTF_8)
+                    val plen = readExact(1)[0].toInt() and 0xFF
+                    val pass = String(readExact(plen), Charsets.UTF_8)
+                    capturedAuth.set(user to pass)
+                    out.write(byteArrayOf(1, 0))
+                    out.flush()
+
+                    // CONNECT request with ATYP=3 (remote domain — no local DNS!)
+                    val h = readExact(4)
+                    assertEquals(5, h[0].toInt() and 0xFF)
+                    assertEquals(1, h[1].toInt() and 0xFF)
+                    assertEquals(3, h[3].toInt() and 0xFF)
+                    val dlen = readExact(1)[0].toInt() and 0xFF
+                    val host = String(readExact(dlen), Charsets.UTF_8)
+                    val pb = readExact(2)
+                    val port = ((pb[0].toInt() and 0xFF) shl 8) or (pb[1].toInt() and 0xFF)
+                    capturedTarget.set(host to port)
+                    out.write(byteArrayOf(5, 0, 0, 1, 127, 0, 0, 1, 0, 80))
+                    out.flush()
+
+                    // Drain HTTP request headers and reply 200 OK
+                    val reqBuf = StringBuilder()
+                    while (!reqBuf.endsWith("\r\n\r\n")) {
+                        val ch = input.read()
+                        if (ch < 0) break
+                        reqBuf.append(ch.toChar())
+                    }
+                    val body = "{\"tag_name\":\"v1.6.1\"}"
+                    val resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body"
+                    out.write(resp.toByteArray(Charsets.UTF_8))
+                    out.flush()
+                }
+            }
+        }
+        worker.start()
+
+        val endpoint = ProbeEndpoint(server.localPort, "wisp-probe", "secret-161")
+        val client = OkHttpClient.Builder()
+            .socketFactory(Socks5TunnelSocketFactory(endpoint))
+            .dns(ProxyRemoteDns)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
+        try {
+            // Unresolvable TLD proves OS DNS is bypassed and hostname is forwarded remotely over SOCKS5!
+            val req = Request.Builder().url("http://nonexistent-github.invalid/releases/latest").build()
+            client.newCall(req).execute().use { resp ->
+                assertEquals(200, resp.code)
+                assertEquals("{\"tag_name\":\"v1.6.1\"}", resp.body?.string())
+            }
+            worker.join(3_000)
+            assertEquals("wisp-probe" to "secret-161", capturedAuth.get())
+            assertEquals("nonexistent-github.invalid" to 80, capturedTarget.get())
+        } finally {
+            client.connectionPool.evictAll()
+        }
     }
 
     @Test
