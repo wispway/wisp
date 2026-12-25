@@ -138,6 +138,13 @@ fun WispApp(graph: AppGraph) {
 
     val summary = index.profiles.firstOrNull { it.id == index.currentId }
     var pendingImport by remember { mutableStateOf<com.wisp.app.feature.profiles.ImportKind?>(null) }
+    val externalImport by com.wisp.app.feature.profiles.IncomingImportBus.pending.collectAsStateWithLifecycle()
+
+    LaunchedEffect(externalImport?.id) {
+        if (externalImport != null) {
+            tab = 1
+        }
+    }
 
     CompositionLocalProvider(LocalWispGlassState provides glassState) {
         Box(Modifier.fillMaxSize().background(LocalWispColors.current.paper)) {
@@ -190,6 +197,8 @@ fun WispApp(graph: AppGraph) {
                         pendingImport = pendingImport,
                         onPendingImportConsumed = { pendingImport = null },
                         onOpenHome = { tab = 0 },
+                        externalImport = externalImport,
+                        onExternalImportConsumed = { id -> com.wisp.app.feature.profiles.IncomingImportBus.consume(id) },
                     )
                     2 -> ProxyScreen(
                         initialSection = proxySection,

@@ -1,21 +1,18 @@
 package com.wisp.app.ui
 
-import android.Manifest
-import android.content.pm.PackageManager
-import android.os.Build
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.core.content.ContextCompat
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.ui.graphics.toArgb
 import com.wisp.app.WispApplication
+import com.wisp.app.feature.profiles.IncomingImportBus
 
 class MainActivity : ComponentActivity() {
     override fun onStart() {
@@ -30,6 +27,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) {
+            handleExternalIntent(intent)
+        }
         setContent {
             val graph = (application as WispApplication).graph
             val settings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = null)
@@ -39,6 +39,19 @@ class MainActivity : ComponentActivity() {
                 WispApp(graph)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleExternalIntent(intent)
+    }
+
+    private fun handleExternalIntent(incoming: Intent?) {
+        val extracted = IncomingImportBus.extract(incoming) ?: return
+        IncomingImportBus.submit(extracted)
+        // Prevent activity recreation from re-delivering the same external import.
+        incoming?.action = null
     }
 }
 

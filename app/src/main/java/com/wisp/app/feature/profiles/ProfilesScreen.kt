@@ -102,6 +102,8 @@ fun ProfilesScreen(
     pendingImport: ImportKind?,
     onPendingImportConsumed: () -> Unit,
     onOpenHome: () -> Unit,
+    externalImport: IncomingImport? = null,
+    onExternalImportConsumed: (Long) -> Unit = {},
 ) {
     val context = LocalContext.current
     val c = LocalWispColors.current
@@ -192,43 +194,110 @@ fun ProfilesScreen(
         }
     }
 
-    /** Confirms a locally recognised plan: type + redacted summary first, fetch/save only on confirm. */
+    fun importContentNow(text: String, name: String?) {
+        scope.launch {
+            busy = "正在解析配置…"
+            val r = withContext(Dispatchers.IO) { graph.controller.importProfile(text, name, null) }
+            busy = null
+            finishImport(null, r)
+        }
+    }
+
+    /** Confirms a locally recognised plan: type + redacted summary + duplicate check first. */
     fun showPreview(plan: PreviewPlan) {
         when (plan) {
             is PreviewPlan.Invalid -> sheets.open(SheetSpec("import-invalid") { ctl ->
                 InvalidPreviewSheet(ctl, plan.sourceTitle, plan.typeTitle, plan.summary)
             })
-            is PreviewPlan.Subscription -> sheets.open(SheetSpec("import-preview") { ctl ->
-                ImportPreviewSheet(
+            is PreviewPlan.PolicyBackupPlan -> sheets.open(SheetSpec("policy-import-ext-${System.nanoTime()}") { ctl ->
+                com.wisp.app.feature.settings.PolicyImportPreviewSheet(
+                    graph = graph,
+                    backup = plan.backup,
                     controller = ctl,
-                    sourceTitle = plan.sourceTitle,
-                    typeTitle = plan.typeTitle,
-                    summary = plan.summary,
-                    confirmLabel = plan.confirmLabel,
-                    onConfirm = {
-                        ctl.close()
-                        downloadSubscription(plan.rawUrl, plan.name)
+                    onDone = { summary, _ ->
+                        val msg = if (summary.totalApplied > 0) "已恢复 ${summary.totalApplied} 项个人策略" else "个人策略无新增变更"
+                        toast(msg)
                     },
                 )
             })
-            is PreviewPlan.Content -> sheets.open(SheetSpec("import-preview") { ctl ->
-                ImportPreviewSheet(
-                    controller = ctl,
-                    sourceTitle = plan.sourceTitle,
-                    typeTitle = plan.typeTitle,
-                    summary = plan.summary,
-                    confirmLabel = plan.confirmLabel,
-                    onConfirm = {
-                        ctl.close()
-                        scope.launch {
-                            busy = "正在解析并检查配置…"
-                            val r = withContext(Dispatchers.IO) { graph.controller.importProfile(plan.text, plan.name, null) }
-                            busy = null
-                            finishImport(null, r)
+            is PreviewPlan.Subscription -> {
+                val dup = ImportDuplicateMatcher.findSubscriptionDuplicate(plan.rawUrl, graph.repository.index.value.profiles)
+                sheets.open(SheetSpec("import-preview") { ctl ->
+                    if (dup != null) {
+                        ImportPreviewSheet(
+                            controller = ctl,
+                            sourceTitle = plan.sourceTitle,
+                            typeTitle = plan.typeTitle,
+                            summary = plan.summary,
+                            duplicateNotice = "与已有配置「${dup.name}」地址相同",
+                            confirmLabel = "更新已有配置",
+                            onConfirm = {
+                                ctl.close()
+                                graph.controller.updateProfileFromUi(dup.id)
+                            },
+                            secondaryLabel = "另存为新配置",
+                            onSecondary = {
+                                ctl.close()
+                                downloadSubscription(plan.rawUrl, plan.name)
+                            },
+                        )
+                    } else {
+                        ImportPreviewSheet(
+                            controller = ctl,
+                            sourceTitle = plan.sourceTitle,
+                            typeTitle = plan.typeTitle,
+                            summary = plan.summary,
+                            confirmLabel = plan.confirmLabel,
+                            onConfirm = {
+                                ctl.close()
+                                downloadSubscription(plan.rawUrl, plan.name)
+                            },
+                        )
+                    }
+                })
+            }
+            is PreviewPlan.Content -> {
+                scope.launch {
+                    val dup = withContext(Dispatchers.Default) {
+                        val hashes = ImportDuplicateMatcher.nodeFingerprintSet(plan.text)
+                        if (hashes.isEmpty()) null else graph.repository.findDuplicateByNodeHashes(hashes)
+                    }
+                    sheets.open(SheetSpec("import-preview") { ctl ->
+                        if (dup != null) {
+                            ImportPreviewSheet(
+                                controller = ctl,
+                                sourceTitle = plan.sourceTitle,
+                                typeTitle = plan.typeTitle,
+                                summary = plan.summary,
+                                duplicateNotice = "与已有配置「${dup.name}」节点相同",
+                                confirmLabel = "切换到已有配置",
+                                onConfirm = {
+                                    ctl.close()
+                                    graph.controller.selectProfile(dup.id)
+                                    onOpenHome()
+                                },
+                                secondaryLabel = "仍作为新配置导入",
+                                onSecondary = {
+                                    ctl.close()
+                                    importContentNow(plan.text, plan.name)
+                                },
+                            )
+                        } else {
+                            ImportPreviewSheet(
+                                controller = ctl,
+                                sourceTitle = plan.sourceTitle,
+                                typeTitle = plan.typeTitle,
+                                summary = plan.summary,
+                                confirmLabel = plan.confirmLabel,
+                                onConfirm = {
+                                    ctl.close()
+                                    importContentNow(plan.text, plan.name)
+                                },
+                            )
                         }
-                    },
-                )
-            })
+                    })
+                }
+            }
         }
     }
 
@@ -294,19 +363,8 @@ fun ProfilesScreen(
             })
             ImportKind.URL -> sheets.open(SheetSpec("import-url") { ctl ->
                 UrlInputSheet(ctl) { url, name ->
-                    ctl.replace(SheetSpec("import-url-preview") { p ->
-                        ImportPreviewSheet(
-                            controller = p,
-                            sourceTitle = "订阅地址",
-                            typeTitle = name ?: hostOf(url),
-                            summary = redactUrl(url),
-                            confirmLabel = "确认并下载",
-                            onConfirm = {
-                                p.close()
-                                downloadSubscription(url, name)
-                            },
-                        )
-                    })
+                    ctl.close()
+                    showPreview(ImportRecognizer.plan("订阅地址", url, name))
                 }
             })
             ImportKind.PASTE -> qrFlow.launchPaste()
@@ -324,6 +382,25 @@ fun ProfilesScreen(
         val kind = pendingImport ?: return@LaunchedEffect
         onPendingImportConsumed()
         startImport(kind)
+    }
+
+    LaunchedEffect(externalImport?.id) {
+        val incoming = externalImport ?: return@LaunchedEffect
+        onExternalImportConsumed(incoming.id)
+        when (incoming) {
+            is IncomingImport.Text -> showPreview(ImportRecognizer.plan(incoming.sourceTitle, incoming.raw, incoming.name))
+            is IncomingImport.FileUri -> {
+                busy = "正在读取分享内容…"
+                val text = readTextFromUri(context, incoming.uri)
+                val fallback = incoming.name ?: fileNameFromUri(context, incoming.uri)?.substringBeforeLast('.')?.takeIf { it.isNotBlank() }
+                busy = null
+                if (text.isNullOrBlank()) {
+                    showPreview(PreviewPlan.Invalid(incoming.sourceTitle, "无法读取文件", "文件为空或无访问权限"))
+                } else {
+                    showPreview(ImportRecognizer.plan(incoming.sourceTitle, text, fallback))
+                }
+            }
+        }
     }
 
     WispPage(
@@ -472,8 +549,8 @@ fun ProfilesScreen(
         WispAlert(
             title = "删除配置",
             message = if (p.id == index.currentId)
-                "将断开连接并删除「${p.name}」，不会自动连接其他配置。此操作不可撤销。"
-            else "确认删除「${p.name}」？此操作不可撤销。",
+                "将断开连接并删除「${p.name}」，操作不可撤销"
+            else "确认删除「${p.name}」？操作不可撤销",
             confirmText = "删除",
             danger = true,
             onConfirm = {
@@ -487,7 +564,7 @@ fun ProfilesScreen(
     exportTarget?.let { (p, share) ->
         WispAlert(
             title = if (share) "分享配置" else "导出配置",
-            message = "文件含节点凭据和可能带令牌的资源地址，不含原订阅地址。请仅在可信位置保存或分享。",
+            message = "文件含节点凭据，不含原订阅地址，请妥善保管",
             confirmText = if (share) "继续分享" else "继续导出",
             onConfirm = {
                 exportTarget = null
@@ -707,12 +784,12 @@ private fun ResourceIssueSheet(
     SheetHeader(title = "资源提示", subtitle = profile.name, controller = controller)
     SheetPanel {
         issues.forEachIndexed { i, issue ->
-            if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
-            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp)) {
+            if (i > 0) InsetDivider(16.dp)
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
                 Text(issue.label, style = WispType.bodyStrong, color = c.ink)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    if (issue.reusedCache) "本次更新失败，已沿用本机缓存；相关规则继续按缓存内容生效。" else issue.impact,
+                    if (issue.reusedCache) "本次更新失败，已沿用本机缓存" else issue.impact,
                     style = WispType.label,
                     color = c.mid,
                     lineHeight = 22.sp,
@@ -724,7 +801,7 @@ private fun ResourceIssueSheet(
         RowAction("重试下载资源", onClick = onRetry, modifier = Modifier.padding(top = 8.dp))
     }
     if (issues.any { it.kind == ImportOutcomeMapper.KIND_PROVIDER }) {
-        SheetHint(if (profile.sourceUrl.isNullOrBlank()) "请重新导入原文件以刷新节点来源。" else "请更新订阅以刷新节点来源。")
+        SheetHint(if (profile.sourceUrl.isNullOrBlank()) "请重新导入原文件刷新节点" else "请更新订阅刷新节点")
     }
 }
 
@@ -764,11 +841,3 @@ private fun RenameDialog(initial: String, onDismiss: () -> Unit, onSave: (String
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消", color = c.mid) } },
     )
 }
-
-private fun hostOf(url: String): String = com.wisp.app.data.hostOfUrl(url) ?: "订阅"
-
-/** Redacted summary: only scheme + host, never the path/query token. */
-private fun redactUrl(url: String): String = runCatching {
-    val u = okhttp3.HttpUrl.Companion.run { url.toHttpUrlOrNull() }
-    if (u == null) Redactor.sanitize(url) else "${u.scheme}://${u.host}"
-}.getOrDefault("订阅地址")

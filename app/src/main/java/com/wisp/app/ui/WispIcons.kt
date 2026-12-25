@@ -247,4 +247,42 @@ object WispIcons {
     val Transfer: ImageVector by lazy {
         outline("Transfer", "M4.4 8.2 H19.6", "M15.6 4.6 L19.6 8.2 L15.6 11.8", "M19.6 15.8 H4.4", "M8.4 12.2 L4.4 15.8 L8.4 19.4")
     }
+    val QrCode: ImageVector by lazy {
+        outline(
+            "QrCode",
+            roundedRect(3.8f, 3.8f, 6.4f, 6.4f, 1.2f),
+            roundedRect(13.8f, 3.8f, 6.4f, 6.4f, 1.2f),
+            roundedRect(3.8f, 13.8f, 6.4f, 6.4f, 1.2f),
+            "M14.2 14.2 H16.8 V16.8 H14.2 Z",
+            "M19.8 14.2 V19.8 H14.2",
+        )
+    }
+    val Torch: ImageVector by lazy {
+        outline(
+            "Torch",
+            "M8.4 4.2 H15.6 L14.4 9.2 V18.8 C14.4 19.46 13.86 20 13.2 20 H10.8 C10.14 20 9.6 19.46 9.6 18.8 V9.2 Z",
+            "M9.8 9.2 H14.2",
+            "M12 12.6 V14.6",
+        )
+    }
+    val Photo: ImageVector by lazy {
+        outline(
+            "Photo",
+            roundedRect(3.6f, 4.6f, 16.8f, 14.8f, 2.4f),
+            circle(9.2f, 9.8f, 1.6f),
+            "M4.6 17.2 L9.4 12.6 L13.1 16 L15.6 13.8 L19.6 17.4",
+        )
+    }
+    val Pause: ImageVector by lazy {
+        outline("Pause", roundedRect(6.2f, 4.8f, 3.8f, 14.4f, 1.2f), roundedRect(14.0f, 4.8f, 3.8f, 14.4f, 1.2f))
+    }
+    val Play: ImageVector by lazy {
+        outline("Play", "M7.2 5.2 L18.6 12 L7.2 18.8 Z")
+    }
+    val CloudRules: ImageVector by lazy {
+        outline(
+            "CloudRules",
+            "M6.8 18.4 H17.2 C19.3 18.4 20.8 16.9 20.8 14.9 C20.8 13.1 19.5 11.7 17.8 11.5 C17.3 8.1 14.4 5.6 10.9 5.6 C7.5 5.6 4.7 8.1 4.3 11.4 C3.6 12.1 3.2 13.1 3.2 14.3 C3.2 16.6 4.8 18.4 6.8 18.4 Z",
+        )
+    }
 }
