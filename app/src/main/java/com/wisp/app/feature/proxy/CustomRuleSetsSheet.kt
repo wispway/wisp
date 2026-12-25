@@ -438,7 +438,7 @@ private fun CustomRuleSetEditSheet(
                 autoUpdate = autoUpdate,
             )
             scope.launch {
-                val (ok, note) = graph.controller.saveAndUpdateCustomRuleSet(profileId, candidate)
+                val (ok, note) = graph.controller.saveAndUpdateCustomRuleSet(profileId, candidate, existing)
                 busy = false
                 if (ok) {
                     if (!note.isNullOrBlank()) Toast.makeText(context, note, Toast.LENGTH_SHORT).show()

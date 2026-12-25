@@ -8,28 +8,37 @@ import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.PersistableBundle
 import com.wisp.app.WispApplication
 import com.wisp.core.compile.ProxyMode
 import kotlinx.coroutines.launch
 
 /** Scheduling boundary for temporary proxy pause auto-resume (testable without JobScheduler). */
 interface PauseScheduler {
-    fun schedule(delayMs: Long)
+    fun schedule(untilMs: Long)
+    fun pendingDeadline(): Long?
     fun cancel()
 }
 
 class AndroidPauseScheduler(private val context: Context) : PauseScheduler {
     companion object {
         const val JOB_ID = 9901
+        private const val DEADLINE = "pauseUntilMs"
     }
 
     private val jobs = context.getSystemService(JobScheduler::class.java)
 
-    override fun schedule(delayMs: Long) {
+    // The scheduled job is also the source of truth after Android reclaims the app process.
+    override fun pendingDeadline(): Long? = runCatching {
+        jobs?.getPendingJob(JOB_ID)?.extras?.getLong(DEADLINE)?.takeIf { it > 0L }
+    }.getOrNull()
+
+    override fun schedule(untilMs: Long) {
         val scheduler = jobs ?: return
-        val delay = delayMs.coerceAtLeast(1_000L)
+        val delay = (untilMs - System.currentTimeMillis()).coerceAtLeast(1_000L)
         val service = ComponentName(context, PauseResumeJobService::class.java)
         val info = JobInfo.Builder(JOB_ID, service)
+            .setExtras(PersistableBundle().apply { putLong(DEADLINE, untilMs) })
             .setMinimumLatency(delay)
             .setOverrideDeadline(delay + 15_000L)
             .build()

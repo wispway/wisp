@@ -46,7 +46,7 @@ import com.wisp.app.feature.proxy.CrossPickTarget
 import com.wisp.app.feature.proxy.CrossProfilePickSheet
 import com.wisp.app.feature.proxy.NodeDetailSheet
 import com.wisp.app.ui.IconTool
-import com.wisp.app.ui.LatencySlot
+import com.wisp.app.ui.LatencyValue
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.ProbeSortFilterBar
 import com.wisp.app.ui.RowAction
@@ -67,7 +67,7 @@ import kotlinx.coroutines.withContext
 /**
  * Grouped-by-source connectivity detail sheet (PRD §3.7 A, §3.8 A, CONTRACT §13.1).
  * - Tapping a node's name picks into the default SELECT group (one cross-source confirm when needed);
- *   tapping latency only re-tests that node, never selects or switches.
+ *   the trailing result is read-only.
  * - Checkmark marks the manual default choice only. Non-default-group routes open group/detail.
  * - Lightweight in-source sort/filter menu; order and rows freeze while a test run is active.
  * - Subscription URL errors appear only when failed, never as routine "可达" rows.
@@ -80,9 +80,7 @@ fun ConnectivityDetailSheet(graph: AppGraph, controller: SheetController) {
     val index by graph.repository.index.collectAsStateWithLifecycle()
     val settings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = AppSettings())
     val runState by graph.controller.state.collectAsStateWithLifecycle()
-    val summary = ui.summary
     val display = connectivityRowDisplay(ui)
-    val failed = summary.hasFailures || ui.addresses.values.any { it is AddressCheckState.Failed }
     val sources = ui.catalog.sources
     val totalNodes = sources.sumOf { it.entries.size }
 
@@ -142,9 +140,6 @@ fun ConnectivityDetailSheet(graph: AppGraph, controller: SheetController) {
         if (ui.running) {
             RowAction("取消", onClick = { graph.connectivityTester.cancel() })
         } else {
-            if (failed) {
-                IconTool(WispIcons.Refresh, "重试失败项", onClick = { graph.connectivityTester.retryFailed() }, tint = c.accent)
-            }
             if (totalNodes > 1) {
                 IconTool(
                     WispIcons.Filter, "排序与筛选",
@@ -152,7 +147,6 @@ fun ConnectivityDetailSheet(graph: AppGraph, controller: SheetController) {
                     tint = if (menuOpen || sortMode != 0 || filterIndex != 0) c.accent else c.mid,
                 )
             }
-            IconTool(WispIcons.Gauge, "测试全部节点", onClick = { graph.connectivityTester.testAll() }, tint = c.accent)
         }
     }
     if (menuOpen && totalNodes > 1 && !ui.running) {
@@ -302,11 +296,7 @@ fun ConnectivityDetailSheet(graph: AppGraph, controller: SheetController) {
                                 )
                             }
                         }
-                        LatencySlot(
-                            state = ui.results[entry.key], enabled = !ui.running && busyNode == null,
-                            onTest = { graph.connectivityTester.testNode(src.profileId, entry.node.id) },
-                            modifier = Modifier.padding(end = 6.dp),
-                        )
+                        LatencyValue(ui.results[entry.key], Modifier.padding(end = 16.dp))
                     }
                 }
             }

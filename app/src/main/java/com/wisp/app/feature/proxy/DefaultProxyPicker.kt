@@ -39,7 +39,7 @@ import com.wisp.app.data.ProbeRanking
 import com.wisp.app.ui.GroupTitle
 import com.wisp.app.ui.IconTool
 import com.wisp.app.ui.InsetDivider
-import com.wisp.app.ui.LatencySlot
+import com.wisp.app.ui.LatencyValue
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.ProbeSortFilterBar
 import com.wisp.app.ui.SheetController
@@ -257,11 +257,7 @@ fun DefaultProxyPicker(
                     checked = checked,
                     onClick = if (rowBusy) null else ({ openItem(item) }),
                     trailing = {
-                        LatencySlot(
-                            state = connectivity.results[ProbeNodeKey(item.profileId, item.nodeId, item.paramHash)],
-                            enabled = !connectivity.running && !rowBusy,
-                            onTest = { graph.connectivityTester.testNode(item.profileId, item.nodeId) },
-                        )
+                        LatencyValue(connectivity.results[ProbeNodeKey(item.profileId, item.nodeId, item.paramHash)])
                     },
                 )
             }
@@ -285,11 +281,7 @@ fun DefaultProxyPicker(
                     subtitle = item.profileName + (node?.let { " · ${nodeProtocolLabel(it)}" } ?: ""),
                     onClick = if (rowBusy) null else ({ openItem(item) }),
                     trailing = {
-                        LatencySlot(
-                            state = connectivity.results[ProbeNodeKey(item.profileId, item.nodeId, item.paramHash)],
-                            enabled = !connectivity.running && !rowBusy,
-                            onTest = { graph.connectivityTester.testNode(item.profileId, item.nodeId) },
-                        )
+                        LatencyValue(connectivity.results[ProbeNodeKey(item.profileId, item.nodeId, item.paramHash)])
                     },
                 )
             }
@@ -332,11 +324,7 @@ fun DefaultProxyPicker(
                     runPick(id, config.id, defaultGroup.id, id, node?.let { nodeParamHash(it) })
                 }),
                 trailing = if (node != null) ({
-                    LatencySlot(
-                        state = connectivity.stateFor(config.id, node),
-                        enabled = !connectivity.running && !rowBusy,
-                        onTest = { graph.connectivityTester.testNode(config.id, node.id) },
-                    )
+                    LatencyValue(connectivity.stateFor(config.id, node))
                 }) else null,
             )
         }

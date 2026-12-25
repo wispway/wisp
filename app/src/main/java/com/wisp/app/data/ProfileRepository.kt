@@ -875,7 +875,8 @@ class ProfileRepository(
                 SummaryFields.KIND_RULESET -> entry.ruleSetId?.let { ruleSets[it] = bytes.toString(Charsets.UTF_8) }
             }
         }
-        val effectiveCustomSets = customRuleSets ?: policyStore.customRuleSets()
+        val effectiveCustomSets = (customRuleSets ?: policyStore.customRuleSets())
+            .filter { it.profileId == null || it.profileId == config.id }
         val customBlobs = customRuleSetService?.readVerifiedBlobs(effectiveCustomSets)
         val effectiveScheme = scheme ?: _index.value.profiles.firstOrNull { it.id == config.id }?.scheme
         val appliedConfig = effective(config)

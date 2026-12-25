@@ -115,7 +115,7 @@ fun SettingsScreen(
         return
     }
     if (showAbout) {
-        AboutScreen(graph = graph, onBack = { showAbout = false })
+        AboutScreen { showAbout = false }
         return
     }
     val scopeLabel = when (settings.perAppMode) {
@@ -451,41 +451,6 @@ private fun LogLevelSheet(graph: com.wisp.app.AppGraph, settings: AppSettings, c
                 },
             )
         }
-    }
-}
-
-@Composable
-private fun AboutScreen(
-    graph: com.wisp.app.AppGraph,
-    onBack: () -> Unit,
-) {
-    val kernelVersion = remember { graph.bridge.kernelVersion }
-    androidx.activity.compose.BackHandler(onBack = onBack)
-    WispPage(
-        title = "关于",
-        actions = { IconTool(WispIcons.Back, "返回设置", onBack) },
-    ) {
-        Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
-            AboutLine("应用版本", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
-            InsetDivider(16.dp)
-            AboutLine("内核版本", kernelVersion.ifBlank { "未知" })
-            InsetDivider(16.dp)
-            AboutLine("许可", "GPL-3.0")
-            InsetDivider(16.dp)
-            AboutLine("源码", "随分发提供对应版本源码")
-            InsetDivider(16.dp)
-            AboutLine("隐私", "数据仅保存在本机，不上传使用记录或崩溃报告")
-        }
-    }
-}
-
-@Composable
-private fun AboutLine(label: String, value: String) {
-    val c = LocalWispColors.current
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-        Text(label, style = WispType.caption, color = c.mid)
-        Spacer(Modifier.height(4.dp))
-        Text(value, style = WispType.body, color = c.ink, lineHeight = 22.sp)
     }
 }
 

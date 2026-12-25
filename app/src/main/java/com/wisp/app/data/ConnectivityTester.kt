@@ -162,6 +162,7 @@ class ConnectivityTester(
             _ui.value = prev.copy(
                 running = true, runId = id, lastRunCancelled = false, probeError = null,
                 preparing = true,
+                testingOne = request is RunRequest.ByProfile && request.nodeIds?.size == 1,
                 results = if (request == RunRequest.All) emptyMap() else prev.results,
                 addresses = if (request == RunRequest.All) emptyMap() else prev.addresses,
             )
@@ -232,7 +233,7 @@ class ConnectivityTester(
     }
 
     private fun ConnectivityUiState.finished(cancelled: Boolean) = copy(
-        running = false, preparing = false, lastRunCancelled = cancelled,
+        running = false, preparing = false, testingOne = false, lastRunCancelled = cancelled,
         lastFinishedAtMs = if (!cancelled && probeError == null) clock() else lastFinishedAtMs,
         results = results.mapValues { (_, st) -> if (st is SpeedState.Testing) SpeedState.Cancelled else st },
         addresses = addresses.mapValues { (_, st) -> if (st is AddressCheckState.Checking) AddressCheckState.Cancelled else st },

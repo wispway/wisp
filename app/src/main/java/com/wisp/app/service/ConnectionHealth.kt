@@ -11,7 +11,9 @@ enum class ConnectionHealth {
     HEALTHY,
     WAITING_NETWORK,
     RECOVERING,
-    PROXY_UNREACHABLE,
+    CHECKING,
+    UNCONFIRMED,
+    RECOVERY_FAILED,
 }
 
 object PauseDurations {
@@ -45,7 +47,9 @@ fun RunState.connectionHealth(): ConnectionHealth {
     return when (recovery.phase) {
         RecoveryPhase.WAITING_NETWORK -> ConnectionHealth.WAITING_NETWORK
         RecoveryPhase.RECOVERING, RecoveryPhase.BACKOFF -> ConnectionHealth.RECOVERING
-        RecoveryPhase.UNCONFIRMED, RecoveryPhase.FAILED -> ConnectionHealth.PROXY_UNREACHABLE
-        RecoveryPhase.IDLE, RecoveryPhase.CONFIRMING, RecoveryPhase.RECOVERED -> ConnectionHealth.HEALTHY
+        RecoveryPhase.CONFIRMING -> ConnectionHealth.CHECKING
+        RecoveryPhase.UNCONFIRMED -> ConnectionHealth.UNCONFIRMED
+        RecoveryPhase.FAILED -> ConnectionHealth.RECOVERY_FAILED
+        RecoveryPhase.IDLE, RecoveryPhase.RECOVERED -> ConnectionHealth.HEALTHY
     }
 }

@@ -51,7 +51,9 @@ class WispTileService : TileService() {
                 s.isPaused -> "已暂停"
                 s.phase == ConnPhase.CONNECTING -> "连接中"
                 s.phase == ConnPhase.CONNECTED && health == ConnectionHealth.WAITING_NETWORK -> "无网络"
-                s.phase == ConnPhase.CONNECTED && health == ConnectionHealth.PROXY_UNREACHABLE -> "代理不可用"
+                health == ConnectionHealth.CHECKING -> "确认中"
+                health == ConnectionHealth.UNCONFIRMED -> "连接待确认"
+                health == ConnectionHealth.RECOVERY_FAILED -> "恢复未完成"
                 s.phase == ConnPhase.CONNECTED && health == ConnectionHealth.RECOVERING -> "恢复中"
                 s.phase == ConnPhase.CONNECTED -> s.activeMode?.label() ?: "已连接"
                 else -> "未连接"
@@ -59,7 +61,10 @@ class WispTileService : TileService() {
         }
         tile.contentDescription = when {
             s.isPaused -> "Wisp 已暂停，点击恢复"
-            s.phase == ConnPhase.CONNECTED && health == ConnectionHealth.PROXY_UNREACHABLE -> "Wisp 代理不可用，点击断开"
+            health == ConnectionHealth.CHECKING -> "Wisp 正在确认连接，点击断开"
+            health == ConnectionHealth.UNCONFIRMED -> "Wisp 连接待确认，点击断开"
+            health == ConnectionHealth.RECOVERY_FAILED -> "Wisp 恢复未完成，点击断开"
+            health == ConnectionHealth.RECOVERING -> "Wisp 恢复中，点击断开"
             s.phase == ConnPhase.CONNECTED && health == ConnectionHealth.WAITING_NETWORK -> "Wisp 无网络，点击断开"
             s.phase == ConnPhase.CONNECTED -> "Wisp 已连接，点击断开"
             s.phase == ConnPhase.CONNECTING -> "Wisp 正在连接"

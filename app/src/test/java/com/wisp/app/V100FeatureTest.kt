@@ -111,11 +111,13 @@ class V100FeatureTest {
         val waiting = healthy.copy(recovery = RecoveryUiState(phase = RecoveryPhase.WAITING_NETWORK))
         assertEquals(ConnectionHealth.WAITING_NETWORK, waiting.connectionHealth())
 
-        val unreachable = healthy.copy(recovery = RecoveryUiState(phase = RecoveryPhase.UNCONFIRMED))
-        assertEquals(ConnectionHealth.PROXY_UNREACHABLE, unreachable.connectionHealth())
+        val unconfirmed = healthy.copy(recovery = RecoveryUiState(phase = RecoveryPhase.UNCONFIRMED))
+        assertEquals(ConnectionHealth.UNCONFIRMED, unconfirmed.connectionHealth())
+        val checking = healthy.copy(recovery = RecoveryUiState(phase = RecoveryPhase.CONFIRMING))
+        assertEquals(ConnectionHealth.CHECKING, checking.connectionHealth())
 
         val failed = healthy.copy(recovery = RecoveryUiState(phase = RecoveryPhase.FAILED))
-        assertEquals(ConnectionHealth.PROXY_UNREACHABLE, failed.connectionHealth())
+        assertEquals(ConnectionHealth.RECOVERY_FAILED, failed.connectionHealth())
 
         val direct = failed.copy(mode = ProxyMode.DIRECT, activeMode = ProxyMode.DIRECT)
         assertEquals(ConnectionHealth.HEALTHY, direct.connectionHealth())

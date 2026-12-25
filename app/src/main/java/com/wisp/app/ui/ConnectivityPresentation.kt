@@ -15,9 +15,10 @@ data class ConnectivityRowDisplay(
     enum class Kind { UNTESTED, RUNNING, COMPLETED, PARTIAL }
 }
 
-fun connectivityRowDisplay(state: ConnectivityUiState): ConnectivityRowDisplay {
+fun connectivityRowDisplay(state: ConnectivityUiState, latencyVisible: Boolean = false): ConnectivityRowDisplay {
     val s = state.summary
     val text = when {
+        state.testingOne -> "测试中"
         state.preparing -> "准备中"
         state.running && s.completed == s.total && state.addresses.values.any { it is AddressCheckState.Checking } -> "检查订阅中"
         state.running -> "${s.completed}/${s.total}"
@@ -25,9 +26,10 @@ fun connectivityRowDisplay(state: ConnectivityUiState): ConnectivityRowDisplay {
         state.lastRunCancelled && s.completed == 0 -> "已取消"
         s.completed == 0 -> null
         s.completed < s.total -> "${s.completed}/${s.total} 已测"
+        s.total == 1 && latencyVisible -> "查看结果"
         s.total == 1 -> when (val result = state.results[state.catalog.entries.single().key]) {
             is SpeedState.Success -> "${result.delayMs} ms"
-            else -> "失败"
+            else -> "未测得"
         }
         else -> "${s.ok}/${s.total} 可用"
     }

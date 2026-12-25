@@ -1,5 +1,6 @@
 package com.wisp.app.service.policy
 
+import com.wisp.app.data.CustomRuleSetService
 import com.wisp.app.data.PolicyState
 import com.wisp.app.data.PolicyStore
 import com.wisp.core.model.Targets
@@ -44,6 +45,7 @@ class PolicyTransactionCoordinator(
     private val host: Host,
     private val owner: CoroutineScope,
     private val mutex: Mutex = Mutex(),
+    private val ruleCache: CustomRuleSetService? = null,
 ) {
     data class ActiveContext(
         val epoch: Long,
@@ -296,8 +298,14 @@ class PolicyTransactionCoordinator(
     }
 
     /** Atomically upserts an independent remote rule-set (soft-reloads in live RULE mode when active). */
-    suspend fun upsertCustomRuleSet(profileId: String?, ruleSet: CustomRuleSet): Outcome = submit {
+    suspend fun upsertCustomRuleSet(
+        profileId: String?,
+        ruleSet: CustomRuleSet,
+        expected: CustomRuleSet? = null,
+    ): Outcome = submit {
         val old = policyStore.current()
+        val previous = old.customRuleSets.firstOrNull { it.id == ruleSet.id }
+        if (previous != expected) return@submit Outcome(false, message = "规则集已变更，请重新打开")
         val effectiveScope = if (!PolicyTargets.isGlobalAllowed(ruleSet.target)) PolicyScope.PROFILE else ruleSet.scope
         val normalized = if (effectiveScope == PolicyScope.PROFILE && ruleSet.profileId == null && profileId != null) {
             ruleSet.copy(profileId = profileId)
@@ -320,7 +328,11 @@ class PolicyTransactionCoordinator(
         if (idx >= 0) list[idx] = normalized else list += normalized
         val next = old.copy(customRuleSets = list)
         if (next == old) return@submit Outcome(true)
-        applyCustomRuleSetChange(old, next, normalized.profileId, "已保存外部规则集：${normalized.name}")
+        val outcome = applyCustomRuleSetChange(old, next, "已保存外部规则集：${normalized.name}")
+        if (outcome.ok && previous != null && previous.sha256 != normalized.sha256) {
+            ruleCache?.discardReplacedCache(previous)
+        }
+        outcome
     }
 
     suspend fun toggleCustomRuleSet(ruleSetId: String): Outcome = submit {
@@ -329,24 +341,27 @@ class PolicyTransactionCoordinator(
             ?: return@submit Outcome(false, message = "规则集不存在")
         val nextList = old.customRuleSets.map { if (it.id == ruleSetId) it.copy(enabled = !it.enabled) else it }
         val next = old.copy(customRuleSets = nextList)
-        applyCustomRuleSetChange(old, next, existing.profileId, "已切换外部规则集状态：${existing.name}")
+        applyCustomRuleSetChange(old, next, "已切换外部规则集状态：${existing.name}")
     }
 
     suspend fun deleteCustomRuleSet(ruleSetId: String): Outcome = submit {
         val old = policyStore.current()
         val existing = old.customRuleSets.firstOrNull { it.id == ruleSetId } ?: return@submit Outcome(true)
         val next = old.copy(customRuleSets = old.customRuleSets.filterNot { it.id == ruleSetId })
-        applyCustomRuleSetChange(old, next, existing.profileId, "已删除外部规则集：${existing.name}")
+        applyCustomRuleSetChange(old, next, "已删除外部规则集：${existing.name}")
     }
 
     private suspend fun applyCustomRuleSetChange(
         old: PolicyState,
         next: PolicyState,
-        boundProfileId: String?,
         logMessage: String,
     ): Outcome {
         val ctx = host.activeContext()
-        val affectsLive = ctx != null && ctx.isRuleMode && (boundProfileId == null || boundProfileId == ctx.profileId)
+        // Compare both scopes: moving a global set to a different profile can remove live rules.
+        fun activeRules(state: PolicyState, profileId: String) = state.customRuleSets
+            .filter { it.enabled && (it.profileId == null || it.profileId == profileId) }
+            .map { it.copy(updatedAtMs = 0L, lastError = null, autoUpdate = false) }
+        val affectsLive = ctx != null && ctx.isRuleMode && activeRules(old, ctx.profileId) != activeRules(next, ctx.profileId)
         if (!affectsLive) {
             if (!policyStore.replaceState(old, next)) return@applyCustomRuleSetChange Outcome(false, message = "规则集保存失败")
             host.log(logMessage, false)

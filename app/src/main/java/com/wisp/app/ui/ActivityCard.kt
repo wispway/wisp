@@ -8,14 +8,18 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -117,30 +121,20 @@ fun ActivityCard(
             }
             Box(Modifier.padding(top = 8.dp).width(0.5.dp).height(26.dp).background(c.edge))
             Spacer(Modifier.width(12.dp))
-            if (onTestLatency != null) {
-                Column(Modifier.weight(0.95f), horizontalAlignment = Alignment.Start) {
-                    StatLabel("延迟")
-                    Spacer(Modifier.height(4.dp))
-                    LatencySlot(
-                        state = latency,
-                        onTest = onTestLatency,
-                        enabled = canTestLatency,
-                        minHeight = 26.dp,
-                        alignStart = true,
-                    )
-                }
-            } else {
-                Column(Modifier.weight(0.95f)) {
-                    StatLabel("延迟")
-                    Spacer(Modifier.height(4.dp))
-                    Box(Modifier.height(26.dp), contentAlignment = Alignment.CenterStart) {
-                        when (latency) {
-                            is SpeedState.Success -> Text("${latency.delayMs} ms", style = WispType.stat, color = c.ink)
-                            is SpeedState.Testing -> Text("测速中", style = WispType.duration.copy(fontSize = 14.sp), color = c.mid)
-                            is SpeedState.Failed -> Text("失败", style = WispType.duration.copy(fontSize = 14.sp), color = c.warn)
-                            else -> Text("—", style = WispType.stat, color = c.mid)
-                        }
-                    }
+            val test = onTestLatency
+            val testing = latency is SpeedState.Testing
+            val action = if (test != null) Modifier.pressFeedback(
+                onClick = test, enabled = canTestLatency && !testing,
+            ).semantics { contentDescription = "测试当前节点延迟" } else Modifier
+            Column(Modifier.weight(0.95f).then(action)) {
+                StatLabel("延迟")
+                Spacer(Modifier.height(4.dp))
+                Box(Modifier.heightIn(min = 26.dp), contentAlignment = Alignment.CenterStart) {
+                    if (test == null) Text("—", style = WispType.stat, color = c.mid)
+                    else if (latency == null || latency is SpeedState.Untested || latency is SpeedState.Cancelled) {
+                        Icon(WispIcons.Gauge, contentDescription = null, modifier = Modifier.size(20.dp),
+                            tint = if (canTestLatency) c.accent else c.quiet)
+                    } else LatencyValue(latency, prominent = true)
                 }
             }
         }

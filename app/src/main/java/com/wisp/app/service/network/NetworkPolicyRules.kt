@@ -5,7 +5,8 @@ import com.wisp.app.data.AppSettings
 /** Pure decision functions for network recovery and per-network routing scheme (CONTRACT §11 A). */
 object NetworkPolicyRules {
     const val DEBOUNCE_MS = 300L
-    const val PROBE_TIMEOUT_MS = 1_400L
+    const val PROBE_TIMEOUT_MS = 3_000L
+    const val PASSIVE_RETRY_DELAY_MS = 1_200L
     const val MAX_ROUNDS = 8
     const val MAX_RELOADS_PER_CYCLE = 3
 

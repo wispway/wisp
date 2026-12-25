@@ -47,6 +47,7 @@ import com.wisp.app.data.GroupStrategyStore
 import com.wisp.app.service.selection.GroupSelectionCoordinator
 import com.wisp.app.service.network.NetworkEnvironment
 import com.wisp.app.service.network.NetworkRecoveryCoordinator
+import com.wisp.app.service.network.RecoveryPhase
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.PerAppMode
 import com.wisp.core.compile.ProxyMode
@@ -533,6 +534,7 @@ class RunController(
         com.wisp.app.service.policy.PolicyTransactionCoordinator(
             policyStore = repository.exposePolicyStore(),
             host = PolicyTransactionHost(),
+            ruleCache = customRuleSetService,
             owner = scope,
             mutex = gate,
         )
@@ -641,6 +643,9 @@ class RunController(
     }
 
     fun start() {
+        pauseScheduler?.pendingDeadline()?.let { until ->
+            _state.update { it.copy(pausedUntilMs = until) }
+        }
         temporaryCoordinator?.start(scope)
         groupSelectionCoordinator?.let { gc ->
             gc.start()
@@ -818,7 +823,7 @@ class RunController(
         resetToDisconnected(pausedUntilMs = untilMs, pauseProfileName = profileName)
         logStore.add(LogStore.LEVEL_INFO, "已暂停代理 ${PauseDurations.formatRemaining(durationMs)}")
         scheduleCleanup(svc, session, keepPauseNotification = true, pauseUntilMs = untilMs, pauseProfileName = profileName)
-        pauseScheduler?.schedule(durationMs)
+        pauseScheduler?.schedule(untilMs)
         pauseJob = scope.launch {
             delay(durationMs)
             onPauseDeadlineReached()
@@ -1058,14 +1063,15 @@ class RunController(
     suspend fun saveAndUpdateCustomRuleSet(
         profileId: String?,
         ruleSet: com.wisp.core.policy.CustomRuleSet,
+        previous: com.wisp.core.policy.CustomRuleSet?,
     ): Pair<Boolean, String?> {
         val svc = customRuleSetService ?: return false to "规则集服务不可用"
-        val fetched = when (val res = svc.fetchAndCache(ruleSet)) {
+        val fetched = when (val res = svc.fetchAndCache(ruleSet, previous)) {
             is com.wisp.app.data.CustomRuleSetService.FetchOutcome.Updated -> res.updated to null
             is com.wisp.app.data.CustomRuleSetService.FetchOutcome.KeptCache -> res.updated to "更新失败，已沿用缓存（${res.reason}）"
             is com.wisp.app.data.CustomRuleSetService.FetchOutcome.Failed -> return false to res.reason
         }
-        val outcome = policyCoordinator.upsertCustomRuleSet(profileId, fetched.first)
+        val outcome = policyCoordinator.upsertCustomRuleSet(profileId, fetched.first, previous)
         if (!outcome.ok) return false to (outcome.message ?: "规则集保存失败")
         return true to fetched.second
     }
@@ -1088,11 +1094,11 @@ class RunController(
         for (rs in targets) {
             when (val res = svc.fetchAndCache(rs)) {
                 is com.wisp.app.data.CustomRuleSetService.FetchOutcome.Updated -> {
-                    val saved = policyCoordinator.upsertCustomRuleSet(profileId ?: rs.profileId, res.updated)
+                    val saved = policyCoordinator.upsertCustomRuleSet(profileId ?: rs.profileId, res.updated, rs)
                     if (saved.ok) okCount++ else failCount++
                 }
                 is com.wisp.app.data.CustomRuleSetService.FetchOutcome.KeptCache -> {
-                    policyCoordinator.upsertCustomRuleSet(profileId ?: rs.profileId, res.updated)
+                    policyCoordinator.upsertCustomRuleSet(profileId ?: rs.profileId, res.updated, rs)
                     failCount++
                 }
                 is com.wisp.app.data.CustomRuleSetService.FetchOutcome.Failed -> {
@@ -2004,6 +2010,7 @@ class RunController(
                     phase = ConnPhase.CONNECTED,
                     mode = mode,
                     activeMode = mode,
+                    recovery = if (recoveryCoordinator == null) it.recovery else it.recovery.copy(phase = RecoveryPhase.CONFIRMING),
                     runningProfileName = appliedProfile.config.name,
                     startedAtMs = System.currentTimeMillis(),
                     error = null,
@@ -2160,18 +2167,15 @@ class RunController(
 
     private suspend fun handleSetMode(newMode: ProxyMode) {
         val current = _state.value
-        if (newMode == current.mode && current.phase != ConnPhase.CONNECTING) return
-        if (current.phase == ConnPhase.CONNECTING) {
-            val oldMode = current.mode
+        if (newMode == current.mode) return
+        if (current.phase == ConnPhase.CONNECTING && newMode != ProxyMode.DIRECT) {
+            // Switching between proxy modes must not silently cancel the user's pending connect.
             disconnect()
-            if (newMode == ProxyMode.DIRECT) {
-                settingsStore.setMode(AppSettings.MODE_DIRECT)
-                _state.update { it.copy(mode = ProxyMode.DIRECT) }
-            } else {
-                settingsStore.setMode(newMode.name.lowercase())
-                _state.update { it.copy(mode = newMode) }
-                if (oldMode == ProxyMode.DIRECT && settingsStore.current().autoReconnect) requestConnect(Origin.UI)
-            }
+            val restartEpoch = sessionEpoch
+            settingsStore.setMode(newMode.name.lowercase())
+            if (sessionEpoch != restartEpoch) return
+            _state.update { it.copy(mode = newMode) }
+            requestConnect(Origin.UI)
             return
         }
         if (newMode == ProxyMode.DIRECT) {
@@ -2530,6 +2534,7 @@ class RunController(
     override fun onConnections(connections: List<CoreConnection>) {
         if (active == null) return
         this.connections.update(connections)
+        recoveryCoordinator?.onConnections(connections)
     }
 
     override fun onLogs(lines: List<CoreLogLine>) {
@@ -2622,7 +2627,9 @@ class RunController(
             content.phase == ConnPhase.CONNECTING -> "正在连接…  ${modeLabel}模式"
             content.health == ConnectionHealth.WAITING_NETWORK -> "无网络  ${modeLabel}模式"
             content.health == ConnectionHealth.RECOVERING -> "正在恢复连接…"
-            content.health == ConnectionHealth.PROXY_UNREACHABLE -> "代理不可用  ${modeLabel}模式"
+            content.health == ConnectionHealth.CHECKING -> "正在确认连接…"
+            content.health == ConnectionHealth.UNCONFIRMED -> "连接待确认  ${modeLabel}模式"
+            content.health == ConnectionHealth.RECOVERY_FAILED -> "恢复未完成  ${modeLabel}模式"
             else -> "已连接  ${modeLabel}模式"
         }
         val text = buildString {

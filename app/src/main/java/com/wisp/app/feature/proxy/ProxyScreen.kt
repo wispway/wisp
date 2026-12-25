@@ -52,7 +52,7 @@ import com.wisp.app.ui.Chevron
 import com.wisp.app.ui.GroupedCardRow
 import com.wisp.app.ui.IconTool
 import com.wisp.app.ui.InsetDivider
-import com.wisp.app.ui.LatencySlot
+import com.wisp.app.ui.LatencyValue
 import com.wisp.app.ui.WispEmptyRow
 import com.wisp.app.ui.WispLazyPage
 import com.wisp.app.ui.WispRow
@@ -216,15 +216,6 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
                                 tint = if (searching || query.isNotBlank()) c.accent else c.mid,
                             )
                         }
-                        if (config.nodes.size > 1 && !crossSearch) {
-                            IconTool(
-                                WispIcons.Gauge,
-                                if (connectivity.running) "连通性测试进行中" else "测试当前配置的节点",
-                                onClick = { graph.connectivityTester.testProfile(config.id) },
-                                enabled = !connectivity.running,
-                                tint = if (connectivity.running) c.quiet else c.accent,
-                            )
-                        }
                     }
                     val anims = com.wisp.app.ui.LocalWispAnimationsEnabled.current
                     androidx.compose.animation.AnimatedVisibility(
@@ -275,12 +266,10 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
                         choiceIds = choiceIds,
                         prefMap = prefMap,
                         speed = speed,
-                        testingRunning = connectivity.running,
                         onSelectNode = { node ->
                             graph.controller.selectGroupMember(config.id, view.groupId, node.id, node, requireDefault = true)
                         },
                         onOpenDetail = openDetail,
-                        onTestNode = { nodeId -> graph.connectivityTester.testNode(config.id, nodeId) },
                     )
                 }
             }
@@ -311,10 +300,8 @@ private fun LazyListScope.virtualizedNodeItems(
     choiceIds: Set<String>,
     prefMap: Map<String, com.wisp.app.data.NodePref>,
     speed: Map<String, SpeedState>,
-    testingRunning: Boolean,
     onSelectNode: (Node) -> Unit,
     onOpenDetail: (Node) -> Unit,
-    onTestNode: (String) -> Unit,
 ) {
     itemsIndexed(shown, key = { _, node -> "node-${config.id}-${node.id}" }) { i, node ->
         val c = LocalWispColors.current
@@ -369,12 +356,7 @@ private fun LazyListScope.virtualizedNodeItems(
                         Text(nodeProtocolLabel(node), style = WispType.caption, color = c.mid, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                LatencySlot(
-                    enabled = !testingRunning,
-                    state = st,
-                    onTest = { onTestNode(node.id) },
-                    modifier = Modifier.padding(end = 0.dp),
-                )
+                LatencyValue(st)
                 IconTool(
                     WispIcons.More,
                     "节点操作",

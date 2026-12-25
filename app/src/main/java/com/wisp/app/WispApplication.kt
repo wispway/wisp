@@ -125,6 +125,10 @@ class AppGraph(val app: Application) {
         notifications.createChannel()
         maintenanceNotifications.createChannel()
         controller.start()
+        if (controller.state.value.isPaused) scope.launch {
+            ready.await()
+            controller.onPauseDeadlineReached()
+        }
         scope.launch(Dispatchers.IO) {
             try {
                 runCatching { settingsStore.ensureProbeSecret() }

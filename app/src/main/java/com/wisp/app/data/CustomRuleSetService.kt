@@ -3,6 +3,7 @@ package com.wisp.app.data
 import com.wisp.core.convert.RuleSetConverter
 import com.wisp.core.policy.CustomRuleSet
 import com.wisp.core.util.Hashing
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -37,14 +38,23 @@ class CustomRuleSetService(
 
     private val rootDir: File get() = File(filesDir, "custom_rulesets")
 
-    suspend fun fetchAndCache(ruleSet: CustomRuleSet): FetchOutcome = withContext(Dispatchers.IO) {
+    suspend fun fetchAndCache(
+        candidate: CustomRuleSet,
+        previous: CustomRuleSet? = candidate,
+    ): FetchOutcome = withContext(Dispatchers.IO) {
+        // An edit may change the source or how the file is interpreted. Never relabel the old bytes.
+        val ruleSet = if (previous != null && previous.id == candidate.id && previous.url == candidate.url &&
+            previous.format == candidate.format && previous.behavior == candidate.behavior
+        ) candidate else candidate.copy(cachePath = null, sha256 = null)
         val url = ruleSet.url.trim()
         if (!url.startsWith("https://", ignoreCase = true) && !url.startsWith("http://", ignoreCase = true)) {
             return@withContext fallbackOrFail(ruleSet, "请输入 HTTP 或 HTTPS 地址")
         }
         val bytes = try {
             fetchBytes(url)
-        } catch (_: Throwable) {
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
             null
         }
         if (bytes == null || bytes.isEmpty()) {
@@ -84,8 +94,7 @@ class CustomRuleSetService(
         val expectedSha = ruleSet.sha256?.takeIf { it.isNotBlank() } ?: return null
         return runCatching {
             val file = File(filesDir, rel).canonicalFile
-            val root = rootDir.canonicalFile
-            if (!file.path.startsWith(root.path)) return null
+            if (file.parentFile != File(rootDir, safeSegment(ruleSet.id)).canonicalFile) return null
             if (!file.isFile) return null
             val bytes = file.readBytes()
             if (bytes.isEmpty() || Hashing.sha256Hex(bytes) != expectedSha) null else bytes
@@ -111,20 +120,26 @@ class CustomRuleSetService(
         runCatching { File(rootDir, safeSegment(ruleSetId)).deleteRecursively() }
     }
 
+    suspend fun discardReplacedCache(previous: CustomRuleSet) = withContext(Dispatchers.IO) {
+        val sha = previous.sha256 ?: return@withContext
+        if (sha.matches(Regex("[a-f0-9]{64}"))) {
+            runCatching { File(File(rootDir, safeSegment(previous.id)), "$sha.bin").delete() }
+        }
+    }
+
     private fun writeAtomicCache(ruleSetId: String, sha: String, bytes: ByteArray): String? = runCatching {
         val dir = File(rootDir, safeSegment(ruleSetId)).apply { mkdirs() }
         val target = File(dir, "$sha.bin")
         if (!target.isFile || !target.readBytes().contentEquals(bytes)) {
-            val tmp = File(dir, "$sha.bin.tmp")
-            tmp.writeBytes(bytes)
-            if (!tmp.renameTo(target)) {
-                tmp.copyTo(target, overwrite = true)
+            val tmp = File.createTempFile("$sha-", ".tmp", dir)
+            try {
+                tmp.writeBytes(bytes)
+                check(tmp.renameTo(target) || (target.isFile && target.readBytes().contentEquals(bytes)))
+            } finally {
                 tmp.delete()
             }
         }
-        dir.listFiles()?.forEach { f ->
-            if (f.name != target.name) runCatching { f.delete() }
-        }
+        // The previous hash remains live until both persistence and any active VPN reload succeed.
         target.relativeTo(filesDir).path.replace('\\', '/')
     }.getOrNull()
 

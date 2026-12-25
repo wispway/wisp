@@ -24,6 +24,10 @@ dependencies {
     testImplementation(libs.kotlin.test)
 }
 
+tasks.processResources {
+    from(rootProject.file("LICENSE")) { rename { "wisp-license.txt" } }
+}
+
 tasks.test {
     useJUnit()
 }

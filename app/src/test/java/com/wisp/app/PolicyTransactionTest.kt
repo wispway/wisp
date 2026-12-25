@@ -1,5 +1,6 @@
 package com.wisp.app
 
+import com.wisp.app.data.CustomRuleSetService
 import com.wisp.app.data.PolicyState
 import com.wisp.app.data.PolicyStore
 import com.wisp.app.feature.connections.HitLayer
@@ -15,6 +16,7 @@ import com.wisp.core.model.Targets
 import com.wisp.core.model.WispConfig
 import com.wisp.core.policy.APP_FOLLOW
 import com.wisp.core.policy.AdSettings
+import com.wisp.core.policy.CustomRuleSet
 import com.wisp.core.policy.PersonalRule
 import com.wisp.core.policy.PolicyAuditor
 import com.wisp.core.policy.PolicyEngine
@@ -252,6 +254,63 @@ class PolicyTransactionTest {
             val store = PolicyStore(dir).apply { initialize() }
             val host = FakeHost(mutableMapOf("p_a" to configA, "p_b" to configB))
             block(store, host, PolicyTransactionCoordinator(store, host, this))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun staleRefreshCannotReenableOrRestoreDeletedRules() = checkEdit { store, host, coord ->
+        val original = CustomRuleSet("list", "规则", "https://example.org/a.srs")
+        assertTrue(coord.upsertCustomRuleSet("p_a", original).ok)
+        val refreshed = original.copy(updatedAtMs = 5)
+        assertTrue(coord.toggleCustomRuleSet(original.id).ok)
+        assertFalse(coord.upsertCustomRuleSet("p_a", refreshed, original).ok)
+        assertFalse(store.customRuleSets().single().enabled)
+        val disabled = store.customRuleSets().single()
+        assertTrue(coord.deleteCustomRuleSet(original.id).ok)
+        assertFalse(coord.upsertCustomRuleSet("p_a", refreshed, disabled).ok)
+        assertTrue(store.customRuleSets().isEmpty())
+        assertEquals(2, host.applyCount)
+    }
+
+    @Test
+    fun metadataRefreshDoesNotRestartVpnButRemovingGlobalScopeDoes() = checkEdit { store, host, coord ->
+        val original = CustomRuleSet("list", "规则", "https://example.org/a.srs")
+        assertTrue(coord.upsertCustomRuleSet("p_a", original).ok)
+        val refreshed = original.copy(updatedAtMs = 5, lastError = "更新失败")
+        assertTrue(coord.upsertCustomRuleSet("p_a", refreshed, original).ok)
+        assertEquals(refreshed, store.customRuleSets().single())
+        assertEquals(1, host.applyCount)
+        assertTrue(coord.upsertCustomRuleSet("p_b", refreshed.copy(profileId = "p_b"), refreshed).appliedLive)
+        assertEquals(2, host.applyCount)
+    }
+
+    @Test
+    fun replacementCacheKeepsOldBytesThroughRollbackAndPrunesOnlyAfterCommit() = runBlocking {
+        val dir = kotlin.io.path.createTempDirectory("wisp-rule-cache").toFile()
+        try {
+            val store = PolicyStore(dir).apply { initialize() }
+            val host = FakeHost(mutableMapOf("p_a" to configA))
+            var body: ByteArray? = "+.example.org".toByteArray()
+            val cache = CustomRuleSetService(dir, fetchBytes = { body })
+            val coord = PolicyTransactionCoordinator(store, host, this, ruleCache = cache)
+            val rs = CustomRuleSet("list", "规则", "https://example.org/a.txt", "text", "domain")
+            val old = (cache.fetchAndCache(rs) as CustomRuleSetService.FetchOutcome.Updated).updated
+            assertTrue(coord.upsertCustomRuleSet("p_a", old).ok)
+            body = "+.example.net".toByteArray()
+            val next = (cache.fetchAndCache(old) as CustomRuleSetService.FetchOutcome.Updated).updated
+            host.mode = "fail_after"
+            assertFalse(coord.upsertCustomRuleSet("p_a", next, old).ok)
+            assertEquals(old, store.customRuleSets().single())
+            assertEquals("+.example.org", cache.readVerified(old)?.decodeToString())
+            body = null
+            assertTrue(cache.fetchAndCache(old.copy(url = "https://example.org/b.txt"), old) is CustomRuleSetService.FetchOutcome.Failed)
+            assertTrue(cache.fetchAndCache(old.copy(behavior = "ipcidr"), old) is CustomRuleSetService.FetchOutcome.Failed)
+            host.mode = "ok"
+            assertTrue(coord.upsertCustomRuleSet("p_a", next, old).ok)
+            assertNull(cache.readVerified(old))
+            assertEquals("+.example.net", cache.readVerified(next)?.decodeToString())
         } finally {
             dir.deleteRecursively()
         }

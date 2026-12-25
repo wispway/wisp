@@ -256,6 +256,7 @@ class ConnectivityTesterTest {
             session = session, addressChecker = { null }, ioDispatcher = dispatcher,
         )
         assertTrue(tester.testNode("p1", "n1"))
+        assertEquals("测试中", com.wisp.app.ui.connectivityRowDisplay(tester.ui.value).text)
         assertFalse(tester.testNode("p1", "n1"))
         assertFalse(tester.testAll())
         testScheduler.advanceTimeBy(10_000)
@@ -266,6 +267,7 @@ class ConnectivityTesterTest {
         testScheduler.advanceTimeBy(10_000)
         testScheduler.runCurrent()
         assertEquals(50, (tester.ui.value.results.values.single { it is SpeedState.Success } as SpeedState.Success).delayMs)
+        assertFalse(tester.ui.value.testingOne)
         val n2Key = cat.entries.first { it.node.id == "n2" }.key
         assertTrue(tester.ui.value.results[n2Key] is SpeedState.Untested || tester.ui.value.results[n2Key] == null)
     }

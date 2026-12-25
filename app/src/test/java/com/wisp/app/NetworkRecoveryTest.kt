@@ -1,5 +1,6 @@
 package com.wisp.app
 
+import com.wisp.app.corebridge.CoreConnection
 import com.wisp.app.data.AppSettings
 import com.wisp.app.service.network.NetworkEnvironment
 import com.wisp.app.service.network.NetworkPolicyRules
@@ -398,10 +399,10 @@ class NetworkRecoveryTest {
         assertFalse(coord.state.value.showInline)
         env.emitDuplicate()
         advanceTimeBy(1_000); runCurrent()
-        assertEquals(1, host.probes.size)
+        assertEquals(2, host.probes.size)
         coord.recoverNow()
         advanceTimeBy(60_000); runCurrent()
-        assertEquals(NetworkPolicyRules.MAX_ROUNDS + 1, host.probes.size)
+        assertEquals(NetworkPolicyRules.MAX_ROUNDS + 2, host.probes.size)
         assertTrue(host.reloads.size in 1..NetworkPolicyRules.MAX_RELOADS_PER_CYCLE)
         assertEquals(RecoveryPhase.FAILED, coord.state.value.phase)
         assertTrue(coord.state.value.showInline)
@@ -427,6 +428,72 @@ class NetworkRecoveryTest {
         advanceTimeBy(30_000); runCurrent()
         assertTrue(host.reloads.isEmpty())
         assertEquals(3, host.probes.size)
+        assertEquals(RecoveryPhase.IDLE, coord.state.value.phase)
+    }
+
+    private fun reply(at: Long) = CoreConnection(
+        id = "c", inbound = "tun-in", inboundType = "tun", network = "tcp", protocol = "http",
+        source = "", destination = "", domain = "", rule = "", outbound = "selector", outboundType = "selector",
+        chain = listOf("selector", "n_a"), upload = 100, download = 1, createdAtMs = at,
+    )
+
+    @Test fun coldStartGetsOneSilentRetryWithoutRebuildingVpn() = runTest {
+        val (_, host, coord) = harness()
+        host.probeScript.addAll(listOf(false, true))
+        coord.onSessionEpochStarted(7)
+        advanceTimeBy(500); runCurrent()
+        assertEquals(RecoveryPhase.CONFIRMING, coord.state.value.phase)
+        advanceTimeBy(5_000); runCurrent()
+        assertEquals(RecoveryPhase.IDLE, coord.state.value.phase)
+        assertEquals(2, host.probes.size)
+        assertTrue(host.reloads.isEmpty())
+    }
+
+    @Test fun firstReplyDuringDebounceStillCountsAfterProbeStarts() = runTest {
+        val (_, host, coord) = harness()
+        host.probeHook = { false }
+        coord.onSessionEpochStarted(7)
+        advanceTimeBy(500); runCurrent()
+        coord.onConnections(listOf(reply(80).copy(closedAtMs = 110)))
+        advanceTimeBy(4_000); runCurrent()
+        assertEquals(RecoveryPhase.IDLE, coord.state.value.phase)
+        assertEquals(1, host.probes.size)
+    }
+
+    @Test fun onlyFreshTunReplyThroughSelectedNodeCorrectsInconclusiveProbe() = runTest {
+        val (env, host, coord) = harness()
+        advanceTimeBy(1_000)
+        host.probeHook = { false }
+        coord.onSessionEpochStarted(7)
+        advanceTimeBy(4_000); runCurrent()
+        val fresh = reply(testScheduler.currentTime)
+        coord.onConnections(listOf(reply(1), fresh.copy(download = 0), fresh.copy(inbound = "probe"),
+            fresh.copy(chain = emptyList(), outbound = "direct"), fresh.copy(chain = listOf("n_b"))))
+        runCurrent()
+        assertEquals(RecoveryPhase.UNCONFIRMED, coord.state.value.phase)
+        coord.onConnections(listOf(fresh.copy(closedAtMs = testScheduler.currentTime)))
+        runCurrent()
+        assertEquals(RecoveryPhase.IDLE, coord.state.value.phase)
+        env.emitDuplicate()
+        advanceTimeBy(1_000); runCurrent()
+        assertEquals(2, host.probes.size)
+        assertTrue(host.reloads.isEmpty())
+    }
+
+    @Test fun recentSnapshotCannotCarryProofAcrossNetworkChangeAndLiveTrafficStopsReloads() = runTest {
+        val (env, host, coord) = harness()
+        host.probeHook = { false }
+        coord.onSessionEpochStarted(7)
+        advanceTimeBy(4_000); runCurrent()
+        coord.onConnections(listOf(reply(3_000)))
+        env.emit(cellular)
+        advanceTimeBy(400); runCurrent()
+        coord.onConnections(listOf(reply(3_000)))
+        runCurrent()
+        assertEquals(RecoveryPhase.BACKOFF, coord.state.value.phase)
+        coord.onConnections(listOf(reply(testScheduler.currentTime).copy(chain = emptyList(), outbound = "n_a")))
+        advanceTimeBy(60_000); runCurrent()
+        assertTrue(host.reloads.isEmpty())
         assertEquals(RecoveryPhase.IDLE, coord.state.value.phase)
     }
 }

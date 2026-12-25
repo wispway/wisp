@@ -81,6 +81,7 @@ data class ConnectivityUiState(
     val running: Boolean = false,
     val runId: Long = 0L,
     val preparing: Boolean = false,
+    val testingOne: Boolean = false,
     val lastFinishedAtMs: Long? = null,
     val lastRunCancelled: Boolean = false,
     val probeError: String? = null,

@@ -105,13 +105,16 @@ fun HomeScreen(
         busy -> "连接中"
         live && health == ConnectionHealth.WAITING_NETWORK -> "无网络"
         live && health == ConnectionHealth.RECOVERING -> "恢复中"
-        live && health == ConnectionHealth.PROXY_UNREACHABLE -> "代理不可用"
+        live && health == ConnectionHealth.CHECKING -> "确认中"
+        live && health == ConnectionHealth.UNCONFIRMED -> "待确认"
+        live && health == ConnectionHealth.RECOVERY_FAILED -> "恢复未完成"
         live -> "已连接"
         else -> "未连接"
     }
     val checked = !(direct && state.phase == ConnPhase.DISCONNECTED) && (live || busy)
     val statusTone = when {
         paused -> StatusTone.WARN
+        live && health == ConnectionHealth.CHECKING -> StatusTone.ACCENT
         live && health != ConnectionHealth.HEALTHY -> StatusTone.WARN
         checked -> StatusTone.ACCENT
         else -> StatusTone.NEUTRAL
@@ -143,7 +146,9 @@ fun HomeScreen(
         val view = remember(config, state.groups, settings.savedSelections) {
             DefaultProxyResolver.view(config, state.groups, settings.savedSelections[config.id].orEmpty())
         }
-        val nodeId = view.selectedNodeId
+        val nodeId = view.selectedNodeId ?: if (view.complex) {
+            DefaultProxyResolver.resolveNodeDown(config, state.groups, settings.savedSelections[config.id].orEmpty(), config.defaultProxy)
+        } else null
 
         // Session activity expands smoothly while connected and stays absent when off.
         val anims = com.wisp.app.ui.LocalWispAnimationsEnabled.current
@@ -226,7 +231,7 @@ fun HomeScreen(
                     IconTool(WispIcons.Close, "取消暂停", onClick = { graph.controller.cancelPause() }, tint = c.mid)
                 }
                 InsetDivider(start = 56.dp)
-            } else if (live && health != ConnectionHealth.HEALTHY) {
+            } else if (live && health != ConnectionHealth.HEALTHY && health != ConnectionHealth.CHECKING) {
                 when (health) {
                     ConnectionHealth.WAITING_NETWORK -> WispRow(
                         title = "无网络连接",
@@ -240,16 +245,15 @@ fun HomeScreen(
                         chevron = false,
                         trailing = { SmallSpinner(color = c.warn, size = 16.dp) },
                     )
-                    ConnectionHealth.PROXY_UNREACHABLE -> WispRow(
-                        title = "当前代理不可用",
-                        subtitle = "VPN 已开启，但节点未响应",
+                    ConnectionHealth.UNCONFIRMED, ConnectionHealth.RECOVERY_FAILED -> WispRow(
+                        title = if (health == ConnectionHealth.UNCONFIRMED) "未能确认代理连接" else "连接恢复未完成",
                         value = "重试",
                         valueColor = c.accent,
                         leading = { RowIconBadge(WispIcons.Wifi, tint = c.warn, containerColor = c.warnBg) },
                         chevron = false,
                         onClick = { graph.controller.recoverNow() },
                     )
-                    ConnectionHealth.HEALTHY -> Unit
+                    ConnectionHealth.HEALTHY, ConnectionHealth.CHECKING -> Unit
                 }
                 InsetDivider(start = 56.dp)
             }
@@ -264,6 +268,7 @@ fun HomeScreen(
             InsetDivider(start = 56.dp)
             ConnectivityTestRow(
                 connectivity = connectivity,
+                latencyVisible = live && nodeId != null,
                 onTestAll = { graph.connectivityTester.testAll() },
                 onOpenDetails = {
                     sheets.open(SheetSpec("home-connectivity", scrollsOwnContent = true) { ctl ->
@@ -288,11 +293,12 @@ fun HomeScreen(
 @Composable
 private fun ConnectivityTestRow(
     connectivity: com.wisp.app.data.ConnectivityUiState,
+    latencyVisible: Boolean,
     onTestAll: () -> Unit,
     onOpenDetails: () -> Unit,
 ) {
     val c = LocalWispColors.current
-    val display = com.wisp.app.ui.connectivityRowDisplay(connectivity)
+    val display = com.wisp.app.ui.connectivityRowDisplay(connectivity, latencyVisible)
     val addressFailed = connectivity.addresses.values.any { it is com.wisp.app.data.AddressCheckState.Failed }
     val showIssue = !display.running && (addressFailed || connectivity.probeError != null)
     Row(
@@ -301,17 +307,10 @@ private fun ConnectivityTestRow(
             .padding(start = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RowIconBadge(WispIcons.Gauge, tint = c.mid, containerColor = c.neutralBg)
+        RowIconBadge(WispIcons.Gauge, tint = c.accent, containerColor = c.focus)
         Spacer(Modifier.width(12.dp))
         Text("连通性测试", style = WispType.bodyStrong, color = c.ink, modifier = Modifier.weight(1f))
-        if (display.text == null) {
-            Icon(
-                WispIcons.Gauge,
-                contentDescription = null,
-                tint = c.accent,
-                modifier = Modifier.padding(end = 16.dp).size(19.dp),
-            )
-        } else {
+        if (display.text != null) {
             Box(
                 modifier = Modifier
                     .heightIn(min = WispRowMinHeight)
@@ -329,7 +328,7 @@ private fun ConnectivityTestRow(
                         style = WispType.value.copy(fontWeight = FontWeight.Medium),
                         color = when {
                             display.running -> c.accent
-                            showIssue || display.text == "失败" -> c.warn
+                            showIssue || display.text == "未测得" -> c.warn
                             else -> c.ink
                         },
                         maxLines = 1,
