@@ -67,9 +67,12 @@ fun filterConnections(
     labels: Map<String, String>,
     kindOf: (ConnectionUi) -> Int,
     exitLabel: (ConnectionUi) -> String,
-): List<ConnectionUi> = list.filter { conn ->
-    val kindOk = state.kind == 0 || kindOf(conn) == state.kind
-    val pkgOk = state.onlyPackage == null || conn.packageNames.contains(state.onlyPackage)
-    val queryOk = connectionMatchesQuery(conn, labels, exitLabel(conn), state.query)
-    kindOk && pkgOk && queryOk
+): List<ConnectionUi> {
+    if (!state.isActive) return list
+    val query = state.query.trim()
+    return list.filter { conn ->
+        (state.onlyPackage == null || singleAppPackage(conn) == state.onlyPackage) &&
+            (state.kind == 0 || kindOf(conn) == state.kind) &&
+            (query.isEmpty() || connectionMatchesQuery(conn, labels, exitLabel(conn), query))
+    }
 }

@@ -102,6 +102,10 @@ class SheetController(private val stack: MutableList<SheetSpec>, private val onC
         onChange()
     }
 
+    fun closeIfTop(id: String) {
+        if (stack.lastOrNull()?.id == id) close()
+    }
+
     fun close() {
         if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex)
         onChange()
@@ -168,7 +172,7 @@ fun WispPage(
     }
 }
 
-/** Soft two-corner blue glow used only behind the home page (docs/preview/style.css .page0). */
+/** Soft two-corner blue glow used only behind the home page. */
 @Composable
 private fun PageTint() {
     val c = LocalWispColors.current

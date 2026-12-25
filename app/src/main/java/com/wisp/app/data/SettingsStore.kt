@@ -152,18 +152,6 @@ class SettingsStore(context: Context) : SettingsPort {
         if (mode != AppSettings.MODE_DIRECT) it[Keys.lastProxyMode] = mode
     }
 
-    suspend fun saveSelection(profileId: String, groupId: String, memberId: String) {
-        appContext.wispDataStore.edit { p ->
-            val current = runCatching {
-                json.decodeFromString<Map<String, Map<String, String>>>(p[Keys.savedSelections] ?: "{}")
-            }.getOrDefault(emptyMap()).toMutableMap()
-            val profile = current[profileId].orEmpty().toMutableMap()
-            profile[groupId] = memberId
-            current[profileId] = profile
-            p[Keys.savedSelections] = json.encodeToString<Map<String, Map<String, String>>>(current)
-        }
-    }
-
     override suspend fun replaceSelections(profileId: String, selections: Map<String, String>) {
         appContext.wispDataStore.edit { p ->
             val current = runCatching {

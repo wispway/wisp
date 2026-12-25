@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wisp.app.AppGraph
+import com.wisp.app.service.MemberPick
 import com.wisp.app.data.NodePickResult
 import com.wisp.app.service.ConnPhase
 import com.wisp.app.ui.LocalWispColors
@@ -38,17 +39,18 @@ data class CrossPickTarget(
     val groupName: String,
     val nodeId: String,
     val nodeName: String,
-    val paramHash: String?,
+    val paramHash: String,
+    val requireDefault: Boolean = true,
 )
 
 /** Pure impact wording for the one-time cross-source confirmation (also unit-tested). */
 fun crossPickImpactText(live: Boolean, directMode: Boolean): String = buildString {
     if (live) {
-        append("切换后按新来源的规则与 DNS 转发，现有连接可能中断。")
+        append("将切换规则与 DNS，现有连接可能中断。")
     } else {
-        append("仅保存选择与当前配置，不会自动连接。")
+        append("仅保存选择，不会自动连接。")
     }
-    if (directMode) append("当前为直连模式，不会自动切换模式。")
+    if (directMode) append("保持直连模式。")
 }
 
 /**
@@ -61,12 +63,12 @@ fun CrossProfilePickSheet(
     graph: AppGraph,
     target: CrossPickTarget,
     controller: SheetController,
-    onPicked: (() -> Unit)? = null,
 ) {
     val c = LocalWispColors.current
     val scope = rememberCoroutineScope()
     val index by graph.repository.index.collectAsStateWithLifecycle()
     val state by graph.controller.state.collectAsStateWithLifecycle()
+    val fromId = remember(target) { index.currentId }
     val fromName = state.runningProfileName
         ?: index.profiles.firstOrNull { it.id == index.currentId }?.name
         ?: "未选配置"
@@ -76,7 +78,7 @@ fun CrossProfilePickSheet(
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    SheetHeader(title = "切换来源", subtitle = target.profileName, controller = controller)
+    SheetHeader(title = "切换来源", controller = controller)
     SheetPanel {
         SheetRow(title = "当前来源", value = fromName)
         RowDivider(Modifier.padding(horizontal = 20.dp))
@@ -89,7 +91,12 @@ fun CrossProfilePickSheet(
         )
     }
     SheetHint(crossPickImpactText(live, directMode))
-    val failText = error ?: if (!sourceStillExists) "来源已删除，请重选" else null
+    val stale = !sourceStillExists || index.currentId != fromId
+    val failText = when {
+        !sourceStillExists -> "来源已删除，请重选"
+        !busy && stale -> "当前配置已变更，请重选"
+        else -> error
+    }
     if (failText != null) {
         Text(
             failText,
@@ -101,24 +108,25 @@ fun CrossProfilePickSheet(
     Spacer(Modifier.height(12.dp))
     PrimaryButton(
         text = when {
-            !sourceStillExists -> "返回重选"
-            busy -> if (live) "正在切换并确认…" else "正在保存…"
+            busy -> if (live) "切换中…" else "保存中…"
+            stale -> "返回重选"
             else -> if (live) "切换并选择" else "确认切换"
         },
         busy = busy,
-        enabled = !busy && sourceStillExists,
+        enabled = !busy,
         onClick = {
-            scope.launch {
+            if (stale) controller.close() else if (!busy) scope.launch {
                 busy = true
                 error = null
                 val result = graph.controller.pickGroupMember(
-                    target.profileId, target.groupId, target.nodeId, target.paramHash,
+                    MemberPick(
+                        target.profileId, target.groupId, target.nodeId, target.paramHash,
+                        requireDefault = target.requireDefault, fromProfileId = fromId,
+                    ),
                 )
                 busy = false
                 when (result) {
-                    is NodePickResult.Success -> {
-                        if (onPicked != null) onPicked() else controller.close()
-                    }
+                    is NodePickResult.Success -> controller.close()
                     is NodePickResult.Failed -> error = result.reason
                 }
             }

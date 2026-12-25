@@ -76,7 +76,7 @@ import com.wisp.core.model.GroupType
 import com.wisp.core.model.WispConfig
 
 /**
- * Proxy page (PRD §3.3 A/B, docs/preview light2):
+ * Proxy page (PRD §3.3 A/B):
  * - default proxy row mirrors the home row (same resolver, same latency source)
  * - node list with tap-to-select and per-node latency/test
  * - rules, groups and effective settings stay discoverable via segments
@@ -125,8 +125,8 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
             Panel(padding = PaddingValues(0.dp)) {
                 WispRow(title = "默认代理", value = view.label, onClick = {
                     if (view.canQuickPick || com.wisp.app.data.NodeQuickPick.defaultSelectGroup(config) != null) {
-                        sheets.open(SheetSpec("proxy-pick-${view.groupId}") { ctl ->
-                            DefaultProxyPicker(graph, config, state, ctl, view)
+                        sheets.open(SheetSpec("default-proxy") { ctl ->
+                            DefaultProxyPicker(graph, config.id, ctl)
                         })
                     } else segment = 1
                 })
@@ -174,6 +174,7 @@ private fun NodesSection(
     val c = LocalWispColors.current
     val connectivity by graph.connectivityTester.ui.collectAsStateWithLifecycle()
     val speed = remember(connectivity, config.nodes) { connectivity.statesByNodeId(config.id, config.nodes) }
+    val ranking = remember(config.id) { com.wisp.app.data.ProbeRanking() }.results(connectivity)
     val nodePrefs by graph.nodePrefs.state.collectAsStateWithLifecycle()
     val prefMap = nodePrefs.profiles[config.id].orEmpty()
     var query by rememberSaveable(config.id) { mutableStateOf("") }
@@ -183,7 +184,7 @@ private fun NodesSection(
     var allProfiles by rememberSaveable(config.id) { mutableStateOf(false) }
     val index by graph.repository.index.collectAsStateWithLifecycle()
     val crossSearch = searching && allProfiles && index.profiles.size > 1
-    val shown = remember(config.nodes, query, sortMode, speed, prefMap) {
+    val shown = remember(config, query, sortMode, ranking, connectivity.catalog, prefMap) {
         val q = query.trim()
         val filtered = if (q.isEmpty()) config.nodes else config.nodes.filter {
             it.name.contains(q, ignoreCase = true) || it.server.contains(q, ignoreCase = true) ||
@@ -191,7 +192,10 @@ private fun NodesSection(
         }
         val ordered = when (sortMode) {
             1 -> filtered.sortedBy { it.name.lowercase() }
-            2 -> filtered.sortedBy { (speed[it.id] as? SpeedState.Success)?.delayMs ?: Int.MAX_VALUE }
+            2 -> filtered.sortedBy { node ->
+                val key = connectivity.catalog.keyFor(config.id, node)
+                (ranking[key] as? SpeedState.Success)?.delayMs ?: Int.MAX_VALUE
+            }
             else -> filtered
         }
         // Pinned nodes always stay on top; favorites float first within the default order.
@@ -307,7 +311,7 @@ private fun NodesSection(
                 // Tap the node name to select it; tapping the latency slot tests only.
                 Pressable(
                     onClick = {
-                        if (selectable && !manualSelected) graph.controller.selectGroupMember(view.groupId, node.id)
+                        if (selectable && !manualSelected) graph.controller.selectGroupMember(config.id, view.groupId, node.id, node, requireDefault = true)
                         else openDetail(node)
                     },
                     modifier = Modifier.weight(1f),
@@ -412,7 +416,7 @@ private fun GroupsSection(graph: AppGraph, config: WispConfig, state: RunState, 
                 val gUi = groupSelectionUi[group.id]
                 if (gUi?.allDown == true) {
                     Text(
-                        "所有成员暂时均不可达，保持当前选择并稍后重试（不会切到直连）",
+                        "全部不可达，暂时保留当前选择",
                         style = WispType.caption,
                         color = c.warn,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
@@ -445,7 +449,11 @@ private fun GroupsSection(graph: AppGraph, config: WispConfig, state: RunState, 
                         .pressFeedback(
                             enabled = !isAuto && group.type == GroupType.SELECT,
                             role = Role.RadioButton,
-                            onClick = { graph.controller.selectGroupMember(group.id, memberId) },
+                            onClick = {
+                                graph.controller.selectGroupMember(
+                                    config.id, group.id, memberId, config.nodes.firstOrNull { it.id == memberId }, isDefault,
+                                )
+                            },
                         )
                         .padding(horizontal = 14.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,

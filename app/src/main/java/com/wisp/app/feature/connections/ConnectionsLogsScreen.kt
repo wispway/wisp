@@ -225,20 +225,22 @@ private fun UsageRow(label: String, amount: com.wisp.app.data.UsageAmount) {
 private fun ActiveConnectionsList(graph: AppGraph, state: RunState, sheets: SheetController) {
     val c = LocalWispColors.current
     val config by graph.repository.currentConfig.collectAsStateWithLifecycle()
-    val cfg = config
+    val cfg = config?.takeIf { it.id == state.runningProfileId }
     val list by graph.connections.connections.collectAsStateWithLifecycle()
     val total by graph.connections.total.collectAsStateWithLifecycle()
 
-    var query by rememberSaveable { mutableStateOf("") }
-    var kindFilter by rememberSaveable { mutableIntStateOf(0) }
-    var onlyPackage by rememberSaveable { mutableStateOf<String?>(null) }
-    var searchOpen by rememberSaveable { mutableStateOf(false) }
-    var filterOpen by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable(state.runningProfileId) { mutableStateOf("") }
+    var kindFilter by rememberSaveable(state.runningProfileId) { mutableIntStateOf(0) }
+    var onlyPackage by rememberSaveable(state.runningProfileId) { mutableStateOf<String?>(null) }
+    var searchOpen by rememberSaveable(state.runningProfileId) { mutableStateOf(false) }
+    var filterOpen by rememberSaveable(state.runningProfileId) { mutableStateOf(false) }
 
     val filterState = remember(query, kindFilter, onlyPackage) { ConnectionFilterState(query, kindFilter, onlyPackage) }
 
     // Resolve app labels in background via shared cache; rows render package fallback immediately.
-    val packagesKey = remember(list) { list.flatMap { it.packageNames }.distinct().sorted() }
+    val packagesKey = remember(list, onlyPackage) {
+        (list.flatMap { it.packageNames } + listOfNotNull(onlyPackage)).distinct().sorted()
+    }
     var labels by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     LaunchedEffect(packagesKey) {
         labels = graph.appLabels.resolve(packagesKey)
@@ -294,11 +296,10 @@ private fun ActiveConnectionsList(graph: AppGraph, state: RunState, sheets: Shee
     }
 
     onlyPackage?.let { pkg ->
-        val label = list.firstOrNull { pkg in it.packageNames }?.let { appSourceText(it, labels) } ?: pkg
+        val label = labels[pkg] ?: pkg
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 8.dp)) {
             WispRow(
-                title = "只看此应用：$label",
-                subtitle = "仅筛选当前连接 · 不同请求出口可不同",
+                title = "只看：$label",
                 value = "取消",
                 chevron = false,
                 onClick = { onlyPackage = null },
@@ -457,10 +458,13 @@ private fun FlowSheet(
 ) {
     val c = LocalWispColors.current
     val list by graph.connections.connections.collectAsStateWithLifecycle()
-    val current = list.firstOrNull { it.id == conn.id }
+    val state by graph.controller.state.collectAsStateWithLifecycle()
+    val current = list.firstOrNull {
+        it.id == conn.id && it.createdAtMs == conn.createdAtMs && state.runningProfileId == config?.id
+    }
     if (current == null) {
         SheetHeader(title = "连接详情", subtitle = conn.destination, controller = controller)
-        SheetHint("这条连接已结束或不在最近的活动列表中。")
+        SheetHint("连接已结束或已移出列表")
         return
     }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -508,15 +512,13 @@ private fun FlowSheet(
         SheetRow(
             title = "来源应用",
             value = appSourceText(current, labelMap),
-            subtitle = current.packageNames.joinToString("、").takeIf { it.isNotEmpty() },
+            subtitle = current.packageNames.joinToString("、").takeIf { it.isNotEmpty() && it != appSourceText(current, labelMap) },
         )
         val onePkg = singleAppPackage(current)
         if (onePkg != null) {
             RowDivider(Modifier.padding(horizontal = 20.dp))
             SheetRow(
                 title = "只看此应用",
-                subtitle = "筛选当前连接，各请求出口可不同",
-                value = "筛选",
                 onClick = {
                     onFilterApp(onePkg)
                     controller.close()
@@ -540,11 +542,11 @@ private fun FlowSheet(
     }
     // Temporary exception section (PRD §3.6 C)
     run {
-        val st by graph.controller.state.collectAsStateWithLifecycle()
+        val st = state
         val runProfileId = st.runningProfileId ?: profileId
         val domainHost = current.domain.trim().takeIf { it.isNotEmpty() && parseIpAddress(it) == null && !TemporaryRules.isFakeIpHost(it) }
         val ipHost = rawDestHost?.takeIf { parseIpAddress(it) != null && !TemporaryRules.isFakeIpHost(it) }
-        var hostKind by remember(current.id, domainHost, ipHost) { mutableStateOf(if (domainHost != null) 0 else 1) }
+        var hostKind by remember(current.id, domainHost, ipHost) { mutableIntStateOf(if (domainHost != null) 0 else 1) }
         val chosenHost = if (hostKind == 0 && domainHost != null) domainHost else (ipHost ?: domainHost)
         val chosenExact = chosenHost?.let { h ->
             if (parseIpAddress(h) != null) {

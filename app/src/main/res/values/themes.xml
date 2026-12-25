@@ -7,5 +7,4 @@
         <item name="android:windowLightStatusBar">true</item>
     </style>
     <color name="window_background">#FFF2F3F8</color>
-    <color name="ic_launcher_background">#FF136FE8</color>
 </resources>

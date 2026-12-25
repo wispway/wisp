@@ -30,7 +30,7 @@ data class DefaultProxyView(
     val selectedNodeId: String?,
     /** Manual member's display name, or "自动 · 节点" / "自动优选" when automatic. */
     val label: String,
-    /** Non-null when this is a single direct node: tapping the row tests it instead of opening a sheet. */
+    /** Non-null when this is a single direct node: open its details when there are no other favorites. */
     val singleNodeId: String?,
 ) {
     val canQuickPick: Boolean get() = !complex && choices.size > 1

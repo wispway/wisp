@@ -110,4 +110,22 @@ class ConnectionDisplayTest {
         assertEquals(ConnectionFilterState(), cleared)
         assertFalse(cleared.isActive)
     }
+
+    @Test
+    fun onlyAppRequiresUniqueAttributionEvenWhenSharedConnectionListsItFirst() {
+        val all = listOf(
+            conn("1", "shared", listOf("com.a", "com.b")),
+            conn("2", "single", listOf("", "com.a", "com.a")),
+            conn("3", "unknown", emptyList()),
+        )
+        val shown = filterConnections(all, ConnectionFilterState(onlyPackage = "com.a"), emptyMap(), { 1 }, { "代理" })
+        assertEquals(listOf("2"), shown.map { it.id })
+    }
+
+    @Test
+    fun emptySearchDoesNotResolveEveryExitOnEveryUpdate() {
+        val all = listOf(conn("1", "app.com", listOf("com.a")))
+        val shown = filterConnections(all, ConnectionFilterState(kind = 1), emptyMap(), { 1 }, { error("unused exit") })
+        assertEquals(all, shown)
+    }
 }

@@ -88,7 +88,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Profiles page (PRD §3.3 C, docs/preview light1). One card per profile with quota, issue rows,
+ * Profiles page (PRD §3.3 C). One card per profile with quota, issue rows,
  * last-success time and the subscription update action; all management lives in sheets.
  */
 @Composable

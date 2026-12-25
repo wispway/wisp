@@ -1,6 +1,9 @@
 package com.wisp.app
 
 import com.wisp.app.data.AppSettings
+import com.wisp.app.data.GroupStrategy
+import com.wisp.app.service.MemberPick
+import com.wisp.app.service.persist
 import com.wisp.app.data.NodePref
 import com.wisp.app.data.NodePrefsStore
 import com.wisp.app.data.PrepareOutcome
@@ -518,5 +521,61 @@ class ProfileRepositoryMaintenanceTest {
         assertTrue(repo.setScheme(profile.config.id, Scheme.SMART))
         assertEquals(Scheme.SMART, plan())
         assertEquals(Scheme.SMART, Env(dir.root).init().repo.loadCurrent()!!.summary.scheme)
+    }
+
+    @Test fun failedProfileCommitRestoresTargetSelectionAndManagedStrategy() = runBlocking {
+        val env = Env(dir.root).init()
+        val repo = env.repo
+        suspend fun add(name: String) {
+            val prepared = (repo.prepareNew(yaml(), name, null) as PrepareOutcome.Ready).prepared
+            repo.promote(prepared, noSelection(prepared.config))
+        }
+        add("甲")
+        add("乙")
+        val from = requireNotNull(repo.index.value.currentId)
+        val id = repo.index.value.profiles.single { it.id != from }.id
+        val candidate = requireNotNull(repo.loadProfile(id))
+        val group = candidate.config.defaultProxy
+        val nodes = candidate.config.nodes
+        val old = mapOf(group to nodes.first().id, "another" to "keep")
+        env.settings.replaceSelections(id, old)
+        val managed = GroupStrategy(GroupStrategy.MODE_FALLBACK, nodes.map { it.id })
+        var strategy = managed
+        val pick = MemberPick(id, group, nodes.last().id, null, fromProfileId = from)
+        suspend fun commit(revision: String) = pick.persist(env.settings, strategy, { strategy = it }) {
+            repo.setCurrent(candidate.copy(summary = candidate.summary.copy(revision = revision)), from)
+        }
+        assertTrue(runCatching { commit("different-revision") }.isFailure)
+        assertEquals(from, repo.index.value.currentId)
+        assertEquals(from, env.store.readIndex().currentId)
+        assertEquals(old, env.settings.current().savedSelections[id])
+        assertEquals(managed, strategy)
+        assertTrue(runCatching { repo.setCurrent(candidate, "wrong-source") }.isFailure)
+        commit(candidate.summary.revision)
+        assertEquals(id, repo.currentConfig.value?.id)
+        assertEquals(id, env.store.readIndex().currentId)
+        assertEquals(old + (group to nodes.last().id), env.settings.current().savedSelections[id])
+        assertEquals(GroupStrategy.manual(), strategy)
+    }
+
+    @Test fun editedNodeIsNotSelectableAsAppliedUntilTheRuntimeIsRecompiled() = runBlocking {
+        val env = Env(dir.root).init()
+        val repo = env.repo
+        val first = (repo.prepareNew(yaml(), "本地", null) as PrepareOutcome.Ready).prepared
+        repo.promote(first, noSelection(first.config))
+        val original = requireNotNull(repo.loadCurrent())
+        val id = original.config.id
+        val nodeId = original.config.nodes.first().id
+        suspend fun compile() = repo.compileRuntime(
+            original.config, original.manifest, com.wisp.core.compile.ProxyMode.RULE,
+            com.wisp.core.compile.EffectiveSettings(), emptyMap(),
+        )
+        val before = compile()
+        env.nodePrefs.setPref(id, nodeId, NodePref(edit = com.wisp.app.data.LocalNodeEdit(port = 8443)))
+        val fresh = requireNotNull(repo.loadCurrent()).config
+        val pick = MemberPick(id, fresh.defaultProxy, nodeId, com.wisp.app.data.nodeParamHash(fresh.nodes.first()))
+        assertNull(pick.invalidReason(fresh, id))
+        assertNotNull(pick.invalidReason(before.appliedConfig, id))
+        assertNull(pick.invalidReason(compile().appliedConfig, id))
     }
 }

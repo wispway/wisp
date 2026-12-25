@@ -160,6 +160,7 @@ fun CrossProfileSwitchSheet(
             profileName = hit.profileName,
             groupId = groupId,
             groupName = hit.targetGroupName ?: groupId,
+            requireDefault = hit.targetsDefault,
             nodeId = hit.node.id,
             nodeName = hit.node.name,
             paramHash = com.wisp.app.data.nodeParamHash(hit.node),

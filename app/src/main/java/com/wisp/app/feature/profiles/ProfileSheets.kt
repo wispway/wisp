@@ -56,7 +56,7 @@ import kotlinx.coroutines.launch
 
 enum class ImportKind { ADD, SCAN, PHOTO, URL, PASTE, FILE }
 
-/** "添加配置" sheet: the five import entry points (docs/preview sheets.js add). */
+/** "添加配置" sheet: the five import entry points. */
 @Composable
 fun AddProfileSheet(controller: SheetController, onPick: (ImportKind) -> Unit) {
     SheetHeader(title = "添加配置", controller = controller)
@@ -153,7 +153,7 @@ private fun wispFieldColors() = OutlinedTextFieldDefaults.colors(
     cursorColor = LocalWispColors.current.accent,
 )
 
-/** Simplified import result (docs/preview sheets.js report, PRD §3.3 C). */
+/** Simplified import result (PRD §3.3 C). */
 @Composable
 fun ImportResultSheet(
     controller: SheetController,

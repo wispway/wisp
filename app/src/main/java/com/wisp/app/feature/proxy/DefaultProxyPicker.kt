@@ -25,9 +25,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wisp.app.AppGraph
+import com.wisp.app.service.MemberPick
 import com.wisp.app.data.CrossProfileEntry
 import com.wisp.app.data.DefaultProxyResolver
-import com.wisp.app.data.DefaultProxyView
 import com.wisp.app.data.NodePickResult
 import com.wisp.app.data.NodePickRouteKind
 import com.wisp.app.data.NodeQuickPick
@@ -38,7 +38,7 @@ import com.wisp.app.data.QuickPickItem
 import com.wisp.app.data.SpeedState
 import com.wisp.app.data.nodeParamHash
 import com.wisp.app.data.withNodePrefs
-import com.wisp.app.service.RunState
+import com.wisp.app.data.ProbeRanking
 import com.wisp.app.ui.GroupTitle
 import com.wisp.app.ui.IconTool
 import com.wisp.app.ui.LatencySlot
@@ -54,7 +54,6 @@ import com.wisp.app.ui.WispIcons
 import com.wisp.app.ui.WispType
 import com.wisp.app.ui.nodeProtocolLabel
 import com.wisp.core.model.GroupType
-import com.wisp.core.model.WispConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -69,18 +68,25 @@ import kotlinx.coroutines.withContext
 @Composable
 fun DefaultProxyPicker(
     graph: AppGraph,
-    config: WispConfig,
-    state: RunState,
+    profileId: String,
     controller: SheetController,
-    view: DefaultProxyView? = null,
 ) {
+    val current by graph.repository.currentConfig.collectAsStateWithLifecycle()
+    val config = current?.takeIf { it.id == profileId }
+    if (config == null) {
+        // A switch may finish after Back has already popped the confirmation sheet.
+        LaunchedEffect(profileId) { controller.closeIfTop("default-proxy") }
+        return
+    }
+    val state by graph.controller.state.collectAsStateWithLifecycle()
     val c = LocalWispColors.current
     val scope = rememberCoroutineScope()
     val connectivity by graph.connectivityTester.ui.collectAsStateWithLifecycle()
     val settings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = com.wisp.app.data.AppSettings())
     val index by graph.repository.index.collectAsStateWithLifecycle()
     val nodePrefsState by graph.nodePrefs.state.collectAsStateWithLifecycle()
-    val resolved = view ?: remember(config, state.groups, settings.savedSelections) {
+    val ranking = remember(config.id) { ProbeRanking() }.results(connectivity)
+    val resolved = remember(config, state.groups, settings.savedSelections) {
         DefaultProxyResolver.view(config, state.groups, settings.savedSelections[config.id].orEmpty())
     }
     val singleCandidateId = resolved.singleNodeId
@@ -88,7 +94,7 @@ fun DefaultProxyPicker(
 
     var catalogLoaded by remember { mutableStateOf(index.profiles.size <= 1) }
     var rawCatalog by remember { mutableStateOf<List<CrossProfileEntry>>(emptyList()) }
-    LaunchedEffect(index.profiles.map { "${it.id}:${it.revision}" }) {
+    LaunchedEffect(index.profiles, config) {
         rawCatalog = withContext(Dispatchers.IO) {
             index.profiles.mapNotNull { summary ->
                 val cfg = if (summary.id == config.id) config else graph.repository.loadProfile(summary.id)?.config
@@ -97,7 +103,7 @@ fun DefaultProxyPicker(
         }
         catalogLoaded = true
     }
-    val effectiveCatalog = remember(rawCatalog, nodePrefsState, index.currentId) {
+    val effectiveCatalog = remember(rawCatalog, nodePrefsState, index) {
         rawCatalog.map { e ->
             e.copy(
                 config = e.config.withNodePrefs(nodePrefsState.profiles[e.profileId].orEmpty()),
@@ -139,24 +145,23 @@ fun DefaultProxyPicker(
     val groupMembers = defaultGroup?.members.orEmpty()
     val nodesById = config.nodes.associateBy { it.id }
     val groupsById = config.groups.associateBy { it.id }
-    val manualSelected = NodeQuickPick.manualSelectedNodeId(
-        config, state.groups, settings.savedSelections[config.id].orEmpty(),
-    )
-    val savedSel = settings.savedSelections[config.id].orEmpty()[defaultGroup?.id]
-
-    val searchHits = remember(effectiveCatalog, nodePrefsState, query, index.currentId) {
-        NodeQuickPick.search(effectiveCatalog, nodePrefsState, query, index.currentId)
+    val selected = NodeQuickPick.selectedDefaultMember(config, state.groups, settings.savedSelections[config.id].orEmpty())
+    val hits = remember(effectiveCatalog, nodePrefsState, query, index.currentId) {
+        if (query.isBlank()) emptyList() else NodeQuickPick.search(effectiveCatalog, nodePrefsState, query, index.currentId)
+    }
+    val searchHits = remember(hits, ranking, sort, filter) {
+        NodeQuickPick.arrangeQuickItems(hits, ranking, sort, filter)
     }
 
-    fun runPick(key: String, profileId: String, groupId: String, nodeId: String, paramHash: String?, closeOnSuccess: Boolean) {
+    fun runPick(key: String, profileId: String, groupId: String, nodeId: String, paramHash: String?) {
         if (busyKey != null) return
         scope.launch {
             busyKey = key
             error = null
-            val res = graph.controller.pickGroupMember(profileId, groupId, nodeId, paramHash)
+            val res = graph.controller.pickGroupMember(MemberPick(profileId, groupId, nodeId, paramHash))
             busyKey = null
             when (res) {
-                is NodePickResult.Success -> if (closeOnSuccess) controller.close()
+                is NodePickResult.Success -> controller.closeIfTop("default-proxy")
                 is NodePickResult.Failed -> error = res.reason
             }
         }
@@ -165,7 +170,7 @@ fun DefaultProxyPicker(
     fun openItem(item: QuickPickItem) {
         when {
             item.isCurrentProfile && item.route.kind == NodePickRouteKind.DEFAULT_GROUP ->
-                runPick(item.identityKey, item.profileId, item.route.groupId!!, item.nodeId, item.paramHash, closeOnSuccess = true)
+                runPick(item.identityKey, item.profileId, item.route.groupId!!, item.nodeId, item.paramHash)
             item.isCurrentProfile -> controller.open(SheetSpec("node-${item.identityKey}") { ctl ->
                 NodeDetailSheet(graph, item.profileId, item.nodeId, ctl)
             })
@@ -182,10 +187,6 @@ fun DefaultProxyPicker(
                         paramHash = item.paramHash,
                     ),
                     controller = ctl,
-                    onPicked = {
-                        controller.close()
-                        controller.close()
-                    },
                 )
             })
             else -> controller.open(SheetSpec("node-${item.identityKey}") { ctl ->
@@ -197,7 +198,7 @@ fun DefaultProxyPicker(
     SheetHeader(title = "默认代理", controller = controller)
 
     val canSearch = config.nodes.size > 1 || index.profiles.size > 1
-    val canMenu = groupMembers.size > 1 || crossFavs.isNotEmpty()
+    val canMenu = groupMembers.size > 1 || crossFavs.isNotEmpty() || query.isNotBlank()
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
             error ?: when {
@@ -261,7 +262,7 @@ fun DefaultProxyPicker(
                 if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
                 val node = effectiveCatalog.firstOrNull { it.profileId == item.profileId }
                     ?.config?.nodes?.firstOrNull { it.id == item.nodeId }
-                val checked = item.isCurrentProfile && manualSelected == item.nodeId
+                val checked = item.isCurrentProfile && selected == item.nodeId
                 val rowBusy = busyKey != null
                 SheetRow(
                     title = item.nodeName,
@@ -284,10 +285,10 @@ fun DefaultProxyPicker(
 
     // Cross-source favorites first when present, with source labels to tell same-name nodes apart.
     if (crossFavs.isNotEmpty()) {
-        val shownFavs = NodeQuickPick.arrangeQuickItems(crossFavs, connectivity.results, sort, filter)
+        val shownFavs = NodeQuickPick.arrangeQuickItems(crossFavs, ranking, sort, filter)
         GroupTitle("其他来源收藏", top = 12.dp, bottom = 6.dp)
         SheetPanel {
-            if (shownFavs.isEmpty()) SheetRow(title = "没有符合筛选的收藏节点")
+            if (shownFavs.isEmpty()) SheetRow(title = "无匹配收藏")
             shownFavs.forEachIndexed { i, item ->
                 if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
                 val node = effectiveCatalog.firstOrNull { it.profileId == item.profileId }
@@ -309,14 +310,10 @@ fun DefaultProxyPicker(
         }
     }
 
-    GroupTitle(
-        if (crossFavs.isNotEmpty()) "本配置 · ${defaultGroup?.name ?: "默认代理"}" else (defaultGroup?.name ?: "候选节点"),
-        top = 12.dp, bottom = 6.dp,
-    )
+    if (crossFavs.isNotEmpty()) GroupTitle("本配置", top = 12.dp, bottom = 6.dp)
     SheetPanel {
-        if (groupMembers.isEmpty()) SheetRow(title = "默认代理组无可快捷选择成员")
         val memberLatency = { id: String ->
-            nodesById[id]?.let { connectivity.stateFor(config.id, it) }
+            nodesById[id]?.let { ranking[connectivity.catalog.keyFor(config.id, it)] }
         }
         val visibleMembers = groupMembers.filter { id ->
             when (filter) {
@@ -328,12 +325,12 @@ fun DefaultProxyPicker(
             if (sort == ProbeSortMode.SOURCE) list
             else list.sortedBy { (memberLatency(it) as? SpeedState.Success)?.delayMs?.toLong() ?: Long.MAX_VALUE }
         }
-        if (visibleMembers.isEmpty()) SheetRow(title = "没有符合筛选的候选节点")
+        if (visibleMembers.isEmpty()) SheetRow(title = if (groupMembers.isEmpty()) "没有可选节点" else "无匹配节点")
         visibleMembers.forEachIndexed { i, id ->
             if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
             val node = nodesById[id]
             val subGroup = groupsById[id]
-            val checked = if (node != null) manualSelected == id else savedSel == id
+            val checked = selected == id
             val rowBusy = busyKey != null
             SheetRow(
                 title = node?.name ?: subGroup?.name ?: id,
@@ -346,7 +343,7 @@ fun DefaultProxyPicker(
                 checked = checked,
                 value = if (busyKey == id) "…" else null,
                 onClick = if (rowBusy || defaultGroup == null) null else ({
-                    runPick(id, config.id, defaultGroup.id, id, node?.let { nodeParamHash(it) }, closeOnSuccess = true)
+                    runPick(id, config.id, defaultGroup.id, id, node?.let { nodeParamHash(it) })
                 }),
                 trailing = if (node != null) ({
                     LatencySlot(

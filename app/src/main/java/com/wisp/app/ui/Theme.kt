@@ -15,7 +15,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** Design tokens from docs/preview/style.css (PRD §3.4). Blue / cool grey only, never green. */
+/** Shared design tokens (PRD §3.4). Blue / cool grey only, never green. */
 @Immutable
 data class WispColors(
     val dark: Boolean,

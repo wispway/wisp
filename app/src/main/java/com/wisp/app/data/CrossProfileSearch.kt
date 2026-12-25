@@ -19,6 +19,7 @@ data class CrossNodeHit(
     val targetGroupId: String?,
     val targetGroupName: String?,
     val isCurrentProfile: Boolean,
+    val targetsDefault: Boolean,
 ) {
     val identityKey: String get() = "$profileId|${node.id}"
 }
@@ -64,6 +65,7 @@ object CrossProfileSearch {
                     profileName = entry.profileName,
                     node = node,
                     targetGroupId = tg?.first,
+                    targetsDefault = tg?.first == entry.config.defaultProxy,
                     targetGroupName = tg?.second,
                     isCurrentProfile = entry.profileId == currentProfileId,
                 )

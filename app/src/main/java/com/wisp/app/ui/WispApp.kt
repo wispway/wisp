@@ -161,8 +161,7 @@ fun WispApp(graph: AppGraph) {
                                     SheetSpec("default-proxy") { ctl ->
                                         com.wisp.app.feature.proxy.DefaultProxyPicker(
                                             graph = graph,
-                                            config = cfg,
-                                            state = state,
+                                            profileId = cfg.id,
                                             controller = ctl,
                                         )
                                     },

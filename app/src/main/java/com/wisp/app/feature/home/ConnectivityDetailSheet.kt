@@ -30,6 +30,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wisp.app.AppGraph
+import com.wisp.app.service.MemberPick
 import com.wisp.app.data.AddressCheckState
 import com.wisp.app.data.AppSettings
 import com.wisp.app.data.NodePickResult
@@ -154,7 +155,7 @@ fun ConnectivityDetailSheet(graph: AppGraph, controller: SheetController) {
             IconTool(WispIcons.Gauge, "测试全部节点", onClick = { graph.connectivityTester.testAll() }, tint = c.accent)
         }
     }
-    if (menuOpen && totalNodes > 1) {
+    if (menuOpen && totalNodes > 1 && !ui.running) {
         ProbeSortFilterBar(sortMode, { sortMode = it }, filterIndex, { filterIndex = it })
     }
 
@@ -166,9 +167,8 @@ fun ConnectivityDetailSheet(graph: AppGraph, controller: SheetController) {
             val arranged = arrangedBySource[src.profileId].orEmpty()
             val addr = ui.addresses[src.profileId]
             val showAddrError = src.isSubscription && addr is AddressCheckState.Failed
-            val selectedNodeId = cfg?.let {
-                val kernelGroups = if (src.profileId == index.currentId) runState.groups else emptyList()
-                NodeQuickPick.manualSelectedNodeId(it, kernelGroups, settings.savedSelections[src.profileId].orEmpty())
+            val selectedNodeId = cfg?.takeIf { it.id == index.currentId }?.let {
+                NodeQuickPick.manualSelectedNodeId(it, runState.groups, settings.savedSelections[src.profileId].orEmpty())
             }
 
             item(key = "source:$sourceKey", contentType = "source") {
@@ -245,7 +245,7 @@ fun ConnectivityDetailSheet(graph: AppGraph, controller: SheetController) {
                                                 scope.launch {
                                                     busyNode = entry.key.nodeId
                                                     val res = graph.controller.pickGroupMember(
-                                                        src.profileId, gid, entry.node.id, entry.key.paramHash,
+                                                        MemberPick(src.profileId, gid, entry.node.id, entry.key.paramHash),
                                                     )
                                                     busyNode = null
                                                     if (res is NodePickResult.Failed) actionError = res.reason

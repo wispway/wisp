@@ -54,7 +54,7 @@ fun CrossProfileSearchContent(
     val index by graph.repository.index.collectAsStateWithLifecycle()
 
     var catalog by remember { androidx.compose.runtime.mutableStateOf<List<CrossProfileEntry>>(emptyList()) }
-    androidx.compose.runtime.LaunchedEffect(index.profiles, currentConfig.id) {
+    androidx.compose.runtime.LaunchedEffect(index.profiles, currentConfig) {
         catalog = withContext(Dispatchers.IO) {
             index.profiles.mapNotNull { summary ->
                 if (summary.id == currentConfig.id) {
@@ -72,7 +72,7 @@ fun CrossProfileSearchContent(
     }
 
     com.wisp.app.ui.GroupTitle(
-        "跨订阅结果 · ${hits.size} 个（来自 ${hits.map { it.profileId }.distinct().size} 份配置）",
+        "搜索结果 · ${hits.size}",
         top = 10.dp, bottom = 4.dp,
     )
     Panel(padding = PaddingValues(0.dp)) {
@@ -81,7 +81,7 @@ fun CrossProfileSearchContent(
                 Text("正在读取订阅节点…", style = WispType.label, color = c.mid, modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp))
             }
             hits.isEmpty() -> {
-                Text("全部配置中都没有匹配「${query.trim()}」的节点", style = WispType.label, color = c.mid, modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp))
+                Text("没有匹配节点", style = WispType.label, color = c.mid, modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp))
             }
             else -> {
                 hits.forEachIndexed { i, hit ->
@@ -90,10 +90,10 @@ fun CrossProfileSearchContent(
                         hit = hit,
                         onClick = {
                             when {
-                                hit.targetGroupId == null -> sheets.open(SheetSpec("node-${hit.identityKey}") { ctl ->
+                                !hit.targetsDefault || hit.targetGroupId == null -> sheets.open(SheetSpec("node-${hit.identityKey}") { ctl ->
                                     NodeDetailSheet(graph, hit.profileId, hit.node.id, ctl)
                                 })
-                                hit.isCurrentProfile -> graph.controller.selectGroupMember(hit.targetGroupId, hit.node.id)
+                                hit.isCurrentProfile -> graph.controller.selectGroupMember(hit.profileId, hit.targetGroupId, hit.node.id, hit.node, requireDefault = true)
                                 else -> sheets.open(SheetSpec("cross-switch-${hit.identityKey}") { ctl ->
                                     CrossProfileSwitchSheet(graph, hit, ctl)
                                 })
@@ -120,16 +120,10 @@ private fun CrossHitRow(hit: CrossNodeHit, onClick: () -> Unit) {
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(hit.node.name, style = WispType.bodyStrong, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.width(8.dp))
-                Text(hit.profileName, style = WispType.caption, color = c.accent, maxLines = 1)
             }
-            Spacer(Modifier.width(0.dp).heightIn(min = 3.dp))
+            Spacer(Modifier.heightIn(min = 3.dp))
             Text(
-                buildString {
-                    append(nodeProtocolLabel(hit.node))
-                    append(" · ")
-                    append(if (hit.targetGroupName != null) "可入组：${hit.targetGroupName}" else "仅可切配置")
-                },
+                "${hit.profileName} · ${nodeProtocolLabel(hit.node)}",
                 style = WispType.caption,
                 color = c.mid,
                 maxLines = 1,

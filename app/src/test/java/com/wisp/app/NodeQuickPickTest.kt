@@ -1,6 +1,14 @@
 package com.wisp.app
 
 import com.wisp.app.corebridge.CoreGroup
+import com.wisp.app.data.ConnectivityUiState
+import com.wisp.app.data.ProbeRanking
+import com.wisp.app.service.MemberPick
+import com.wisp.app.service.PickExecutor
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
 import com.wisp.app.data.CrossProfileEntry
 import com.wisp.app.data.NodePref
 import com.wisp.app.data.NodePrefsState
@@ -283,5 +291,86 @@ class NodeQuickPickTest {
             listOf("pA"),
             NodeQuickPick.arrangeQuickItems(items, results, ProbeSortMode.LATENCY, ProbeNodeFilter.AVAILABLE).map { it.profileId },
         )
+    }
+
+    @Test
+    fun aGroupReusingTheOriginalNodeIdIsNotTheNodeTheUserChose() {
+        val cfg = sampleConfig()
+        val hash = nodeParamHash(cfg.nodes.first())
+        val replaced = cfg.copy(
+            nodes = cfg.nodes.drop(1),
+            groups = cfg.groups + Group(id = "n1", name = "新组", type = GroupType.SELECT, members = listOf("n2")),
+        )
+        assertNotNull(NodeQuickPick.validateTarget(replaced, "def", "n1", hash))
+        assertNull(NodeQuickPick.validateTarget(replaced, "def", "n1"))
+    }
+
+    @Test
+    fun shortcutMustStillBeDefaultAndComeFromTheConfirmedSource() {
+        val cfg = sampleConfig()
+        val pick = MemberPick(cfg.id, "def", "n1", nodeParamHash(cfg.nodes.first()))
+        assertNull(pick.invalidReason(cfg, cfg.id))
+        assertNotNull(pick.invalidReason(cfg, "other"))
+        assertNotNull(pick.invalidReason(cfg.copy(id = "other"), cfg.id))
+        val moved = cfg.copy(defaultProxy = "media")
+        assertNotNull(pick.invalidReason(moved, cfg.id))
+        assertNull(pick.copy(requireDefault = false).invalidReason(moved, cfg.id))
+        val confirmed = pick.copy(fromProfileId = "other")
+        assertNull(confirmed.invalidReason(cfg, "other"))
+        assertNotNull(confirmed.invalidReason(cfg, "third"))
+    }
+
+    @Test
+    fun automaticMemberUsesKernelThenSavedThenFirstWithoutTwoChecks() {
+        val cfg = sampleConfig()
+        val kernel = listOf(CoreGroup("def", "select", true, "n2", false, emptyList()))
+        val saved = mapOf("def" to "auto")
+        assertEquals("n2", NodeQuickPick.selectedDefaultMember(cfg, kernel, saved))
+        assertEquals("auto", NodeQuickPick.selectedDefaultMember(cfg, emptyList(), saved))
+        assertNull(NodeQuickPick.manualSelectedNodeId(cfg, emptyList(), saved))
+        assertEquals("n1", NodeQuickPick.selectedDefaultMember(cfg, emptyList(), emptyMap()))
+    }
+
+    @Test
+    fun pinnedFavoritesWinBeforeLimitAndRemainVisibleDuringRetest() {
+        val cfg = sampleConfig()
+        val prefs = NodePrefsState(mapOf(cfg.id to mapOf(
+            "n1" to NodePref(favorite = true), "n2" to NodePref(favorite = true, pinned = true),
+        )))
+        val items = NodeQuickPick.crossFavorites(listOf(CrossProfileEntry(cfg.id, cfg.name, cfg)), prefs, "other", 1)
+        assertEquals("n2", items.single().nodeId)
+        val key = ProbeNodeKey(cfg.id, "n2", items.single().paramHash)
+        val ranking = ProbeRanking()
+        fun visible(running: Boolean, result: SpeedState) = NodeQuickPick.arrangeQuickItems(
+            items, ranking.results(ConnectivityUiState(results = mapOf(key to result), running = running)),
+            ProbeSortMode.LATENCY, ProbeNodeFilter.AVAILABLE,
+        )
+        assertEquals(items, visible(false, SpeedState.Success(90, 1L)))
+        assertEquals(items, visible(true, SpeedState.Testing))
+        assertEquals(items, visible(true, SpeedState.Failed))
+        assertTrue(visible(false, SpeedState.Failed).isEmpty())
+    }
+
+    @Test
+    fun closingPickerDoesNotInterruptCommitOrQueueDuplicateSelection() = runTest {
+        val executor = PickExecutor(this)
+        val started = CompletableDeferred<Unit>()
+        val proceed = CompletableDeferred<Unit>()
+        val done = CompletableDeferred<Unit>()
+        val waiter = launch {
+            executor.submit {
+                started.complete(Unit)
+                proceed.await()
+                done.complete(Unit)
+                NodePickResult.Success
+            }
+            error("dismissed sheet should not receive completion")
+        }
+        started.await()
+        waiter.cancelAndJoin()
+        assertTrue(executor.submit { error("duplicate") } is NodePickResult.Failed)
+        proceed.complete(Unit)
+        done.await()
+        assertEquals(NodePickResult.Success, executor.submit { NodePickResult.Success })
     }
 }

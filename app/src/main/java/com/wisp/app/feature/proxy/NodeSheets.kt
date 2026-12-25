@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wisp.app.AppGraph
+import com.wisp.app.service.MemberPick
 import com.wisp.app.data.AppSettings
 import com.wisp.app.data.LocalNodeEdit
 import com.wisp.app.data.NodePickResult
@@ -95,7 +96,7 @@ fun NodeDetailSheet(
     val state by graph.controller.state.collectAsStateWithLifecycle()
     val live = profileConfig?.nodes?.firstOrNull { it.id == nodeId }
     val sourceExists = index.profiles.any { it.id == profileId }
-    if (live == null || profileConfig == null) {
+    if (live == null) {
         SheetHeader(title = "节点详情", controller = controller)
         if (!loaded) {
             SheetPanel { SheetRow(title = "正在读取节点…") }
@@ -103,7 +104,6 @@ fun NodeDetailSheet(
             SheetPanel {
                 SheetRow(
                     title = if (sourceExists) "节点已不存在" else "来源已删除",
-                    subtitle = if (sourceExists) "更新配置后该节点可能已被移除，请重选" else "该配置已被移除，请重新选择来源",
                 )
             }
         }
@@ -136,15 +136,15 @@ fun NodeDetailSheet(
             directGroups.forEachIndexed { i, g ->
                 if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
                 val savedForGroup = settings.savedSelections[profileId].orEmpty()
-                val selectedId = if (g.id == defaultGroup?.id) {
-                    NodeQuickPick.manualSelectedNodeId(profileConfig, if (isCurrent) state.groups else emptyList(), savedForGroup)
+                val selectedId = if (!isCurrent) null else if (g.id == defaultGroup?.id) {
+                    NodeQuickPick.manualSelectedNodeId(profileConfig, state.groups, savedForGroup)
                 } else {
-                    (if (isCurrent) state.groups.firstOrNull { it.tag == g.id }?.selected else null)
+                    state.groups.firstOrNull { it.tag == g.id }?.selected
                         ?: savedForGroup[g.id]
                 }
                 SheetRow(
                     title = if (g.id == profileConfig.defaultProxy) "${g.name}（默认）" else g.name,
-                    subtitle = if (g.type == com.wisp.core.model.GroupType.SELECT && !isCurrent) "选入并切换来源" else null,
+                    subtitle = if (!isCurrent) "切换来源" else null,
                     checked = selectedId == live.id,
                     value = if (busyGroup == g.id) "…" else null,
                     onClick = {
@@ -153,7 +153,9 @@ fun NodeDetailSheet(
                         if (isCurrent) {
                             scope.launch {
                                 busyGroup = g.id
-                                val res = graph.controller.pickGroupMember(profileId, g.id, live.id, nodeParamHash(live))
+                                val res = graph.controller.pickGroupMember(
+                                    MemberPick(profileId, g.id, live.id, nodeParamHash(live), requireDefault = g.id == defaultGroup?.id),
+                                )
                                 busyGroup = null
                                 if (res is NodePickResult.Failed) pickError = res.reason
                             }
@@ -166,6 +168,7 @@ fun NodeDetailSheet(
                                         profileName = profileName,
                                         groupId = g.id,
                                         groupName = g.name,
+                                        requireDefault = g.id == defaultGroup?.id,
                                         nodeId = live.id,
                                         nodeName = live.name,
                                         paramHash = nodeParamHash(live),

@@ -54,8 +54,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 
 /**
- * Draws the topmost sheet from [stack] over the page: scrim + bottom sheet with 29dp top corners
- * (docs/preview/style.css .sheet). Scrim and system back close the sheet.
+ * Draws the topmost sheet from [stack]. Scrim and system back close the sheet.
  */
 @Composable
 fun SheetHost(stack: List<SheetSpec>, controller: SheetController) {

@@ -70,7 +70,9 @@ object NodeQuickPick {
         groupId: String?,
         nodeId: String?,
         expectedParamHash: String? = null,
+        requireDefault: Boolean = false,
     ): String? {
+        if (requireDefault && config.defaultProxy != groupId) return "默认代理组已变更，请重选"
         if (groupId.isNullOrBlank() || nodeId.isNullOrBlank()) return "该节点需查看详情后选择"
         val group = config.groups.firstOrNull { it.id == groupId } ?: return "策略组已变更，请重选"
         if (group.type != GroupType.SELECT || nodeId !in group.members) return "该节点不在可手选组内，请重选"
@@ -78,7 +80,7 @@ object NodeQuickPick {
         val isBuiltin = nodeId == Targets.DIRECT || nodeId == Targets.REJECT
         val isSubGroup = config.groups.any { it.id == nodeId }
         if (node == null && !isBuiltin && !isSubGroup) return "节点已被移除，请重选"
-        if (node != null && expectedParamHash != null && nodeParamHash(node) != expectedParamHash) {
+        if (expectedParamHash != null && (node == null || nodeParamHash(node) != expectedParamHash)) {
             return "节点参数已变更，请重选"
         }
         return null
@@ -93,15 +95,16 @@ object NodeQuickPick {
         kernelGroups: List<CoreGroup> = emptyList(),
         saved: Map<String, String> = emptyMap(),
     ): String? {
+        val selected = selectedDefaultMember(config, kernelGroups, saved) ?: return null
+        return selected.takeIf { id -> config.nodes.any { it.id == id } }
+    }
+
+    fun selectedDefaultMember(config: WispConfig, kernelGroups: List<CoreGroup>, saved: Map<String, String>): String? {
         val group = defaultSelectGroup(config) ?: return null
-        val autoIds = group.members.filter { id ->
-            config.groups.any { it.id == id && it.type == GroupType.URL_TEST }
-        }.toSet()
-        val kernelSelected = kernelGroups.firstOrNull { it.tag == group.id }?.selected?.takeIf { it in group.members }
-        val savedSelected = saved[group.id]?.takeIf { it in group.members }
-        val effective = kernelSelected ?: savedSelected ?: group.members.firstOrNull() ?: return null
-        if (effective in autoIds) return null
-        return effective.takeIf { id -> config.nodes.any { it.id == id } }
+        val kernel = kernelGroups.firstOrNull { it.tag == group.id }?.selected
+        return kernel?.takeIf { it in group.members }
+            ?: saved[group.id]?.takeIf { it in group.members }
+            ?: group.members.firstOrNull()
     }
 
     fun buildItem(
@@ -134,21 +137,23 @@ object NodeQuickPick {
         currentProfileId: String?,
         maxResults: Int = 100,
     ): List<QuickPickItem> {
+        if (maxResults <= 0) return emptyList()
         val out = ArrayList<QuickPickItem>()
-        for (entry in catalog) {
-            if (entry.profileId == currentProfileId) continue
-            val p = prefs.profiles[entry.profileId].orEmpty()
-            for (node in entry.config.nodes) {
-                if (p[node.id]?.favorite != true) continue
-                val item = buildItem(entry.profileId, entry.profileName, node.id, entry.config, p, currentProfileId)
-                if (item != null) out += item
-                if (out.size >= maxResults) return out.sortedWith(pinnedFirst)
+        // Apply the cap after priority, before hashing nodes: late pinned favorites must not disappear.
+        for (pinned in listOf(true, false)) {
+            for (entry in catalog) {
+                if (entry.profileId == currentProfileId) continue
+                val p = prefs.profiles[entry.profileId] ?: continue
+                for (node in entry.config.nodes) {
+                    val pref = p[node.id] ?: continue
+                    if (!pref.favorite || pref.pinned != pinned) continue
+                    buildItem(entry.profileId, entry.profileName, node.id, entry.config, p, currentProfileId)?.let(out::add)
+                    if (out.size >= maxResults) return out
+                }
             }
         }
-        return out.sortedWith(pinnedFirst)
+        return out
     }
-
-    private val pinnedFirst = compareByDescending<QuickPickItem> { it.isPinned }
 
     /** Cross-subscription search for quick pick; keeps source labels and never merges same names/ids. */
     fun search(
@@ -263,5 +268,15 @@ internal class ProbeOrderFreezer {
         val snap = active ?: (lastIdle ?: liveOrder)
         active = snap
         return snap
+    }
+}
+
+/** Keep live measurement labels independent from the results used for ranking and filtering. */
+internal class ProbeRanking {
+    private var lastIdle: Map<ProbeNodeKey, SpeedState>? = null
+
+    fun results(ui: ConnectivityUiState): Map<ProbeNodeKey, SpeedState> {
+        if (!ui.running || lastIdle == null) lastIdle = ui.results
+        return lastIdle ?: emptyMap()
     }
 }

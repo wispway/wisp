@@ -47,6 +47,8 @@ enum class RuntimeSlot(val path: String) {
 }
 
 data class CompiledRuntime(
+    /** Immutable input of this slot, distinct from edits still waiting to be applied. */
+    val appliedConfig: WispConfig,
     val slot: RuntimeSlot,
     val configJson: String,
     val ruleSetFiles: Map<String, ByteArray>,
@@ -676,13 +678,22 @@ class ProfileRepository(
         }
     }
 
-    suspend fun setCurrent(id: String) = withContext(Dispatchers.IO) {
+    /** Publish exactly the revision that was compiled, never a replacement with the same profile id. */
+    suspend fun setCurrent(profile: CurrentProfile, expectedCurrentId: String?) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val index = store.readIndex()
-            check(index.profiles.any { it.id == id }) { "配置不存在" }
-            if (index.currentId != id) store.writeIndex(index.copy(currentId = id))
-            _index.value = store.readIndex()
-            _currentConfig.value = index.profiles.firstOrNull { it.id == id }?.let { store.readConfig(id, it.revision)?.let(::effective) }
+            val id = profile.summary.id
+            val summary = index.profiles.firstOrNull { it.id == id }
+            check(index.currentId == expectedCurrentId && summary?.revision == profile.summary.revision) {
+                "配置已变更，请重选"
+            }
+            val config = checkNotNull(store.readConfig(id, profile.summary.revision)) { "配置不可读" }
+            val nextConfig = effective(config)
+            check(nextConfig.copy(name = profile.config.name) == profile.config) { "节点已变更，请重选" }
+            val next = index.copy(currentId = id)
+            if (index != next) store.writeIndex(next)
+            _index.value = next
+            _currentConfig.value = nextConfig
         }
     }
 
@@ -841,8 +852,9 @@ class ProfileRepository(
             }
         }
         val effectiveScheme = scheme ?: _index.value.profiles.firstOrNull { it.id == config.id }?.scheme
+        val appliedConfig = effective(config)
         val result: CompileResult = Compiler.compile(
-            config = effective(config),
+            config = appliedConfig,
             mode = mode,
             settings = settings,
             selections = selections,
@@ -857,7 +869,7 @@ class ProfileRepository(
             scheme = effectiveScheme,
             temporaryRules = temporaryRules ?: temporaryRuleStore?.activeFor(config.id).orEmpty(),
         )
-        CompiledRuntime(slot, result.configJson, result.ruleSetFiles, result.warnings, result.appliedPolicy)
+        CompiledRuntime(appliedConfig, slot, result.configJson, result.ruleSetFiles, result.warnings, result.appliedPolicy)
     }
 
     fun reportFor(prepared: PreparedProfile): ImportReport = ImportReport(
