@@ -1,7 +1,10 @@
 package com.wisp.app.feature.connections
 
 import android.os.Build
+import android.os.SystemClock
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,6 +78,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * In-memory short-window App Inspector (v1.2.0):
@@ -96,8 +101,6 @@ fun AppInspectorSheet(
     val config by graph.repository.currentConfig.collectAsStateWithLifecycle()
     val index by graph.repository.index.collectAsStateWithLifecycle()
     val policyState by graph.policyStore.state.collectAsStateWithLifecycle()
-    val allActive by graph.connections.allActive.collectAsStateWithLifecycle()
-    val recentClosed by graph.connections.recentClosed.collectAsStateWithLifecycle()
 
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
         SheetHeader(title = "应用专项排查", controller = controller)
@@ -108,6 +111,8 @@ fun AppInspectorSheet(
     var selectedPkg by remember(initialPackageName) { mutableStateOf(initialPackageName) }
 
     if (selectedPkg == null) {
+        val allActive by graph.connections.allActive.collectAsStateWithLifecycle()
+        val recentClosed by graph.connections.recentClosed.collectAsStateWithLifecycle()
         AppInspectorPicker(
             graph = graph,
             allActive = allActive,
@@ -120,7 +125,7 @@ fun AppInspectorSheet(
 
     val pkg = selectedPkg!!
     val profileId = state.runningProfileId ?: index.currentId
-    val cfg = config?.takeIf { it.id == profileId } ?: config
+    val cfg = config?.takeIf { it.id == profileId }
     val activeMode = if (state.phase == ConnPhase.CONNECTED) (state.activeMode ?: state.mode) else state.mode
     val customRuleSetNames = remember(policyState.customRuleSets) {
         policyState.customRuleSets.associate { it.id to it.name }
@@ -134,25 +139,34 @@ fun AppInspectorSheet(
     }
 
     var observing by remember(pkg) { mutableStateOf(true) }
-    var sessionNonce by remember(pkg) { mutableStateOf(0) }
-    val collector = remember(pkg, sessionNonce) {
+    var sessionNonce by remember(pkg) { mutableIntStateOf(0) }
+    val window by graph.connections.window.collectAsStateWithLifecycle()
+    val connected = state.phase == ConnPhase.CONNECTED
+    val collector = remember(pkg, sessionNonce, profileId, window) {
         AppInspectionCollector(pkg, System.currentTimeMillis())
     }
-    var tick by remember(pkg, sessionNonce) { mutableLongStateOf(0L) }
-    var now by remember(pkg, sessionNonce) { mutableLongStateOf(System.currentTimeMillis()) }
+    var tick by remember(collector) { mutableLongStateOf(0L) }
+    val observationMs = 5 * 60_000L
+    var remaining by remember(collector) { mutableLongStateOf(observationMs) }
 
-    LaunchedEffect(observing, pkg, sessionNonce) {
-        while (observing) {
-            now = System.currentTimeMillis()
-            delay(1_000L)
+    LaunchedEffect(observing, connected, collector) {
+        if (!observing || !connected) return@LaunchedEffect
+        val since = if (tick == 0L) collector.startedAtMs else System.currentTimeMillis()
+        val deadline = SystemClock.elapsedRealtime() + observationMs
+        val finished = withTimeoutOrNull(observationMs) {
+            val clock = launch {
+                while (true) {
+                    remaining = (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+                    delay(1_000L)
+                }
+            }
+            graph.controller.observeForInspection(window) { active, closed ->
+                collector.ingest(active, closed, since)
+                tick++
+            }
+            clock.cancel()
         }
-    }
-
-    LaunchedEffect(allActive, recentClosed, observing, collector) {
-        if (observing) {
-            collector.ingest(allActive, recentClosed)
-            tick++
-        }
+        if (finished == null) observing = false
     }
 
     val labels = remember(identity) { mapOf(pkg to identity.label) }
@@ -160,7 +174,7 @@ fun AppInspectorSheet(
         collector.buildReport(cfg, state.appliedPolicy, activeMode, labels, customRuleSetNames)
     }
 
-    val (configuredRaw, _) = remember(policyState, profileId, pkg) {
+    val (configuredRaw, configuredScope) = remember(policyState, profileId, pkg) {
         if (profileId != null) policyState.effectiveAppPolicy(profileId, pkg) else (null to null)
     }
     var policyBusy by remember { mutableStateOf(false) }
@@ -169,7 +183,7 @@ fun AppInspectorSheet(
     fun applyQuickTarget(rawTarget: String?) {
         val pid = profileId ?: return
         val activeCfg = cfg ?: return
-        if (policyBusy) return
+        if (policyBusy || (configuredRaw ?: APP_FOLLOW) == (rawTarget ?: APP_FOLLOW)) return
         policyBusy = true
         opError = null
         scope.launch {
@@ -177,17 +191,16 @@ fun AppInspectorSheet(
                 profileId = pid,
                 packageName = pkg,
                 rawTarget = rawTarget,
-                scope = PolicyScope.GLOBAL,
+                scope = configuredScope ?: PolicyScope.GLOBAL,
                 shownConfig = activeCfg,
                 requireCurrent = true,
             )
             policyBusy = false
-            if (res.ok) {
-                val gen = graph.controller.state.value.policyGeneration(pkg) ?: graph.connections.generation
-                collector.markPolicyAdjusted(gen)
+            if (res.ok && res.appliedLive && res.appliedGeneration != null) {
+                collector.markPolicyAdjusted(res.appliedGeneration)
                 observing = true
                 tick++
-            } else {
+            } else if (!res.ok) {
                 opError = res.message ?: "修改失败"
             }
         }
@@ -212,26 +225,24 @@ fun AppInspectorSheet(
                 )
                 Spacer(Modifier.width(8.dp))
                 StatusPill(
-                    text = if (observing) "观察中" else "已暂停",
-                    tone = if (observing) StatusTone.SUCCESS else StatusTone.NEUTRAL,
+                    text = if (!connected) "未连接" else if (observing) "观察中" else "已暂停",
+                    tone = if (connected && observing) StatusTone.SUCCESS else StatusTone.NEUTRAL,
                 )
             }
             Spacer(Modifier.height(2.dp))
             Text(
-                "仅内存统计 · ${formatDurationHms((now - collector.startedAtMs).coerceAtLeast(0L))}",
+                if (connected && observing) "剩余 ${formatDurationHms(remaining).removePrefix("00:")}" else identity.packageName,
                 style = WispType.caption,
                 color = c.mid,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         CloseButton(onClick = { controller.close() })
     }
 
     // Surge-style Route Breakdown & Proportional Distribution Bar
-    val displayBreakdown = if (report.hasAdjustment && !report.afterBreakdown.isEmpty) {
-        report.afterBreakdown
-    } else {
-        report.overall
-    }
+    val displayBreakdown = report.displayBreakdown
     SheetPanel {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -251,13 +262,16 @@ fun AppInspectorSheet(
             RouteProportionBar(displayBreakdown)
             Spacer(Modifier.height(10.dp))
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 BreakdownLegend("代理", displayBreakdown.proxyCount, StatusTone.ACCENT)
                 BreakdownLegend("直连", displayBreakdown.directCount, StatusTone.SUCCESS)
                 if (displayBreakdown.rejectCount > 0) {
                     BreakdownLegend("拒绝", displayBreakdown.rejectCount, StatusTone.DANGER)
+                }
+                if (displayBreakdown.unknownCount > 0) {
+                    BreakdownLegend("未知", displayBreakdown.unknownCount, StatusTone.NEUTRAL)
                 }
             }
             if (report.hasAdjustment) {
@@ -285,7 +299,8 @@ fun AppInspectorSheet(
     }
 
     // In-place Quick Routing Override + Cut Stale Connections
-    GroupTitle("快速调整分流", horizontal = 4.dp, top = 14.dp, bottom = 6.dp)
+    val scopeLabel = if (configuredScope == PolicyScope.PROFILE) "当前配置" else "通用"
+    GroupTitle("快速调整分流 · $scopeLabel", horizontal = 4.dp, top = 14.dp, bottom = 6.dp)
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -314,23 +329,20 @@ fun AppInspectorSheet(
     }
     if (opError != null) {
         Text(opError!!, style = WispType.caption, color = c.red, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
+    } else if (activeMode != ProxyMode.RULE) {
+        Text("规则模式下生效", style = WispType.caption, color = c.mid, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
     }
 
     Row(
         modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (report.activeOldConnectionIds.isNotEmpty()) {
-            val oldIds = report.activeOldConnectionIds.toSet()
+        if (report.activeOldConnections.isNotEmpty()) {
+            val count = report.activeOldConnections.size
             RowAction(
-                text = if (report.hasAdjustment) "断开旧连接 (${report.activeOldConnectionIds.size})" else "断开活动连接 (${report.activeOldConnectionIds.size})",
+                text = if (report.hasAdjustment) "断开旧连接 ($count)" else "断开活动连接 ($count)",
                 color = c.red,
-                onClick = {
-                    val targets = allActive.filter { it.id in oldIds }
-                    if (targets.isNotEmpty()) {
-                        graph.controller.closeConnections(targets, identity.label)
-                    }
-                },
+                onClick = { graph.controller.closeConnections(report.activeOldConnections, identity.label) },
             )
             Spacer(Modifier.width(12.dp))
         }
@@ -344,33 +356,24 @@ fun AppInspectorSheet(
         GroupTitle("调整后新连接 · ${report.afterTargets.size}", horizontal = 4.dp, top = 12.dp, bottom = 6.dp)
         SheetPanel {
             if (report.afterTargets.isEmpty()) {
-                WispEmptyRow("请切回「${identity.label}」触发新请求，这里会立刻显示调整后的实际出口")
+                WispEmptyRow(if (observing) "等待「${identity.label}」的新连接" else "已暂停观察")
             } else {
-                report.afterTargets.take(30).forEachIndexed { idx, item ->
-                    if (idx > 0) InsetDivider(16.dp)
-                    InspectorTargetRow(item, onClick = { onOpenFlow(item.sampleConnection) })
-                }
+                TargetRows(report.afterTargets, onOpenFlow)
             }
         }
         if (report.beforeTargets.isNotEmpty()) {
             GroupTitle("调整前目标 · ${report.beforeTargets.size}", horizontal = 4.dp, top = 14.dp, bottom = 6.dp)
             SheetPanel {
-                report.beforeTargets.take(20).forEachIndexed { idx, item ->
-                    if (idx > 0) InsetDivider(16.dp)
-                    InspectorTargetRow(item, muted = true, onClick = { onOpenFlow(item.sampleConnection) })
-                }
+                TargetRows(report.beforeTargets, onOpenFlow, muted = true)
             }
         }
     } else {
         GroupTitle("访问目标 · ${report.beforeTargets.size}", horizontal = 4.dp, top = 12.dp, bottom = 6.dp)
         SheetPanel {
             if (report.beforeTargets.isEmpty()) {
-                WispEmptyRow("正在等待「${identity.label}」产生网络连接，正常使用该应用即可自动汇总")
+                WispEmptyRow(if (!connected) "连接后开始观察" else if (observing) "等待「${identity.label}」的连接" else "已暂停观察")
             } else {
-                report.beforeTargets.take(40).forEachIndexed { idx, item ->
-                    if (idx > 0) InsetDivider(16.dp)
-                    InspectorTargetRow(item, onClick = { onOpenFlow(item.sampleConnection) })
-                }
+                TargetRows(report.beforeTargets, onOpenFlow)
             }
         }
     }
@@ -387,6 +390,16 @@ fun AppInspectorSheet(
         Spacer(Modifier.weight(1f))
         Text("关闭即清空记录", style = WispType.caption, color = c.quiet)
     }
+}
+
+@Composable
+private fun TargetRows(targets: List<ObservedTargetSummary>, onOpen: (ConnectionUi) -> Unit, muted: Boolean = false) {
+    var limit by remember { mutableIntStateOf(30) }
+    targets.take(limit).forEachIndexed { idx, item ->
+        if (idx > 0) InsetDivider(16.dp)
+        InspectorTargetRow(item, muted = muted, onClick = { onOpen(item.sampleConnection) })
+    }
+    if (targets.size > limit) SheetRow(title = "显示更多", onClick = { limit += 30 })
 }
 
 @Composable
@@ -527,6 +540,7 @@ private fun AppInspectorPicker(
         return
     }
     val q = query.trim()
+    var limit by remember(q, showSystem) { mutableIntStateOf(35) }
     val filtered = remember(list, activeCounts, q, showSystem) {
         list.filter { entry ->
             val active = (activeCounts[entry.packageName] ?: 0) > 0
@@ -543,7 +557,7 @@ private fun AppInspectorPicker(
         if (filtered.isEmpty()) {
             WispEmptyRow("没有匹配的应用")
         } else {
-            filtered.take(35).forEachIndexed { idx, app ->
+            filtered.take(limit).forEachIndexed { idx, app ->
                 if (idx > 0) InsetDivider(16.dp)
                 val cnt = activeCounts[app.packageName] ?: 0
                 SheetRow(
@@ -555,6 +569,7 @@ private fun AppInspectorPicker(
                     onClick = { onPick(app.packageName) },
                 )
             }
+            if (filtered.size > limit) SheetRow(title = "显示更多", onClick = { limit += 35 })
         }
     }
     if (q.isEmpty()) {

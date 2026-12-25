@@ -33,7 +33,10 @@ class ConnectionStore(
     val total: StateFlow<Int> = _total.asStateFlow()
 
     private var _generation = 0
+    private var lastSnapshotAtMs: Long? = null
     val generation: Int get() = synchronized(lock) { _generation }
+    private val _window = MutableStateFlow(0L)
+    val window: StateFlow<Long> = _window.asStateFlow()
 
     // libbox replays closed rows on successive snapshots. A reused ID with a new start is a new flow.
     private val ConnectionUi.key get() = id to createdAtMs
@@ -49,22 +52,27 @@ class ConnectionStore(
         val previous = _allActive.value.associateBy { it.key }
         val recent = _recentClosed.value.associateByTo(LinkedHashMap()) { it.key }
         val active = ArrayList<ConnectionUi>()
-        val seen = HashSet<String>()
+        val seen = HashSet<Pair<String, Long>>()
         for (item in list) {
             val key = item.id to item.createdAtMs
             val prior = previous[key] ?: recent[key]
             val row = item.toUi().copy(sessionGeneration = prior?.sessionGeneration ?: _generation)
             if (row.isActive) {
                 active += row
-                seen += item.id
+                seen += key
                 recent.remove(key)
             } else {
                 recent[key] = row
             }
         }
-        for ((key, old) in previous) {
-            if (old.id !in seen && key !in recent) recent[key] = old.copy(closedAtMs = nowMs)
+        // After a long gap (e.g. returning from the background) an absent row is not a recent close.
+        // Explicit kernel close times above remain authoritative regardless of the gap.
+        if (lastSnapshotAtMs?.let { nowMs - it <= RECENT_WINDOW_MS } == true) {
+            for ((key, old) in previous) {
+                if (key !in seen && key !in recent) recent[key] = old.copy(closedAtMs = nowMs)
+            }
         }
+        lastSnapshotAtMs = nowMs
         active.sortByDescending { it.createdAtMs }
         _total.value = active.size
         _allActive.value = active
@@ -91,10 +99,12 @@ class ConnectionStore(
     fun clear() {
         synchronized(lock) {
             _generation = 0
+            lastSnapshotAtMs = null
             _total.value = 0
             _allActive.value = emptyList()
             _connections.value = emptyList()
             _recentClosed.value = emptyList()
+            _window.value++
         }
     }
 

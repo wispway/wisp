@@ -5,7 +5,10 @@ import com.wisp.app.data.NodePref
 import com.wisp.app.data.NodePrefsStore
 import com.wisp.app.data.SettingsResolver
 import com.wisp.app.data.UsageStore
+import com.wisp.app.data.UsageAmount
+import com.wisp.app.data.UsageTracker
 import com.wisp.app.feature.connections.AppInspectionCollector
+import com.wisp.app.feature.proxy.displayGroups
 import com.wisp.app.service.ConnPhase
 import com.wisp.app.service.ConnectionUi
 import com.wisp.app.service.RunState
@@ -55,6 +58,17 @@ class V120FeatureAndStabilityTest {
         groups = listOf(Group(id = groupId, name = "默认代理", type = GroupType.SELECT, members = nodes.map { it.id })),
         defaultProxy = groupId,
     )
+
+    @Test
+    fun sameNamedGroupsRemainDistinguishableWithoutChangingRoutingIds() {
+        val base = cfg(listOf(ssNode("a", "A", "a.example.com")))
+        val first = base.groups.single().copy(name = "节点选择")
+        val duplicate = first.copy(id = "g_imported")
+        val shown = displayGroups(base.copy(groups = listOf(first, duplicate)))
+        assertEquals(listOf("默认代理", "节点选择"), shown.map { it.name })
+        assertEquals(listOf(first.id, duplicate.id), shown.map { it.id })
+        assertEquals(duplicate, shown.last())
+    }
 
     // ---------------------------------------------------------------- 1. Subscription Preservation
 
@@ -106,6 +120,32 @@ class V120FeatureAndStabilityTest {
         assertEquals("日本 01", lostRes.missingNodeNotice!!.fallbackLabel)
     }
 
+    @Test
+    fun collapsingDuplicateNodesNeverTransfersPrefsOntoAnotherIdentity() {
+        val first = ssNode("a", "A", "shared.example.com")
+        val second = first.copy(id = "b", name = "B")
+        val old = cfg(listOf(first, second))
+        for (survivor in listOf(second, second.copy(id = "c"))) {
+            val res = SettingsResolver.cleanSelections(cfg(listOf(survivor)), mapOf("g_main" to "a"), old)
+            assertTrue(res.remappedNodeIds.isEmpty())
+            assertNotNull(res.missingNodeNotice)
+        }
+    }
+
+    @Test
+    fun implicitDefaultOnlyReportsAnActualRemovalWithoutCreatingASelection() {
+        val a = ssNode("a", "A", "a.example.com")
+        val b = ssNode("b", "B", "b.example.com")
+        val old = cfg(listOf(a, b))
+        val removed = SettingsResolver.cleanSelections(cfg(listOf(b)), emptyMap(), old)
+        assertEquals("A", removed.missingNodeNotice?.lostNodeName)
+        assertEquals("B", removed.missingNodeNotice?.fallbackLabel)
+        assertFalse(removed.changed)
+        val reordered = SettingsResolver.cleanSelections(cfg(listOf(b, a)), emptyMap(), old)
+        assertNull(reordered.missingNodeNotice)
+        assertTrue(reordered.selections.isEmpty())
+    }
+
     // ---------------------------------------------------------------- 2. App Inspector
 
     private fun uiConn(
@@ -136,6 +176,36 @@ class V120FeatureAndStabilityTest {
         closedAtMs = closedAtMs,
         sessionGeneration = gen,
     )
+
+    @Test
+    fun inspectorSeparatesIpv6TargetsAndRetiresMissingConnections() {
+        val collector = AppInspectionCollector("com.example.test", 1000L)
+        val first = uiConn("a", listOf("com.example.test"), "", "direct").copy(destination = "[2001:db8::1]:443")
+        val second = first.copy(id = "b", destination = "[2001:db8::2]:443")
+        collector.ingest(listOf(first, second), emptyList())
+        collector.ingest(listOf(second), emptyList())
+        val report = collector.buildReport(null, null, ProxyMode.RULE)
+        assertEquals(2, report.beforeTargets.size)
+        assertEquals(listOf("b"), report.activeOldConnectionIds)
+        assertEquals(second, report.activeOldConnections.single())
+        collector.markPolicyAdjusted(1)
+        val waiting = collector.buildReport(null, null, ProxyMode.RULE)
+        assertTrue(waiting.displayBreakdown.isEmpty)
+        assertEquals(2, waiting.beforeBreakdown.totalRequests)
+    }
+
+    @Test
+    fun pausedInspectorSkipsClosedTrafficFromPauseAndCapsRetainedHistory() {
+        val collector = AppInspectionCollector("com.example.test", 1000L)
+        val closed = uiConn("a", listOf("com.example.test"), "a.test", "direct", closedAtMs = 2200L)
+        collector.ingest(emptyList(), listOf(closed), sinceMs = 2300L)
+        assertTrue(collector.buildReport(null, null, ProxyMode.RULE).overall.isEmpty)
+        val rows = List(1200) { closed.copy(id = "$it", createdAtMs = 3000L + it, closedAtMs = 4000L + it) }
+        collector.ingest(listOf(closed.copy(id = "live", closedAtMs = 0)), rows.asReversed())
+        val report = collector.buildReport(null, null, ProxyMode.RULE)
+        assertEquals(AppInspectionCollector.MAX_FLOWS, report.overall.totalRequests)
+        assertEquals(listOf("live"), report.activeOldConnectionIds)
+    }
 
     @Test
     fun appInspectorAggregatesOnlyTargetAppAndComparesBeforeVsAfterAdjustment() {
@@ -201,7 +271,15 @@ class V120FeatureAndStabilityTest {
             activeNodeName = "香港 01",
             downBytesPerSec = null,
             upBytesPerSec = null,
+            today = UsageAmount(up = 12, down = 35),
         )
+        assertEquals("今日 ↓ 35 B", stopped.downRateText)
+        assertEquals("今日 ↑ 12 B", stopped.upRateText)
+        assertFalse(stopped.needsSetup)
+        val initial = WidgetPresentation.build(RunState(), null, null, null, null)
+        assertTrue(initial.needsSetup)
+        assertEquals("打开应用", initial.toggleLabel)
+        assertTrue(WidgetPresentation.build(RunState(), "订阅", null, null, null, consentRequired = true).needsSetup)
         assertEquals("未连接", stopped.statusText)
         assertEquals(WidgetDotTone.MUTED, stopped.dotTone)
         assertEquals("启动", stopped.toggleLabel)
@@ -243,13 +321,31 @@ class V120FeatureAndStabilityTest {
             activeNodeName = "香港 01",
             downBytesPerSec = null,
             upBytesPerSec = null,
-            nowMs = 100_000L,
         )
         assertEquals("已暂停", paused.statusText)
         assertEquals(WidgetDotTone.AMBER, paused.dotTone)
         assertEquals("立即恢复", paused.toggleLabel)
         assertEquals("取消暂停", paused.pauseLabel)
-        assertTrue(paused.subtitleText.contains("10 分钟"))
+        assertTrue(paused.subtitleText.matches(Regex("[0-9]{2}:[0-9]{2} 自动恢复")))
+    }
+
+    @Test
+    fun reloadRebasesTrafficCountersButOnlyDisconnectResetsTheSession() {
+        val tracker = UsageTracker()
+        fun sample(up: Long, down: Long) = tracker.observe(true, up, down, 1000L) { _, _, _ -> }
+        sample(0, 0)
+        sample(45, 90)
+        tracker.observeConnections(23)
+        tracker.rebase()
+        sample(10, 10)
+        sample(60, 40)
+        tracker.observeConnections(8)
+        assertEquals(95L, tracker.sessionUp)
+        assertEquals(120L, tracker.sessionDown)
+        assertEquals(23, tracker.peakConnections)
+        tracker.endSession()
+        assertEquals(0L, tracker.sessionUp + tracker.sessionDown)
+        assertEquals(0, tracker.peakConnections)
     }
 
     // ---------------------------------------------------------------- 4. Last Session Persistence

@@ -17,7 +17,13 @@ import com.wisp.app.service.Origin
 import com.wisp.app.service.PauseDurations
 import com.wisp.app.service.RunState
 import com.wisp.app.service.connectionHealth
-import com.wisp.app.service.label
+import com.wisp.app.service.formatBytes
+import com.wisp.app.data.UsageAmount
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import com.wisp.app.ui.MainActivity
 import com.wisp.core.compile.ProxyMode
 
@@ -35,6 +41,7 @@ data class WidgetSnapshot(
     val modeLabel: String,
     val pauseLabel: String,
     val canPauseOrResume: Boolean,
+    val needsSetup: Boolean,
 )
 
 object WidgetPresentation {
@@ -44,11 +51,13 @@ object WidgetPresentation {
         activeNodeName: String?,
         downBytesPerSec: Long?,
         upBytesPerSec: Long?,
-        nowMs: Long = System.currentTimeMillis(),
+        today: UsageAmount = UsageAmount(),
+        consentRequired: Boolean = false,
     ): WidgetSnapshot {
         val live = state.phase == ConnPhase.CONNECTED
         val busy = state.phase == ConnPhase.CONNECTING
         val paused = state.isPaused
+        val needsSetup = !live && !busy && (profileName.isNullOrBlank() || consentRequired)
         val health = state.connectionHealth()
         val effectiveMode = if (live) (state.activeMode ?: state.mode) else state.mode
 
@@ -72,24 +81,25 @@ object WidgetPresentation {
         }
         val subtitle = when {
             paused -> {
-                val rem = PauseDurations.formatRemaining(((state.pausedUntilMs ?: nowMs) - nowMs).coerceAtLeast(0L))
-                "剩余 $rem 自动恢复"
+                val time = Instant.ofEpochMilli(requireNotNull(state.pausedUntilMs)).atZone(ZoneId.systemDefault())
+                "${time.format(DateTimeFormatter.ofPattern("HH:mm"))} 自动恢复"
             }
             !activeNodeName.isNullOrBlank() && !profileName.isNullOrBlank() -> "$profileName · $activeNodeName"
             !activeNodeName.isNullOrBlank() -> activeNodeName
             !profileName.isNullOrBlank() -> profileName
-            else -> "轻触启动代理"
+            else -> "尚未添加配置"
         }
         val toggleLabel = when {
+            needsSetup -> "打开应用"
             paused -> "立即恢复"
             live || busy -> "断开"
             else -> "启动"
         }
-        val downStr = if (live && downBytesPerSec != null) {
+        val downStr = if (!live) "今日 ↓ ${formatBytes(today.down)}" else if (downBytesPerSec != null) {
             val (n, u) = TrafficHistory.formatRate(downBytesPerSec)
             "↓ $n $u"
         } else "↓ 0 B/s"
-        val upStr = if (live && upBytesPerSec != null) {
+        val upStr = if (!live) "今日 ↑ ${formatBytes(today.up)}" else if (upBytesPerSec != null) {
             val (n, u) = TrafficHistory.formatRate(upBytesPerSec)
             "↑ $n $u"
         } else "↑ 0 B/s"
@@ -115,6 +125,7 @@ object WidgetPresentation {
             modeLabel = modeLabel,
             pauseLabel = pauseLabel,
             canPauseOrResume = live || paused,
+            needsSetup = needsSetup,
         )
     }
 }
@@ -126,26 +137,17 @@ object WispWidgetActions {
 }
 
 object WispWidgetUpdater {
-    fun hasAnyWidgets(context: Context): Boolean {
-        val mgr = AppWidgetManager.getInstance(context) ?: return false
-        val small = mgr.getAppWidgetIds(ComponentName(context, WispSmallWidgetProvider::class.java))
-        if (small.isNotEmpty()) return true
-        val medium = mgr.getAppWidgetIds(ComponentName(context, WispMediumWidgetProvider::class.java))
-        return medium.isNotEmpty()
-    }
+    private var mediumIds = intArrayOf()
 
-    fun refresh(context: Context, snapshot: WidgetSnapshot) {
+    fun refresh(context: Context, ratesOnly: Boolean, snapshot: () -> WidgetSnapshot) {
+        if (ratesOnly && mediumIds.isEmpty()) return
         val mgr = AppWidgetManager.getInstance(context) ?: return
-        val smallIds = mgr.getAppWidgetIds(ComponentName(context, WispSmallWidgetProvider::class.java))
-        if (smallIds.isNotEmpty()) {
-            val views = buildSmallViews(context, snapshot)
-            for (id in smallIds) mgr.updateAppWidget(id, views)
-        }
-        val mediumIds = mgr.getAppWidgetIds(ComponentName(context, WispMediumWidgetProvider::class.java))
-        if (mediumIds.isNotEmpty()) {
-            val views = buildMediumViews(context, snapshot)
-            for (id in mediumIds) mgr.updateAppWidget(id, views)
-        }
+        val smallIds = if (ratesOnly) intArrayOf() else mgr.getAppWidgetIds(ComponentName(context, WispSmallWidgetProvider::class.java))
+        if (!ratesOnly) mediumIds = mgr.getAppWidgetIds(ComponentName(context, WispMediumWidgetProvider::class.java))
+        if (smallIds.isEmpty() && mediumIds.isEmpty()) return
+        val snap = snapshot()
+        if (smallIds.isNotEmpty()) mgr.updateAppWidget(smallIds, buildSmallViews(context, snap))
+        if (mediumIds.isNotEmpty()) mgr.updateAppWidget(mediumIds, buildMediumViews(context, snap))
     }
 
     internal fun buildSmallViews(context: Context, snap: WidgetSnapshot): RemoteViews {
@@ -166,7 +168,8 @@ object WispWidgetUpdater {
         rv.setOnClickPendingIntent(R.id.widget_root, openAppIntent(context, 401))
         rv.setOnClickPendingIntent(
             R.id.widget_toggle_btn,
-            broadcastIntent(context, WispSmallWidgetProvider::class.java, WispWidgetActions.ACTION_TOGGLE, 402),
+            if (snap.needsSetup) openAppIntent(context, 402)
+            else broadcastIntent(context, WispSmallWidgetProvider::class.java, WispWidgetActions.ACTION_TOGGLE, 402),
         )
         return rv
     }
@@ -194,7 +197,8 @@ object WispWidgetUpdater {
         rv.setOnClickPendingIntent(R.id.widget_root, openAppIntent(context, 411))
         rv.setOnClickPendingIntent(
             R.id.widget_toggle_btn,
-            broadcastIntent(context, WispMediumWidgetProvider::class.java, WispWidgetActions.ACTION_TOGGLE, 412),
+            if (snap.needsSetup) openAppIntent(context, 412)
+            else broadcastIntent(context, WispMediumWidgetProvider::class.java, WispWidgetActions.ACTION_TOGGLE, 412),
         )
         rv.setOnClickPendingIntent(
             R.id.widget_mode_btn,
@@ -244,67 +248,54 @@ object WispWidgetUpdater {
     }
 }
 
-private fun handleWidgetAction(context: Context, action: String?) {
-    val app = context.applicationContext as? WispApplication ?: return
-    val graph = runCatching { app.graph }.getOrNull() ?: return
-    val controller = graph.controller
-    when (action) {
-        WispWidgetActions.ACTION_TOGGLE -> {
-            val st = controller.state.value
-            val needsStart = st.isPaused || st.phase == ConnPhase.DISCONNECTED
-            if (needsStart && VpnService.prepare(context) != null) {
-                // VPN consent requires an Activity; bring user to Home cleanly.
-                runCatching {
-                    context.startActivity(
-                        Intent(context, MainActivity::class.java)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-                    )
-                }
-                return
-            }
-            controller.toggleConnection(Origin.TILE)
-        }
-        WispWidgetActions.ACTION_TOGGLE_MODE -> {
-            val cur = controller.state.value.activeMode ?: controller.state.value.mode
-            val next = if (cur == ProxyMode.RULE) ProxyMode.GLOBAL else ProxyMode.RULE
-            controller.setMode(next)
-        }
-        WispWidgetActions.ACTION_PAUSE_15M -> {
-            val st = controller.state.value
-            if (st.isPaused) controller.cancelPause()
-            else if (st.phase == ConnPhase.CONNECTED) controller.pauseConnection(PauseDurations.MIN_15_MS)
-        }
-    }
-    controller.refreshWidgetsNow()
-}
+abstract class WispWidgetProvider : AppWidgetProvider() {
+    override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) =
+        dispatch(context, null)
 
-class WispSmallWidgetProvider : AppWidgetProvider() {
-    override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        val app = context.applicationContext as? WispApplication ?: return
-        runCatching { app.graph.controller.refreshWidgetsNow() }
-    }
+    override fun onDisabled(context: Context) = dispatch(context, null)
 
     override fun onReceive(context: Context, intent: Intent) {
-        super.onReceive(context, intent)
-        if (intent.action == WispWidgetActions.ACTION_TOGGLE) {
-            handleWidgetAction(context, intent.action)
-        }
-    }
-}
-
-class WispMediumWidgetProvider : AppWidgetProvider() {
-    override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        val app = context.applicationContext as? WispApplication ?: return
-        runCatching { app.graph.controller.refreshWidgetsNow() }
-    }
-
-    override fun onReceive(context: Context, intent: Intent) {
-        super.onReceive(context, intent)
-        when (intent.action) {
+        when (val action = intent.action) {
             WispWidgetActions.ACTION_TOGGLE,
             WispWidgetActions.ACTION_TOGGLE_MODE,
-            WispWidgetActions.ACTION_PAUSE_15M,
-            -> handleWidgetAction(context, intent.action)
+            WispWidgetActions.ACTION_PAUSE_15M -> dispatch(context, action)
+            else -> super.onReceive(context, intent)
+        }
+    }
+
+    private fun dispatch(context: Context, action: String?) {
+        val graph = (context.applicationContext as WispApplication).graph
+        val pending = goAsync()
+        graph.scope.launch {
+            try {
+                withTimeoutOrNull(8_000L) {
+                    graph.ready.await()
+                    val controller = graph.controller
+                    val state = controller.state.value
+                    when (action) {
+                        WispWidgetActions.ACTION_TOGGLE -> {
+                            if (state.phase != ConnPhase.DISCONNECTED ||
+                                (graph.repository.currentConfig.value != null &&
+                                    runCatching { VpnService.prepare(context) == null }.getOrDefault(false))
+                            ) controller.toggleConnection(Origin.TILE)
+                        }
+                        WispWidgetActions.ACTION_TOGGLE_MODE -> {
+                            val mode = state.activeMode ?: state.mode
+                            controller.setMode(if (mode == ProxyMode.RULE) ProxyMode.GLOBAL else ProxyMode.RULE)
+                        }
+                        WispWidgetActions.ACTION_PAUSE_15M -> {
+                            if (state.isPaused) controller.cancelPause()
+                            else if (state.phase == ConnPhase.CONNECTED) controller.pauseConnection(PauseDurations.MIN_15_MS)
+                        }
+                    }
+                    controller.refreshWidgetsNow()
+                }
+            } finally {
+                pending.finish()
+            }
         }
     }
 }
+
+class WispSmallWidgetProvider : WispWidgetProvider()
+class WispMediumWidgetProvider : WispWidgetProvider()

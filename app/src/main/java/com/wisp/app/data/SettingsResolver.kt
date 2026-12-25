@@ -28,17 +28,18 @@ object SettingsResolver {
      * [nextConfig] (matched strictly by [nodeParamHash]). Ambiguous duplicates are never guessed.
      */
     fun reconcileNodeIdMap(previousConfig: WispConfig?, nextConfig: WispConfig): Map<String, String> {
-        if (previousConfig == null || previousConfig.nodes.isEmpty() || nextConfig.nodes.isEmpty()) return emptyMap()
+        if (previousConfig == null || previousConfig.id != nextConfig.id || previousConfig.nodes.isEmpty() || nextConfig.nodes.isEmpty()) return emptyMap()
         val nextIds = nextConfig.nodes.mapTo(HashSet()) { it.id }
+        if (previousConfig.nodes.all { it.id in nextIds }) return emptyMap()
+        val previousIds = previousConfig.nodes.mapTo(HashSet()) { it.id }
+        val previousByHash = previousConfig.nodes.groupBy { nodeParamHash(it) }
         val nextByHash = nextConfig.nodes.groupBy { nodeParamHash(it) }
         val remap = LinkedHashMap<String, String>()
-        for (oldNode in previousConfig.nodes) {
+        for ((hash, oldNodes) in previousByHash) {
+            val oldNode = oldNodes.singleOrNull() ?: continue
             if (oldNode.id in nextIds) continue
-            val candidates = nextByHash[nodeParamHash(oldNode)].orEmpty()
-            // Only preserve when parameter fingerprint maps uniquely to one surviving node.
-            if (candidates.size == 1) {
-                remap[oldNode.id] = candidates.single().id
-            }
+            val successor = nextByHash[hash]?.singleOrNull() ?: continue
+            if (successor.id !in previousIds) remap[oldNode.id] = successor.id
         }
         return remap
     }
@@ -91,7 +92,9 @@ object SettingsResolver {
         previousConfig: WispConfig? = null,
     ): SelectionResult {
         val nodeRemap = reconcileNodeIdMap(previousConfig, config)
-        if (saved.isEmpty()) return SelectionResult(emptyMap(), emptyList(), false, nodeRemap, null)
+        val previousDefault = previousConfig?.takeIf { it.id == config.id && it.defaultProxy == config.defaultProxy }
+            ?.groups?.firstOrNull { it.id == config.defaultProxy && it.type == GroupType.SELECT }?.members?.firstOrNull()
+        if (saved.isEmpty() && previousDefault == null) return SelectionResult(emptyMap(), emptyList(), false, nodeRemap, null)
         val cleaned = LinkedHashMap<String, String>()
         val warnings = mutableListOf<String>()
         var missingNotice: MissingNodeNotice? = null
@@ -100,7 +103,11 @@ object SettingsResolver {
         val nextGroupsById = config.groups.associateBy { it.id }
 
         for (group in config.groups) {
-            val chosen = saved[group.id] ?: continue
+            // An implicit first member may disappear too. Report it without pinning a manual choice.
+            val chosen = saved[group.id] ?: previousDefault?.takeIf {
+                group.id == config.defaultProxy && group.type == GroupType.SELECT && it in prevNodesById &&
+                    it !in group.members && nodeRemap[it] !in group.members
+            } ?: continue
             if (group.type != GroupType.SELECT) {
                 warnings += "策略组「${group.name}」不是手选组，已忽略其手选记录"
                 continue

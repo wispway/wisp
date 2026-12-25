@@ -320,7 +320,7 @@ private fun LazyListScope.surgeNodeTileGrid(
     onOpenDetail: (Node) -> Unit,
 ) {
     val rows = shown.chunked(2)
-    items(rows, key = { pair -> "nrow-${config.id}-${pair.joinToString("_") { it.id }}" }) { pair ->
+    items(rows, key = { pair -> "nrow-${config.id}-${pair.first().id}" }) { pair ->
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -482,13 +482,13 @@ private fun GroupsSection(graph: AppGraph, config: WispConfig, state: RunState, 
     val currentId = index.currentId
     val saved = currentId?.let { settings.savedSelections[it] }.orEmpty()
     val connected = state.phase == ConnPhase.CONNECTED
-    val groups = config.groups
+    val groups = remember(config.groups, config.defaultProxy) { displayGroups(config) }
     if (groups.isEmpty()) {
         HintText("当前配置没有策略组")
         return
     }
 
-    var expandedGroupId by rememberSaveable(config.id) {
+    var expandedGroupId by rememberSaveable(config.id, groups.map { it.id }) {
         mutableStateOf(if (groups.size == 1) groups.first().id else null)
     }
 
@@ -571,6 +571,16 @@ private fun GroupsSection(graph: AppGraph, config: WispConfig, state: RunState, 
             }
         }
     }
+}
+
+// Imported subscriptions may already have a group named like the synthetic default selector.
+internal fun displayGroups(config: WispConfig): List<Group> {
+    val groups = config.groups
+    val default = groups.firstOrNull { it.id == config.defaultProxy } ?: return groups
+    val others = groups.filterNot { it.id == default.id }.mapTo(HashSet()) { it.name }
+    if (default.name !in others) return groups
+    val label = if ("默认代理" !in others) "默认代理" else "${default.name} · 默认"
+    return groups.map { if (it.id == default.id) it.copy(name = label) else it }
 }
 
 @Composable
@@ -680,9 +690,11 @@ private fun ExpandedPolicyGroupCard(
     val effectiveSelected = kernelSelected?.takeIf { it.isNotBlank() } ?: savedMember ?: group.members.firstOrNull()
     val isAuto = group.type == GroupType.URL_TEST
     val isDefault = group.id == config.defaultProxy
-    val nodeMembers = group.members.filter { m -> config.nodes.any { it.id == m } }
+    val nodesById = remember(config.nodes) { config.nodes.associateBy { it.id } }
+    val groupsById = remember(config.groups) { config.groups.associateBy { it.id } }
+    val multipleNodes = remember(group.members, nodesById) { group.members.asSequence().filter { it in nodesById }.take(2).count() == 2 }
     val gStrategy = strategies[GroupStrategy.keyFor(config.id, group.id)] ?: GroupStrategy()
-    val showStrategyControls = !isAuto && group.type == GroupType.SELECT && nodeMembers.size >= 2
+    val showStrategyControls = !isAuto && group.type == GroupType.SELECT && multipleNodes
     val gUi = groupSelectionUi[group.id]
 
     Panel(padding = PaddingValues(0.dp)) {
@@ -713,7 +725,7 @@ private fun ExpandedPolicyGroupCard(
                     Pressable(
                         onClick = {
                             sheets.open(SheetSpec("group-strategy-${group.id}") { ctl ->
-                                GroupStrategySheet(graph, config, group, ctl)
+                                GroupStrategySheet(graph, config, groupsById.getValue(group.id), ctl)
                             })
                         },
                         modifier = Modifier
@@ -743,7 +755,8 @@ private fun ExpandedPolicyGroupCard(
             if (group.members.isEmpty()) {
                 Text("没有可用成员", style = WispType.label, color = c.warn)
             } else {
-                val memberRows = group.members.chunked(2)
+                var limit by remember(group.id, group.members) { mutableIntStateOf(40) }
+                val memberRows = remember(group.members, limit) { group.members.take(limit).chunked(2) }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     memberRows.forEach { pair ->
                         Row(
@@ -755,9 +768,9 @@ private fun ExpandedPolicyGroupCard(
                                 val healthUi = if (gStrategy.isAutoManaged) gUi else null
                                 val memberDown = healthUi?.nodeDown[memberId] == true
                                 val memberDelay = healthUi?.nodeDelays?.get(memberId) ?: (speed[memberId] as? SpeedState.Success)?.delayMs
-                                val node = config.nodes.firstOrNull { it.id == memberId }
-                                val subGroup = config.groups.firstOrNull { it.id == memberId }
-                                val memberName = kernelTargetName(config, memberId)
+                                val node = nodesById[memberId]
+                                val subGroup = groupsById[memberId]
+                                val memberName = node?.name ?: subGroup?.name ?: kernelTargetName(config, memberId)
                                 val tag = when {
                                     node != null -> nodeProtocolLabel(node).uppercase()
                                     subGroup?.type == GroupType.URL_TEST -> "AUTO"
@@ -785,6 +798,9 @@ private fun ExpandedPolicyGroupCard(
                             }
                             if (pair.size == 1) Spacer(Modifier.weight(1f))
                         }
+                    }
+                    if (limit < group.members.size) {
+                        RowAction("显示更多 · 余 ${group.members.size - limit}", onClick = { limit += 40 })
                     }
                 }
             }

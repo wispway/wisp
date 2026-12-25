@@ -32,6 +32,7 @@ import com.wisp.app.data.Redactor
 import com.wisp.app.data.ReminderPolicy
 import com.wisp.app.data.RuntimeSlot
 import com.wisp.app.data.SettingsResolver
+import com.wisp.app.data.SelectionResult
 import com.wisp.app.data.SettingsStore
 import com.wisp.app.data.SubscriptionUserinfo
 import com.wisp.app.data.SpeedTester
@@ -58,6 +59,7 @@ import com.wisp.core.model.GroupType
 import com.wisp.core.model.ImportReport
 import com.wisp.core.model.Reserved
 import com.wisp.core.model.Targets
+import com.wisp.core.model.WispConfig
 import com.wisp.core.policy.Scheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -76,6 +78,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -120,9 +123,6 @@ class RunController(
     val traffic: StateFlow<TrafficSnapshot> = _traffic.asStateFlow()
     private val usageTracker = UsageTracker()
     private var usageTicks = 0
-    @Volatile private var sessionUpBytes = 0L
-    @Volatile private var sessionDownBytes = 0L
-    @Volatile private var sessionPeakConns = 0
     @Volatile private var latestStatus: CoreStatus? = null
     @Volatile private var latestStatusAtMs: Long? = null
     @Volatile private var uiForeground = false
@@ -130,13 +130,30 @@ class RunController(
     @Volatile private var screenOffSinceMs: Long? = null
     @Volatile private var deviceIdleSinceMs: Long? = null
     private var widgetRateTicks = 0
+    private var widgetSelections = emptyMap<String, String>()
+    private var inspectors = 0
 
     fun setUiForeground(foreground: Boolean) {
         uiForeground = foreground
-        bridge.setObserveConnections(foreground)
+        bridge.setObserveConnections(foreground || inspectors > 0)
         if (foreground && _state.value.phase == ConnPhase.CONNECTED) {
             connections.expireRecent()
             _traffic.value = trafficSampler.snapshot()
+        }
+    }
+
+    /** A sheet can stay open while the user switches to the app being inspected. Main thread only. */
+    suspend fun observeForInspection(window: Long, ingest: (List<ConnectionUi>, List<ConnectionUi>) -> Unit) {
+        inspectors++
+        try {
+            bridge.setObserveConnections(true)
+            combine(connections.allActive, connections.recentClosed, connections.window) { active, closed, id ->
+                Triple(active, closed, id)
+            }.takeWhile { it.third == window && connections.window.value == window }
+                .collect { (active, closed) -> ingest(active, closed) }
+        } finally {
+            inspectors--
+            bridge.setObserveConnections(uiForeground || inspectors > 0)
         }
     }
 
@@ -737,10 +754,12 @@ class RunController(
             combine(settingsStore.flow, repository.currentConfig) { settings, config -> settings to config }
                 .collect { (settings, config) ->
                     val mode = modeOf(settings.mode)
+                    widgetSelections = settings.savedSelections[config?.id].orEmpty()
                     val desired = config?.let {
                         SettingsResolver.effectiveSettings(it, settings, ::isInstalled, app.packageName)
                     }
                     _state.update { it.copy(mode = mode, desiredEffective = desired) }
+                    if (_state.value.phase == ConnPhase.DISCONNECTED) refreshWidgetsNow()
                 }
         }
         scope.launch {
@@ -765,7 +784,7 @@ class RunController(
                     s.runningProfileName,
                     resolveActualNode(s),
                     s.connectionHealth(),
-                    s.isPaused,
+                    s.pausedUntilMs,
                 )
             }.distinctUntilChanged().collect {
                 refreshWidgetsNow()
@@ -794,9 +813,7 @@ class RunController(
                     widgetRateTicks++
                     if (widgetRateTicks >= 3) {
                         widgetRateTicks = 0
-                        if (screenInteractive && com.wisp.app.widget.WispWidgetUpdater.hasAnyWidgets(app)) {
-                            refreshWidgetsNow(snap.latestDown, snap.latestUp)
-                        }
+                        if (screenInteractive) refreshWidgetsNow(snap.latestDown, snap.latestUp, ratesOnly = true)
                     }
                 } else {
                     widgetRateTicks = 0
@@ -808,22 +825,27 @@ class RunController(
     fun refreshWidgetsNow(
         downRate: Long? = _traffic.value.latestDown,
         upRate: Long? = _traffic.value.latestUp,
+        ratesOnly: Boolean = false,
     ) {
-        if (!com.wisp.app.widget.WispWidgetUpdater.hasAnyWidgets(app)) return
-        val s = _state.value
-        val profileName = s.runningProfileName ?: repository.currentConfig.value?.name
-        val nodeName = resolveActualNode(s) ?: run {
-            val cfg = repository.currentConfig.value
-            cfg?.groups?.firstOrNull { it.id == cfg.defaultProxy }?.name ?: cfg?.nodes?.firstOrNull()?.name
+        runCatching {
+            com.wisp.app.widget.WispWidgetUpdater.refresh(app, ratesOnly) {
+                val s = _state.value
+                val cfg = repository.currentConfig.value
+                val offline = s.phase == ConnPhase.DISCONNECTED
+                val nodeName = resolveActualNode(s) ?: cfg?.let {
+                    DefaultProxyResolver.view(it, s.groups, widgetSelections).label
+                }
+                com.wisp.app.widget.WidgetPresentation.build(
+                    state = s,
+                    profileName = s.runningProfileName ?: cfg?.name,
+                    activeNodeName = nodeName,
+                    downBytesPerSec = downRate,
+                    upBytesPerSec = upRate,
+                    today = if (offline) usageStore.snapshot().day else com.wisp.app.data.UsageAmount(),
+                    consentRequired = offline && runCatching { VpnService.prepare(app) != null }.getOrDefault(true),
+                )
+            }
         }
-        val snapshot = com.wisp.app.widget.WidgetPresentation.build(
-            state = s,
-            profileName = profileName,
-            activeNodeName = nodeName,
-            downBytesPerSec = downRate,
-            upBytesPerSec = upRate,
-        )
-        runCatching { com.wisp.app.widget.WispWidgetUpdater.refresh(app, snapshot) }
     }
 
     /** Adds one verified kernel session delta to the local usage totals; never guesses from rates. */
@@ -831,10 +853,8 @@ class RunController(
         val st = status ?: return
         val at = if (atMs > 0L) atMs else System.currentTimeMillis()
         val conns = connections.total.value.coerceAtLeast(st.connectionsIn)
-        if (conns > sessionPeakConns) sessionPeakConns = conns
+        usageTracker.observeConnections(conns)
         usageTracker.observe(st.trafficAvailable, st.uplinkTotal, st.downlinkTotal, at) { du, dd, whenMs ->
-            sessionUpBytes += du
-            sessionDownBytes += dd
             usageStore.record(du, dd, whenMs)
         }
     }
@@ -851,23 +871,20 @@ class RunController(
                     startedAtMs = started,
                     endedAtMs = now,
                     durationMs = (now - started).coerceAtLeast(1_000L),
-                    upBytes = sessionUpBytes,
-                    downBytes = sessionDownBytes,
-                    peakConnections = sessionPeakConns,
+                    upBytes = usageTracker.sessionUp,
+                    downBytes = usageTracker.sessionDown,
+                    peakConnections = usageTracker.peakConnections,
                 ),
             )
         }
     }
 
-    private fun clearTraffic() {
+    private fun clearTraffic(reloading: Boolean = false) {
         latestStatus = null
         latestStatusAtMs = null
-        sessionUpBytes = 0L
-        sessionDownBytes = 0L
-        sessionPeakConns = 0
         trafficSampler.reset()
         _traffic.value = TrafficSnapshot()
-        usageTracker.endSession()
+        if (reloading) usageTracker.rebase() else usageTracker.endSession()
         usageTicks = 0
         if (usageStore.isDirty()) scope.launch { runCatching { usageStore.flush() } }
     }
@@ -879,7 +896,10 @@ class RunController(
     /** Clears local usage totals and rebases the session tracker so pre-clear bytes are not re-added. */
     fun clearUsage() {
         usageTracker.endSession()
-        scope.launch { usageStore.clear() }
+        scope.launch {
+            usageStore.clear()
+            refreshWidgetsNow()
+        }
     }
 
     /** Node currently carrying proxied traffic, used only when the user runs diagnostics. */
@@ -1339,7 +1359,6 @@ class RunController(
                                     if (!stillWanted()) return@publish
                                     val settings = settingsStore.current()
                                     if (!stillWanted()) return@publish
-                                    val sel = SettingsResolver.cleanSelections(prepared.config, settings.savedSelections[profileId].orEmpty())
                                     val session = active
                                     val isCurrent = repository.index.value.currentId == profileId
                                     val runningThis = isCurrent && session != null &&
@@ -1362,7 +1381,12 @@ class RunController(
                                         evaluateReminders(profileId)
                                         logStore.add(LogStore.LEVEL_INFO, "后台更新已暂存，等待应用：${prepared.config.name}")
                                     } else {
+                                        val previous = repository.loadProfile(profileId)?.config
+                                        val sel = reconcileUpdate(prepared.config, settings, previous)
+                                        if (!stillWanted()) return@publish
                                         repository.promote(prepared, sel)
+                                        migrateRemappedIds(profileId, sel)
+                                        if (isCurrent) _state.update { it.copy(missingNodeNotice = sel.missingNodeNotice) }
                                         autoResult(
                                             profileId,
                                             UpdateUi(
@@ -1450,7 +1474,7 @@ class RunController(
             return
         }
         val previousConfig = repository.loadProfile(profileId)?.config
-        val selRes = SettingsResolver.cleanSelections(payload.config, settings.savedSelections[profileId].orEmpty(), previousConfig)
+        val selRes = reconcileUpdate(payload.config, settings, previousConfig)
         val session = active?.takeIf { it.profile.summary.id == profileId }
         if (session == null || _state.value.phase != ConnPhase.CONNECTED) {
             try {
@@ -1466,11 +1490,7 @@ class RunController(
                 _state.update { it.copy(error = ErrorCatalog.describe(Codes.E_APP_003, "待应用更新未能保存")) }
                 return
             }
-            if (selRes.remappedNodeIds.isNotEmpty()) {
-                runCatching { nodePrefs.migrateNodeIds(profileId, selRes.remappedNodeIds) }
-                runCatching { groupStrategyStore?.migrateNodeIds(profileId, selRes.remappedNodeIds) }
-                runCatching { repository.refreshEffective() }
-            }
+            migrateRemappedIds(profileId, selRes)
             if (selRes.changed) runCatching { settingsStore.replaceSelections(profileId, selRes.selections) }
             clearUpdateResult(profileId)
             val isCurrent = repository.index.value.currentId == profileId
@@ -1497,11 +1517,7 @@ class RunController(
         when (val ro = applyReload(session, compiled) {
             val ok = repository.promotePending(profileId, expected)
             check(ok) { "待应用更新已失效" }
-            if (selRes.remappedNodeIds.isNotEmpty()) {
-                runCatching { nodePrefs.migrateNodeIds(profileId, selRes.remappedNodeIds) }
-                runCatching { groupStrategyStore?.migrateNodeIds(profileId, selRes.remappedNodeIds) }
-                runCatching { repository.refreshEffective() }
-            }
+            migrateRemappedIds(profileId, selRes)
             if (selRes.changed) runCatching { settingsStore.replaceSelections(profileId, selRes.selections) }
         }) {
             ReloadOutcome.Success -> {
@@ -1519,7 +1535,6 @@ class RunController(
                         runtimeWarnings = compiled.warnings,
                         appliedPolicy = compiled.appliedPolicy,
                         appliedEffective = eff,
-                        startedAtMs = System.currentTimeMillis(),
                         error = null,
                         policyDirty = false,
                         nodeDirty = false,
@@ -1701,7 +1716,6 @@ class RunController(
                         appliedPolicy = compiled.appliedPolicy,
                         appliedEffective = eff,
                         runtimeWarnings = compiled.warnings,
-                        startedAtMs = System.currentTimeMillis(),
                         error = null,
                         policyDirty = false,
                         nodeDirty = false,
@@ -1797,27 +1811,38 @@ class RunController(
             }
         }
 
+    // Parameter comparison can involve hundreds of nodes. Keep it off the UI thread.
+    private suspend fun reconcileUpdate(next: WispConfig, settings: AppSettings, previous: WispConfig?) =
+        withContext(Dispatchers.Default) {
+            SettingsResolver.cleanSelections(next, settings.savedSelections[next.id].orEmpty(), previous)
+        }
+
+    // Only migrate once the new revision has been committed, never while staging or validating it.
+    private suspend fun migrateRemappedIds(id: String, selection: SelectionResult) {
+        val remap = selection.remappedNodeIds
+        if (remap.isEmpty()) return
+        val prefs = runCatching { nodePrefs.migrateNodeIds(id, remap) }
+        val strategy = runCatching { groupStrategyStore?.migrateNodeIds(id, remap) }
+        val refreshed = runCatching { if (repository.index.value.currentId == id) repository.refreshEffective() }
+        if (!prefs.getOrDefault(false) || strategy.isFailure || refreshed.isFailure) {
+            logStore.add(LogStore.LEVEL_WARN, "配置已更新，部分节点偏好未能迁移")
+        }
+    }
+
     private suspend fun commitProfile(prepared: PreparedProfile): ImportReport {
         val id = prepared.profileId
         // Group choices can change while a subscription downloads. Read them under the commit gate.
         val settings = settingsStore.current()
         val previousConfig = repository.loadProfile(id)?.config
-        val sel = SettingsResolver.cleanSelections(prepared.config, settings.savedSelections[id].orEmpty(), previousConfig)
+        val sel = reconcileUpdate(prepared.config, settings, previousConfig)
         val report = repository.reportFor(prepared).copy(warnings = prepared.warnings + sel.warnings.map {
             Diagnostic(Codes.W_IMPORT_SELECTION_INVALID, "groups", it)
         })
-        suspend fun migrateRemappedIds() {
-            if (sel.remappedNodeIds.isNotEmpty()) {
-                runCatching { nodePrefs.migrateNodeIds(id, sel.remappedNodeIds) }
-                runCatching { groupStrategyStore?.migrateNodeIds(id, sel.remappedNodeIds) }
-                runCatching { repository.refreshEffective() }
-            }
-        }
         val session = active
         if (session == null || session.profile.summary.id != id) {
             repository.promote(prepared, sel)
-            migrateRemappedIds()
-            if (repository.index.value.currentId == id && sel.missingNodeNotice != null) {
+            migrateRemappedIds(id, sel)
+            if (repository.index.value.currentId == id) {
                 _state.update { it.copy(missingNodeNotice = sel.missingNodeNotice) }
             }
             logStore.add(LogStore.LEVEL_INFO, "已保存配置：${prepared.config.name}")
@@ -1843,7 +1868,7 @@ class RunController(
         val result = try {
             applyReload(session, compiled) {
                 repository.promote(prepared, sel)
-                migrateRemappedIds()
+                migrateRemappedIds(id, sel)
             }
         } catch (_: CancellationException) {
             return if (repository.isCommitted(prepared)) report else failure(Codes.E_CORE_006, "连接已结束，未更新配置")
@@ -1851,13 +1876,13 @@ class RunController(
         return when (result) {
             ReloadOutcome.Success -> {
                 active = session.copy(
-                    profile = CurrentProfile(summaryFor(prepared), prepared.config, prepared.manifest),
+                    profile = CurrentProfile(summaryFor(prepared), prepared.config.withNodePrefs(nodePrefs.prefsFor(id)), prepared.manifest),
                     effective = eff, selections = sel.selections, compiled = compiled, warnings = compiled.warnings,
                 )
                 _state.update { it.copy(
                     runningProfileName = prepared.config.name, runtimeWarnings = compiled.warnings,
                     appliedPolicy = compiled.appliedPolicy,
-                    appliedEffective = eff, startedAtMs = System.currentTimeMillis(), error = null,
+                    appliedEffective = eff, error = null,
                     policyDirty = false, nodeDirty = false,
                     banner = null,
                     missingNodeNotice = sel.missingNodeNotice,
@@ -2006,6 +2031,7 @@ class RunController(
         // A staged background update is re-validated here and committed only after the kernel starts,
         // so a failed start keeps the old revision intact.
         var pendingRevision: String? = null
+        var pendingSelection: SelectionResult? = null
         val pending = profile.summary.pendingUpdate
         if (pending != null) {
             val payload = repository.loadPending(profile.summary.id)
@@ -2015,7 +2041,7 @@ class RunController(
             } else {
                 val candidate = payload.config.withNodePrefs(nodePrefs.prefsFor(profile.summary.id))
                 val candEff = SettingsResolver.effectiveSettings(candidate, settings, ::isInstalled, app.packageName)
-                val candSel = SettingsResolver.cleanSelections(candidate, settings.savedSelections[profile.summary.id].orEmpty())
+                val candSel = reconcileUpdate(candidate, settings, profile.config)
                 if (candEff.perAppMode == PerAppMode.ALLOW && candEff.allowPackages.isEmpty()) {
                     // A device preference is not a broken subscription; retain the staged update.
                     failConnectMessage(ErrorCatalog.describe(Codes.E_APP_001, "仅代理所选应用列表经筛选后为空"), null)
@@ -2032,13 +2058,14 @@ class RunController(
                 if (compiledOk) {
                     profile = CurrentProfile(profile.summary, candidate, payload.manifest)
                     pendingRevision = pending.revision
+                    pendingSelection = candSel
                 } else {
                     repository.clearPending(profile.summary.id, pending.revision)
                     logStore.add(LogStore.LEVEL_WARN, "待应用更新未通过校验，已忽略并继续使用当前配置")
                 }
             }
         }
-        val selRes = SettingsResolver.cleanSelections(profile.config, settings.savedSelections[profile.summary.id].orEmpty())
+        val selRes = pendingSelection ?: SettingsResolver.cleanSelections(profile.config, settings.savedSelections[profile.summary.id].orEmpty())
         val eff = SettingsResolver.effectiveSettings(profile.config, settings, ::isInstalled, app.packageName)
         if (eff.perAppMode == PerAppMode.ALLOW && eff.allowPackages.isEmpty()) {
             failConnectMessage(ErrorCatalog.describe(Codes.E_APP_001, "仅代理所选应用列表经筛选后为空"), null)
@@ -2060,7 +2087,7 @@ class RunController(
             failConnectMessage(ErrorCatalog.describe(Codes.E_CORE_002, t.message), t)
             return
         }
-        startSession(profile, effectiveMode, eff, selRes.selections, compiled, comingFromDirect, pendingRevision, selRes.changed)
+        startSession(profile, effectiveMode, eff, selRes, compiled, comingFromDirect, pendingRevision)
     }
 
     private fun _emitPermission(intent: Intent) {
@@ -2074,12 +2101,12 @@ class RunController(
         profile: CurrentProfile,
         mode: ProxyMode,
         eff: EffectiveSettings,
-        selections: Map<String, String>,
+        selection: SelectionResult,
         compiled: CompiledRuntime,
         comingFromDirect: Boolean,
         pendingRevision: String? = null,
-        cleanSelections: Boolean = false,
     ) {
+        val selections = selection.selections
         var appliedProfile = profile
         val epoch = ++sessionEpoch
         val session = ActiveSession(
@@ -2165,7 +2192,13 @@ class RunController(
             session.timeoutJob = null
             if (pendingRevision != null) {
                 val promoted = withContext(NonCancellable) {
-                    repository.promotePending(appliedProfile.summary.id, pendingRevision)
+                    val id = appliedProfile.summary.id
+                    repository.promotePending(id, pendingRevision).also { ok ->
+                        if (ok) {
+                            migrateRemappedIds(id, selection)
+                            if (selection.changed) runCatching { settingsStore.replaceSelections(id, selections) }
+                        }
+                    }
                 }
                 if (!promoted) throw IllegalStateException("待应用更新保存失败")
                 appliedProfile = repository.loadProfile(appliedProfile.summary.id) ?: appliedProfile
@@ -2173,7 +2206,7 @@ class RunController(
                 logStore.add(LogStore.LEVEL_INFO, "连接时已应用更新：${appliedProfile.config.name}")
             }
             // Do not erase choices from the last good revision on permission denial or failed start.
-            if (cleanSelections) runCatching { settingsStore.replaceSelections(appliedProfile.summary.id, selections) }
+            if (pendingRevision == null && selection.changed) runCatching { settingsStore.replaceSelections(appliedProfile.summary.id, selections) }
             if (comingFromDirect) {
                 settingsStore.setMode(mode.name.lowercase())
             }
@@ -2186,6 +2219,7 @@ class RunController(
                     activeMode = mode,
                     recovery = if (recoveryCoordinator == null) it.recovery else it.recovery.copy(phase = RecoveryPhase.CONFIRMING),
                     runningProfileName = appliedProfile.config.name,
+                    missingNodeNotice = if (pendingRevision != null) selection.missingNodeNotice else it.missingNodeNotice,
                     startedAtMs = System.currentTimeMillis(),
                     error = null,
                     policyDirty = false,
@@ -2386,7 +2420,6 @@ class RunController(
                                 activeMode = newMode,
                                 appliedPolicy = compiled.appliedPolicy,
                                 policyDirty = false, nodeDirty = false,
-                                startedAtMs = System.currentTimeMillis(),
                                 runtimeWarnings = compiled.warnings,
                                 error = null,
                                 banner = null,
@@ -2503,6 +2536,8 @@ class RunController(
                 }
             }) {
                 is ReloadOutcome.Success -> {
+                    settleUsage()
+                    usageTracker.endSession()
                     active = session.copy(
                         profile = cand,
                         effective = eff,
@@ -2616,8 +2651,8 @@ class RunController(
         fun current() = isEpochCurrent(session.epoch)
         suspend fun activate(runtime: CompiledRuntime) {
             ensureEpoch(session.epoch)
-            settleUsage()
             bridge.stopClient(preserveTrafficWatch = true)
+            recordUsage(latestStatus, latestStatusAtMs ?: System.currentTimeMillis())
             speedTester.beginSession()
             if (preserveSessionMemory) {
                 connections.demoteActiveForSoftReload()
@@ -2626,7 +2661,7 @@ class RunController(
                 // Network recovery and rollback also reset the store's generation to zero.
                 _state.update { it.copy(appPolicyAppliedGen = emptyMap(), rulesAppliedGen = null) }
             }
-            clearTraffic()
+            clearTraffic(reloading = true)
             _state.update { it.copy(groups = emptyList(), outbounds = emptyList()) }
             bridge.startOrReloadService(runtime.configJson)
             ensureEpoch(session.epoch)

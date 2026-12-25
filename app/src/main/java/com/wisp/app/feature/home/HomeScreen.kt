@@ -370,7 +370,8 @@ fun HomeScreen(
                 notice = notice,
                 onPick = {
                     graph.controller.dismissMissingNodeNotice()
-                    if (view.canQuickPick || view.singleNodeId != null) onPickDefault() else onOpenProxy(view.complex)
+                    if (notice.groupId != config.defaultProxy) onOpenProxy(true)
+                    else if (view.canQuickPick || view.singleNodeId != null) onPickDefault() else onOpenProxy(view.complex)
                 },
                 onDismiss = { graph.controller.dismissMissingNodeNotice() },
             )
@@ -391,7 +392,7 @@ fun HomeScreen(
                         append(err.detail)
                     }
                 },
-                onDiagnose = ::openQuickDiagnosis,
+                onDiagnose = if (live) ::openQuickDiagnosis else null,
                 dismiss = { graph.controller.dismissError() },
             )
         }
@@ -892,7 +893,7 @@ private fun ErrorPanel(
     title: String,
     hint: String,
     detail: String,
-    onDiagnose: () -> Unit,
+    onDiagnose: (() -> Unit)?,
     dismiss: () -> Unit,
 ) {
     val c = LocalWispColors.current
@@ -903,7 +904,7 @@ private fun ErrorPanel(
                 StatusDot(tone = StatusTone.WARN, size = 7.dp)
                 Spacer(Modifier.width(9.dp))
                 Text(title, style = WispType.bodyStrong, color = c.warn, modifier = Modifier.weight(1f))
-                RowAction("排查原因", onDiagnose)
+                if (onDiagnose != null) RowAction("排查原因", onDiagnose)
                 CloseButton(dismiss)
             }
             if (hint.isNotBlank() && hint != title) {

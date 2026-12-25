@@ -49,7 +49,7 @@ data class UsageData(
     val month: UsageAmount = UsageAmount(),
     val lastSession: LastSessionSummary? = null,
 ) {
-    val isEmpty: Boolean get() = day.isEmpty && week.isEmpty && month.isEmpty
+    val isEmpty: Boolean get() = day.isEmpty && week.isEmpty && month.isEmpty && lastSession == null
 }
 
 object UsagePeriods {
@@ -105,8 +105,26 @@ object UsagePeriods {
 class UsageTracker {
     private var baseUp: Long? = null
     private var baseDown: Long? = null
+    var sessionUp = 0L
+        private set
+    var sessionDown = 0L
+        private set
+    var peakConnections = 0
+        private set
+
+    fun observeConnections(count: Int) {
+        peakConnections = maxOf(peakConnections, count)
+    }
 
     fun endSession() {
+        rebase()
+        sessionUp = 0L
+        sessionDown = 0L
+        peakConnections = 0
+    }
+
+    /** A runtime reload restarts kernel counters, not the user's VPN session. */
+    fun rebase() {
         baseUp = null
         baseDown = null
     }
@@ -133,6 +151,8 @@ class UsageTracker {
         baseUp = up
         baseDown = down
         if (du == 0L && dd == 0L) return false
+        sessionUp += du
+        sessionDown += dd
         record(du, dd, nowMs)
         return true
     }

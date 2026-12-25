@@ -171,15 +171,6 @@ internal fun AboutScreen(onBack: () -> Unit) {
                 onClick = { showLicense = true },
             )
         }
-
-        Spacer(Modifier.height(18.dp))
-        Text(
-            "本机优先 · 不上传配置、凭据与流量记录",
-            style = WispType.caption,
-            color = c.quiet,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-        )
     }
 }
 

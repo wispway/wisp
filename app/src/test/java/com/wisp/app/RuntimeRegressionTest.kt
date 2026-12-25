@@ -65,6 +65,7 @@ class RuntimeRegressionTest {
         )
         assertEquals(listOf("1"), store.liveIdsFor(filtered))
         store.update(rows.drop(2) + rows.first().copy(createdAtMs = 999) + rows.first().copy(id = "new"))
+        assertTrue(store.recentClosed.value.any { it.id == "1" && it.createdAtMs == 1L })
         assertEquals(emptyList<String>(), store.liveIdsFor(filtered))
         assertEquals((210 downTo 3).map { "$it" }, store.liveIdsFor(frozen.matches))
     }

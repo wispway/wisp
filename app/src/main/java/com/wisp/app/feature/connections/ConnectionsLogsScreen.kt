@@ -268,10 +268,11 @@ private fun LiveConnectionsLazyPage(
     val rawUsage by graph.usageStore.state.collectAsStateWithLifecycle()
     val usage = remember(rawUsage) { graph.usageStore.snapshot() }
 
-    var snapshot by remember(state.runningProfileId, state.startedAtMs) {
+    val window by graph.connections.window.collectAsStateWithLifecycle()
+    var snapshot by remember(state.runningProfileId, window) {
         mutableStateOf<Pair<List<ConnectionUi>, List<ConnectionUi>>?>(null)
     }
-    var confirmCloseBatch by remember(state.runningProfileId, state.startedAtMs) { mutableStateOf<List<ConnectionUi>?>(null) }
+    var confirmCloseBatch by remember(state.runningProfileId, window) { mutableStateOf<List<ConnectionUi>?>(null) }
     val frozen = snapshot != null
     val allActive = snapshot?.first ?: liveAllActive
     val recentClosed = snapshot?.second ?: liveRecentClosed

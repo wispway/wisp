@@ -4,6 +4,7 @@ import com.wisp.app.service.ConnectionUi
 import com.wisp.core.compile.ProxyMode
 import com.wisp.core.model.WispConfig
 import com.wisp.core.policy.EffectivePolicy
+import com.wisp.core.policy.TemporaryRules
 
 /**
  * Pure JVM, memory-only short-window app inspection engine (v1.2.0).
@@ -48,15 +49,18 @@ data class AppInspectionReport(
     val afterBreakdown: RouteBreakdown,
     val beforeTargets: List<ObservedTargetSummary>,
     val afterTargets: List<ObservedTargetSummary>,
-    val activeOldConnectionIds: List<String>,
-)
+    val activeOldConnections: List<ConnectionUi>,
+) {
+    val activeOldConnectionIds get() = activeOldConnections.map { it.id }
+    val displayBreakdown get() = if (hasAdjustment) afterBreakdown else overall
+}
 
 class AppInspectionCollector(
     val packageName: String,
     val startedAtMs: Long,
     initialPolicyGen: Int? = null,
 ) {
-    private val observed = LinkedHashMap<String, ConnectionUi>()
+    private val observed = LinkedHashMap<Pair<String, Long>, ConnectionUi>()
     var policyChangedAtGen: Int? = initialPolicyGen
         private set
 
@@ -70,17 +74,30 @@ class AppInspectionCollector(
     }
 
     /** Ingests a live snapshot; retains flows created during observation or active during observation. */
-    fun ingest(allActive: List<ConnectionUi>, recentClosed: List<ConnectionUi>) {
+    fun ingest(allActive: List<ConnectionUi>, recentClosed: List<ConnectionUi>, sinceMs: Long = startedAtMs) {
+        val live = HashSet<Pair<String, Long>>()
         fun accept(conn: ConnectionUi) {
             if (singleAppPackage(conn) != packageName) return
-            val key = "${conn.id}#${conn.createdAtMs}"
-            if (key in observed || conn.isActive || conn.createdAtMs >= startedAtMs) {
+            val key = conn.id to conn.createdAtMs
+            if (conn.isActive) live.add(key)
+            if (key in observed || conn.isActive || conn.createdAtMs >= sinceMs) {
                 observed[key] = conn
             }
         }
+        for (c in recentClosed.asReversed()) accept(c)
         for (c in allActive) accept(c)
-        for (c in recentClosed) accept(c)
+        // The recent-closed window is bounded; a busy app can evict a flow before we see its close.
+        for (entry in observed.entries) {
+            val row = entry.value
+            if (row.isActive && entry.key !in live) entry.setValue(row.copy(closedAtMs = System.currentTimeMillis()))
+        }
+        if (observed.size > MAX_FLOWS) {
+            val excess = observed.values.sortedWith(compareBy<ConnectionUi> { it.isActive }.thenBy { it.closedAtMs })
+            for (row in excess.take(observed.size - MAX_FLOWS)) observed.remove(row.id to row.createdAtMs)
+        }
     }
+
+    companion object { const val MAX_FLOWS = 1024 }
 
     fun buildReport(
         config: WispConfig?,
@@ -95,11 +112,6 @@ class AppInspectionCollector(
             all.partition { it.sessionGeneration < cutGen }
         } else {
             all to emptyList()
-        }
-        val activeOldIds = if (cutGen != null) {
-            beforeList.filter { it.isActive }.map { it.id }
-        } else {
-            all.filter { it.isActive }.map { it.id }
         }
         val beforeBreakdown = breakdownOf(beforeList, config)
         val afterBreakdown = breakdownOf(afterList, config)
@@ -121,7 +133,7 @@ class AppInspectionCollector(
             afterBreakdown = afterBreakdown,
             beforeTargets = beforeTargets,
             afterTargets = afterTargets,
-            activeOldConnectionIds = activeOldIds,
+            activeOldConnections = beforeList.filter { it.isActive },
         )
     }
 
@@ -171,7 +183,7 @@ class AppInspectionCollector(
         val grouped = LinkedHashMap<String, MutableList<ConnectionUi>>()
         for (c in list) {
             val host = c.domain.trim().ifBlank {
-                c.destination.substringBefore(':').ifBlank { c.destination }
+                TemporaryRules.extractHost(c.destination) ?: c.destination
             }
             grouped.getOrPut(host) { mutableListOf() } += c
         }

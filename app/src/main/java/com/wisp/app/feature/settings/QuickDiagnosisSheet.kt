@@ -69,7 +69,8 @@ fun QuickDiagnosisSheet(
     var detailsExpanded by remember { mutableStateOf(false) }
     var attempt by remember { mutableStateOf(0) }
     var settingsUnavailable by remember { mutableStateOf(false) }
-    val session = listOf(state.phase, state.runningProfileId, state.startedAtMs, nodeId, state.activeMode)
+    val window by graph.connections.window.collectAsStateWithLifecycle()
+    val session = listOf(state.phase, state.runningProfileId, window, nodeId, state.activeMode)
     val openedFor = remember { session }
 
     LaunchedEffect(session, state.recovery.networkLabel, attempt) {

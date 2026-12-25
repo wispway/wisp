@@ -113,7 +113,8 @@ fun DiagnosticsScreen(graph: AppGraph, onBack: () -> Unit) {
         }
     }
 
-    LaunchedEffect(state.phase, state.runningProfileId, state.startedAtMs, nodeId, state.mode, state.recovery.networkLabel) {
+    val window by graph.connections.window.collectAsStateWithLifecycle()
+    LaunchedEffect(state.phase, state.runningProfileId, window, nodeId, state.mode, state.recovery.networkLabel) {
         if (job == null) start() else {
             job?.cancel()
             report = null
