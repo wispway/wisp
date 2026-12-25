@@ -54,6 +54,7 @@ class ConnectivityTester(
     private val perAttemptTimeoutMs: Long = 5_000L,
     private val clock: () -> Long = System::currentTimeMillis,
     private val catalogChanges: Flow<Any?>? = null,
+    private val onNodeMeasured: ((profileId: String, nodeId: String, ok: Boolean, latencyMs: Int?) -> Unit)? = null,
 ) {
     private val lock = Any()
     private val _ui = kotlinx.coroutines.flow.MutableStateFlow(ConnectivityUiState())
@@ -304,16 +305,26 @@ class ConnectivityTester(
     }
 
     private fun publish(id: Long, entries: List<ProbeCatalogEntry>, result: SpeedState, error: String? = null) {
-        synchronized(lock) {
+        val valid = synchronized(lock) {
             if (!current(id)) return
             val state = _ui.value
             // A refresh removes invalidated slots. Re-adding the same id cannot resurrect them.
-            val valid = entries.filter { state.results[it.key] is SpeedState.Testing }
-            if (valid.isEmpty()) return
+            val matched = entries.filter { state.results[it.key] is SpeedState.Testing }
+            if (matched.isEmpty()) return
             _ui.value = state.copy(
-                results = state.results + valid.associate { it.key to result },
+                results = state.results + matched.associate { it.key to result },
                 probeError = error ?: state.probeError,
             )
+            matched
+        }
+        // Only record real node reachability outcomes, never local probe-setup failures or cancellations.
+        val callback = onNodeMeasured
+        if (error == null && callback != null && (result is SpeedState.Success || result is SpeedState.Failed)) {
+            val ok = result is SpeedState.Success
+            val latency = (result as? SpeedState.Success)?.delayMs
+            for (entry in valid) {
+                runCatching { callback(entry.key.profileId, entry.key.nodeId, ok, latency) }
+            }
         }
     }
 

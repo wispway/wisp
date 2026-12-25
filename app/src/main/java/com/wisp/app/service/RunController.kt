@@ -116,9 +116,14 @@ class RunController(
     private val customRuleSetService: com.wisp.app.data.CustomRuleSetService? = null,
     private val appUsageStore: com.wisp.app.data.AppUsageStore? = null,
     private val networkSceneStore: com.wisp.app.data.NetworkSceneStore? = null,
+    private val nodeQualityStore: com.wisp.app.data.NodeQualityStore? = null,
 ) : CoreEventListener {
     private val _state = MutableStateFlow(RunState())
     val state: StateFlow<RunState> = _state.asStateFlow()
+
+    private val _nextLaunchPreview = MutableStateFlow<com.wisp.app.service.network.NextLaunchPreview?>(null)
+    val nextLaunchPreview: StateFlow<com.wisp.app.service.network.NextLaunchPreview?> = _nextLaunchPreview.asStateFlow()
+    private var previewJob: Job? = null
 
     private val _permissionRequests = MutableSharedFlow<Intent>(extraBufferCapacity = 2)
     val permissionRequests: SharedFlow<Intent> = _permissionRequests
@@ -274,18 +279,24 @@ class RunController(
         }
 
         override fun onNetworkIdentityChanged() {
+            scheduleNextLaunchPreview()
             if (_state.value.phase == ConnPhase.CONNECTED) scheduleSceneEvaluation("网络变化")
         }
 
         override suspend fun probeProxy(nodeId: String, timeoutMs: Long): Boolean {
             val probe = nodeProbe ?: return true
-            return try {
-                probe.testNode(nodeId, NodeProbe.SPEED_TARGETS, timeoutMs) != null
+            val profileId = active?.profile?.summary?.id
+            val delayMs = try {
+                probe.testNode(nodeId, NodeProbe.SPEED_TARGETS, timeoutMs)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Throwable) {
-                false
+                null
             }
+            if (profileId != null && nodeQualityStore != null) {
+                scope.launch { nodeQualityStore.record(profileId, nodeId, ok = delayMs != null, latencyMs = delayMs) }
+            }
+            return delayMs != null
         }
 
         override suspend fun softReload(epoch: Long, targetScheme: String, reason: String): Boolean =
@@ -773,6 +784,7 @@ class RunController(
             scope.launch {
                 var first = true
                 store.state.collect {
+                    scheduleNextLaunchPreview()
                     if (first) {
                         first = false
                     } else {
@@ -782,6 +794,13 @@ class RunController(
             }
         }
         scope.launch {
+            repository.index.collect { scheduleNextLaunchPreview() }
+        }
+        scope.launch {
+            nodePrefs.state.collect { scheduleNextLaunchPreview() }
+        }
+        networkEnv?.registerCallback { scheduleNextLaunchPreview() }
+        scope.launch {
             _state.map { it.phase to it.pausedUntilMs }.distinctUntilChanged().collect {
                 com.wisp.app.shortcut.WispShortcuts.sync(app, _state.value)
                 syncAppUsageCollection()
@@ -789,6 +808,7 @@ class RunController(
                     scheduleSceneEvaluation("会话已建立")
                 } else if (_state.value.phase == ConnPhase.DISCONNECTED) {
                     sceneEvalJob?.cancel()
+                    scheduleNextLaunchPreview()
                 }
             }
         }
@@ -801,6 +821,7 @@ class RunController(
                         SettingsResolver.effectiveSettings(it, settings, ::isInstalled, app.packageName)
                     }
                     _state.update { it.copy(mode = mode, desiredEffective = desired) }
+                    scheduleNextLaunchPreview()
                     if (_state.value.phase == ConnPhase.DISCONNECTED) refreshWidgetsNow()
                 }
         }
@@ -950,6 +971,64 @@ class RunController(
         scope.launch { evaluateNetworkSceneLocked("恢复网络场景", restore = true) }
     }
 
+    private fun scheduleNextLaunchPreview() {
+        previewJob?.cancel()
+        previewJob = scope.launch(Dispatchers.IO) {
+            val idx = repository.index.value
+            val currentId = idx.currentId
+            val preview = if (currentId == null) null else computePreviewFor(currentId)
+            _nextLaunchPreview.value = preview
+            if (preview != null && _state.value.phase == ConnPhase.DISCONNECTED) {
+                _state.update { st ->
+                    if (st.desiredEffective == preview.effectiveSettings) st
+                    else st.copy(desiredEffective = preview.effectiveSettings)
+                }
+            }
+        }
+    }
+
+    /** Exact single-source-of-truth prediction for what connecting [profileId] will run right now. */
+    suspend fun computePreviewFor(profileId: String): com.wisp.app.service.network.NextLaunchPreview? =
+        withContext(Dispatchers.IO) {
+            val loaded = repository.loadProfile(profileId) ?: return@withContext null
+            val settings = settingsStore.current()
+            val scenes = networkSceneStore?.current() ?: NetworkSceneState()
+            val network = if (scenes.enabled) runCatching { networkEnv?.current() }.getOrNull() else null
+            val pending = if (loaded.summary.pendingUpdate != null) {
+                repository.loadPending(profileId)?.config?.withNodePrefs(nodePrefs.prefsFor(profileId))
+            } else null
+            SessionRouting.resolveNextLaunch(
+                profileId = profileId,
+                profileName = loaded.summary.name,
+                currentConfig = loaded.config,
+                savedScheme = loaded.summary.scheme,
+                settings = settings,
+                scenes = scenes,
+                network = network,
+                pendingConfig = pending,
+                packageFilter = ::isInstalled,
+                selfPackage = app.packageName,
+                preferredFallback = fallbackPickerFor(profileId),
+            )
+        }
+
+    private fun fallbackPickerFor(profileId: String): (com.wisp.core.model.Node?, List<String>, WispConfig) -> String? =
+        { lostNode, candidates, config ->
+            nodeQualityStore?.pickBestFallback(profileId, lostNode, candidates, config)
+                ?: pickRegionFallback(lostNode, candidates, config)
+        }
+
+    private fun pickRegionFallback(lostNode: com.wisp.core.model.Node?, candidates: List<String>, config: WispConfig): String? {
+        val lostRegion = lostNode?.name?.let(com.wisp.app.data.NodeRegionClassifier::classify)
+            ?.takeIf { it != com.wisp.app.data.NodeRegionClassifier.REGION_OTHER }
+            ?: return candidates.firstOrNull()
+        val nodesById = config.nodes.associateBy { it.id }
+        return candidates.firstOrNull { id ->
+            val node = nodesById[id] ?: return@firstOrNull false
+            com.wisp.app.data.NodeRegionClassifier.classify(node.name) == lostRegion
+        } ?: candidates.firstOrNull()
+    }
+
     private fun scheduleSceneEvaluation(reason: String) {
         if (networkSceneStore == null || networkEnv == null) return
         sceneEvalJob?.cancel()
@@ -1035,6 +1114,40 @@ class RunController(
             refreshWidgetsNow()
         }
     }
+
+    /** Current active session's resolved target path and runtime context for Site Diagnostics. */
+    internal fun activeRoutingContext(): ActiveRoutingContext? {
+        val s = _state.value
+        val session = active ?: return null
+        if (s.phase != ConnPhase.CONNECTED || sessionEpoch != session.epoch) return null
+        return ActiveRoutingContext(
+            profileId = session.profile.summary.id,
+            profileName = session.profile.config.name,
+            config = session.compiled.appliedConfig,
+            mode = session.mode,
+            scheme = session.routing.scheme,
+            sceneName = session.routing.plan.sceneName,
+            sceneAppOverrides = session.routing.plan.appOverrides,
+            selections = session.selections,
+            kernelGroups = s.groups,
+            effectiveSettings = session.routing.effectiveSettingsFor(session.effective),
+            appliedPolicy = s.appliedPolicy ?: session.compiled.appliedPolicy,
+        )
+    }
+
+    data class ActiveRoutingContext(
+        val profileId: String,
+        val profileName: String,
+        val config: WispConfig,
+        val mode: ProxyMode,
+        val scheme: String,
+        val sceneName: String?,
+        val sceneAppOverrides: Map<String, String>,
+        val selections: Map<String, String>,
+        val kernelGroups: List<CoreGroup>,
+        val effectiveSettings: EffectiveSettings,
+        val appliedPolicy: com.wisp.core.policy.EffectivePolicy?,
+    )
 
     /** Node currently carrying proxied traffic, used only when the user runs diagnostics. */
     fun activeProxyForDiagnostics(): ActiveProxy? {
@@ -1977,7 +2090,12 @@ class RunController(
     // Parameter comparison can involve hundreds of nodes. Keep it off the UI thread.
     private suspend fun reconcileUpdate(next: WispConfig, settings: AppSettings, previous: WispConfig?) =
         withContext(Dispatchers.Default) {
-            SettingsResolver.cleanSelections(next, settings.savedSelections[next.id].orEmpty(), previous)
+            SettingsResolver.cleanSelections(
+                next,
+                settings.savedSelections[next.id].orEmpty(),
+                previous,
+                preferredFallback = fallbackPickerFor(next.id),
+            )
         }
 
     // Only migrate once the new revision has been committed, never while staging or validating it.
@@ -1986,9 +2104,11 @@ class RunController(
         if (remap.isEmpty()) return
         val prefs = runCatching { nodePrefs.migrateNodeIds(id, remap) }
         val strategy = runCatching { groupStrategyStore?.migrateNodeIds(id, remap) }
+        val policy = runCatching { repository.exposePolicyStore().migrateNodeIds(id, remap) }
+        val quality = runCatching { nodeQualityStore?.migrateNodeIds(id, remap) }
         runCatching { networkSceneStore?.migrateNodeIds(id, remap) }
         val refreshed = runCatching { if (repository.index.value.currentId == id) repository.refreshEffective() }
-        if (!prefs.getOrDefault(false) || strategy.isFailure || refreshed.isFailure) {
+        if (!prefs.getOrDefault(false) || strategy.isFailure || policy.isFailure || quality.isFailure || refreshed.isFailure) {
             logStore.add(LogStore.LEVEL_WARN, "配置已更新，部分节点偏好未能迁移")
         }
     }
@@ -2087,6 +2207,7 @@ class RunController(
             runCatching { removedSets.forEach { customRuleSetService?.deleteCache(it.id) } }
             runCatching { groupStrategyStore?.clearForProfile(id) }
             runCatching { temporaryRuleStore?.clearForProfile(id) }
+            runCatching { nodeQualityStore?.clearProfile(id) }
             val prefs = maintenanceStore.get(id)
             if (prefs.jobId != 0) runCatching { autoUpdateScheduler.cancel(prefs.jobId) }
             runCatching { maintenanceStore.removeProfile(id) }

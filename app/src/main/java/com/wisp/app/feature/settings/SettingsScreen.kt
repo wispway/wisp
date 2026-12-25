@@ -113,7 +113,7 @@ fun SettingsScreen(
         return
     }
     if (showDiagnostics) {
-        DiagnosticsScreen(graph = graph, onBack = { showDiagnostics = false })
+        DiagnosticsScreen(graph = graph, sheets = sheets, onBack = { showDiagnostics = false })
         return
     }
     if (showRuntime) {

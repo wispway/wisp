@@ -1,20 +1,76 @@
 package com.wisp.app.service.network
 
+import com.wisp.app.data.AppSettings
 import com.wisp.app.data.CachedResource
+import com.wisp.app.data.DefaultProxyResolver
+import com.wisp.app.data.DefaultProxyView
+import com.wisp.app.data.MissingNodeNotice
 import com.wisp.app.data.NetworkSceneResolver
 import com.wisp.app.data.NetworkSceneState
 import com.wisp.app.data.ProfileRepository
 import com.wisp.app.data.ResolvedScenePlan
 import com.wisp.app.data.RuntimeSlot
+import com.wisp.app.data.SelectionResult
 import com.wisp.app.data.SettingsResolver
 import com.wisp.app.service.RunState
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.ProxyMode
+import com.wisp.core.model.Node
 import com.wisp.core.model.WispConfig
 import com.wisp.core.policy.AdSettings
 import com.wisp.core.policy.CustomRuleSet
 import com.wisp.core.policy.ProfilePolicy
+import com.wisp.core.policy.Scheme
 import com.wisp.core.policy.TemporaryException
+
+/**
+ * Exact, single-source-of-truth prediction of what the next VPN connection will actually run (v1.5.0).
+ * Incorporates pending subscription updates, reconciled node selections, and the currently matched network scene.
+ */
+data class NextLaunchPreview(
+    val profileId: String,
+    val profileName: String,
+    val config: WispConfig,
+    val mode: ProxyMode,
+    val scheme: String,
+    val sceneId: String?,
+    val sceneName: String?,
+    val sceneAppOverrides: Map<String, String>,
+    val sceneLanOverride: Boolean?,
+    val selections: Map<String, String>,
+    val effectiveSettings: EffectiveSettings,
+    val proxyView: DefaultProxyView,
+    val resolvedNodeId: String?,
+    val resolvedNodeName: String?,
+    val usesPendingUpdate: Boolean,
+    val missingNodeNotice: MissingNodeNotice? = null,
+    val fallbackNotice: String? = null,
+) {
+    /** Compact 1-line hero subtitle under "滑动连接", truthful to what sliding will launch. */
+    val heroSubtitle: String
+        get() = buildString {
+            append(if (!sceneName.isNullOrBlank()) sceneName else profileName)
+            append(" · ")
+            append(
+                when {
+                    mode == ProxyMode.DIRECT -> "直连模式"
+                    else -> resolvedNodeName ?: proxyView.label
+                },
+            )
+            if (usesPendingUpdate) append(" · 含待更新")
+        }
+
+    /** Short context label for Rule Query & Site Diagnosis when predicting offline. */
+    val contextLabel: String
+        get() = buildString {
+            append("下次连接")
+            val tags = buildList {
+                if (!sceneName.isNullOrBlank()) add(sceneName)
+                if (usesPendingUpdate) add("待更新订阅")
+            }
+            if (tags.isNotEmpty()) append("（${tags.joinToString(" · ")}）")
+        }
+}
 
 /** A candidate becomes visible only after the corresponding kernel transaction succeeds. */
 internal data class SessionRouting(
@@ -70,6 +126,15 @@ internal data class SessionRouting(
     )
 
     companion object {
+        fun launchBaseMode(settings: AppSettings): ProxyMode {
+            val raw = if (settings.mode == AppSettings.MODE_DIRECT) settings.lastProxyMode else settings.mode
+            return when (raw) {
+                AppSettings.MODE_GLOBAL -> ProxyMode.GLOBAL
+                AppSettings.MODE_DIRECT -> ProxyMode.DIRECT
+                else -> ProxyMode.RULE
+            }
+        }
+
         fun resolve(
             scenes: NetworkSceneState, network: NetworkSnapshot?, config: WispConfig, savedScheme: String,
             baseMode: ProxyMode, baseSelections: Map<String, String>, previous: SessionRouting? = null,
@@ -85,6 +150,71 @@ internal data class SessionRouting(
                 manualScheme = previous.manualScheme,
                 manualSelections = if (previousConfig == null) previous.manualSelections
                     else SettingsResolver.cleanSelections(config, previous.manualSelections, previousConfig).selections,
+            )
+        }
+
+        /**
+         * Pure deterministic next-launch preview mirroring `RunController.doConnect` 1:1.
+         * When [pendingConfig] is supplied (a staged subscription update ready for next launch),
+         * selections are reconciled against [currentConfig] and scenes evaluate against [pendingConfig].
+         */
+        fun resolveNextLaunch(
+            profileId: String,
+            profileName: String,
+            currentConfig: WispConfig,
+            savedScheme: String?,
+            settings: AppSettings,
+            scenes: NetworkSceneState,
+            network: NetworkSnapshot?,
+            pendingConfig: WispConfig? = null,
+            packageFilter: ((String) -> Boolean)? = null,
+            selfPackage: String? = null,
+            preferredFallback: ((Node?, List<String>, WispConfig) -> String?)? = null,
+        ): NextLaunchPreview {
+            val effectiveConfig = pendingConfig ?: currentConfig
+            val usesPending = pendingConfig != null
+            val selRes: SelectionResult = SettingsResolver.cleanSelections(
+                config = effectiveConfig,
+                saved = settings.savedSelections[profileId].orEmpty(),
+                previousConfig = if (usesPending) currentConfig else null,
+                preferredFallback = preferredFallback,
+            )
+            val baseEff = SettingsResolver.effectiveSettings(effectiveConfig, settings, packageFilter, selfPackage)
+            val baseMode = launchBaseMode(settings)
+            val route = resolve(
+                scenes = scenes,
+                network = if (scenes.enabled) network else null,
+                config = effectiveConfig,
+                savedScheme = Scheme.normalize(savedScheme),
+                baseMode = baseMode,
+                baseSelections = selRes.selections,
+            )
+            val effectiveSettings = route.effectiveSettingsFor(baseEff)
+            val proxyView = DefaultProxyResolver.view(effectiveConfig, emptyList(), route.selections)
+            val resolvedNodeId = proxyView.selectedNodeId ?: DefaultProxyResolver.resolveNodeDown(
+                effectiveConfig, emptyList(), route.selections, effectiveConfig.defaultProxy,
+            )
+            val resolvedNodeName = resolvedNodeId?.let { nid ->
+                effectiveConfig.nodes.firstOrNull { it.id == nid }?.name
+            }
+            return NextLaunchPreview(
+                profileId = profileId,
+                profileName = profileName,
+                config = effectiveConfig,
+                mode = route.mode,
+                scheme = route.scheme,
+                sceneId = route.plan.sceneId,
+                sceneName = route.plan.sceneName,
+                sceneAppOverrides = route.plan.appOverrides,
+                sceneLanOverride = route.plan.allowLan,
+                selections = route.selections,
+                effectiveSettings = effectiveSettings,
+                proxyView = proxyView,
+                resolvedNodeId = resolvedNodeId,
+                resolvedNodeName = resolvedNodeName,
+                usesPendingUpdate = usesPending,
+                missingNodeNotice = selRes.missingNodeNotice,
+                fallbackNotice = route.plan.fallbackNotice,
             )
         }
     }

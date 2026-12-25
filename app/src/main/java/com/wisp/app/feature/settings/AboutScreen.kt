@@ -89,7 +89,8 @@ internal fun AboutScreen(
     val scope = rememberCoroutineScope()
     var showLicense by rememberSaveable { mutableStateOf(false) }
     var checkingUpdate by remember { mutableStateOf(false) }
-    var updateStatus by remember { mutableStateOf<String?>(null) }
+    var upToDate by remember { mutableStateOf(false) }
+    var availableRelease by remember { mutableStateOf<UpdateReleaseInfo?>(null) }
 
     if (showLicense) {
         LicenseScreen { showLicense = false }
@@ -100,22 +101,23 @@ internal fun AboutScreen(
     fun checkUpdate() {
         if (checkingUpdate) return
         checkingUpdate = true
-        updateStatus = "检查中…"
+        upToDate = false
         scope.launch {
             val res = graph.updater.checkLatest(BuildConfig.VERSION_NAME)
             checkingUpdate = false
             when (res) {
                 is UpdateCheckResult.UpToDate -> {
-                    updateStatus = "已是最新"
+                    upToDate = true
+                    availableRelease = null
                 }
                 is UpdateCheckResult.Available -> {
-                    updateStatus = "新版本 v${res.release.versionName}"
+                    upToDate = false
+                    availableRelease = res.release
                     sheets.open(SheetSpec("app-update-${res.release.tag}") { ctl ->
                         AppUpdateSheet(graph = graph, release = res.release, controller = ctl)
                     })
                 }
                 is UpdateCheckResult.Error -> {
-                    updateStatus = null
                     Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
                 }
             }
@@ -180,19 +182,34 @@ internal fun AboutScreen(
 
         Spacer(Modifier.height(14.dp))
 
-        // Clean links & in-app GitHub Releases updater (no external arrow on GitHub row per user preference)
+        // Ordered cleanly: in-place updater (clean tap row, no chevron/capsule) -> license -> GitHub anchor at bottom
         Panel(padding = PaddingValues(0.dp)) {
             WispRow(
                 title = "检查更新",
-                value = updateStatus,
+                value = when {
+                    checkingUpdate -> "检查中"
+                    availableRelease != null -> "发现新版本 v${availableRelease!!.versionName}"
+                    upToDate -> "已是最新"
+                    else -> null
+                },
+                valueColor = if (availableRelease != null) c.accent else c.mid,
                 leading = { RowSymbol(WispIcons.Refresh, tint = c.mid) },
-                trailing = if (checkingUpdate) { { SmallSpinner(size = 16.dp) } } else null,
+                chevron = false,
+                trailing = if (checkingUpdate) {
+                    { SmallSpinner(size = 16.dp) }
+                } else null,
                 onClick = ::checkUpdate,
             )
             InsetDivider(start = 56.dp)
             WispRow(
+                title = "开源许可",
+                value = "GPL-3.0",
+                leading = { RowSymbol(WispIcons.Shield, tint = c.mid) },
+                onClick = { showLicense = true },
+            )
+            InsetDivider(start = 56.dp)
+            WispRow(
                 title = "开源仓库",
-                subtitle = "github.com/wispway/wisp",
                 leading = {
                     Box(
                         modifier = Modifier
@@ -215,13 +232,6 @@ internal fun AboutScreen(
                     runCatching { context.startActivity(intent) }
                         .onFailure { Toast.makeText(context, "未找到可用的浏览器应用", Toast.LENGTH_SHORT).show() }
                 },
-            )
-            InsetDivider(start = 56.dp)
-            WispRow(
-                title = "开源许可",
-                value = "GPL-3.0",
-                leading = { RowSymbol(WispIcons.Shield, tint = c.mid) },
-                onClick = { showLicense = true },
             )
         }
     }

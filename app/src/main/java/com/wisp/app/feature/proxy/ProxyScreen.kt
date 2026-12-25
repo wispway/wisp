@@ -140,8 +140,12 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
             else -> com.wisp.app.data.NodeRegionClassifier.FILTER_ALL
         }
     }
+    val qualityState by graph.nodeQualityStore.state.collectAsStateWithLifecycle()
+    val qualityById = remember(qualityState, config.id) {
+        graph.nodeQualityStore.summariesFor(config.id)
+    }
     val hideUnmeasured = hideUnreachable && config.nodes.size > 1
-    val shownNodes = remember(config, query, sortMode, hideUnmeasured, effectiveRegionFilter, ranking, connectivity.catalog, prefMap) {
+    val shownNodes = remember(config, query, sortMode, hideUnmeasured, effectiveRegionFilter, ranking, connectivity.catalog, prefMap, qualityById) {
         val q = query.trim()
         val textFiltered = if (q.isEmpty()) config.nodes else config.nodes.filter {
             it.name.contains(q, ignoreCase = true) || it.server.contains(q, ignoreCase = true) ||
@@ -159,10 +163,28 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
         )
         val ordered = when (sortMode) {
             1 -> regionFiltered.sortedBy { it.name.lowercase() }
-            2 -> regionFiltered.sortedBy { node ->
-                val key = connectivity.catalog.keyFor(config.id, node)
-                (ranking[key] as? SpeedState.Success)?.delayMs ?: Int.MAX_VALUE
-            }
+            2 -> regionFiltered.sortedWith(
+                compareBy<Node> { node ->
+                    val key = connectivity.catalog.keyFor(config.id, node)
+                    val live = ranking[key]
+                    val q = qualityById[node.id]
+                    when {
+                        live is SpeedState.Success && q?.stability != com.wisp.app.data.NodeStability.POOR -> 0
+                        live is SpeedState.Success -> 1
+                        q?.stability == com.wisp.app.data.NodeStability.STABLE && q.medianLatencyMs != null -> 2
+                        q == null || q.stability == com.wisp.app.data.NodeStability.UNKNOWN -> 3
+                        q.stability == com.wisp.app.data.NodeStability.FLAKY -> 4
+                        else -> 5
+                    }
+                }
+                    .thenBy { node ->
+                        val key = connectivity.catalog.keyFor(config.id, node)
+                        (ranking[key] as? SpeedState.Success)?.delayMs
+                            ?: qualityById[node.id]?.medianLatencyMs
+                            ?: Int.MAX_VALUE
+                    }
+                    .thenByDescending { node -> qualityById[node.id]?.successRate ?: 0.5f },
+            )
             else -> regionFiltered
         }
         ordered.sortedWith(
@@ -343,12 +365,14 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
                     item(key = "single-node-minimal") {
                         val node = shownNodes.single()
                         val st = speed[node.id]
+                        val qHint = qualityById[node.id]?.warningLabel
                         Panel(padding = PaddingValues(0.dp)) {
                             WispRow(
                                 title = node.name,
                                 subtitle = nodeProtocolLabel(node).uppercase(),
-                                value = (st as? SpeedState.Success)?.delayMs?.let { "$it ms" },
-                                valueColor = c.accent,
+                                value = (st as? SpeedState.Success)?.delayMs?.let { "$it ms" }
+                                    ?: if (st is SpeedState.Failed) "不可达" else qHint,
+                                valueColor = if (st is SpeedState.Success) c.accent else c.warn,
                                 onClick = { openDetail(node) },
                             )
                         }
@@ -361,6 +385,7 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
                         choiceIds = choiceIds,
                         prefMap = prefMap,
                         speed = speed,
+                        qualityById = qualityById,
                         onSelectNode = { node ->
                             graph.controller.selectGroupMember(config.id, view.groupId, node.id, node, requireDefault = true)
                         },
@@ -396,6 +421,7 @@ private fun LazyListScope.surgeNodeTileGrid(
     choiceIds: Set<String>,
     prefMap: Map<String, NodePref>,
     speed: Map<String, SpeedState>,
+    qualityById: Map<String, com.wisp.app.data.NodeQualitySummary> = emptyMap(),
     onSelectNode: (Node) -> Unit,
     onOpenDetail: (Node) -> Unit,
 ) {
@@ -421,6 +447,7 @@ private fun LazyListScope.surgeNodeTileGrid(
                     favorite = np?.favorite == true,
                     delayMs = (st as? SpeedState.Success)?.delayMs,
                     down = st is SpeedState.Failed,
+                    qualityHint = if (st is SpeedState.Success || st is SpeedState.Failed) null else qualityById[node.id]?.warningLabel,
                     nested = false,
                     onClick = {
                         if (selectable && !selected) onSelectNode(node)
@@ -445,6 +472,7 @@ internal fun SurgeNodeTile(
     favorite: Boolean = false,
     delayMs: Int? = null,
     down: Boolean = false,
+    qualityHint: String? = null,
     nested: Boolean = true,
     onClick: () -> Unit,
     onMore: (() -> Unit)? = null,
@@ -552,6 +580,9 @@ internal fun SurgeNodeTile(
                             else -> c.warn
                         }
                         Text("$delayMs ms", style = WispType.badge.copy(fontSize = 10.5.sp), color = msColor)
+                    }
+                    !qualityHint.isNullOrBlank() -> {
+                        Text(qualityHint, style = WispType.badge.copy(fontSize = 10.sp), color = c.warn.copy(alpha = 0.85f))
                     }
                 }
             }

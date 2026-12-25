@@ -55,7 +55,7 @@ object NodeRegionClassifier {
         return if (REGION_OTHER in counts) named + REGION_OTHER else named
     }
 
-    /** Filters by region/favorite/hideUnreachable and sorts (pinned first, optional latency ascending). */
+    /** Filters by region/favorite/hideUnreachable and sorts (pinned first, optional latency + reliability ascending). */
     fun filterAndSort(
         nodes: List<Node>,
         filterKey: String,
@@ -63,6 +63,7 @@ object NodeRegionClassifier {
         speedById: Map<String, SpeedState>,
         sortByLatency: Boolean,
         hideUnreachable: Boolean,
+        qualityById: Map<String, NodeQualitySummary> = emptyMap(),
     ): List<Node> {
         val filtered = nodes.filter { node ->
             val pref = prefsById[node.id]
@@ -78,14 +79,23 @@ object NodeRegionClassifier {
         return filtered.sortedWith(
             compareByDescending<Node> { prefsById[it.id]?.pinned == true }
                 .thenBy { node ->
-                    when (speedById[node.id]) {
-                        is SpeedState.Success -> 0
-                        else -> 1
+                    val live = speedById[node.id]
+                    val quality = qualityById[node.id]
+                    when {
+                        live is SpeedState.Success && quality?.stability != NodeStability.POOR -> 0
+                        live is SpeedState.Success -> 1
+                        quality?.stability == NodeStability.STABLE && quality.medianLatencyMs != null -> 2
+                        quality == null || quality.stability == NodeStability.UNKNOWN -> 3
+                        quality.stability == NodeStability.FLAKY -> 4
+                        else -> 5
                     }
                 }
                 .thenBy { node ->
-                    (speedById[node.id] as? SpeedState.Success)?.delayMs ?: Int.MAX_VALUE
+                    (speedById[node.id] as? SpeedState.Success)?.delayMs
+                        ?: qualityById[node.id]?.medianLatencyMs
+                        ?: Int.MAX_VALUE
                 }
+                .thenByDescending { node -> qualityById[node.id]?.successRate ?: 0.5f }
                 .thenBy { it.name.lowercase() },
         )
     }

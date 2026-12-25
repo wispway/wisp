@@ -190,6 +190,43 @@ class PolicyStore(filesDir: File) {
             )
         }
 
+    suspend fun migrateNodeIds(profileId: String, remap: Map<String, String>): Boolean {
+        if (remap.isEmpty()) return true
+        fun remapTarget(target: String): String {
+            if (target.startsWith("NODE:")) {
+                val id = target.removePrefix("NODE:")
+                val mapped = remap[id] ?: return target
+                return com.wisp.core.policy.PolicyTargets.node(mapped)
+            }
+            return remap[target] ?: target
+        }
+        return mutate { st ->
+            val current = st.profiles[profileId] ?: return@mutate st
+            var changed = false
+            val nextRules = current.personalRules.map { rule ->
+                val mapped = remapTarget(rule.target)
+                if (mapped != rule.target) {
+                    changed = true
+                    rule.copy(target = mapped)
+                } else rule
+            }
+            val nextApps = LinkedHashMap<String, String>(current.appPolicies.size)
+            for ((pkg, target) in current.appPolicies) {
+                val mapped = remapTarget(target)
+                if (mapped != target) {
+                    changed = true
+                    nextApps[pkg] = mapped
+                } else {
+                    nextApps[pkg] = target
+                }
+            }
+            if (!changed) st
+            else st.copy(
+                profiles = st.profiles + (profileId to current.copy(personalRules = nextRules, appPolicies = nextApps)),
+            )
+        }
+    }
+
     suspend fun clearProfile(profileId: String): Boolean =
         mutate { st ->
             val nextSets = st.customRuleSets.filterNot { it.profileId == profileId }

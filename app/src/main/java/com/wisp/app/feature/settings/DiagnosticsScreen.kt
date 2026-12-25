@@ -79,7 +79,11 @@ internal suspend fun AppGraph.diagnoseCurrent(onProgress: (String) -> Unit): Dia
  * shows the conclusion and actionable failures first and the details below.
  */
 @Composable
-fun DiagnosticsScreen(graph: AppGraph, onBack: () -> Unit) {
+fun DiagnosticsScreen(
+    graph: AppGraph,
+    sheets: com.wisp.app.ui.SheetController? = null,
+    onBack: () -> Unit,
+) {
     val c = LocalWispColors.current
     val scope = rememberCoroutineScope()
     val state by graph.controller.state.collectAsStateWithLifecycle()
@@ -131,6 +135,11 @@ fun DiagnosticsScreen(graph: AppGraph, onBack: () -> Unit) {
         title = "网络诊断",
         onBack = onBack,
     ) {
+        SiteDiagnosisSection(
+            graph = graph,
+            sheets = sheets,
+            modifier = Modifier.padding(bottom = 14.dp),
+        )
         when {
             running -> Panel(padding = PaddingValues(0.dp), modifier = Modifier.fillMaxWidth()) {
                 Row(

@@ -164,6 +164,7 @@ fun HomeScreen(
     val rawUsage by graph.usageStore.state.collectAsStateWithLifecycle()
     val usage = remember(rawUsage) { graph.usageStore.snapshot() }
     val nodePrefs by graph.nodePrefs.state.collectAsStateWithLifecycle()
+    val nextPreview by graph.controller.nextLaunchPreview.collectAsStateWithLifecycle()
     val favCount = remember(nodePrefs) {
         nodePrefs.profiles.values.sumOf { map -> map.values.count { it.favorite } }
     }
@@ -306,9 +307,10 @@ fun HomeScreen(
                     }
                 }
             } else {
+                val launchSubtitle = nextPreview?.takeIf { it.profileId == config.id }?.heroSubtitle
+                    ?: "${summary?.name ?: config.name} · ${if (direct) "直连模式" else view.label}"
                 SlideToStartCard(
-                    profileName = summary?.name ?: config.name,
-                    nodeLabel = if (direct) "直连模式" else view.label,
+                    subtitle = launchSubtitle,
                     onStart = { graph.controller.requestConnect() },
                 )
             }
@@ -433,14 +435,21 @@ fun HomeScreen(
             modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            val previewMatch = nextPreview?.takeIf { !live && it.profileId == config.id }
             val routeSub = when {
                 live && state.activeSceneName != null && state.activeSceneOverridden -> "${state.activeSceneName} · 已覆盖"
                 live && state.activeSceneName != null -> "场景 · ${state.activeSceneName}"
                 live -> state.recovery.networkLabel ?: "已连接网络"
+                previewMatch?.sceneName != null -> "场景 · ${previewMatch.sceneName}"
                 else -> summary?.name ?: config.name
             }
+            val bentoMode = when {
+                live -> state.activeMode ?: state.mode
+                previewMatch?.sceneName != null -> previewMatch.mode
+                else -> state.mode
+            }
             OutboundBentoCard(
-                modeLabel = "${(if (live) state.activeMode ?: state.mode else state.mode).label()}模式",
+                modeLabel = "${bentoMode.label()}模式",
                 networkLabel = routeSub,
                 active = live,
                 onClick = {
@@ -493,11 +502,52 @@ fun HomeScreen(
     }
 }
 
-/** The drag threshold stays at 62%; a tap uses the same launch path. */
+private data class FluidParticle(
+    val laneY: Float,
+    val phaseOffset: Float,
+    val radiusDp: Float,
+    val speedMul: Float,
+    val brightness: Float,
+    val driftAmpDp: Float,
+    val driftFreq: Float,
+)
+
+private val WispWakeParticles: List<FluidParticle> = run {
+    // Stratified 2D jittered field (5 height strata x 14 slots = 70 fluid micro-particles):
+    // guarantees rich, full-height luminous coverage behind the thumb with zero diagonal banding or pixel grids.
+    val rng = java.util.Random(20260515L)
+    val rows = 5
+    val cols = 14
+    buildList(rows * cols) {
+        for (r in 0 until rows) {
+            for (c in 0 until cols) {
+                val baseY = (r + 0.5f) / rows.toFloat()
+                val jitterY = (rng.nextFloat() - 0.5f) * (0.78f / rows.toFloat())
+                val basePhase = (c + rng.nextFloat()) / cols.toFloat()
+                val sizeRoll = rng.nextFloat()
+                add(
+                    FluidParticle(
+                        laneY = (0.10f + (baseY + jitterY).coerceIn(0f, 1f) * 0.80f),
+                        phaseOffset = basePhase,
+                        radiusDp = 1.05f + sizeRoll * sizeRoll * 2.35f, // mostly fine dust, some bright fuller orbs
+                        speedMul = 0.65f + rng.nextFloat() * 0.75f,
+                        brightness = 0.45f + rng.nextFloat() * 0.55f,
+                        driftAmpDp = 0.8f + rng.nextFloat() * 2.0f,
+                        driftFreq = 1.1f + rng.nextFloat() * 1.8f,
+                    ),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Wisp signature fluid micro-particle wake slider (v1.5.0).
+ * Threshold stays at 62%; zero purple, zero retro pixel grids, zero animation frames while idle.
+ */
 @Composable
 private fun SlideToStartCard(
-    profileName: String,
-    nodeLabel: String,
+    subtitle: String,
     onStart: () -> Unit,
 ) {
     val c = LocalWispColors.current
@@ -628,7 +678,7 @@ private fun SlideToStartCard(
                     .height(56.dp)
                     .clip(RoundedCornerShape(28.dp))
                     .background(if (c.dark) c.tile.copy(alpha = 0.68f) else c.fieldBg.copy(alpha = 0.76f))
-                    .rowPressFeedback(onClick = { launchConnection(tap = true) }, role = Role.Button, stateDescription = "滑动或轻触启动")
+                    .rowPressFeedback(onClick = { launchConnection(tap = true) }, role = Role.Button, stateDescription = "滑动或轻触连接")
                     .pointerInput(maxDragPx, anims) {
                         detectHorizontalDragGestures(
                             onDragStart = {
@@ -663,48 +713,100 @@ private fun SlideToStartCard(
                     },
                 contentAlignment = Alignment.CenterStart,
             ) {
-                // 1. Multi-stage Luminous Charging Track + Kinetic Energy Shimmer Wave
+                // 1. Wisp Fluid Micro-Particle Wake + Translucent Luminous Energy Track (0 frames while idle!)
                 val fillWidthPx = (insetPx + dragX + handlePx).coerceAtMost(trackW)
                 if (progress > 0.005f || launching) {
-                    val shimmer = if (anims && progress > 0.08f) {
-                        rememberInfiniteTransition(label = "chargeWave").animateFloat(
-                            initialValue = -0.35f, targetValue = 1.35f,
-                            animationSpec = infiniteRepeatable(tween(1050, easing = LinearEasing), RepeatMode.Restart),
-                            label = "shimmerPhase",
-                        )
-                    } else null
+                    val particlePhase = if (anims) {
+                        rememberInfiniteTransition(label = "wispParticleWake").animateFloat(
+                            initialValue = 0f,
+                            targetValue = 1f,
+                            animationSpec = infiniteRepeatable(tween(1350, easing = LinearEasing), RepeatMode.Restart),
+                            label = "wakePhase",
+                        ).value
+                    } else 0.35f
                     val fillWidthDp = with(density) { fillWidthPx.toDp() }
-                    val fillAlphaStart = if (c.dark) 0.26f + progress * 0.24f else 0.18f + progress * 0.18f
-                    val fillAlphaEnd = if (c.dark) 0.62f + progress * 0.30f else 0.44f + progress * 0.32f
+                    val fillAlphaStart = if (c.dark) 0.14f + progress * 0.16f else 0.10f + progress * 0.12f
+                    val fillAlphaEnd = if (c.dark) 0.46f + progress * 0.28f else 0.34f + progress * 0.26f
+                    val wakeSpanPx = (insetPx + dragX + handlePx * 0.32f).coerceAtLeast(1f)
                     Box(
                         modifier = Modifier
                             .width(fillWidthDp)
                             .fillMaxHeight()
                             .clip(RoundedCornerShape(28.dp))
                             .drawBehind {
+                                // Subtle frosted-energy underglow so chasing particles stand out crisply
                                 drawRoundRect(
                                     brush = Brush.horizontalGradient(
                                         listOf(
-                                            animatedHead.copy(alpha = fillAlphaStart.coerceAtMost(0.95f)),
-                                            animatedTail.copy(alpha = fillAlphaEnd.coerceAtMost(0.96f)),
+                                            animatedHead.copy(alpha = fillAlphaStart.coerceAtMost(0.45f)),
+                                            animatedTail.copy(alpha = fillAlphaEnd.coerceAtMost(0.76f)),
                                         ),
                                     ),
                                     cornerRadius = CornerRadius(size.height / 2f, size.height / 2f),
                                 )
-                                // Kinetic energy wave racing toward the leading thumb edge
-                                if (shimmer != null) {
-                                    val bandW = size.width * 0.42f
-                                    val cx = size.width * shimmer.value
-                                    drawRect(
-                                        brush = Brush.horizontalGradient(
+                                // Leading luminous crest hugging the trailing edge of the thumb
+                                val crestCenterX = (wakeSpanPx + handlePx * 0.12f).coerceAtMost(size.width)
+                                val crestRadius = size.height * (0.68f + progress * 0.34f)
+                                drawCircle(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(
+                                            lerp(animatedTail, Color.White, if (charged) 0.42f else 0.24f)
+                                                .copy(alpha = (0.32f + progress * 0.38f).coerceAtMost(0.72f)),
+                                            Color.Transparent,
+                                        ),
+                                        center = Offset(crestCenterX, size.height * 0.5f),
+                                        radius = crestRadius,
+                                    ),
+                                    radius = crestRadius,
+                                    center = Offset(crestCenterX, size.height * 0.5f),
+                                )
+                                // Chasing fluid micro-particles: front-dense, back-sparse, bright near thumb, fading cleanly left
+                                val activeIntensity = (0.28f + progress * 0.72f).coerceIn(0f, 1f)
+                                val padY = size.height * 0.10f
+                                val usableH = (size.height - padY * 2f).coerceAtLeast(1f)
+                                for (p in WispWakeParticles) {
+                                    val u = (p.phaseOffset + particlePhase * p.speedMul) % 1f
+                                    // Exponent < 1 crowds particles naturally toward the thumb's wake front
+                                    val xNorm = Math.pow(u.toDouble(), 0.68).toFloat()
+                                    val px = xNorm * wakeSpanPx
+                                    if (px < 2f || px > size.width) continue
+                                    val proximity = Math.pow(xNorm.toDouble(), 1.45).toFloat()
+                                    // Taper smoothly at the very left entry and right behind the thumb rim
+                                    val edgeFade = ((1f - u) * 7.5f).coerceIn(0f, 1f)
+                                    val alpha = (proximity * p.brightness * activeIntensity * edgeFade *
+                                        if (c.dark) 1.05f else 0.92f).coerceIn(0f, 0.96f)
+                                    if (alpha < 0.04f) continue
+
+                                    val driftPx = kotlin.math.sin(
+                                        (u * p.driftFreq * 6.283185f + particlePhase * 6.283185f).toDouble(),
+                                    ).toFloat() * p.driftAmpDp.dp.toPx() * (0.4f + 0.6f * (1f - proximity))
+                                    val py = (padY + p.laneY * usableH + driftPx).coerceIn(padY, size.height - padY)
+                                    val baseRadius = p.radiusDp.dp.toPx() * (0.72f + proximity * 0.52f)
+                                    val particleColor = lerp(animatedHead, animatedTail, xNorm)
+                                    val coreColor = lerp(
+                                        particleColor,
+                                        Color.White,
+                                        (0.22f + proximity * if (charged) 0.55f else 0.42f).coerceAtMost(0.80f),
+                                    )
+                                    // Soft radial micro-halo
+                                    val haloR = baseRadius * 2.45f
+                                    drawCircle(
+                                        brush = Brush.radialGradient(
                                             colors = listOf(
-                                                Color.Transparent,
-                                                Color.White.copy(alpha = (0.16f + progress * 0.22f).coerceAtMost(0.38f)),
+                                                particleColor.copy(alpha = (alpha * 0.44f).coerceAtMost(0.46f)),
                                                 Color.Transparent,
                                             ),
-                                            startX = cx - bandW,
-                                            endX = cx + bandW,
+                                            center = Offset(px, py),
+                                            radius = haloR,
                                         ),
+                                        radius = haloR,
+                                        center = Offset(px, py),
+                                    )
+                                    // Luminous crisp fluid orb core
+                                    drawCircle(
+                                        color = coreColor.copy(alpha = alpha),
+                                        radius = baseRadius,
+                                        center = Offset(px, py),
                                     )
                                 }
                             },
@@ -749,14 +851,14 @@ private fun SlideToStartCard(
                     verticalArrangement = Arrangement.Center,
                 ) {
                     Text(
-                        text = "滑动启动",
+                        text = "滑动连接",
                         style = WispType.bodyStrong.copy(fontSize = 16.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.2.sp),
                         color = c.ink,
                         maxLines = 1,
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        "$profileName · $nodeLabel",
+                        subtitle,
                         style = WispType.caption,
                         color = c.mid,
                         maxLines = 1,

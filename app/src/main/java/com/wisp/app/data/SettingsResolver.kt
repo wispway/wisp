@@ -87,12 +87,14 @@ object SettingsResolver {
 
     /**
      * Keep valid manual selections; if a node was renamed or re-ID'd with identical parameters,
-     * seamlessly migrate to the unique successor; if truly gone, report an actionable notice.
+     * seamlessly migrate to the unique successor; if truly gone, optionally choose a quality/region
+     * fallback and report an actionable notice.
      */
     fun cleanSelections(
         config: WispConfig,
         saved: Map<String, String>,
         previousConfig: WispConfig? = null,
+        preferredFallback: ((lostNode: com.wisp.core.model.Node?, candidates: List<String>, config: WispConfig) -> String?)? = null,
     ): SelectionResult {
         val nodeRemap = reconcileNodeIdMap(previousConfig, config)
         val previousDefault = previousConfig?.takeIf { it.id == config.id && it.defaultProxy == config.defaultProxy }
@@ -107,6 +109,7 @@ object SettingsResolver {
 
         for (group in config.groups) {
             // An implicit first member may disappear too. Report it without pinning a manual choice.
+            val wasExplicit = group.id in saved
             val chosen = saved[group.id] ?: previousDefault?.takeIf {
                 group.id == config.defaultProxy && group.type == GroupType.SELECT && it in prevNodesById &&
                     it !in group.members && nodeRemap[it] !in group.members
@@ -124,8 +127,14 @@ object SettingsResolver {
                 cleaned[group.id] = remapped
                 continue
             }
-            val lostName = prevNodesById[chosen]?.name ?: chosen
-            val fallbackId = group.members.firstOrNull()
+            val lostNode = prevNodesById[chosen]
+            val lostName = lostNode?.name ?: chosen
+            val smartFallback = preferredFallback?.invoke(lostNode, group.members, config)
+                ?.takeIf { it in group.members }
+            val fallbackId = smartFallback ?: group.members.firstOrNull()
+            if (wasExplicit && smartFallback != null && smartFallback != group.members.firstOrNull()) {
+                cleaned[group.id] = smartFallback
+            }
             val fallbackLabel = fallbackId?.let { id ->
                 nextNodesById[id]?.name ?: nextGroupsById[id]?.name ?: if (id == com.wisp.core.model.Targets.DIRECT) "直连" else id
             } ?: "默认节点"

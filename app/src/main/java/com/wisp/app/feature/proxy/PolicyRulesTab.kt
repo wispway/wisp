@@ -538,10 +538,24 @@ private fun PolicyQueryPanel(
     var queryAppLabel by rememberSaveable(profileId) { mutableStateOf("") }
     var expanded by rememberSaveable(profileId) { mutableStateOf(false) }
     val live = state.phase == ConnPhase.CONNECTED && state.runningProfileId == profileId
-    val mode = if (live) state.activeMode ?: state.mode else state.mode
+    val previewFlow by graph.controller.nextLaunchPreview.collectAsStateWithLifecycle()
+    val preview = previewFlow?.takeIf { !live && it.profileId == profileId }
+    val evalConfig = preview?.config ?: config
+    val evalMode = when {
+        live -> state.activeMode ?: state.mode
+        preview != null -> preview.mode
+        else -> com.wisp.app.service.network.SessionRouting.launchBaseMode(settings)
+    }
+    val evalScheme = when {
+        live -> scheme
+        preview != null -> preview.scheme
+        else -> scheme
+    }
     val applied = if (live) state.appliedPolicy else null
-    val eff = (if (live) state.appliedEffective else state.desiredEffective) ?: remember(config, settings) {
-        SettingsResolver.effectiveSettings(config, settings)
+    val eff = when {
+        live -> state.appliedEffective ?: SettingsResolver.effectiveSettings(evalConfig, settings)
+        preview != null -> preview.effectiveSettings
+        else -> state.desiredEffective ?: SettingsResolver.effectiveSettings(evalConfig, settings)
     }
     val tempItems by graph.temporaryRuleStore.items.collectAsStateWithLifecycle()
     val activeTemp = remember(tempItems, profileId, graph.temporaryRuleStore.currentSessionToken()) {
@@ -549,12 +563,17 @@ private fun PolicyQueryPanel(
     }
     val policyStateForQuery by graph.policyStore.state.collectAsStateWithLifecycle()
     val customSets = policyStateForQuery.customRuleSets
-    val result = remember(config, scheme, mode, policy, globalPolicy, ads, customSets, eff, query, queryApp, applied, activeTemp) {
+    val sceneAppOverrides = preview?.sceneAppOverrides.orEmpty()
+    val sceneName = if (live) state.activeSceneName else preview?.sceneName
+    val result = remember(
+        evalConfig, evalScheme, evalMode, policy, globalPolicy, ads, customSets, eff, query, queryApp,
+        applied, activeTemp, sceneAppOverrides, sceneName,
+    ) {
         if (query.isBlank()) null
         else PolicyQuery.evaluate(
-            config = config,
-            mode = mode,
-            scheme = scheme,
+            config = evalConfig,
+            mode = evalMode,
+            scheme = evalScheme,
             policy = policy,
             adSettings = ads,
             settings = eff,
@@ -563,6 +582,8 @@ private fun PolicyQueryPanel(
             temporaryRules = activeTemp,
             globalPolicy = globalPolicy,
             customRuleSets = customSets,
+            sceneAppOverrides = sceneAppOverrides,
+            sceneName = sceneName,
         )
     }
 
@@ -605,8 +626,14 @@ private fun PolicyQueryPanel(
             if (queryError != null) {
                 Text(queryError, style = WispType.label, color = c.warn)
             } else {
+                val contextTag = when {
+                    live && !sceneName.isNullOrBlank() -> "当前 · $sceneName"
+                    live -> "当前预计"
+                    preview != null -> preview.contextLabel
+                    else -> "下次连接"
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (live) "当前预计" else if (mode == ProxyMode.DIRECT) "当前模式" else "下次连接", style = WispType.caption, color = c.mid)
+                    Text(contextTag, style = WispType.caption, color = c.mid)
                     Spacer(Modifier.width(10.dp))
                     Text(
                         result.targetLabel,
@@ -615,6 +642,29 @@ private fun PolicyQueryPanel(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Spacer(Modifier.weight(1f))
+                    RowAction(
+                        text = "实测该网站",
+                        onClick = {
+                            val hostToTest = query.trim()
+                            sheets.open(SheetSpec("site-diag-$profileId-$hostToTest") { ctl ->
+                                com.wisp.app.feature.settings.SiteDiagnosisSheet(
+                                    graph = graph,
+                                    profileId = profileId,
+                                    initialHost = hostToTest,
+                                    appPackage = queryApp.ifEmpty { null },
+                                    controller = ctl,
+                                    onSwitchNode = if (evalConfig.nodes.size > 1) {
+                                        {
+                                            sheets.open(SheetSpec("default-proxy") { pickCtl ->
+                                                DefaultProxyPicker(graph, profileId, pickCtl)
+                                            })
+                                        }
+                                    } else null,
+                                )
+                            })
+                        },
                     )
                 }
                 Spacer(Modifier.height(3.dp))

@@ -48,6 +48,7 @@ class AppGraph(val app: Application) {
     val store = ProfileStore(app.filesDir)
     val maintenanceStore = MaintenanceStore(app.filesDir)
     val nodePrefs = NodePrefsStore(app.filesDir)
+    val nodeQualityStore = com.wisp.app.data.NodeQualityStore(app.filesDir)
     val usageStore = UsageStore(app.filesDir)
     val appUsageStore = com.wisp.app.data.AppUsageStore(app.filesDir)
     val networkSceneStore = com.wisp.app.data.NetworkSceneStore(app.filesDir)
@@ -103,6 +104,7 @@ class AppGraph(val app: Application) {
         customRuleSetService = customRuleSetService,
         appUsageStore = appUsageStore,
         networkSceneStore = networkSceneStore,
+        nodeQualityStore = nodeQualityStore,
     )
     /** Cross-profile manual connectivity test over the isolated `:probe` process (PRD §3.7 A). */
     val connectivityTester = ConnectivityTester(
@@ -123,6 +125,9 @@ class AppGraph(val app: Application) {
         addressChecker = { url -> http.checkSubscriptionAddress(url) },
         networkEnv = networkEnv,
         catalogChanges = merge(repository.index, nodePrefs.state),
+        onNodeMeasured = { profileId, nodeId, ok, latencyMs ->
+            scope.launch { nodeQualityStore.record(profileId, nodeId, ok, latencyMs) }
+        },
     )
     val ready = CompletableDeferred<Unit>()
 
@@ -141,6 +146,7 @@ class AppGraph(val app: Application) {
                 runCatching { temporaryRuleStore.initialize() }
                 runCatching { maintenanceStore.initialize() }
                 runCatching { nodePrefs.initialize() }
+                runCatching { nodeQualityStore.initialize() }
                 runCatching { usageStore.initialize() }
                 runCatching { appUsageStore.initialize() }
                 val legacySettings = runCatching { settingsStore.current() }.getOrNull()
