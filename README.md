@@ -15,7 +15,7 @@
   <a href="https://github.com/wispway/wisp/actions/workflows/ci.yml">
     <img src="https://img.shields.io/github/actions/workflow/status/wispway/wisp/ci.yml?branch=main&style=flat-square&label=CI" alt="CI" />
   </a>
-  <img src="https://img.shields.io/badge/Android-8.0%2B%20ARM64-30D158?style=flat-square" alt="Android 8.0+ ARM64" />
+  <img src="https://img.shields.io/badge/Android-8.0%2B%20Multi--ABI-007AFF?style=flat-square" alt="Android 8.0+ Multi-ABI" />
   <img src="https://img.shields.io/badge/Core-sing--box%201.14.10-1C1C1E?style=flat-square" alt="sing-box 1.14.10" />
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-GPL--3.0-007AFF?style=flat-square" alt="GPL-3.0" />
@@ -65,7 +65,8 @@
 | 模块 | 说明 |
 | :--- | :--- |
 | **网络场景自动化** | 按指定 Wi-Fi、任意 Wi-Fi、移动数据或其他网络自动切换分流方案、路由模式、默认线路、应用例外与局域网共享；支持手动临时覆盖与离网自动恢复 |
-| **实时连接与专项排查** | 按应用或按连接查看实时流量与命中的分流规则，支持搜索、筛选和断开连接；内置纯内存「应用专项排查」，短时汇总访问目标、就地修改分流并对比调整前后出口 |
+| **跨配置附加节点** | 在主力订阅下按需引用其他配置的单个节点（仅引用节点，不复制凭据、不引入对方规则与 DNS），个人规则与应用分流可直接指定；来源更新改名时按参数指纹自动跟随，失效安全回退默认代理 |
+| **实时连接与诊断闭环** | 按应用或按连接查看实时流量、近期结束短连接与命中规则，支持「仅看改后新连接」验证；连接详情一键进入「指定网站诊断」，并保留纯内存「应用专项排查」 |
 | **按应用流量统计** | 提供今日、本周、本月应用流量排行，区分代理流量与直连流量占比；无法归属的系统或息屏差额单独如实展示，仅存汇总字节，不记录访问域名 |
 | **分层个人分流与临时策略** | 支持智能分流、通用与单配置两层个人规则、广告拦截、自定义远程规则集，以及 15 分钟 / 1 小时 / 本次连接的临时应用策略 |
 | **专业网络能力** | 支持局域网 HTTP / SOCKS5 混合代理共享、原生本地 Host 映射、国内外加密 DNS（DoH）一键预设与按需代理出口查询 |
@@ -88,8 +89,8 @@
 
 | 渠道 | 架构与系统要求 | 说明 |
 | :--- | :--- | :--- |
-| **[GitHub Releases](https://github.com/wispway/wisp/releases)** | Android 8.0+ · `arm64-v8a` | 正式 v2 / v3 签名包，同证书版本可直接覆盖升级 |
-| **应用内云更新** | 已安装正式签名版 | 在「设置 → 关于 → 检查更新」直接下载，自动校验 SHA-256、包名、版本号与签名证书后拉起安装 |
+| **[GitHub Releases](https://github.com/wispway/wisp/releases)** | Android 8.0+ · `arm64-v8a` / `armeabi-v7a` / `x86_64` | 正式 v2 / v3 签名分架构包（主流设备选 `arm64-v8a`），同证书版本可直接覆盖升级 |
+| **应用内云更新** | 已安装正式签名版 | 在「设置 → 关于 → 检查更新」按本机 CPU 架构自动匹配安装包，校验 SHA-256、包名、版本号与签名证书后拉起安装 |
 
 完整的各版本变更记录请查看 **[更新日志（CHANGELOG）](CHANGELOG.md)** 与 **[GitHub Releases](https://github.com/wispway/wisp/releases)**。
 
@@ -103,7 +104,7 @@
 # 1. 获取并校验固定版本的 libbox.aar（sing-box 1.14.10）
 bash scripts/fetch-libbox.sh
 
-# 2. 运行测试、静态检查并构建安装包
+# 2. 运行测试、静态检查并构建安装包（追加 -PwispAbiSplits 可一次产出全架构分包）
 ./gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
 ```
 
