@@ -53,7 +53,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wisp.app.AppGraph
 import com.wisp.app.data.AppSettings
-import com.wisp.app.data.DefaultProxyResolver
 import com.wisp.app.data.LogLine
 import com.wisp.app.data.LogStore
 import com.wisp.app.service.ConnPhase
@@ -62,9 +61,9 @@ import com.wisp.app.service.RunState
 import com.wisp.app.feature.proxy.PersonalRuleSheet
 import com.wisp.app.feature.proxy.ruleDraftForDestination
 import com.wisp.app.service.formatBytes
-import com.wisp.app.ui.ActivityCard
 import com.wisp.app.ui.Chevron
 import com.wisp.app.ui.GroupTitle
+import com.wisp.app.ui.IconTool
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.Panel
 import com.wisp.app.ui.Pressable
@@ -79,6 +78,7 @@ import com.wisp.app.ui.SheetRow
 import com.wisp.app.ui.SheetSpec
 import com.wisp.app.ui.WispAlert
 import com.wisp.app.ui.WispPage
+import com.wisp.app.ui.WispRow
 import com.wisp.app.ui.ChoiceChip
 import com.wisp.app.ui.WispType
 import com.wisp.app.ui.formatDurationHms
@@ -92,10 +92,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Connections & logs page (PRD §3.3 A/B, docs/preview light3):
- * - one top segment switches 活动连接 / 日志
- * - activity card (same component as home, no strip) + list of active connections with actual route
- * - tapping a connection opens its detail sheet with a dangerous "关闭连接" action
+ * Connections & logs page (PRD §3.3 A/B, §3.8 B):
+ * - Connected: active connections first (no duplicate home trend card); usage collapses to one row.
+ * - Disconnected: original usage stats stay visible, logs remain one tap away, no empty filter bars.
+ * - Search & outbound filter expand on demand and clear in one tap.
  */
 @Composable
 fun ConnectionsLogsScreen(
@@ -108,39 +108,35 @@ fun ConnectionsLogsScreen(
         androidx.activity.compose.BackHandler(onBack = { showLogs = false })
         WispPage(
             title = "日志",
-            actions = { com.wisp.app.ui.IconTool(WispIcons.Back, "返回连接", onClick = { showLogs = false }) },
+            actions = { IconTool(WispIcons.Back, "返回连接", onClick = { showLogs = false }) },
         ) {
             LogsTab(graph)
         }
         return
     }
     val live = state.phase == ConnPhase.CONNECTED
-    val anims = com.wisp.app.ui.LocalWispAnimationsEnabled.current
     WispPage(title = "连接", actions = { RowAction("日志", { showLogs = true }) }) {
-        androidx.compose.animation.AnimatedVisibility(
-            visible = live,
-            enter = if (anims) {
-                androidx.compose.animation.expandVertically(
-                    animationSpec = androidx.compose.animation.core.spring(stiffness = 360f, dampingRatio = 0.92f),
-                    expandFrom = Alignment.Top,
-                ) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180))
-            } else androidx.compose.animation.EnterTransition.None,
-            exit = if (anims) {
-                androidx.compose.animation.shrinkVertically(
-                    animationSpec = androidx.compose.animation.core.spring(stiffness = 420f, dampingRatio = 0.95f),
-                    shrinkTowards = Alignment.Top,
-                ) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(150))
-            } else androidx.compose.animation.ExitTransition.None,
-        ) {
-            Column(Modifier.fillMaxWidth()) {
-                LiveTrafficCard(graph, state)
-                Spacer(Modifier.height(14.dp))
-            }
-        }
-        GroupTitle("流量统计", Modifier.padding(start = 0.dp, top = 0.dp))
-        UsageTab(graph)
         if (live) {
             ActiveConnectionsList(graph, state, sheets)
+            Spacer(Modifier.height(12.dp))
+            var usageExpanded by rememberSaveable { mutableStateOf(false) }
+            val rawUsage by graph.usageStore.state.collectAsStateWithLifecycle()
+            val usage = remember(rawUsage) { graph.usageStore.snapshot() }
+            Panel(padding = PaddingValues(0.dp)) {
+                WispRow(
+                    title = "流量统计",
+                    value = "今日 ${formatBytes(usage.day.up + usage.day.down)}",
+                    chevron = true,
+                    onClick = { usageExpanded = !usageExpanded },
+                )
+            }
+            if (usageExpanded) {
+                Spacer(Modifier.height(8.dp))
+                UsageTab(graph)
+            }
+        } else {
+            GroupTitle("流量统计")
+            UsageTab(graph)
         }
     }
 }
@@ -225,94 +221,128 @@ private fun UsageRow(label: String, amount: com.wisp.app.data.UsageAmount) {
 }
 
 @Composable
-private fun LiveTrafficCard(graph: AppGraph, state: RunState) {
-    val config by graph.repository.currentConfig.collectAsStateWithLifecycle()
-    val settings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = AppSettings())
-    val connectivity by graph.connectivityTester.ui.collectAsStateWithLifecycle()
-    val traffic by graph.controller.traffic.collectAsStateWithLifecycle()
-    val total by graph.connections.total.collectAsStateWithLifecycle()
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(state.phase) {
-        while (state.phase == ConnPhase.CONNECTED) {
-            now = System.currentTimeMillis()
-            delay(1_000)
-        }
-    }
-    val cfg = config
-    val nodeId: String? = remember(cfg, state.groups, settings.savedSelections) {
-        cfg?.let { DefaultProxyResolver.view(it, state.groups, settings.savedSelections[it.id].orEmpty()).selectedNodeId }
-    }
-    val latencyNode = nodeId?.let { id -> cfg?.nodes?.firstOrNull { it.id == id } }
-    val latencyProfileId = state.runningProfileId ?: cfg?.id
-    ActivityCard(
-        traffic = traffic,
-        elapsedMs = state.startedAtMs?.let { (now - it).coerceAtLeast(0) } ?: 0L,
-        connections = total,
-        latency = latencyNode?.let { connectivity.stateFor(latencyProfileId ?: it.id, it) },
-        showStrip = false,
-        onOpenConnections = null,
-        canTestLatency = !connectivity.running,
-        onTestLatency = nodeId?.let { id ->
-            latencyProfileId?.let { pid -> { graph.connectivityTester.testNode(pid, id) } }
-        },
-    )
-}
-
-@Composable
 private fun ActiveConnectionsList(graph: AppGraph, state: RunState, sheets: SheetController) {
     val c = LocalWispColors.current
     val config by graph.repository.currentConfig.collectAsStateWithLifecycle()
     val cfg = config
     val list by graph.connections.connections.collectAsStateWithLifecycle()
     val total by graph.connections.total.collectAsStateWithLifecycle()
+
     var query by rememberSaveable { mutableStateOf("") }
-    var filter by rememberSaveable { mutableIntStateOf(0) }
-    val shown = remember(list, query, filter, config) {
-        val q = query.trim()
-        list.filter { conn ->
-            (filter == 0 || outboundKind(config, conn) == filter) &&
-                (q.isEmpty() || conn.destination.contains(q, ignoreCase = true) ||
-                    conn.rule.contains(q, ignoreCase = true) ||
-                    resolveOutboundName(config, conn).contains(q, ignoreCase = true))
+    var kindFilter by rememberSaveable { mutableIntStateOf(0) }
+    var onlyPackage by rememberSaveable { mutableStateOf<String?>(null) }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var filterOpen by rememberSaveable { mutableStateOf(false) }
+
+    val filterState = remember(query, kindFilter, onlyPackage) { ConnectionFilterState(query, kindFilter, onlyPackage) }
+
+    // Resolve app labels in background via shared cache; rows render package fallback immediately.
+    val packagesKey = remember(list) { list.flatMap { it.packageNames }.distinct().sorted() }
+    var labels by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    LaunchedEffect(packagesKey) {
+        labels = graph.appLabels.resolve(packagesKey)
+    }
+
+    val shown = remember(list, filterState, labels, cfg) {
+        filterConnections(
+            list, filterState, labels,
+            kindOf = { outboundKind(cfg, it) },
+            exitLabel = { resolveOutboundName(cfg, it) },
+        )
+    }
+
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "活动连接" + when {
+                list.isEmpty() -> ""
+                shown.size == list.size -> " · ${list.size}"
+                else -> " · ${shown.size}/${list.size}"
+            },
+            style = WispType.groupLabel,
+            color = c.mid,
+            modifier = Modifier.weight(1f).padding(start = 4.dp),
+        )
+        if (filterState.isActive) {
+            RowAction("清除", onClick = {
+                query = ""
+                kindFilter = 0
+                onlyPackage = null
+                searchOpen = false
+                filterOpen = false
+            })
+        }
+        if (list.isNotEmpty() || query.isNotBlank()) {
+            IconTool(
+                WispIcons.Search,
+                if (searchOpen) "收起搜索" else "搜索连接",
+                onClick = {
+                    searchOpen = !searchOpen
+                    if (!searchOpen) query = ""
+                },
+                tint = if (searchOpen || query.isNotBlank()) c.accent else c.mid,
+            )
+        }
+        if (list.isNotEmpty() || kindFilter != 0) {
+            IconTool(
+                WispIcons.Filter,
+                "按出口类型筛选",
+                onClick = { filterOpen = !filterOpen },
+                tint = if (filterOpen || kindFilter != 0) c.accent else c.mid,
+            )
         }
     }
-    GroupTitle("活动连接" + when {
-        list.isEmpty() -> ""
-        shown.size == list.size -> " · ${list.size}"
-        else -> " · ${shown.size}/${list.size}"
-    })
-    if (list.isEmpty() && query.isEmpty() && filter == 0) {
-        HintText("暂无活动连接")
-        return
-    }
-    OutlinedTextField(
-        value = query,
-        onValueChange = { query = it },
-        placeholder = { Text("搜索目标、规则或节点", style = WispType.label, color = c.quiet) },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-        shape = RoundedCornerShape(14.dp),
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedTextColor = c.ink,
-            unfocusedTextColor = c.ink,
-            focusedContainerColor = c.panel,
-            unfocusedContainerColor = c.panel,
-            focusedBorderColor = c.accent,
-            unfocusedBorderColor = Color.Transparent,
-            cursorColor = c.accent,
-        ),
-        textStyle = WispType.label,
-    )
-    Row(
-        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        listOf(0 to "全部", 1 to "代理", 2 to "直连", 3 to "拒绝").forEach { (value, label) ->
-            ChoiceChip(text = label, selected = filter == value, onClick = { filter = value })
+
+    onlyPackage?.let { pkg ->
+        val label = list.firstOrNull { pkg in it.packageNames }?.let { appSourceText(it, labels) } ?: pkg
+        Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 8.dp)) {
+            WispRow(
+                title = "只看此应用：$label",
+                subtitle = "仅筛选当前连接 · 不同请求出口可不同",
+                value = "取消",
+                chevron = false,
+                onClick = { onlyPackage = null },
+            )
         }
     }
+    if (searchOpen) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = { Text("应用名、包名、目标或出口", style = WispType.label, color = c.quiet) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = c.ink,
+                unfocusedTextColor = c.ink,
+                focusedContainerColor = c.panel,
+                unfocusedContainerColor = c.panel,
+                focusedBorderColor = c.accent,
+                unfocusedBorderColor = Color.Transparent,
+                cursorColor = c.accent,
+            ),
+            textStyle = WispType.label,
+        )
+    }
+    if (filterOpen) {
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            listOf(0 to "全部", 1 to "代理", 2 to "直连", 3 to "拒绝").forEach { (value, label) ->
+                ChoiceChip(text = label, selected = kindFilter == value, onClick = { kindFilter = value })
+            }
+        }
+    }
+
     if (shown.isEmpty()) {
-        HintText(if (list.isEmpty()) "暂无活动连接" else "没有匹配的活动连接")
+        HintText(
+            when {
+                list.isEmpty() && !filterState.isActive -> "暂无活动连接"
+                list.isEmpty() -> "当前没有活动连接"
+                else -> "没有匹配的活动连接"
+            },
+        )
         return
     }
     Panel(padding = PaddingValues(0.dp)) {
@@ -327,18 +357,29 @@ private fun ActiveConnectionsList(graph: AppGraph, state: RunState, sheets: Shee
         }
         shown.forEachIndexed { i, conn ->
             if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
-            val route = routeLine(cfg, conn)
+            val secondary = connectionSecondaryLine(appSourceText(conn, labels), resolveOutboundName(cfg, conn))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 57.dp)
+                    .heightIn(min = 56.dp)
                     .pressFeedback(
                         role = Role.Button,
                         onClick = {
-                            sheets.open(SheetSpec("flow-${conn.id}") { ctl -> FlowSheet(graph, cfg, conn, ctl) })
+                            sheets.open(SheetSpec("flow-${conn.id}") { ctl ->
+                                FlowSheet(
+                                    graph = graph,
+                                    config = cfg,
+                                    conn = conn,
+                                    controller = ctl,
+                                    onFilterApp = { pkg ->
+                                        onlyPackage = pkg
+                                        filterOpen = false
+                                    },
+                                )
+                            })
                         },
                     )
-                    .padding(horizontal = 20.dp, vertical = 13.dp),
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
@@ -350,7 +391,7 @@ private fun ActiveConnectionsList(graph: AppGraph, state: RunState, sheets: Shee
                         overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(Modifier.height(4.dp))
-                    Text(route, style = WispType.caption, color = c.mid, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(secondary, style = WispType.caption, color = c.mid, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Spacer(Modifier.width(8.dp))
                 Chevron()
@@ -411,6 +452,7 @@ private fun FlowSheet(
     config: WispConfig?,
     conn: ConnectionUi,
     controller: SheetController,
+    onFilterApp: (String) -> Unit = {},
 ) {
     val c = LocalWispColors.current
     val list by graph.connections.connections.collectAsStateWithLifecycle()
@@ -458,20 +500,28 @@ private fun FlowSheet(
         RowDivider(Modifier.padding(horizontal = 20.dp))
         SheetRow(title = "开始时间", value = formatTime(current.createdAtMs))
         RowDivider(Modifier.padding(horizontal = 20.dp))
-        val pm = context.packageManager
-        var appLabel by remember(current.packageNames) { mutableStateOf("未知") }
+        var labelMap by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
         LaunchedEffect(current.packageNames) {
-            appLabel = if (current.packageNames.isEmpty()) "未知" else kotlinx.coroutines.withContext(Dispatchers.IO) {
-                current.packageNames.joinToString("、") { pkg ->
-                    runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
-                }
-            }
+            labelMap = graph.appLabels.resolve(current.packageNames)
         }
         SheetRow(
             title = "来源应用",
-            value = appLabel,
+            value = appSourceText(current, labelMap),
             subtitle = current.packageNames.joinToString("、").takeIf { it.isNotEmpty() },
         )
+        val onePkg = singleAppPackage(current)
+        if (onePkg != null) {
+            RowDivider(Modifier.padding(horizontal = 20.dp))
+            SheetRow(
+                title = "只看此应用",
+                subtitle = "筛选当前连接，各请求出口可不同",
+                value = "筛选",
+                onClick = {
+                    onFilterApp(onePkg)
+                    controller.close()
+                },
+            )
+        }
         RowDivider(Modifier.padding(horizontal = 20.dp))
         SheetRow(title = "源地址", value = current.source.ifBlank { "未知" })
         RowDivider(Modifier.padding(horizontal = 20.dp))

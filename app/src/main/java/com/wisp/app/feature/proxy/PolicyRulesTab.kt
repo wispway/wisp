@@ -288,7 +288,7 @@ fun RulesSection(
         )
         RowDivider(Modifier.padding(horizontal = 20.dp))
         WispRow(
-            title = "分应用策略",
+            title = "应用分流",
             enabled = supported,
             chevron = supported,
             value = when {
@@ -531,7 +531,7 @@ private fun RulesDetailSheet(
             SheetRow(title = "远程 DoH", value = com.wisp.app.data.hostOfUrl(dns.remoteDoh) ?: "未设置")
             RowDivider(Modifier.padding(horizontal = 20.dp))
             SheetRow(
-                title = "接管范围",
+                title = "代理范围",
                 value = when (dns.perAppMode) {
                     PerAppMode.ALL -> "全部应用"
                     PerAppMode.ALLOW -> "仅代理所选（${dns.allowPackages.size}）"

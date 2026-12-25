@@ -52,6 +52,7 @@ class AppGraph(val app: Application) {
     val bridge = CoreBridge(app)
     val logStore = LogStore()
     val connections = ConnectionStore()
+    val appLabels = com.wisp.app.data.AppLabelResolver(app)
     val probeTransport = KernelProbeTransport(bridge) { settingsStore.current().probeSecret.ifBlank { "wisp-local-probe" } }
     val nodeProbe = NodeProbe(probeTransport)
     val speedTester = SpeedTester(scope, nodeProbe)

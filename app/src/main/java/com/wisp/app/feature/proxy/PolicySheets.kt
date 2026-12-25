@@ -190,7 +190,7 @@ fun AppPolicySheet(graph: AppGraph, profileId: String, config: WispConfig?, sche
     val options = remember(config) { policyTargetOptions(config, includeFollow = true, includeReject = false) }
 
     fun smartDirect(pkg: String) = scheme == Scheme.SMART && pkg in PolicyEngine.smartDirectApps
-    SheetHeader(title = "分应用策略", controller = controller)
+    SheetHeader(title = "应用分流", controller = controller)
     if (pickingPkg.isNotEmpty()) {
         val app = all.firstOrNull { it.packageName == pickingPkg }
         val current = policy.appPolicies[pickingPkg] ?: "FOLLOW"
@@ -223,7 +223,7 @@ fun AppPolicySheet(graph: AppGraph, profileId: String, config: WispConfig?, sche
                 )
             }
         }
-        SheetHint("接管范围外的应用始终直连。", top = 8)
+        SheetHint("代理范围外的应用不进入 VPN，始终直连。", top = 8)
     } else {
         Column(Modifier.padding(horizontal = 16.dp)) {
             OutlinedTextField(
@@ -290,7 +290,7 @@ fun AppPolicySheet(graph: AppGraph, profileId: String, config: WispConfig?, sche
                 }
             }
         }
-        SheetHint("未指定的应用跟随规则；接管范围外始终直连。", top = 8)
+        SheetHint("未指定的应用跟随规则；代理范围外的应用始终直连。", top = 8)
     }
 
     if (confirmReset) {

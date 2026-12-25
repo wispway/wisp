@@ -111,7 +111,7 @@ fun SettingsScreen(
     WispPage(title = "设置") {
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 16.dp)) {
             WispRow(
-                title = "分应用代理",
+                title = "代理范围",
                 value = scopeLabel,
                 onClick = {
                     sheets.open(SheetSpec("settings-perapp") { ctl ->
@@ -465,7 +465,7 @@ private fun AboutLine(label: String, value: String) {
     }
 }
 
-/** 分应用代理 sheet: mode switch + searchable app list with bounded height. */
+/** 代理范围 sheet: mode switch + searchable app list with bounded height. */
 @Composable
 private fun PerAppSheet(graph: com.wisp.app.AppGraph, settings: AppSettings, connected: Boolean, controller: SheetController) {
     val context = LocalContext.current
@@ -491,7 +491,7 @@ private fun PerAppSheet(graph: com.wisp.app.AppGraph, settings: AppSettings, con
         }
     }
 
-    SheetHeader(title = "分应用代理", controller = controller)
+    SheetHeader(title = "代理范围", controller = controller)
     SheetPanel {
         listOf(
             PerAppMode.ALL to "全部应用",
