@@ -16,6 +16,7 @@ import com.wisp.core.policy.PolicyBackup
 import com.wisp.core.policy.PolicyBackupApp
 import com.wisp.core.policy.PolicyBackupProfileSection
 import com.wisp.core.policy.PolicyBackupRule
+import com.wisp.core.policy.PolicyImportApplication
 import com.wisp.core.policy.PolicyImportDecisions
 import com.wisp.core.policy.PolicyImportMode
 import com.wisp.core.policy.PolicyItemKind
@@ -26,6 +27,7 @@ import com.wisp.core.policy.PolicyTransfer
 import com.wisp.core.policy.ProfilePolicy
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
@@ -96,8 +98,8 @@ class PolicyTransferTest {
             appVersion = "0.9.0",
         )
         assertNull(globalOnly.profileSection)
-        assertEquals(2, globalOnly.globalRules.size)
-        assertEquals("UU 远程", globalOnly.globalApps.single().appLabelHint)
+        assertEquals(2, globalOnly.globalRules.orEmpty().size)
+        assertEquals("UU 远程", globalOnly.globalApps.orEmpty().single().appLabelHint)
 
         // Export with profile section includes read-only target hints, ZERO credentials or server addresses!
         val withProfile = PolicyTransfer.exportBackup(
@@ -348,5 +350,145 @@ class PolicyTransferTest {
         )
         assertEquals(1, applied.nextGlobal.personalRules.size)
         assertNull(applied.nextProfile)
+    }
+
+
+    private fun restore(
+        backup: PolicyBackup, local: ProfilePolicy = ProfilePolicy(), profile: ProfilePolicy = ProfilePolicy(),
+        mode: PolicyImportMode = PolicyImportMode.MERGE, decisions: PolicyImportDecisions = PolicyImportDecisions(),
+        supported: Boolean = true,
+    ): PolicyImportApplication {
+        val plan = PolicyTransfer.planImport(backup, local, profile, AdSettings(), newPhoneConfig, emptySet(), supported, mode)
+        var n = 0
+        return PolicyTransfer.applyPlan(plan, local, profile, AdSettings(), decisions) { "added_${++n}" }
+    }
+
+    @Test
+    fun fallbackDisplayNamesDoNotExportServerAddressesOrCredentials() {
+        val node = sourceConfig.nodes.first()
+        val config = sourceConfig.copy(name = "https://sub.example.org/?token=private", nodes = listOf(
+            node.copy(name = "${node.server}:${node.port}"),
+            sourceConfig.nodes.last().copy(name = "香港 secret-password"),
+        ))
+        val policy = ProfilePolicy(appPolicies = config.nodes.associate { "org.example.${it.id}" to PolicyTargets.node(it.id) })
+        val json = PolicyTransfer.encode(PolicyTransfer.exportBackup(ProfilePolicy(), AdSettings(), policy, config, includeProfile = true))
+        assertFalse(json.contains(node.server))
+        assertFalse(json.contains("token=private"))
+        assertFalse(json.contains("secret-password"))
+    }
+
+    @Test
+    fun missingSectionIsNotAnInstructionToClearData() {
+        val old = ProfilePolicy(listOf(PersonalRule("old", RuleTypes.DOMAIN, "keep.org", Targets.DIRECT)), mapOf("com.example.old" to Targets.REJECT))
+        val json = """{"format":"wisp-policy","version":1,"profileSection":{"personalRules":[]}}"""
+        val backup = assertIs<PolicyParseResult.Ok>(PolicyTransfer.parse(json)).backup
+        val result = restore(backup, old, old, PolicyImportMode.REPLACE)
+        assertEquals(old, result.nextGlobal)
+        assertEquals(old.appPolicies, result.nextProfile!!.appPolicies)
+        assertTrue(result.nextProfile!!.personalRules.isEmpty())
+    }
+
+    @Test
+    fun headerAloneAndOverLimitWhitespaceAreNotRestorableFiles() {
+        assertIs<PolicyParseResult.Error>(PolicyTransfer.parse("""{"format":"wisp-policy","version":1}"""))
+        val raw = """{"format":"wisp-policy","version":1,"globalRules":[]}"""
+        assertIs<PolicyParseResult.Error>(PolicyTransfer.parse(raw + " ".repeat(PolicyTransfer.MAX_IMPORT_BYTES)))
+    }
+
+    @Test
+    fun unsupportedAppRoutingDoesNotResetStoredExceptionsDuringReplace() {
+        val old = ProfilePolicy(appPolicies = mapOf("org.example.old" to Targets.DIRECT))
+        val incoming = PolicyBackup(globalApps = listOf(PolicyBackupApp("org.example.new", Targets.REJECT)))
+        assertEquals(old, restore(incoming, old, mode = PolicyImportMode.REPLACE, supported = false).nextGlobal)
+    }
+
+    @Test
+    fun mergeRetainsBackupExceptionAheadOfExistingBroadRule() {
+        val old = ProfilePolicy(listOf(PersonalRule("old", RuleTypes.DOMAIN_SUFFIX, "example.org", Targets.REJECT)))
+        for (target in listOf(PolicyTargets.PROXY, Targets.REJECT)) {
+            val backup = PolicyBackup(globalRules = listOf(
+                PolicyBackupRule(RuleTypes.DOMAIN, "api.example.org", Targets.DIRECT),
+                PolicyBackupRule(RuleTypes.DOMAIN_SUFFIX, "example.org", target),
+            ))
+            val result = restore(backup, old, decisions = PolicyImportDecisions(defaultConflict = ConflictResolution.USE_BACKUP))
+            assertEquals(listOf("api.example.org", "example.org"), result.nextGlobal.personalRules.map { it.value })
+            assertEquals("old", result.nextGlobal.personalRules.last().id)
+            assertEquals(target, result.nextGlobal.personalRules.last().target)
+        }
+    }
+
+    @Test
+    fun pausedRuleDoesNotSuppressActiveRuleAtTheSameAddress() {
+        val backup = PolicyBackup(globalRules = listOf(
+            PolicyBackupRule(RuleTypes.DOMAIN, "api.example.org", Targets.REJECT, enabled = false),
+            PolicyBackupRule(RuleTypes.DOMAIN, "api.example.org", Targets.DIRECT),
+        ))
+        for (mode in PolicyImportMode.entries) {
+            val restored = restore(backup, mode = mode).nextGlobal
+            assertEquals(listOf(false, true), restored.personalRules.map { it.enabled })
+            assertEquals(restored, restore(backup, restored).nextGlobal)
+        }
+    }
+
+    @Test
+    fun repickingLostNodeDoesNotOverrideKeepLocal() {
+        val local = ProfilePolicy(listOf(PersonalRule("old", RuleTypes.DOMAIN, "keep.org", Targets.DIRECT)))
+        val section = PolicyBackupProfileSection(personalRules = listOf(PolicyBackupRule(RuleTypes.DOMAIN, "keep.org", "NODE:n_gone")))
+        val backup = PolicyBackup(profileSection = section)
+        val decisions = PolicyImportDecisions(defaultMissingTarget = MissingTargetResolution.UseDefaultProxy)
+        assertEquals(local, restore(backup, profile = local, decisions = decisions).nextProfile)
+        val change = decisions.copy(defaultConflict = ConflictResolution.USE_BACKUP)
+        assertEquals(PolicyTargets.PROXY, restore(backup, profile = local, decisions = change).nextProfile!!.personalRules.single().target)
+    }
+
+    @Test
+    fun uninstalledAppWithMissingNodeIsShownForBothDecisions() {
+        val app = PolicyBackupApp("org.example.later", "NODE:n_gone")
+        val backup = PolicyBackup(profileSection = PolicyBackupProfileSection(appPolicies = listOf(app)))
+        val plan = PolicyTransfer.planImport(backup, ProfilePolicy(), ProfilePolicy(), AdSettings(), newPhoneConfig, emptySet(), true, PolicyImportMode.MERGE)
+        assertEquals(app.packageName, plan.uninstalledApps.single().packageName)
+        assertEquals(app.packageName, plan.missingTargets.single().app?.packageName)
+        val keep = PolicyImportDecisions(keepUninstalledApps = true)
+        assertTrue(restore(backup, decisions = keep).nextProfile!!.appPolicies.isEmpty())
+        val resolve = keep.copy(defaultMissingTarget = MissingTargetResolution.UseDefaultProxy)
+        val result = restore(backup, decisions = resolve)
+        assertEquals(mapOf(app.packageName to PolicyTargets.PROXY), result.nextProfile!!.appPolicies)
+        assertEquals(1, result.summary.appliedApps)
+    }
+
+
+    @Test
+    fun exportNeverProducesAnOversizedUnrestorableFile() {
+        val rules = List(2000) { i -> PolicyBackupRule(RuleTypes.DOMAIN_KEYWORD, "a".repeat(430) + i, Targets.DIRECT) }
+        val backup = PolicyBackup(globalRules = rules)
+        val compact = PolicyTransfer.encode(backup)
+        assertTrue(compact.toByteArray().size <= PolicyTransfer.MAX_IMPORT_BYTES)
+        assertEquals(backup, assertIs<PolicyParseResult.Ok>(PolicyTransfer.parse(compact)).backup)
+        assertFailsWith<IllegalArgumentException> { PolicyTransfer.encode(backup.copy(globalRules = rules + rules.first())) }
+        val big = rules.first().copy(value = "大".repeat(PolicyTransfer.MAX_IMPORT_BYTES / 2))
+        assertFailsWith<IllegalArgumentException> { PolicyTransfer.encode(PolicyBackup(globalRules = listOf(big))) }
+    }
+
+    @Test
+    fun mergingPausedVariantBeforeAnExistingExactMatchDoesNotDuplicateTheActiveRule() {
+        val active = PersonalRule("active", RuleTypes.DOMAIN, "example.org", Targets.DIRECT)
+        val backup = PolicyBackup(globalRules = listOf(
+            PolicyBackupRule(active.type, active.value, Targets.REJECT, enabled = false),
+            PolicyBackupRule(active.type, active.value, active.target),
+        ))
+        val result = restore(backup, ProfilePolicy(listOf(active))).nextGlobal.personalRules
+        assertEquals(listOf(false, true), result.map { it.enabled })
+        assertEquals(active, result.last())
+    }
+
+    @Test
+    fun explicitRemovalCountsDeletionsAndDoesNotReplaceUnselectedAds() {
+        val old = ProfilePolicy(listOf(PersonalRule("r", RuleTypes.DOMAIN, "keep.org", Targets.DIRECT)), mapOf("com.local" to Targets.DIRECT))
+        val backup = PolicyBackup(globalApps = emptyList(), adSettings = AdSettings(enabled = true))
+        val result = restore(backup, old, mode = PolicyImportMode.REPLACE, decisions = PolicyImportDecisions(includeAdSettings = false))
+        assertEquals(1, result.summary.removedItems)
+        assertEquals(old.personalRules, result.nextGlobal.personalRules)
+        assertEquals(AdSettings(), result.nextAdSettings)
+        assertEquals(setOf("com.local"), result.affectedPackages)
     }
 }

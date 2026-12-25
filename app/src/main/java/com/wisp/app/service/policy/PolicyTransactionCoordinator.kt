@@ -330,12 +330,15 @@ class PolicyTransactionCoordinator(
                 if (old != original) {
                     return@withLock ImportOutcome(false, message = "策略在预览期间已变化，请重新导入确认")
                 }
+                if (plan.unsafeReplacement) {
+                    return@withLock ImportOutcome(false, message = "备份有无效条目，请改用合并导入")
+                }
                 val targetProfileId = plan.targetProfileId
                 val applyProfile = decisions.includeProfileSection && targetProfileId != null && plan.backup.profileSection != null
                 val targetConfig = if (applyProfile) {
                     val fresh = host.loadConfig(targetProfileId!!)
                         ?: return@withLock ImportOutcome(false, message = "目标配置已删除或不可读，请重新检查")
-                    if (shownConfig != null && fresh != shownConfig) {
+                    if (fresh != shownConfig) {
                         return@withLock ImportOutcome(false, message = "当前配置在预览期间已更新，请重新导入确认")
                     }
                     fresh
@@ -385,7 +388,7 @@ class PolicyTransactionCoordinator(
                     }
                 }
 
-                val nextProfiles = if (nextProf != null && targetProfileId != null) {
+                val nextProfiles = if (nextProf != null && targetProfileId != null && nextProf != old.policyFor(targetProfileId)) {
                     old.profiles + (targetProfileId to nextProf)
                 } else old.profiles
                 val nextState = PolicyState(

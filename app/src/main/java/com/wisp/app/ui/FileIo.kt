@@ -10,7 +10,7 @@ import kotlinx.coroutines.withContext
 
 private const val MAX_TEXT_BYTES = 10 * 1024 * 1024
 
-suspend fun readTextFromUri(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
+suspend fun readTextFromUri(context: Context, uri: Uri, maxBytes: Int = MAX_TEXT_BYTES): String? = withContext(Dispatchers.IO) {
     runCatching {
         context.contentResolver.openInputStream(uri)?.use { input ->
             val out = java.io.ByteArrayOutputStream()
@@ -20,7 +20,7 @@ suspend fun readTextFromUri(context: Context, uri: Uri): String? = withContext(D
                 val n = input.read(buf)
                 if (n < 0) break
                 total += n
-                if (total > MAX_TEXT_BYTES) return@use null
+                if (total > maxBytes) return@use null
                 out.write(buf, 0, n)
             }
             out.toByteArray().toString(Charsets.UTF_8)

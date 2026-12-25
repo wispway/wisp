@@ -9,7 +9,6 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * Pure JVM personal policy export/import format and deterministic Smart Restore planner (v0.9.0).
@@ -44,8 +43,8 @@ data class PolicyBackupApp(
 @Serializable
 data class PolicyBackupProfileSection(
     val profileNameHint: String? = null,
-    val personalRules: List<PolicyBackupRule> = emptyList(),
-    val appPolicies: List<PolicyBackupApp> = emptyList(),
+    val personalRules: List<PolicyBackupRule>? = null,
+    val appPolicies: List<PolicyBackupApp>? = null,
 )
 
 @Serializable
@@ -54,13 +53,14 @@ data class PolicyBackup(
     val version: Int = PolicyTransfer.VERSION,
     val exportedAtMs: Long = 0L,
     val appVersion: String? = null,
-    val globalRules: List<PolicyBackupRule> = emptyList(),
-    val globalApps: List<PolicyBackupApp> = emptyList(),
+    // A missing list is outside the backup scope. Only an explicit [] can clear that list.
+    val globalRules: List<PolicyBackupRule>? = null,
+    val globalApps: List<PolicyBackupApp>? = null,
     val profileSection: PolicyBackupProfileSection? = null,
     val adSettings: AdSettings? = null,
 ) {
     val totalItemCount: Int
-        get() = globalRules.size + globalApps.size +
+        get() = globalRules.orEmpty().size + globalApps.orEmpty().size +
             (profileSection?.personalRules?.size ?: 0) +
             (profileSection?.appPolicies?.size ?: 0) +
             (if (adSettings != null) 1 else 0)
@@ -92,6 +92,7 @@ data class PlannedRuleItem(
     val enabled: Boolean,
     val targetHint: String? = null,
     val originalIndex: Int = 0,
+    val localId: String? = null,
 )
 
 data class PlannedAppItem(
@@ -156,7 +157,11 @@ data class PolicyImportPlan(
     val skippedInvalidCount: Int,
     val skippedProfileBecauseNoConfig: Boolean,
     val skippedAppsBecauseUnsupported: Int,
+    val appRoutingSupported: Boolean,
+    val duplicateRules: List<PlannedRuleItem>,
 ) {
+    val unsafeReplacement: Boolean get() = mode == PolicyImportMode.REPLACE && skippedInvalidCount > 0
+
     val hasAnythingToImport: Boolean
         get() = readyRules.isNotEmpty() ||
             readyApps.isNotEmpty() ||
@@ -186,8 +191,9 @@ data class PolicyImportSummary(
     val skippedDuplicates: Int,
     val skippedUnresolved: Int,
     val keptUninstalledApps: Int,
+    val removedItems: Int,
 ) {
-    val totalApplied: Int get() = appliedRules + appliedApps + if (appliedAdSettings) 1 else 0
+    val totalApplied: Int get() = appliedRules + appliedApps + removedItems + if (appliedAdSettings) 1 else 0
 }
 
 data class PolicyImportApplication(
@@ -217,6 +223,11 @@ object PolicyTransfer {
         encodeDefaults = true
         explicitNulls = false
         ignoreUnknownKeys = true
+    }
+
+    private val compactJson = Json {
+        encodeDefaults = true
+        explicitNulls = false
     }
 
     private val parseJson = Json {
@@ -263,13 +274,14 @@ object PolicyTransfer {
         val profSection = if (includeProfile && profilePolicy != null &&
             (profilePolicy.personalRules.isNotEmpty() || profilePolicy.appPolicies.isNotEmpty())
         ) {
+            val hints = PolicyExportHints(profileConfig)
             val pRules = profilePolicy.personalRules.map { r ->
                 PolicyBackupRule(
                     type = canonicalRuleType(r.type),
                     value = r.value.trim(),
-                    target = r.target.trim(),
+                    target = hints.target(r.target.trim()),
                     enabled = r.enabled,
-                    targetHint = targetHintFor(profileConfig, r.target),
+                    targetHint = hints.targetName(r.target),
                 )
             }
             val pApps = profilePolicy.appPolicies.entries
@@ -278,13 +290,13 @@ object PolicyTransfer {
                     val normTgt = tgt.trim().ifEmpty { APP_FOLLOW }
                     PolicyBackupApp(
                         packageName = pkg.trim(),
-                        target = normTgt,
+                        target = hints.target(normTgt),
                         appLabelHint = appLabels[pkg]?.takeIf { it.isNotBlank() && it != pkg },
-                        targetHint = targetHintFor(profileConfig, normTgt),
+                        targetHint = hints.targetName(normTgt),
                     )
                 }
             PolicyBackupProfileSection(
-                profileNameHint = profileConfig?.name?.takeIf { it.isNotBlank() },
+                profileNameHint = hints.displayName(profileConfig?.name),
                 personalRules = pRules,
                 appPolicies = pApps,
             )
@@ -308,14 +320,29 @@ object PolicyTransfer {
         )
     }
 
-    fun encode(backup: PolicyBackup): String = prettyJson.encodeToString(PolicyBackup.serializer(), backup)
+    private fun withinLimits(backup: PolicyBackup): Boolean =
+        backup.globalRules.orEmpty().size <= MAX_RULES_PER_TIER &&
+            backup.profileSection?.personalRules.orEmpty().size <= MAX_RULES_PER_TIER &&
+            backup.globalApps.orEmpty().size <= MAX_APPS_PER_TIER &&
+            backup.profileSection?.appPolicies.orEmpty().size <= MAX_APPS_PER_TIER &&
+            backup.adSettings?.blockDomains.orEmpty().size <= MAX_AD_DOMAINS &&
+            backup.adSettings?.allowDomains.orEmpty().size <= MAX_AD_DOMAINS
+
+    fun encode(backup: PolicyBackup): String {
+        require(withinLimits(backup)) { "策略条目过多，超出可恢复数量" }
+        val pretty = prettyJson.encodeToString(PolicyBackup.serializer(), backup)
+        if (pretty.toByteArray().size <= MAX_IMPORT_BYTES) return pretty
+        val compact = compactJson.encodeToString(PolicyBackup.serializer(), backup)
+        require(compact.toByteArray().size <= MAX_IMPORT_BYTES) { "策略备份超过 1 MB，请减少条目后重试" }
+        return compact
+    }
 
     fun parse(raw: String): PolicyParseResult {
-        val text = raw.trim()
-        if (text.isEmpty()) return PolicyParseResult.Error("备份内容为空")
-        if (text.toByteArray(Charsets.UTF_8).size > MAX_IMPORT_BYTES) {
+        if (raw.length > MAX_IMPORT_BYTES || raw.toByteArray().size > MAX_IMPORT_BYTES) {
             return PolicyParseResult.Error("备份文件过大（超过 1 MB 上限）")
         }
+        val text = raw.trim().removePrefix("\uFEFF").trimStart()
+        if (text.isEmpty()) return PolicyParseResult.Error("备份内容为空")
         // Detect accidental Clash YAML / share URI before JSON parsing for clearer user guidance.
         if (!text.startsWith("{")) {
             val lower = text.lowercase()
@@ -344,13 +371,14 @@ object PolicyTransfer {
         val backup = runCatching { parseJson.decodeFromString(PolicyBackup.serializer(), text) }.getOrNull()
             ?: return PolicyParseResult.Error("策略备份字段格式不正确，无法解析")
 
-        if (backup.globalRules.size > MAX_RULES_PER_TIER ||
-            (backup.profileSection?.personalRules?.size ?: 0) > MAX_RULES_PER_TIER ||
-            backup.globalApps.size > MAX_APPS_PER_TIER ||
-            (backup.profileSection?.appPolicies?.size ?: 0) > MAX_APPS_PER_TIER ||
-            (backup.adSettings?.blockDomains?.size ?: 0) > MAX_AD_DOMAINS ||
-            (backup.adSettings?.allowDomains?.size ?: 0) > MAX_AD_DOMAINS
-        ) {
+        if (backup.globalRules == null && backup.globalApps == null && backup.profileSection?.personalRules == null &&
+            backup.profileSection?.appPolicies == null && backup.adSettings == null
+        ) return PolicyParseResult.Error("备份缺少个人策略内容")
+        val adKeys = (obj["adSettings"] as? JsonObject)?.keys.orEmpty()
+        if (backup.adSettings != null && !adKeys.containsAll(listOf("enabled", "allowDomains", "blockDomains"))) {
+            return PolicyParseResult.Error("广告拦截设置不完整")
+        }
+        if (!withinLimits(backup)) {
             return PolicyParseResult.Error("备份包含的规则或域名数量超出安全上限")
         }
 
@@ -372,8 +400,10 @@ object PolicyTransfer {
         appRoutingSupported: Boolean,
         mode: PolicyImportMode,
         localAppLabels: Map<String, String> = emptyMap(),
+        excludedPackage: String? = null,
     ): PolicyImportPlan {
         val readyRules = mutableListOf<PlannedRuleItem>()
+        val duplicateRules = mutableListOf<PlannedRuleItem>()
         val readyApps = mutableListOf<PlannedAppItem>()
         val conflicts = mutableListOf<PlannedConflictItem>()
         val missingTargets = mutableListOf<PlannedMissingTargetItem>()
@@ -383,26 +413,33 @@ object PolicyTransfer {
         var skippedUnsupportedApps = 0
 
         fun planRules(scope: PolicyScope, incoming: List<PolicyBackupRule>, localRules: List<PersonalRule>) {
-            val localByKey = LinkedHashMap<Pair<String, String>, PersonalRule>()
-            for (r in localRules) {
-                val key = ruleCanonicalKey(r.type, r.value) ?: continue
-                localByKey.putIfAbsent(key, r)
+            val localByKey = localRules.groupBy { ruleCanonicalKey(it.type, it.value) }
+            val matched = HashSet<String>()
+            val seenBackupKeys = HashSet<Triple<Pair<String, String>, String, Boolean>>()
+            // Reserve exact matches before assigning conflicts: a paused variant must not
+            // consume the active local rule that matches a later entry in the same file.
+            val normalizedKeys = incoming.map { normalizeRule(it.type, it.value) }
+            val identities = incoming.indices.mapNotNullTo(HashSet()) { i ->
+                normalizedKeys[i]?.let { Triple(it, incoming[i].target.trim(), incoming[i].enabled) }
             }
-            val seenBackupKeys = HashSet<Pair<String, String>>()
             incoming.forEachIndexed { idx, raw ->
-                val normalized = normalizeRule(raw.type, raw.value)
+                val normalized = normalizedKeys[idx]
                 if (normalized == null || !PolicyTargets.isValid(raw.target.trim())) {
                     invalidCount++
                     return@forEachIndexed
                 }
                 val (normType, normVal) = normalized
                 val target = raw.target.trim()
-                val key = canonicalRuleType(normType) to normVal
-                if (!seenBackupKeys.add(key)) {
+                val key = normalized
+                if (!seenBackupKeys.add(Triple(key, target, raw.enabled))) {
                     duplicateCount++
                     return@forEachIndexed
                 }
-                val itemId = "rule-${scope.name.lowercase()}-$idx-$normVal"
+                val candidates = localByKey[key].orEmpty()
+                val existing = candidates.firstOrNull { it.target == target && it.enabled == raw.enabled && it.id !in matched }
+                    ?: candidates.firstOrNull { it.id !in matched && Triple(key, it.target, it.enabled) !in identities }
+                if (existing != null) matched += existing.id
+                val itemId = "rule-${scope.name.lowercase()}-$idx"
                 val planned = PlannedRuleItem(
                     id = itemId,
                     scope = scope,
@@ -412,6 +449,7 @@ object PolicyTransfer {
                     enabled = raw.enabled,
                     targetHint = raw.targetHint,
                     originalIndex = idx,
+                    localId = existing?.id,
                 )
 
                 val targetValid = isTargetAvailable(scope, target, targetConfig, allowFollow = false)
@@ -426,30 +464,29 @@ object PolicyTransfer {
                         allowProfileRepick = scope == PolicyScope.PROFILE && targetConfig != null,
                         rule = planned,
                     )
-                    return@forEachIndexed
                 }
 
-                if (mode == PolicyImportMode.MERGE) {
-                    val existing = localByKey[key]
-                    if (existing != null) {
-                        if (existing.target == target && existing.enabled == raw.enabled) {
+                if (mode == PolicyImportMode.MERGE && existing != null) {
+                    if (existing.target == target && existing.enabled == raw.enabled) {
+                        if (targetValid) {
+                            duplicateRules += planned
                             duplicateCount++
-                        } else {
-                            conflicts += PlannedConflictItem(
-                                id = itemId,
-                                kind = PolicyItemKind.PERSONAL_RULE,
-                                scope = scope,
-                                title = normVal,
-                                subtitle = ruleTypeLabel(normType),
-                                localSummary = formatRuleState(targetConfig, existing.target, existing.enabled),
-                                backupSummary = formatRuleState(targetConfig, target, raw.enabled),
-                                rule = planned,
-                            )
                         }
-                        return@forEachIndexed
+                    } else {
+                        conflicts += PlannedConflictItem(
+                            id = itemId,
+                            kind = PolicyItemKind.PERSONAL_RULE,
+                            scope = scope,
+                            title = normVal,
+                            subtitle = ruleTypeLabel(normType),
+                            localSummary = formatRuleState(targetConfig, existing.target, existing.enabled),
+                            backupSummary = formatRuleState(targetConfig, target, raw.enabled),
+                            rule = planned,
+                        )
                     }
+                    return@forEachIndexed
                 }
-                readyRules += planned
+                if (targetValid) readyRules += planned
             }
         }
 
@@ -463,7 +500,7 @@ object PolicyTransfer {
                 val pkg = raw.packageName.trim()
                 val target = raw.target.trim().ifEmpty { APP_FOLLOW }
                 val validTargetSyntax = (scope == PolicyScope.PROFILE && target == APP_FOLLOW) || PolicyTargets.isValid(target)
-                if (!isValidPackageName(pkg) || !validTargetSyntax) {
+                if (pkg == excludedPackage || !isValidPackageName(pkg) || !validTargetSyntax) {
                     invalidCount++
                     return@forEachIndexed
                 }
@@ -499,53 +536,43 @@ object PolicyTransfer {
                         allowProfileRepick = scope == PolicyScope.PROFILE && targetConfig != null,
                         app = planned,
                     )
-                    return@forEachIndexed
                 }
 
-                if (!installed) {
-                    if (mode == PolicyImportMode.MERGE && localApps[pkg] == target) {
-                        duplicateCount++
-                    } else {
-                        uninstalledApps += planned
-                    }
+                val existing = localApps[pkg]
+                if (mode == PolicyImportMode.MERGE && existing == target && targetValid) {
+                    duplicateCount++
                     return@forEachIndexed
                 }
-
-                if (mode == PolicyImportMode.MERGE) {
-                    val existing = localApps[pkg]
-                    if (existing != null) {
-                        if (existing == target) {
-                            duplicateCount++
-                        } else {
-                            conflicts += PlannedConflictItem(
-                                id = itemId,
-                                kind = PolicyItemKind.APP_POLICY,
-                                scope = scope,
-                                title = displayName,
-                                subtitle = if (displayName != pkg) pkg else null,
-                                localSummary = formatTargetLabel(targetConfig, existing),
-                                backupSummary = formatTargetLabel(targetConfig, target),
-                                app = planned,
-                            )
-                        }
-                        return@forEachIndexed
-                    }
+                if (!installed) uninstalledApps += planned
+                if (mode == PolicyImportMode.MERGE && existing != null && existing != target) {
+                    conflicts += PlannedConflictItem(
+                        id = itemId,
+                        kind = PolicyItemKind.APP_POLICY,
+                        scope = scope,
+                        title = displayName,
+                        subtitle = if (displayName != pkg) pkg else null,
+                        localSummary = formatTargetLabel(targetConfig, existing),
+                        backupSummary = formatTargetLabel(targetConfig, target),
+                        app = planned,
+                    )
+                    return@forEachIndexed
                 }
+                if (!targetValid || !installed) return@forEachIndexed
                 readyApps += planned
             }
         }
 
         // Global tier
-        planRules(PolicyScope.GLOBAL, backup.globalRules, currentGlobal.personalRules)
-        planApps(PolicyScope.GLOBAL, backup.globalApps, currentGlobal.appPolicies)
+        planRules(PolicyScope.GLOBAL, backup.globalRules.orEmpty(), currentGlobal.personalRules)
+        planApps(PolicyScope.GLOBAL, backup.globalApps.orEmpty(), currentGlobal.appPolicies)
 
         // Optional profile tier
         val profSec = backup.profileSection
         val skippedNoConfig = profSec != null && targetConfig == null
         if (profSec != null && targetConfig != null) {
             val localProf = currentProfile ?: ProfilePolicy()
-            planRules(PolicyScope.PROFILE, profSec.personalRules, localProf.personalRules)
-            planApps(PolicyScope.PROFILE, profSec.appPolicies, localProf.appPolicies)
+            planRules(PolicyScope.PROFILE, profSec.personalRules.orEmpty(), localProf.personalRules)
+            planApps(PolicyScope.PROFILE, profSec.appPolicies.orEmpty(), localProf.appPolicies)
         }
 
         // Ad settings
@@ -601,6 +628,8 @@ object PolicyTransfer {
             skippedInvalidCount = invalidCount,
             skippedProfileBecauseNoConfig = skippedNoConfig,
             skippedAppsBecauseUnsupported = skippedUnsupportedApps,
+            appRoutingSupported = appRoutingSupported,
+            duplicateRules = duplicateRules,
         )
     }
 
@@ -619,163 +648,88 @@ object PolicyTransfer {
         val includeProfile = decisions.includeProfileSection && plan.targetProfileId != null && plan.backup.profileSection != null
         val includeAds = decisions.includeAdSettings && plan.adSummary != null
 
-        val nextGlobalRules = if (plan.mode == PolicyImportMode.REPLACE) mutableListOf() else currentGlobal.personalRules.toMutableList()
-        val nextGlobalApps = if (plan.mode == PolicyImportMode.REPLACE) LinkedHashMap() else LinkedHashMap(currentGlobal.appPolicies)
-
         val baseProfile = currentProfile ?: ProfilePolicy()
-        val nextProfileRules = if (includeProfile) {
-            if (plan.mode == PolicyImportMode.REPLACE) mutableListOf() else baseProfile.personalRules.toMutableList()
-        } else null
-        val nextProfileApps = if (includeProfile) {
-            if (plan.mode == PolicyImportMode.REPLACE) LinkedHashMap() else LinkedHashMap(baseProfile.appPolicies)
-        } else null
+        val replacing = plan.mode == PolicyImportMode.REPLACE
+        val nextGlobalApps = LinkedHashMap(currentGlobal.appPolicies)
+        val nextProfileApps = LinkedHashMap(baseProfile.appPolicies)
+        if (replacing && plan.appRoutingSupported) {
+            if (plan.backup.globalApps != null) nextGlobalApps.clear()
+            if (includeProfile && plan.backup.profileSection?.appPolicies != null) nextProfileApps.clear()
+        }
 
-        var appliedRules = 0
         var appliedApps = 0
         var skippedUnresolved = 0
         var keptUninstalled = 0
         val affectedPackages = LinkedHashSet<String>()
         val newlyAssignedInstalled = LinkedHashSet<String>()
-
-        fun targetListFor(scope: PolicyScope): MutableList<PersonalRule>? =
-            if (scope == PolicyScope.GLOBAL) nextGlobalRules else nextProfileRules
-
-        fun targetAppsFor(scope: PolicyScope): MutableMap<String, String>? =
-            if (scope == PolicyScope.GLOBAL) nextGlobalApps else nextProfileApps
-
-        fun upsertRule(scope: PolicyScope, type: String, value: String, target: String, enabled: Boolean) {
-            val list = targetListFor(scope) ?: return
-            val key = canonicalRuleType(type) to value
-            val idx = list.indexOfFirst { ruleCanonicalKey(it.type, it.value) == key }
-            if (idx >= 0) {
-                list[idx] = list[idx].copy(type = type, value = value, target = target, enabled = enabled)
-            } else {
-                list += PersonalRule(id = idFactory(), type = type, value = value, target = target, enabled = enabled)
-            }
-            appliedRules++
-        }
-
-        fun putApp(scope: PolicyScope, pkg: String, target: String, installed: Boolean) {
-            val map = targetAppsFor(scope) ?: return
-            map[pkg] = target
-            affectedPackages += pkg
-            if (installed && target != APP_FOLLOW) newlyAssignedInstalled += pkg
+        val pendingRules = mutableListOf<PlannedRuleItem>()
+        val unresolved = plan.missingTargets.associateBy { it.id }
+        val conflicts = plan.conflicts.associateBy { it.id }
+        fun selected(scope: PolicyScope) = scope == PolicyScope.GLOBAL || includeProfile
+        fun putApp(app: PlannedAppItem, target: String = app.target) {
+            val map = if (app.scope == PolicyScope.GLOBAL) nextGlobalApps else nextProfileApps
+            if (map.put(app.packageName, target) == target) return
+            affectedPackages += app.packageName
+            if (app.installed) newlyAssignedInstalled += app.packageName else keptUninstalled++
             appliedApps++
         }
 
-        // Collect all rule mutations ordered by originalIndex so backup priority order is preserved
-        // even when earlier rules went through conflict resolution or missing-target repicking.
-        data class ResolvedRule(
-            val scope: PolicyScope,
-            val originalIndex: Int,
-            val type: String,
-            val value: String,
-            val target: String,
-            val enabled: Boolean,
-        )
-        val pendingRules = mutableListOf<ResolvedRule>()
-
-        // 1. Ready rules
-        for (r in plan.readyRules) {
-            if (r.scope == PolicyScope.PROFILE && !includeProfile) continue
-            pendingRules += ResolvedRule(r.scope, r.originalIndex, r.type, r.value, r.target, r.enabled)
-        }
-
-        // 2. Ready installed apps
-        for (a in plan.readyApps) {
-            if (a.scope == PolicyScope.PROFILE && !includeProfile) continue
-            putApp(a.scope, a.packageName, a.target, installed = true)
-        }
-
-        // 3. Conflicts
+        pendingRules += plan.readyRules.filter { selected(it.scope) }
+        for (app in plan.readyApps) if (selected(app.scope)) putApp(app)
         var adEnabledFromConflict: Boolean? = null
         for (conflict in plan.conflicts) {
-            if (conflict.scope == PolicyScope.PROFILE && !includeProfile) continue
+            if (!selected(conflict.scope) || conflict.id in unresolved) continue
             if (conflict.kind == PolicyItemKind.AD_ENABLED && !includeAds) continue
-            val choice = decisions.conflictFor(conflict.id)
-            if (choice == ConflictResolution.USE_BACKUP) {
-                when (conflict.kind) {
-                    PolicyItemKind.PERSONAL_RULE -> conflict.rule?.let {
-                        pendingRules += ResolvedRule(it.scope, it.originalIndex, it.type, it.value, it.target, it.enabled)
-                    }
-                    PolicyItemKind.APP_POLICY -> conflict.app?.let {
-                        putApp(it.scope, it.packageName, it.target, installed = it.installed)
-                    }
-                    PolicyItemKind.AD_ENABLED -> adEnabledFromConflict = conflict.backupAdEnabled
-                }
-            } else {
-                skippedUnresolved++
-            }
-        }
-
-        // 4. Missing targets
-        for (missing in plan.missingTargets) {
-            if (missing.scope == PolicyScope.PROFILE && !includeProfile) continue
-            // If an app is uninstalled and user opted to skip uninstalled apps, never install it via missing-target fallback.
-            if (missing.app != null && !missing.app.installed && !decisions.keepUninstalledApps) {
-                skippedUnresolved++
-                continue
-            }
-            val resolvedTarget: String? = when (val res = decisions.missingTargetFor(missing.id)) {
-                MissingTargetResolution.Skip -> null
-                MissingTargetResolution.UseDefaultProxy -> PolicyTargets.PROXY
-                is MissingTargetResolution.Repick -> {
-                    val t = res.target.trim()
-                    if (missing.scope == PolicyScope.GLOBAL && !PolicyTargets.isGlobalAllowed(t)) PolicyTargets.PROXY
-                    else t.takeIf { PolicyTargets.isValid(it) }
-                }
-            }
-            if (resolvedTarget == null) {
-                skippedUnresolved++
-                continue
-            }
-            when (missing.kind) {
-                PolicyItemKind.PERSONAL_RULE -> missing.rule?.let {
-                    pendingRules += ResolvedRule(it.scope, it.originalIndex, it.type, it.value, resolvedTarget, it.enabled)
-                }
-                PolicyItemKind.APP_POLICY -> missing.app?.let {
-                    if (plan.mode == PolicyImportMode.MERGE && it.existingLocalTarget != null &&
-                        it.existingLocalTarget != resolvedTarget && decisions.defaultConflict == ConflictResolution.KEEP_LOCAL
-                    ) {
-                        skippedUnresolved++
-                    } else {
-                        putApp(it.scope, it.packageName, resolvedTarget, installed = it.installed)
-                        if (!it.installed) keptUninstalled++
-                    }
-                }
-                PolicyItemKind.AD_ENABLED -> Unit
-            }
-        }
-
-        // Apply all resolved rules in deterministic backup priority order per scope.
-        pendingRules.sortedBy { it.originalIndex }.forEach { r ->
-            upsertRule(r.scope, r.type, r.value, r.target, r.enabled)
-        }
-
-        // 5. Uninstalled apps (explicit opt-in; in MERGE mode respects KEEP_LOCAL if package already exists locally)
-        for (app in plan.uninstalledApps) {
-            if (app.scope == PolicyScope.PROFILE && !includeProfile) continue
-            if (!decisions.keepUninstalledApps) {
-                skippedUnresolved++
-                continue
-            }
-            if (plan.mode == PolicyImportMode.MERGE && app.existingLocalTarget != null &&
-                app.existingLocalTarget != app.target && decisions.defaultConflict == ConflictResolution.KEEP_LOCAL
+            if (decisions.conflictFor(conflict.id) != ConflictResolution.USE_BACKUP ||
+                (conflict.app?.installed == false && !decisions.keepUninstalledApps)
             ) {
                 skippedUnresolved++
                 continue
             }
-            putApp(app.scope, app.packageName, app.target, installed = false)
-            keptUninstalled++
+            conflict.rule?.let { pendingRules += it }
+            conflict.app?.let { putApp(it) }
+            conflict.backupAdEnabled?.let { adEnabledFromConflict = it }
         }
 
-        // Track packages removed by REPLACE mode so connection generations still advance accurately.
-        if (plan.mode == PolicyImportMode.REPLACE) {
-            affectedPackages += currentGlobal.appPolicies.keys
-            if (includeProfile) affectedPackages += baseProfile.appPolicies.keys
+        // Missing target, local conflict and app availability are independent decisions.
+        for (missing in plan.missingTargets) {
+            if (!selected(missing.scope)) continue
+            val target = when (val choice = decisions.missingTargetFor(missing.id)) {
+                MissingTargetResolution.Skip -> null
+                MissingTargetResolution.UseDefaultProxy -> PolicyTargets.PROXY
+                is MissingTargetResolution.Repick -> choice.target.trim().takeIf {
+                    PolicyTargets.isValid(it) && (missing.scope == PolicyScope.PROFILE || PolicyTargets.isGlobalAllowed(it))
+                }
+            }
+            if (target == null || (missing.app?.installed == false && !decisions.keepUninstalledApps) ||
+                (missing.id in conflicts && decisions.conflictFor(missing.id) == ConflictResolution.KEEP_LOCAL)
+            ) {
+                skippedUnresolved++
+                continue
+            }
+            missing.rule?.let { pendingRules += it.copy(target = target) }
+            missing.app?.let { putApp(it, target) }
+        }
+        for (app in plan.uninstalledApps) {
+            if (!selected(app.scope) || app.id in unresolved || app.id in conflicts) continue
+            if (decisions.keepUninstalledApps) putApp(app) else skippedUnresolved++
         }
 
-        // 6. Ad settings
+        val nextGlobalRules = restoreRules(PolicyScope.GLOBAL, currentGlobal.personalRules, pendingRules,
+            plan.duplicateRules, replacing && plan.backup.globalRules != null, idFactory)
+        val nextProfileRules = if (includeProfile) restoreRules(PolicyScope.PROFILE, baseProfile.personalRules,
+            pendingRules, plan.duplicateRules, replacing && plan.backup.profileSection?.personalRules != null, idFactory)
+        else baseProfile.personalRules
+        fun removed(old: ProfilePolicy, rules: List<PersonalRule>, apps: Map<String, String>): Int {
+            val removedApps = old.appPolicies.keys - apps.keys
+            affectedPackages += removedApps
+            val remaining = rules.mapTo(HashSet()) { it.id }
+            return removedApps.size + old.personalRules.count { it.id !in remaining }
+        }
+        val removedCount = removed(currentGlobal, nextGlobalRules, nextGlobalApps) +
+            if (includeProfile) removed(baseProfile, nextProfileRules, nextProfileApps) else 0
+
+        // Ad settings
         var appliedAd = false
         val adSum = plan.adSummary
         val nextAd = if (decisions.includeAdSettings && adSum != null) {
@@ -797,14 +751,15 @@ object PolicyTransfer {
 
         return PolicyImportApplication(
             nextGlobal = ProfilePolicy(personalRules = nextGlobalRules, appPolicies = nextGlobalApps),
-            nextProfile = if (includeProfile && nextProfileRules != null && nextProfileApps != null) {
+            nextProfile = if (includeProfile) {
                 ProfilePolicy(personalRules = nextProfileRules, appPolicies = nextProfileApps)
             } else null,
             nextAdSettings = nextAd,
             affectedPackages = affectedPackages,
             newlyAssignedInstalledPackages = newlyAssignedInstalled,
             summary = PolicyImportSummary(
-                appliedRules = appliedRules,
+                appliedRules = pendingRules.size,
+                removedItems = removedCount,
                 appliedApps = appliedApps,
                 appliedAdSettings = appliedAd,
                 skippedDuplicates = plan.duplicateCount,
@@ -863,15 +818,6 @@ object PolicyTransfer {
             target.startsWith("NODE:") -> config.nodes.any { it.id == target.removePrefix("NODE:") }
             target.startsWith("GROUP:") -> config.groups.any { it.id == target.removePrefix("GROUP:") }
             else -> false
-        }
-    }
-
-    private fun targetHintFor(config: WispConfig?, target: String): String? {
-        if (config == null) return null
-        return when {
-            target.startsWith("NODE:") -> config.nodes.firstOrNull { it.id == target.removePrefix("NODE:") }?.name
-            target.startsWith("GROUP:") -> config.groups.firstOrNull { it.id == target.removePrefix("GROUP:") }?.name
-            else -> null
         }
     }
 

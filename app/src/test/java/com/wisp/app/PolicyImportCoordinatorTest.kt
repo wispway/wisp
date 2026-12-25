@@ -231,4 +231,31 @@ class PolicyImportCoordinatorTest {
             dir.deleteRecursively()
         }
     }
+
+
+    @Test
+    fun invalidReplacementOrDisappearingAppCannotEraseExistingPolicy() = runBlocking {
+        val dir = kotlin.io.path.createTempDirectory("wisp-import-replace").toFile()
+        try {
+            val store = PolicyStore(dir).apply { initialize() }
+            val seeded = PolicyState(global = ProfilePolicy(appPolicies = mapOf("com.local.old" to Targets.REJECT)))
+            assertTrue(store.replaceState(store.current(), seeded))
+            val host = FakeHost(mutableMapOf(config.id to config), PolicyTransactionCoordinator.ActiveContext(1L, config.id, true))
+            val coord = PolicyTransactionCoordinator(store, host, this)
+            fun plan(backup: PolicyBackup) = PolicyTransfer.planImport(
+                backup, seeded.global, ProfilePolicy(), seeded.adSettings, config, host.installed, true, PolicyImportMode.REPLACE,
+            )
+            val invalid = PolicyBackup(globalApps = listOf(PolicyBackupApp("not a package", Targets.DIRECT)))
+            assertFalse(coord.importPolicy(plan(invalid), PolicyImportDecisions(), seeded, config).ok)
+            assertEquals(0, host.applyCount)
+            val valid = PolicyBackup(globalApps = listOf(PolicyBackupApp("com.app.installed", Targets.DIRECT)))
+            host.beforeCommit = { host.installed.clear() }
+            assertFalse(coord.importPolicy(plan(valid), PolicyImportDecisions(), seeded, config).ok)
+            assertEquals(1, host.applyCount)
+            assertEquals(seeded, PolicyStore(dir).apply { initialize() }.current())
+            assertEquals(seeded, store.current())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }
