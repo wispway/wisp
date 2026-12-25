@@ -107,6 +107,7 @@ internal suspend fun AppGraph.runSiteDiagnosis(
             selections = live.selections,
             kernelGroups = live.kernelGroups,
             appPackage = appPackage,
+            attachedNodes = live.attachedNodes,
         )
     } else {
         val preview = controller.computePreviewFor(targetProfileId) ?: return null
@@ -130,6 +131,7 @@ internal suspend fun AppGraph.runSiteDiagnosis(
             selections = preview.selections,
             kernelGroups = emptyList(),
             appPackage = appPackage,
+            attachedNodes = preview.attachedNodes,
         )
     }
 

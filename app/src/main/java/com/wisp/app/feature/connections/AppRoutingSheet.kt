@@ -153,6 +153,14 @@ internal fun AppRoutingSheet(
         return
     }
     val config = currentConfig?.takeIf { it.id == targetProfileId } ?: return
+    val attachedRefs = policyState.policyFor(targetProfileId).attachedNodes
+    var attachedRes by remember(targetProfileId) { mutableStateOf(com.wisp.core.policy.AttachedNodeResolution()) }
+    LaunchedEffect(targetProfileId, attachedRefs, index) {
+        attachedRes = graph.repository.resolveAttachedNodes(targetProfileId, attachedRefs)
+    }
+    val displayConfig = remember(config, attachedRes) {
+        com.wisp.core.policy.AttachedNodeResolver.injectOutbounds(config, attachedRes)
+    }
     val scheme = state.appliedPolicy?.scheme
         ?: index.profiles.firstOrNull { it.id == targetProfileId }?.scheme
     val (configuredRaw, configuredScope) = remember(policyState, targetProfileId, packageName) {
@@ -179,11 +187,11 @@ internal fun AppRoutingSheet(
     val appliedGen = state.policyGeneration(packageName)
     val labels = remember(identity) { mapOf(packageName to identity.label) }
     val verification = remember(
-        packageName, config, configuredRaw, scheme, targetProfileId, state, appConns, appliedGen, supported, labels,
+        packageName, displayConfig, configuredRaw, scheme, targetProfileId, state, appConns, appliedGen, supported, labels,
     ) {
         verifyAppRouting(
             packageName = packageName,
-            config = config,
+            config = displayConfig,
             configuredRaw = configuredRaw,
             scheme = scheme,
             targetProfileId = targetProfileId,
@@ -228,9 +236,9 @@ internal fun AppRoutingSheet(
     var infoExpanded by rememberSaveable(packageName) { mutableStateOf(false) }
     var confirmExclude by remember { mutableStateOf(false) }
 
-    val options = remember(config, configuredRaw) {
-        val raw = policyTargetOptions(config, includeFollow = true, includeReject = false)
-        if (config.nodes.size <= 1 && config.groups.size <= 1) {
+    val options = remember(config, configuredRaw, attachedRes) {
+        val raw = policyTargetOptions(config, includeFollow = true, includeReject = false, attachedNodes = attachedRes)
+        if (config.nodes.size <= 1 && config.groups.size <= 1 && attachedRes.resolved.isEmpty()) {
             raw.filter {
                 it.raw == APP_FOLLOW || it.raw == Targets.DIRECT || it.raw == PolicyTargets.PROXY || it.raw == configuredRaw
             }

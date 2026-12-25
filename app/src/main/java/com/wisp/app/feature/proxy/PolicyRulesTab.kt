@@ -130,8 +130,13 @@ fun RulesSection(
     val ads = policyState.adSettings
     val supported = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q
 
-    val auditIssues = remember(config, policy, globalPolicy) {
-        PolicyAuditor.audit(config, policy, globalPolicy)
+    val attachedRefs = policy.attachedNodes
+    var attachedRes by remember(profileId) { mutableStateOf(com.wisp.core.policy.AttachedNodeResolution()) }
+    LaunchedEffect(profileId, attachedRefs, index) {
+        attachedRes = graph.repository.resolveAttachedNodes(profileId, attachedRefs)
+    }
+    val auditIssues = remember(config, policy, globalPolicy, attachedRes) {
+        PolicyAuditor.audit(config, policy, globalPolicy, attachedRes)
     }
     val auditSummary = remember(auditIssues) { PolicyAuditor.summaryText(auditIssues) }
 
@@ -225,6 +230,7 @@ fun RulesSection(
                 state = state,
                 settings = settings,
                 sheets = sheets,
+                attachedResolution = attachedRes,
             )
         }
     }
@@ -248,23 +254,23 @@ fun RulesSection(
         }
     }
 
-    val filteredRules = remember(combinedRules, ruleQuery, config) {
+    val filteredRules = remember(combinedRules, ruleQuery, config, policy.attachedNodes) {
         val q = ruleQuery.trim()
         if (q.isEmpty()) combinedRules
         else combinedRules.filter { (_, r) ->
             r.value.contains(q, ignoreCase = true) ||
                 personalTypeLabel(r.type).contains(q, ignoreCase = true) ||
-                policyTargetLabel(config, r.target).contains(q, ignoreCase = true)
+                policyTargetLabel(config, r.target, policy.attachedNodes).contains(q, ignoreCase = true)
         }
     }
-    val filteredAppMatches = remember(apps, ruleQuery, appIdentities, config) {
+    val filteredAppMatches = remember(apps, ruleQuery, appIdentities, config, policy.attachedNodes) {
         val q = ruleQuery.trim()
         if (q.isEmpty()) emptyList()
         else apps.entries.filter { (pkg, target) ->
             val label = appIdentities[pkg]?.label.orEmpty()
             pkg.contains(q, ignoreCase = true) ||
                 label.contains(q, ignoreCase = true) ||
-                policyTargetLabel(config, target).contains(q, ignoreCase = true)
+                policyTargetLabel(config, target, policy.attachedNodes).contains(q, ignoreCase = true)
         }.sortedBy { appIdentities[it.key]?.label?.lowercase() ?: it.key }
     }
 
@@ -390,7 +396,7 @@ fun RulesSection(
                                         buildString {
                                             append(personalTypeLabel(rule.type))
                                             append(" · ")
-                                            append(policyTargetLabel(config, rule.target))
+                                            append(policyTargetLabel(config, rule.target, policy.attachedNodes))
                                             if (!rule.enabled) append(" · 已停用")
                                         },
                                         style = WispType.caption,
@@ -433,7 +439,7 @@ fun RulesSection(
                         WispRow(
                             title = label,
                             subtitle = if (label != pkg) pkg else null,
-                            value = policyTargetLabel(config, target),
+                            value = policyTargetLabel(config, target, policy.attachedNodes),
                             valueColor = c.accent,
                             trailing = if (appScope != null) {
                                 {
@@ -531,6 +537,7 @@ private fun PolicyQueryPanel(
     state: RunState,
     settings: AppSettings,
     sheets: SheetController,
+    attachedResolution: com.wisp.core.policy.AttachedNodeResolution = com.wisp.core.policy.AttachedNodeResolution(),
 ) {
     val c = LocalWispColors.current
     var query by rememberSaveable(profileId) { mutableStateOf("") }
@@ -569,9 +576,10 @@ private fun PolicyQueryPanel(
     val customSets = bindings.customRuleSetsFor(profileId)
     val sceneAppOverrides = preview?.sceneAppOverrides.orEmpty()
     val sceneName = if (live) state.activeSceneName else preview?.sceneName
+    val attachedRes = if (live) state.activeAttachedNodes else preview?.attachedNodes ?: attachedResolution
     val result = remember(
         evalConfig, evalScheme, evalMode, queryPolicy, globalPolicy, ads, customSets, eff, query, queryApp,
-        applied, activeTemp, sceneAppOverrides, sceneName,
+        applied, activeTemp, sceneAppOverrides, sceneName, attachedRes,
     ) {
         if (query.isBlank()) null
         else PolicyQuery.evaluate(
@@ -588,6 +596,7 @@ private fun PolicyQueryPanel(
             customRuleSets = customSets,
             sceneAppOverrides = sceneAppOverrides,
             sceneName = sceneName,
+            attachedNodes = attachedRes,
         )
     }
 

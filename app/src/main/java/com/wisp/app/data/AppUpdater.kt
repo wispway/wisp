@@ -106,18 +106,38 @@ object AppUpdateLogic {
         return out
     }
 
-    private val otherAbi = Regex("x86|i[3-6]86|armeabi|arm32|armv7|riscv|mips", RegexOption.IGNORE_CASE)
+    private val abiTagRegexes = mapOf(
+        "arm64-v8a" to Regex("""(^|[^a-z0-9])(arm64-v8a|arm64|aarch64)([^a-z0-9]|$)""", RegexOption.IGNORE_CASE),
+        "armeabi-v7a" to Regex("""(^|[^a-z0-9])(armeabi-v7a|armeabi|armv7|arm32)([^a-z0-9]|$)""", RegexOption.IGNORE_CASE),
+        "x86_64" to Regex("""(^|[^a-z0-9])(x86_64|amd64)([^a-z0-9]|$)""", RegexOption.IGNORE_CASE),
+        "x86" to Regex("""(^|[^a-z0-9])(x86|i[3-6]86)([^a-z0-9]|$)""", RegexOption.IGNORE_CASE),
+    )
+    private val anyKnownAbi = Regex("""arm64|aarch64|armeabi|armv7|arm32|x86_64|amd64|x86|i[3-6]86|riscv|mips""", RegexOption.IGNORE_CASE)
 
-    fun selectArm64Apk(assets: List<GitHubAsset>): GitHubAsset? {
+    /** Picks the best matching release APK for the device's ordered [supportedAbis] (v1.6.0 multi-ABI support). */
+    fun selectApkForAbis(assets: List<GitHubAsset>, supportedAbis: List<String> = listOf("arm64-v8a")): GitHubAsset? {
         val apks = assets.filter {
             it.name.endsWith(".apk", true) && it.downloadUrl.startsWith("https://") &&
-                !it.name.contains("debug", true) && !otherAbi.containsMatchIn(it.name)
+                !it.name.contains("debug", true)
         }
-        return apks.firstOrNull { it.name.contains("arm64-v8a", true) }
-            ?: apks.firstOrNull { it.name.contains("arm64", true) || it.name.contains("aarch64", true) }
-            ?: apks.firstOrNull { it.name.contains("universal", true) }
-            ?: apks.singleOrNull()
+        if (apks.isEmpty()) return null
+        for (abi in supportedAbis) {
+            val key = abi.trim().lowercase()
+            val rx = abiTagRegexes[key]
+            val exact = if (rx != null) {
+                apks.firstOrNull { rx.containsMatchIn(it.name) && (key != "x86" || !it.name.contains("x86_64", true)) }
+            } else {
+                apks.firstOrNull { it.name.contains(key, true) }
+            }
+            if (exact != null) return exact
+        }
+        val neutral = apks.filterNot { anyKnownAbi.containsMatchIn(it.name) }
+        return neutral.firstOrNull { it.name.contains("universal", true) }
+            ?: neutral.singleOrNull()
     }
+
+    fun selectArm64Apk(assets: List<GitHubAsset>): GitHubAsset? =
+        selectApkForAbis(assets, listOf("arm64-v8a"))
 
     private fun selectChecksumAsset(assets: List<GitHubAsset>, apk: GitHubAsset): GitHubAsset? {
         val name = apk.name.lowercase()
@@ -162,10 +182,13 @@ object AppUpdateLogic {
         else -> null
     }
 
-    fun parseRelease(rawJson: String): UpdateReleaseInfo? {
+    fun parseRelease(
+        rawJson: String,
+        supportedAbis: List<String> = listOf("arm64-v8a"),
+    ): UpdateReleaseInfo? {
         val rel = runCatching { json.decodeFromString(GitHubRelease.serializer(), rawJson) }.getOrNull() ?: return null
         if (rel.draft || rel.prerelease || rel.tagName.isBlank()) return null
-        val apk = selectArm64Apk(rel.assets)
+        val apk = selectApkForAbis(rel.assets, supportedAbis)
         val checksum = apk?.let { selectChecksumAsset(rel.assets, it) }
         val ver = normalizeVersion(rel.tagName)
         if (parseVersionParts(ver).isEmpty()) return null
@@ -216,7 +239,8 @@ class AppUpdater(private val context: Context) {
                     return@withContext UpdateCheckResult.Error("检查更新失败（HTTP ${resp.code}）")
                 }
                 val body = resp.body?.string().orEmpty()
-                val info = AppUpdateLogic.parseRelease(body)
+                val deviceAbis = Build.SUPPORTED_ABIS?.toList().orEmpty().ifEmpty { listOf("arm64-v8a") }
+                val info = AppUpdateLogic.parseRelease(body, deviceAbis)
                     ?: return@withContext UpdateCheckResult.Error("无法读取正式版本信息，请稍后重试")
                 if (AppUpdateLogic.isNewerVersion(info.versionName, currentVersion)) {
                     UpdateCheckResult.Available(info)
@@ -236,7 +260,7 @@ class AppUpdater(private val context: Context) {
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): UpdateDownloadResult = withContext(Dispatchers.IO) {
         val url = release.apkUrl?.takeIf { it.startsWith("https://") }
-            ?: return@withContext UpdateDownloadResult.Error("该版本未附带 ARM64 安装包，请前往仓库查看")
+            ?: return@withContext UpdateDownloadResult.Error("该版本未附带适配当前设备架构的安装包，请前往仓库查看")
 
         val expectedSha = release.inlineSha256 ?: fetchExpectedSha256(release)
             ?: return@withContext UpdateDownloadResult.Error("无法获取对应安装包的 SHA-256，请重试或查看发布页")

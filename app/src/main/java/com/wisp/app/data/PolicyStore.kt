@@ -213,6 +213,39 @@ class PolicyStore(filesDir: File) {
     suspend fun migrateNodeIds(profileId: String, remap: Map<String, String>): Boolean =
         if (remap.isEmpty()) true else mutate { it.remapNodeIds(profileId, remap) }
 
+    fun attachedNodesFor(profileId: String): List<com.wisp.core.policy.AttachedNodeRef> =
+        policyFor(profileId).attachedNodes
+
+    suspend fun setAttachedNodes(
+        profileId: String,
+        refs: List<com.wisp.core.policy.AttachedNodeRef>,
+    ): Boolean = mutate { st ->
+        val current = st.profiles[profileId] ?: ProfilePolicy()
+        if (current.attachedNodes == refs) st
+        else st.copy(profiles = st.profiles + (profileId to current.copy(attachedNodes = refs)))
+    }
+
+    /** Persists silently updated sourceNodeId / cached display names after a source profile renames a node. */
+    suspend fun syncUpdatedAttachedRefs(
+        hostProfileId: String,
+        updated: Map<String, com.wisp.core.policy.AttachedNodeRef>,
+    ): Boolean {
+        if (updated.isEmpty()) return true
+        return mutate { st ->
+            val current = st.profiles[hostProfileId] ?: return@mutate st
+            var changed = false
+            val next = current.attachedNodes.map { ref ->
+                val repl = updated[ref.id]
+                if (repl != null && repl != ref) {
+                    changed = true
+                    repl
+                } else ref
+            }
+            if (!changed) st
+            else st.copy(profiles = st.profiles + (hostProfileId to current.copy(attachedNodes = next)))
+        }
+    }
+
     suspend fun clearProfile(profileId: String): Boolean =
         mutate { st ->
             val nextSets = st.customRuleSets.filterNot { it.profileId == profileId }

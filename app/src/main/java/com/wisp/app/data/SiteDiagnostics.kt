@@ -63,6 +63,7 @@ data class SiteDiagnosisContext(
     val selections: Map<String, String>,
     val kernelGroups: List<CoreGroup>,
     val appPackage: String? = null,
+    val attachedNodes: com.wisp.core.policy.AttachedNodeResolution = com.wisp.core.policy.AttachedNodeResolution(),
 )
 
 data class SiteDiagnosisReport(
@@ -219,9 +220,11 @@ object SiteDiagnostics {
         val address = parseIpAddress(host)
         val isIp = address != null
 
+        val evalConfig = com.wisp.core.policy.AttachedNodeResolver.injectOutbounds(ctx.config, ctx.attachedNodes)
+
         // 1. Exact route evaluation (live applied policy or next-launch policy)
         val queryResult = PolicyQuery.evaluate(
-            config = ctx.config,
+            config = evalConfig,
             mode = ctx.mode,
             scheme = ctx.scheme,
             policy = ctx.policy,
@@ -234,6 +237,7 @@ object SiteDiagnostics {
             customRuleSets = ctx.customRuleSets,
             sceneAppOverrides = ctx.sceneAppOverrides,
             sceneName = ctx.sceneName,
+            attachedNodes = ctx.attachedNodes,
         )
         // GLOBAL and out-of-scope apps can bypass the rule engine's Fake-IP guard.
         if (!queryResult.ok || (address != null && ctx.effectiveSettings.fakeIp && PolicyQuery.isFakeIp(address))) {
@@ -252,7 +256,7 @@ object SiteDiagnostics {
         val target = requireNotNull(queryResult.target)
         val targetLabel = queryResult.targetLabel.ifBlank { "未知" }
         val ruleSource = queryResult.source.ifBlank { "默认分流" }
-        val chain = resolveTargetChain(ctx.config, target, ctx.kernelGroups, ctx.selections)
+        val chain = resolveTargetChain(evalConfig, target, ctx.kernelGroups, ctx.selections)
         val isDirect = chain.isDirect
         val isReject = target.kind == PolicyTargetKind.REJECT
         val isProxy = !isDirect && !isReject

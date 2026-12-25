@@ -209,7 +209,17 @@ fun AppPolicySheet(
                 (q.isEmpty() || app.label.contains(q, ignoreCase = true) || app.packageName.contains(q, ignoreCase = true))
         }
     }
-    val options = remember(config) { policyTargetOptions(config, includeFollow = true, includeReject = false) }
+    val attachedRefs = state.policyFor(profileId).attachedNodes
+    var attachedRes by remember(profileId) { mutableStateOf(com.wisp.core.policy.AttachedNodeResolution()) }
+    LaunchedEffect(profileId, attachedRefs) {
+        attachedRes = graph.repository.resolveAttachedNodes(profileId, attachedRefs)
+    }
+    val effectiveConfig = remember(config, attachedRes) {
+        config?.let { com.wisp.core.policy.AttachedNodeResolver.injectOutbounds(it, attachedRes) }
+    }
+    val options = remember(config, attachedRes) {
+        policyTargetOptions(config, includeFollow = true, includeReject = false, attachedNodes = attachedRes)
+    }
     val hasScopeRestriction = settings.perAppMode != com.wisp.core.compile.PerAppMode.ALL
 
     fun smartDirect(pkg: String) = scheme == Scheme.SMART && pkg in PolicyEngine.smartDirectApps
@@ -334,7 +344,7 @@ fun AppPolicySheet(
                         val (effRaw, effScope) = state.effectiveAppPolicy(profileId, app.packageName)
                         val valueText = if (smartDirect(app.packageName) && effRaw == null) {
                             "智能直连"
-                        } else appPolicyLabel(config, effRaw)
+                        } else appPolicyLabel(effectiveConfig, effRaw)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()

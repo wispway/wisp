@@ -74,6 +74,8 @@ data class ProfilePolicy(
     val personalRules: List<PersonalRule> = emptyList(),
     /** packageName -> PolicyTargets value. Absent = follow rules. */
     val appPolicies: Map<String, String> = emptyMap(),
+    /** v1.6.0: cross-profile node references usable as outbound targets without merging configs. */
+    val attachedNodes: List<AttachedNodeRef> = emptyList(),
 )
 
 /** Independently managed remote rule-set (v1.0.0), supporting sing-box .srs and Clash yaml/text. */

@@ -48,16 +48,42 @@ data class PolicyBackupProfileSection(
 )
 
 @Serializable
+data class PolicyBackupDesktopApp(
+    val processName: String,
+    val target: String,
+    val displayHint: String? = null,
+)
+
+/** Cross-platform portable routing policies shared cleanly between Android and future Windows clients (v1.6.0). */
+@Serializable
+data class PolicyPortableSection(
+    val globalRules: List<PolicyBackupRule>? = null,
+    val adSettings: AdSettings? = null,
+)
+
+/** Platform-scoped app/process routing separated from portable domain/IP rules (v1.6.0). */
+@Serializable
+data class PolicyPlatformAppsSection(
+    val androidGlobal: List<PolicyBackupApp>? = null,
+    val androidProfile: List<PolicyBackupApp>? = null,
+    val windowsGlobal: List<PolicyBackupDesktopApp>? = null,
+)
+
+@Serializable
 data class PolicyBackup(
     val format: String = PolicyTransfer.FORMAT,
     val version: Int = PolicyTransfer.VERSION,
+    /** Source client platform ("android" | "windows" | ...), defaults to "android" for v1 backups. */
+    val platform: String = PolicyTransfer.PLATFORM_ANDROID,
     val exportedAtMs: Long = 0L,
     val appVersion: String? = null,
-    // A missing list is outside the backup scope. Only an explicit [] can clear that list.
+    // v1 & v2 unified fields (kept populated for seamless migration; v2 also mirrors portable/platformApps).
     val globalRules: List<PolicyBackupRule>? = null,
     val globalApps: List<PolicyBackupApp>? = null,
     val profileSection: PolicyBackupProfileSection? = null,
     val adSettings: AdSettings? = null,
+    val portable: PolicyPortableSection? = null,
+    val platformApps: PolicyPlatformAppsSection? = null,
 ) {
     val totalItemCount: Int
         get() = globalRules.orEmpty().size + globalApps.orEmpty().size +
@@ -207,7 +233,10 @@ data class PolicyImportApplication(
 
 object PolicyTransfer {
     const val FORMAT = "wisp-policy"
-    const val VERSION = 1
+    const val VERSION = 2
+    const val MIN_SUPPORTED_VERSION = 1
+    const val PLATFORM_ANDROID = "android"
+    const val PLATFORM_WINDOWS = "windows"
     const val MAX_IMPORT_BYTES = 1024 * 1024 // 1 MB
     const val MAX_RULES_PER_TIER = 2000
     const val MAX_APPS_PER_TIER = 2000
@@ -311,12 +340,21 @@ object PolicyTransfer {
         return PolicyBackup(
             format = FORMAT,
             version = VERSION,
+            platform = PLATFORM_ANDROID,
             exportedAtMs = exportedAtMs,
             appVersion = appVersion,
             globalRules = gRules,
             globalApps = gApps,
             profileSection = profSection,
             adSettings = cleanAds,
+            portable = PolicyPortableSection(
+                globalRules = gRules,
+                adSettings = cleanAds,
+            ),
+            platformApps = PolicyPlatformAppsSection(
+                androidGlobal = gApps,
+                androidProfile = profSection?.appPolicies,
+            ),
         )
     }
 
@@ -364,17 +402,37 @@ object PolicyTransfer {
         }
         val version = (obj["version"] as? JsonPrimitive)?.intOrNull
             ?: return PolicyParseResult.Error("备份缺少有效的版本号")
-        if (version < 1 || version > VERSION) {
+        if (version < MIN_SUPPORTED_VERSION || version > VERSION) {
             return PolicyParseResult.Error("此备份版本（v$version）不受当前应用支持，请更新 Wisp 后重试")
         }
 
-        val backup = runCatching { parseJson.decodeFromString(PolicyBackup.serializer(), text) }.getOrNull()
+        val rawBackup = runCatching { parseJson.decodeFromString(PolicyBackup.serializer(), text) }.getOrNull()
             ?: return PolicyParseResult.Error("策略备份字段格式不正确，无法解析")
+
+        // Normalize v2 cross-platform sections (e.g., backups exported from future Windows client
+        // carrying only `portable` + `platformApps` without legacy top-level mirrors).
+        val backup = if (version >= 2) {
+            val effGlobalRules = rawBackup.globalRules ?: rawBackup.portable?.globalRules
+            val effAdSettings = rawBackup.adSettings ?: rawBackup.portable?.adSettings
+            val effGlobalApps = rawBackup.globalApps ?: rawBackup.platformApps?.androidGlobal
+            val effProfile = rawBackup.profileSection?.let { ps ->
+                if (ps.appPolicies != null) ps
+                else rawBackup.platformApps?.androidProfile?.let { ps.copy(appPolicies = it) } ?: ps
+            }
+            rawBackup.copy(
+                globalRules = effGlobalRules,
+                globalApps = effGlobalApps,
+                adSettings = effAdSettings,
+                profileSection = effProfile,
+            )
+        } else rawBackup
 
         if (backup.globalRules == null && backup.globalApps == null && backup.profileSection?.personalRules == null &&
             backup.profileSection?.appPolicies == null && backup.adSettings == null
         ) return PolicyParseResult.Error("备份缺少个人策略内容")
-        val adKeys = (obj["adSettings"] as? JsonObject)?.keys.orEmpty()
+        val adObj = (obj["adSettings"] as? JsonObject)
+            ?: ((obj["portable"] as? JsonObject)?.get("adSettings") as? JsonObject)
+        val adKeys = adObj?.keys.orEmpty()
         if (backup.adSettings != null && !adKeys.containsAll(listOf("enabled", "allowDomains", "blockDomains"))) {
             return PolicyParseResult.Error("广告拦截设置不完整")
         }

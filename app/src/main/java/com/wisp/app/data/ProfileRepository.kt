@@ -46,6 +46,12 @@ enum class RuntimeSlot(val path: String) {
     fun alternate() = if (this == FIRST) SECOND else FIRST
 }
 
+data class AttachableSource(
+    val profileId: String,
+    val profileName: String,
+    val nodes: List<com.wisp.core.model.Node>,
+)
+
 data class CompiledRuntime(
     /** Immutable input of this slot, distinct from edits still waiting to be applied. */
     val appliedConfig: WispConfig,
@@ -54,6 +60,7 @@ data class CompiledRuntime(
     val ruleSetFiles: Map<String, ByteArray>,
     val warnings: List<Diagnostic>,
     val appliedPolicy: EffectivePolicy?,
+    val attachedNodes: com.wisp.core.policy.AttachedNodeResolution = com.wisp.core.policy.AttachedNodeResolution(),
 )
 
 internal fun List<Diagnostic>.resourceWarnings(): List<Diagnostic> = filter {
@@ -219,6 +226,43 @@ class ProfileRepository(
     }
 
     suspend fun loadCurrent(): CurrentProfile? = withContext(Dispatchers.IO) { currentProfileSync() }
+
+    /** Lists all other stored profiles and their nodes available for cross-profile attachment (v1.6.0). */
+    suspend fun listAttachableSources(excludeProfileId: String): List<AttachableSource> = withContext(Dispatchers.IO) {
+        _index.value.profiles
+            .filter { it.id != excludeProfileId }
+            .mapNotNull { summary ->
+                val cfg = store.readConfig(summary.id, summary.revision)?.let(::effective) ?: return@mapNotNull null
+                if (cfg.nodes.isEmpty()) null else AttachableSource(summary.id, summary.name, cfg.nodes)
+            }
+    }
+
+    /** Resolves cross-profile attached node references live from disk without copying credentials into host configs. */
+    fun resolveAttachedNodesSync(
+        hostProfileId: String,
+        refs: List<com.wisp.core.policy.AttachedNodeRef> = policyStore.attachedNodesFor(hostProfileId),
+    ): com.wisp.core.policy.AttachedNodeResolution {
+        if (refs.isEmpty()) return com.wisp.core.policy.AttachedNodeResolution()
+        val summariesById = _index.value.profiles.associateBy { it.id }
+        val neededIds = refs.mapTo(LinkedHashSet()) { it.sourceProfileId }
+        val sourceConfigs = LinkedHashMap<String, WispConfig>()
+        val sourceNames = LinkedHashMap<String, String>()
+        for (srcId in neededIds) {
+            if (srcId == hostProfileId) continue
+            val summary = summariesById[srcId] ?: continue
+            val raw = store.readConfig(srcId, summary.revision) ?: continue
+            sourceConfigs[srcId] = effective(raw)
+            sourceNames[srcId] = summary.name
+        }
+        return com.wisp.core.policy.AttachedNodeResolver.resolve(hostProfileId, refs, sourceConfigs, sourceNames)
+    }
+
+    suspend fun resolveAttachedNodes(
+        hostProfileId: String,
+        refs: List<com.wisp.core.policy.AttachedNodeRef> = policyStore.attachedNodesFor(hostProfileId),
+    ): com.wisp.core.policy.AttachedNodeResolution = withContext(Dispatchers.IO) {
+        resolveAttachedNodesSync(hostProfileId, refs)
+    }
 
     /** Finds an existing profile whose node parameter fingerprints exactly match [incomingHashes]. */
     suspend fun findDuplicateByNodeHashes(incomingHashes: Set<String>): ProfileSummary? = withContext(Dispatchers.IO) {
@@ -892,6 +936,8 @@ class ProfileRepository(
         val effectiveCustomSets = (customRuleSets ?: bindings.customRuleSets)
             .filter { it.profileId == null || it.profileId == config.id }
         val customBlobs = customRuleSetService?.readVerifiedBlobs(effectiveCustomSets)
+        val effectivePolicy = policy ?: bindings.policyFor(config.id)
+        val attachedResolution = resolveAttachedNodesSync(config.id, effectivePolicy.attachedNodes)
         val effectiveScheme = scheme ?: _index.value.profiles.firstOrNull { it.id == config.id }?.scheme
         val appliedConfig = config.withNodePrefs(nodePrefs.prefsFor(config.id).remapPrefs(remappedNodeIds))
         val result: CompileResult = Compiler.compile(
@@ -907,7 +953,7 @@ class ProfileRepository(
                 customRuleSetBinary = customBlobs?.binary.orEmpty(),
                 customRuleSetContents = customBlobs?.source.orEmpty(),
             ),
-            policy = policy ?: bindings.policyFor(config.id),
+            policy = effectivePolicy,
             adSettings = adSettings ?: bindings.adSettings,
             scheme = effectiveScheme,
             temporaryRules = temporaryRules ?: temporaryRuleStore?.activeFor(config.id).orEmpty(),
@@ -915,8 +961,9 @@ class ProfileRepository(
             customRuleSets = effectiveCustomSets,
             sceneAppOverrides = sceneAppOverrides,
             sceneName = sceneName,
+            attachedNodes = attachedResolution,
         )
-        CompiledRuntime(appliedConfig, slot, result.configJson, result.ruleSetFiles, result.warnings, result.appliedPolicy)
+        CompiledRuntime(appliedConfig, slot, result.configJson, result.ruleSetFiles, result.warnings, result.appliedPolicy, attachedResolution)
     }
 
     fun reportFor(prepared: PreparedProfile): ImportReport = ImportReport(

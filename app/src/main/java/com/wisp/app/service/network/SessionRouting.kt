@@ -50,6 +50,7 @@ data class NextLaunchPreview(
     val remappedNodeIds: Map<String, String> = emptyMap(),
     val missingNodeNotice: MissingNodeNotice? = null,
     val fallbackNotice: String? = null,
+    val attachedNodes: com.wisp.core.policy.AttachedNodeResolution = com.wisp.core.policy.AttachedNodeResolution(),
 ) {
     /** Compact 1-line hero subtitle under "滑动连接", truthful to what sliding will launch. */
     val heroSubtitle: String
@@ -180,6 +181,7 @@ internal data class SessionRouting(
             selfPackage: String? = null,
             preferredFallback: FallbackPicker? = null,
             nodePrefs: Map<String, NodePref> = emptyMap(),
+            attachedNodes: com.wisp.core.policy.AttachedNodeResolution = com.wisp.core.policy.AttachedNodeResolution(),
         ): NextLaunchPreview {
             val source = pendingConfig ?: currentConfig
             val usesPending = pendingConfig != null
@@ -228,6 +230,7 @@ internal data class SessionRouting(
                 remappedNodeIds = selRes.remappedNodeIds,
                 missingNodeNotice = selRes.missingNodeNotice,
                 fallbackNotice = route.plan.fallbackNotice,
+                attachedNodes = attachedNodes,
             )
         }
     }

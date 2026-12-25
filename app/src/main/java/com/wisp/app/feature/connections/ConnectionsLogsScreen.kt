@@ -274,7 +274,10 @@ private fun LiveConnectionsLazyPage(
     val index by graph.repository.index.collectAsStateWithLifecycle()
     val policyState by graph.policyStore.state.collectAsStateWithLifecycle()
     val tempItems by graph.temporaryRuleStore.items.collectAsStateWithLifecycle()
-    val cfg = config?.takeIf { it.id == state.runningProfileId }
+    val rawCfg = config?.takeIf { it.id == state.runningProfileId }
+    val cfg = remember(rawCfg, state.activeAttachedNodes) {
+        rawCfg?.let { com.wisp.core.policy.AttachedNodeResolver.injectOutbounds(it, state.activeAttachedNodes) }
+    }
     val profileId = state.runningProfileId ?: index.currentId
     val activeTempByPkg = remember(tempItems, profileId) {
         val pid = profileId ?: return@remember emptyMap<String, com.wisp.core.policy.TemporaryException>()
@@ -306,11 +309,20 @@ private fun LiveConnectionsLazyPage(
     var query by rememberSaveable(state.runningProfileId) { mutableStateOf("") }
     var kindFilter by rememberSaveable(state.runningProfileId) { mutableIntStateOf(0) }
     var onlyPackage by rememberSaveable(state.runningProfileId) { mutableStateOf<String?>(null) }
+    var onlyAfterEdit by rememberSaveable(state.runningProfileId) { mutableStateOf(false) }
     var searchOpen by rememberSaveable(state.runningProfileId) { mutableStateOf(false) }
     var filterOpen by rememberSaveable(state.runningProfileId) { mutableStateOf(false) }
+    var recentExpanded by rememberSaveable(state.runningProfileId) { mutableStateOf(false) }
     var usageExpanded by rememberSaveable { mutableStateOf(false) }
 
-    val filterState = remember(query, kindFilter, onlyPackage) { ConnectionFilterState(query, kindFilter, onlyPackage) }
+    val hasSessionPolicyEdit = state.rulesAppliedGen != null || state.appPolicyAppliedGen.isNotEmpty()
+    val effectiveOnlyAfterEdit = onlyAfterEdit && hasSessionPolicyEdit
+    val filterState = remember(query, kindFilter, onlyPackage, effectiveOnlyAfterEdit) {
+        ConnectionFilterState(query, kindFilter, onlyPackage, effectiveOnlyAfterEdit)
+    }
+    val editGenFor: (ConnectionUi) -> Int? = remember(state.rulesAppliedGen, state.appPolicyAppliedGen) {
+        { conn -> state.policyGeneration(singleAppPackage(conn)) }
+    }
 
     val packagesKey = remember(allActive, recentClosed, onlyPackage) {
         (allActive.flatMap { it.packageNames } + recentClosed.flatMap { it.packageNames } + listOfNotNull(onlyPackage))
@@ -416,18 +428,20 @@ private fun LiveConnectionsLazyPage(
     val singleApps = remember(shownGroups) { shownGroups.filter { it.kind == AppBucketKind.SINGLE_APP } }
     val otherBuckets = remember(shownGroups) { shownGroups.filter { it.kind != AppBucketKind.SINGLE_APP } }
 
-    val selection = remember(allActive, filterState, labels, cfg) {
+    val selection = remember(allActive, filterState, labels, cfg, editGenFor) {
         ActiveSelection(filterConnections(
             allActive, filterState, labels,
             kindOf = { outboundKind(cfg, it) },
             exitLabel = { resolveOutboundName(cfg, it) },
+            editGenerationFor = editGenFor,
         ))
     }
-    val filteredRecent = remember(recentClosed, filterState, labels, cfg) {
+    val filteredRecent = remember(recentClosed, filterState, labels, cfg, editGenFor) {
         filterConnections(
             recentClosed, filterState, labels,
             kindOf = { outboundKind(cfg, it) },
             exitLabel = { resolveOutboundName(cfg, it) },
+            editGenerationFor = editGenFor,
         )
     }
 
@@ -481,6 +495,7 @@ private fun LiveConnectionsLazyPage(
                             query = ""
                             kindFilter = 0
                             onlyPackage = null
+                            onlyAfterEdit = false
                             searchOpen = false
                             filterOpen = false
                         })
@@ -556,6 +571,18 @@ private fun LiveConnectionsLazyPage(
                     placeholder = "应用名、包名、目标或出口",
                     modifier = Modifier.padding(bottom = 8.dp),
                 )
+            }
+            if (viewMode == 1 && hasSessionPolicyEdit) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ChoiceChip(
+                        text = if (effectiveOnlyAfterEdit) "仅看改后新连接 ✓" else "仅看改后新连接",
+                        selected = effectiveOnlyAfterEdit,
+                        onClick = { onlyAfterEdit = !onlyAfterEdit },
+                    )
+                }
             }
             if (viewMode != 2 && filterOpen) {
                 Row(
@@ -663,6 +690,9 @@ private fun LiveConnectionsLazyPage(
                 filterState = filterState,
                 labels = labels,
                 config = cfg,
+                recentExpanded = recentExpanded,
+                onToggleRecent = { recentExpanded = !recentExpanded },
+                editGenFor = editGenFor,
                 onOpenFlow = ::openFlowSheet,
             )
         }
@@ -693,12 +723,16 @@ private fun LazyListScope.flatConnectionsItems(
     filterState: ConnectionFilterState,
     labels: Map<String, String>,
     config: WispConfig?,
+    recentExpanded: Boolean,
+    onToggleRecent: () -> Unit,
+    editGenFor: (ConnectionUi) -> Int?,
     onOpenFlow: (ConnectionUi) -> Unit,
 ) {
     if (shown.isEmpty() && filteredRecent.isEmpty()) {
         item(key = "flat-empty") {
             HintText(
                 when {
+                    filterState.onlyAfterEdit -> "等待规则调整后的新连接"
                     recentTotal == 0 && !filterState.isActive -> "暂无活动连接"
                     else -> "没有匹配的活动连接"
                 },
@@ -720,17 +754,29 @@ private fun LazyListScope.flatConnectionsItems(
         }
         itemsIndexed(shown, key = { _, conn -> "a-${conn.id}-${conn.createdAtMs}" }) { i, conn ->
             GroupedCardRow(index = i, count = shown.size, dividerStart = 16.dp) {
-                FlatConnectionRow(conn, labels, config, muted = false, onClick = { onOpenFlow(conn) })
+                FlatConnectionRow(conn, labels, config, muted = false, editGen = editGenFor(conn), onClick = { onOpenFlow(conn) })
             }
         }
-    } else {
-        val recentSlice = filteredRecent.take(40)
-        item(key = "flat-recent-title") {
-            GroupTitle("最近结束 · ${filteredRecent.size}", horizontal = 4.dp, top = 4.dp, bottom = 6.dp)
+    }
+    if (filteredRecent.isNotEmpty()) {
+        val showRecentList = shown.isEmpty() || recentExpanded || filterState.isActive
+        item(key = "flat-recent-header") {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = if (shown.isNotEmpty()) 12.dp else 4.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GroupTitle("最近结束 · ${filteredRecent.size}", horizontal = 4.dp, top = 0.dp, bottom = 0.dp, modifier = Modifier.weight(1f))
+                if (shown.isNotEmpty() && !filterState.isActive) {
+                    RowAction(if (recentExpanded) "收起" else "展开", onClick = onToggleRecent)
+                }
+            }
         }
-        itemsIndexed(recentSlice, key = { _, conn -> "r-${conn.id}-${conn.createdAtMs}" }) { i, conn ->
-            GroupedCardRow(index = i, count = recentSlice.size, dividerStart = 16.dp) {
-                FlatConnectionRow(conn, labels, config, muted = true, onClick = { onOpenFlow(conn) })
+        if (showRecentList) {
+            val recentSlice = filteredRecent.take(40)
+            itemsIndexed(recentSlice, key = { _, conn -> "r-${conn.id}-${conn.createdAtMs}" }) { i, conn ->
+                GroupedCardRow(index = i, count = recentSlice.size, dividerStart = 16.dp) {
+                    FlatConnectionRow(conn, labels, config, muted = true, editGen = editGenFor(conn), onClick = { onOpenFlow(conn) })
+                }
             }
         }
     }
@@ -838,11 +884,17 @@ private fun FlatConnectionRow(
     labels: Map<String, String>,
     config: WispConfig?,
     muted: Boolean,
+    editGen: Int? = null,
     onClick: () -> Unit,
 ) {
     val c = LocalWispColors.current
     val exit = remember(config, conn) { recordedExit(config, conn) }
     val appSrc = remember(conn, labels) { appSourceText(conn, labels) }
+    val genSuffix = when {
+        editGen == null -> ""
+        conn.sessionGeneration >= editGen -> " · 改后"
+        else -> " · 改前"
+    }
     val exitTone = when {
         muted -> StatusTone.NEUTRAL
         exit.kind == 0 -> StatusTone.WARN
@@ -867,7 +919,13 @@ private fun FlatConnectionRow(
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(2.dp))
-            Text(appSrc, style = WispType.caption, color = if (muted) c.quiet else c.mid, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                "$appSrc$genSuffix",
+                style = WispType.caption,
+                color = if (editGen != null && conn.sessionGeneration >= editGen && !muted) c.accent else if (muted) c.quiet else c.mid,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
         Spacer(Modifier.width(10.dp))
         StatusPill(text = exit.label, tone = exitTone, modifier = Modifier.widthIn(max = 128.dp))
@@ -876,335 +934,8 @@ private fun FlatConnectionRow(
     }
 }
 
-/**
- * Streamlined connection detail sheet (PRD §3.9, §3.10):
- * Shows 4 core facts up front (source app, actual exit, human rule reason, traffic & duration)
- * and keeps low-level technical metadata collapsed on demand.
- */
 @Composable
-private fun FlowSheet(
-    graph: AppGraph,
-    config: WispConfig?,
-    conn: ConnectionUi,
-    controller: SheetController,
-    onFilterApp: (String) -> Unit = {},
-    onOpenApp: (String) -> Unit = {},
-) {
-    val c = LocalWispColors.current
-    val activeList by graph.connections.allActive.collectAsStateWithLifecycle()
-    val recentList by graph.connections.recentClosed.collectAsStateWithLifecycle()
-    val state by graph.controller.state.collectAsStateWithLifecycle()
-    val policyState by graph.policyStore.state.collectAsStateWithLifecycle()
-    val current = activeList.firstOrNull {
-        it.id == conn.id && it.createdAtMs == conn.createdAtMs && state.runningProfileId == config?.id
-    } ?: recentList.firstOrNull {
-        it.id == conn.id && it.createdAtMs == conn.createdAtMs && state.runningProfileId == config?.id
-    }
-    if (current == null) {
-        SheetHeader(title = "连接详情", subtitle = conn.destination, controller = controller)
-        SheetHint("连接已移出当前会话")
-        return
-    }
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(current.isActive) {
-        while (current.isActive) {
-            now = System.currentTimeMillis()
-            delay(1_000)
-        }
-    }
-
-    val context = LocalContext.current
-    val index by graph.repository.index.collectAsStateWithLifecycle()
-    val profileId = index.currentId ?: config?.id
-    val scheme = state.appliedPolicy?.scheme ?: index.profiles.firstOrNull { it.id == profileId }?.scheme
-    val activeMode = if (state.phase == ConnPhase.CONNECTED) (state.activeMode ?: state.mode) else state.mode
-    val exit = remember(config, current) { recordedExit(config, current) }
-    val route = exit.label
-    val onePkg = singleAppPackage(current)
-    val supportsAppRouting = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-
-    var identityMap by remember { mutableStateOf<Map<String, AppIdentity>>(emptyMap()) }
-    LaunchedEffect(current.packageNames) {
-        identityMap = graph.appLabels.resolveIdentities(current.packageNames)
-    }
-    val labelMap = remember(identityMap) { identityMap.mapValues { it.value.label } }
-    val customRuleSetNames = remember(policyState.customRuleSets) {
-        policyState.customRuleSets.associate { it.id to it.name }
-    }
-    val beforeEdit = current.sessionGeneration < (state.policyGeneration(onePkg) ?: 0)
-    val reason = remember(current, config, state.appliedPolicy, activeMode, labelMap, customRuleSetNames, beforeEdit) {
-        if (beforeEdit) previousRuleReason(current)
-        else translateRuleReason(current, config, state.appliedPolicy, activeMode, labelMap, customRuleSetNames)
-    }
-    val (configuredAppRaw, configuredAppScope) = remember(policyState, profileId, onePkg) {
-        if (onePkg != null && profileId != null) policyState.effectiveAppPolicy(profileId, onePkg)
-        else (null to null)
-    }
-    val draft = remember(current.destination) { ruleDraftForDestination(current.destination) }
-    val rawDestHost = remember(current.destinationAddress) { TemporaryRules.extractHost(current.destinationAddress) }
-    val isFakeDest = remember(rawDestHost) { rawDestHost != null && TemporaryRules.isFakeIpHost(rawDestHost) }
-    val durationMs = if (current.isActive) {
-        (now - current.createdAtMs).coerceAtLeast(0L)
-    } else {
-        (current.closedAtMs - current.createdAtMs).coerceAtLeast(0L)
-    }
-
-    var techExpanded by rememberSaveable(current.id) { mutableStateOf(false) }
-
-    SheetHeader(
-        title = current.destination,
-        subtitle = if (current.isActive) null else "已结束 · ${formatTime(current.closedAtMs)}",
-        controller = controller,
-    )
-
-    // Core 4 facts only: source app, actual exit, human hit reason, traffic + duration.
-    SheetPanel {
-        val appClick = if (onePkg != null && supportsAppRouting) ({ onOpenApp(onePkg) }) else null
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = WispRowMinHeight)
-                .then(if (appClick != null) Modifier.rowPressFeedback(appClick) else Modifier)
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (onePkg != null) {
-                AppIconBadge(icon = identityMap[onePkg]?.icon, size = 28.dp)
-                Spacer(Modifier.width(10.dp))
-            }
-            Column(Modifier.weight(1f)) {
-                Text(appSourceText(current, labelMap), style = WispType.bodyStrong, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (onePkg != null && supportsAppRouting) {
-                    Spacer(Modifier.height(2.dp))
-                    val prefix = when (configuredAppScope) {
-                        PolicyScope.GLOBAL -> "通用分流"
-                        PolicyScope.PROFILE -> "当前分流"
-                        null -> "应用分流"
-                    }
-                    Text(
-                        "$prefix · ${appPolicyDisplayLabel(config, configuredAppRaw, scheme, onePkg)}",
-                        style = WispType.caption,
-                        color = if (configuredAppRaw != null) c.accent else c.mid,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            if (appClick != null) {
-                Spacer(Modifier.width(6.dp))
-                Text("调整", style = WispType.value, color = c.accent)
-                Spacer(Modifier.width(2.dp))
-                Chevron()
-            }
-        }
-        InsetDivider(16.dp)
-        val exitTone = when (exit.kind) {
-            0 -> StatusTone.WARN
-            1 -> StatusTone.ACCENT
-            3 -> StatusTone.DANGER
-            else -> StatusTone.NEUTRAL
-        }
-        SheetRow(
-            title = "实际出口",
-            trailing = { StatusPill(route, exitTone) },
-        )
-        InsetDivider(16.dp)
-        SheetRow(title = "命中原因", value = reason.summary)
-        InsetDivider(16.dp)
-        SheetRow(
-            title = "流量与时长",
-            value = "↑ ${formatBytes(current.upload)}  ↓ ${formatBytes(current.download)}\n${formatDurationHms(durationMs)}",
-        )
-    }
-
-    // Target-level exceptions (distinct from whole-app policy above).
-    run {
-        val runProfileId = state.runningProfileId ?: profileId
-        val domainHost = current.domain.trim().takeIf { it.isNotEmpty() && parseIpAddress(it) == null && !TemporaryRules.isFakeIpHost(it) }
-        val ipHost = rawDestHost?.takeIf { parseIpAddress(it) != null && !TemporaryRules.isFakeIpHost(it) }
-        var hostKind by remember(current.id, domainHost, ipHost) { mutableIntStateOf(if (domainHost != null) 0 else 1) }
-        val chosenHost = if (hostKind == 0 && domainHost != null) domainHost else (ipHost ?: domainHost)
-        val chosenExact = chosenHost?.let { h ->
-            if (parseIpAddress(h) != null) {
-                val b = parseIpAddress(h)!!
-                val ipStr = runCatching { java.net.InetAddress.getByAddress(b).hostAddress }.getOrNull()
-                if (b.size == 4) "$ipStr/32" else "$ipStr/128"
-            } else h.lowercase().removeSuffix(".")
-        }
-        val isLiveRule = state.phase == ConnPhase.CONNECTED && (state.activeMode ?: state.mode) == ProxyMode.RULE
-        if (isLiveRule && chosenHost != null) {
-            GroupTitle("仅对此目标", horizontal = 4.dp, top = 14.dp, bottom = 6.dp)
-            if (domainHost != null && ipHost != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {
-                    ChoiceChip(text = "精确域名", selected = hostKind == 0, onClick = { hostKind = 0 })
-                    ChoiceChip(text = "精确 IP", selected = hostKind == 1, onClick = { hostKind = 1 })
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                listOf(
-                    Targets.DIRECT to "临时直连",
-                    PolicyTargets.PROXY to "临时代理",
-                    Targets.REJECT to "临时拒绝",
-                ).forEach { (tgt, label) ->
-                    ChoiceChip(
-                        text = label,
-                        selected = false,
-                        onClick = {
-                            if (runProfileId != null) {
-                                controller.replace(SheetSpec("temp-new-${current.id}-$tgt") { ctl ->
-                                    TemporaryExceptionSheet(
-                                        graph = graph,
-                                        profileId = runProfileId,
-                                        config = config,
-                                        hostValue = chosenHost,
-                                        initialTarget = tgt,
-                                        actualRouteLabel = route,
-                                        controller = ctl,
-                                    )
-                                })
-                            }
-                        },
-                    )
-                }
-            }
-            if (runProfileId != null && chosenExact != null) {
-                Spacer(Modifier.height(6.dp))
-                TemporaryRuleListPanel(graph, runProfileId, config, onlyValue = chosenExact, showTitle = false)
-            }
-        }
-    }
-
-    // Secondary actions strip
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        var copied by remember { mutableStateOf(false) }
-        LaunchedEffect(copied) {
-            if (copied) {
-                delay(1_500)
-                copied = false
-            }
-        }
-        RowAction(if (copied) "已复制" else "复制目标", {
-            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            if (runCatching { clipboard?.setPrimaryClip(ClipData.newPlainText("target", current.destination)) }.isSuccess) {
-                copied = true
-            }
-        })
-        if (onePkg != null) {
-            Spacer(Modifier.width(16.dp))
-            RowAction("只看此应用", {
-                onFilterApp(onePkg)
-                controller.closeToPage()
-            })
-        }
-        Spacer(Modifier.weight(1f))
-        RowAction(
-            "新建规则",
-            {
-                if (draft != null && profileId != null) {
-                    controller.replace(SheetSpec("rule-from-conn-${current.id}") { ctl ->
-                        PersonalRuleSheet(
-                            graph = graph,
-                            profileId = profileId,
-                            config = config,
-                            controller = ctl,
-                            prefill = draft,
-                            fromConnection = true,
-                        )
-                    })
-                }
-            },
-            enabled = draft != null && profileId != null,
-        )
-    }
-
-    // Expandable technical details (collapsed by default)
-    Spacer(Modifier.height(8.dp))
-    SheetPanel {
-        SheetRow(
-            title = "技术详情",
-            trailing = {
-                Icon(
-                    if (techExpanded) WispIcons.ChevronUp else WispIcons.ChevronDown,
-                    contentDescription = if (techExpanded) "收起技术详情" else "展开技术详情",
-                    tint = c.mid,
-                    modifier = Modifier.size(16.dp),
-                )
-            },
-            onClick = { techExpanded = !techExpanded },
-        )
-        if (techExpanded) {
-            val networkLine = listOf(current.network, current.protocol)
-                .filter { it.isNotBlank() }
-                .joinToString(" · ")
-                .ifBlank { "未知" }
-            InsetDivider(16.dp)
-            SheetRow(title = "网络与协议", value = networkLine)
-            if (current.chain.isNotEmpty()) {
-                InsetDivider(16.dp)
-                SheetRow(
-                    title = "出站链",
-                    value = current.chain.joinToString(" → ") { tag -> config?.let { kernelTargetName(it, tag) } ?: tag },
-                )
-            }
-            if (current.rule.isNotBlank() && current.rule != "未知") {
-                InsetDivider(16.dp)
-                SheetRow(title = "原始规则", value = current.rule)
-            }
-            InsetDivider(16.dp)
-            SheetRow(
-                title = "目标地址",
-                value = current.destinationAddress.ifBlank { current.destination },
-                subtitle = when {
-                    current.domain.isNotBlank() && isFakeDest -> "Fake-IP 映射，真实域名：${current.domain}"
-                    isFakeDest -> "Fake-IP 虚拟地址"
-                    else -> null
-                },
-            )
-            InsetDivider(16.dp)
-            SheetRow(title = "源地址", value = current.source.ifBlank { "未知" })
-            InsetDivider(16.dp)
-            SheetRow(title = "开始时间", value = formatTime(current.createdAtMs))
-            if (current.packageNames.isNotEmpty()) {
-                InsetDivider(16.dp)
-                SheetRow(title = "包名", value = current.packageNames.joinToString("、"))
-            }
-            InsetDivider(16.dp)
-            SheetRow(title = "连接 ID", value = current.id, titleColor = c.mid)
-        }
-    }
-
-    if (current.isActive) {
-        Spacer(Modifier.height(10.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(c.redBg)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    role = Role.Button,
-                    onClick = {
-                        graph.controller.closeConnection(current.id)
-                        controller.close()
-                    },
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text("关闭连接", style = WispType.bodyStrong.copy(fontWeight = FontWeight.SemiBold), color = c.red)
-        }
-    }
-}
-
-@Composable
-private fun HintText(text: String) {
+internal fun HintText(text: String) {
     val c = LocalWispColors.current
     Text(
         text,
@@ -1213,151 +944,4 @@ private fun HintText(text: String) {
         lineHeight = 22.sp,
         modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
     )
-}
-
-/** Virtualized logs page using [WispLazyPage] so up to 2,000 log lines scroll effortlessly. */
-@Composable
-private fun LogsScreen(graph: AppGraph, onBack: () -> Unit) {
-    val c = LocalWispColors.current
-    val logs by graph.logStore.lines.collectAsStateWithLifecycle()
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var levelFilter by remember { mutableStateOf<Int?>(LogStore.LEVEL_INFO) }
-    var keyword by remember { mutableStateOf("") }
-    var privacyAction by remember { mutableStateOf<String?>(null) }
-    var pendingSaveText by remember { mutableStateOf<String?>(null) }
-    var logError by remember { mutableStateOf<String?>(null) }
-
-    val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
-        val text = pendingSaveText
-        pendingSaveText = null
-        if (uri != null && text != null) {
-            scope.launch {
-                val ok = writeTextToUri(context, uri, text)
-                if (!ok) logError = "写入日志文件失败"
-            }
-        }
-    }
-
-    val filteredReversed = remember(logs, levelFilter, keyword) {
-        val kw = keyword.trim()
-        logs.filter { line ->
-            (levelFilter == null || line.level <= levelFilter!!) &&
-                (kw.isEmpty() || line.message.contains(kw, ignoreCase = true))
-        }.asReversed()
-    }
-
-    WispLazyPage(
-        title = "日志",
-        onBack = onBack,
-    ) {
-        item(key = "log-controls") {
-            logError?.let { msg ->
-                Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 8.dp)) {
-                    IssueRow(text = msg, actionLabel = "知道了", onAction = { logError = null })
-                }
-            }
-            WispSearchField(
-                value = keyword,
-                onValueChange = { keyword = it },
-                placeholder = "按关键词筛选日志",
-                modifier = Modifier.padding(bottom = 8.dp),
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val filters = listOf<Pair<String, Int?>>(
-                    "全部" to null,
-                    "常规" to LogStore.LEVEL_INFO,
-                    "警告" to LogStore.LEVEL_WARN,
-                    "错误" to LogStore.LEVEL_ERROR,
-                )
-                filters.forEach { (label, value) ->
-                    ChoiceChip(
-                        text = label,
-                        selected = levelFilter == value,
-                        onClick = { levelFilter = value },
-                    )
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RowAction("清空", { graph.controller.clearLogs() }, enabled = logs.isNotEmpty())
-                Spacer(Modifier.weight(1f))
-                RowAction("保存文本", { privacyAction = "save" }, enabled = filteredReversed.isNotEmpty())
-                Spacer(Modifier.width(16.dp))
-                RowAction("分享", { privacyAction = "share" }, enabled = filteredReversed.isNotEmpty())
-            }
-            Text(
-                "${filteredReversed.size} 条 · 最新在前",
-                style = WispType.caption,
-                color = c.mid,
-                modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
-            )
-        }
-
-        if (filteredReversed.isEmpty()) {
-            item(key = "log-empty") {
-                HintText(if (logs.isEmpty()) "暂无日志" else "没有匹配的日志")
-            }
-        } else {
-            val totalFiltered = filteredReversed.size
-            itemsIndexed(
-                filteredReversed,
-                key = { idx, line -> "${line.timestampMs}-${totalFiltered - idx}-${line.message.hashCode()}" },
-            ) { i, line ->
-                GroupedCardRow(index = i, count = totalFiltered, dividerStart = 14.dp) {
-                    LogRow(line)
-                }
-            }
-        }
-    }
-
-    privacyAction?.let { action ->
-        WispAlert(
-            title = "隐私提示",
-            message = "日志可能包含访问域名与节点地址，请仅分享给可信对象",
-            confirmText = if (action == "save") "继续保存" else "继续分享",
-            onConfirm = {
-                val text = graph.logStore.exportText(levelFilter, keyword)
-                privacyAction = null
-                if (action == "save") {
-                    pendingSaveText = text
-                    runCatching { saveLauncher.launch("wisp-log.txt") }
-                } else {
-                    scope.launch {
-                        val ok = shareTextFile(context, graph.repository.exportsDir(), "wisp-log.txt", text, "text/plain")
-                        if (!ok) logError = "分享日志失败"
-                    }
-                }
-            },
-            onDismiss = { privacyAction = null },
-        )
-    }
-}
-
-@Composable
-private fun LogRow(line: LogLine) {
-    val c = LocalWispColors.current
-    val lvlColor = when (line.level) {
-        LogStore.LEVEL_ERROR -> c.red
-        LogStore.LEVEL_WARN -> c.warn
-        else -> c.mid
-    }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp)) {
-        Text(
-            "${formatTime(line.timestampMs)} · ${com.wisp.app.corebridge.logLevelName(line.level).uppercase()}",
-            style = WispType.caption,
-            color = lvlColor,
-        )
-        Spacer(Modifier.height(2.dp))
-        Text(
-            line.message,
-            style = WispType.mono,
-            color = c.ink,
-        )
-    }
 }

@@ -42,16 +42,28 @@ object PolicyAuditor {
         config: WispConfig,
         profilePolicy: ProfilePolicy,
         globalPolicy: ProfilePolicy,
+        attachedNodes: AttachedNodeResolution = AttachedNodeResolution(),
     ): List<PolicyAuditIssue> {
+        val evalConfig = AttachedNodeResolver.injectOutbounds(config, attachedNodes)
         val issues = mutableListOf<PolicyAuditIssue>()
 
         fun targetMissing(raw: String): Boolean = when {
-            raw.startsWith("NODE:") -> config.nodes.none { it.id == raw.removePrefix("NODE:") }
-            raw.startsWith("GROUP:") -> config.groups.none { it.id == raw.removePrefix("GROUP:") }
+            raw.startsWith("NODE:") -> evalConfig.nodes.none { it.id == raw.removePrefix("NODE:") }
+            raw.startsWith("GROUP:") -> evalConfig.groups.none { it.id == raw.removePrefix("GROUP:") }
             else -> false
         }
 
-        // 1. Invalid node/group targets in profile personal rules and app policies.
+        fun missingReason(raw: String, isApp: Boolean): String {
+            val tag = raw.removePrefix("NODE:")
+            val missingAttached = attachedNodes.missing.firstOrNull { it.outboundTag == tag }
+            if (missingAttached != null) {
+                return "附加节点「${missingAttached.label}」已失效（${missingAttached.reason}），当前安全回退默认代理"
+            }
+            return if (isApp) "应用指定的节点或策略组已不存在，当前回退默认代理"
+            else "指向的节点或策略组已不存在，当前回退默认代理"
+        }
+
+        // 1. Invalid node/group/attached-node targets in profile personal rules and app policies.
         for (rule in profilePolicy.personalRules) {
             if (targetMissing(rule.target)) {
                 issues += PolicyAuditIssue(
@@ -60,7 +72,7 @@ object PolicyAuditor {
                     scope = PolicyScope.PROFILE,
                     ruleId = rule.id,
                     title = rule.value,
-                    reason = "指向的节点或策略组已不存在，当前回退默认代理",
+                    reason = missingReason(rule.target, isApp = false),
                     fixAction = AuditFixAction.REPOINT_DEFAULT_PROXY,
                     fixLabel = "改为默认代理",
                 )
@@ -89,7 +101,7 @@ object PolicyAuditor {
                     scope = PolicyScope.PROFILE,
                     packageName = pkg,
                     title = pkg,
-                    reason = "应用指定的节点或策略组已不存在，当前回退默认代理",
+                    reason = missingReason(target, isApp = true),
                     fixAction = AuditFixAction.REPOINT_DEFAULT_PROXY,
                     fixLabel = "改为默认代理",
                 )

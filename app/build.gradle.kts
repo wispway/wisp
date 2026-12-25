@@ -35,6 +35,9 @@ if (providers.gradleProperty("wispRequireReleaseSigning").isPresent && !hasForma
     error("Formal release signing required (-PwispRequireReleaseSigning) but keystore.properties or WISP_* env vars are missing.")
 }
 
+val abiSplits = providers.gradleProperty("wispAbiSplits").isPresent
+val targetReleaseAbi = providers.gradleProperty("wispAbi").orNull?.trim()?.takeIf { it.isNotEmpty() } ?: "arm64-v8a"
+
 android {
     namespace = "com.wisp.app"
     compileSdk = 35
@@ -43,8 +46,19 @@ android {
         applicationId = "com.wisp.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 28
-        versionName = "1.5.0"
+        versionCode = 29
+        versionName = "1.6.0"
+    }
+
+    if (abiSplits) {
+        splits {
+            abi {
+                isEnable = true
+                reset()
+                include("arm64-v8a", "armeabi-v7a", "x86_64")
+                isUniversalApk = false
+            }
+        }
     }
 
     signingConfigs {
@@ -63,7 +77,9 @@ android {
 
     buildTypes {
         release {
-            ndk { abiFilters += "arm64-v8a" }
+            if (!abiSplits) {
+                ndk { abiFilters += targetReleaseAbi }
+            }
             isMinifyEnabled = false
             isShrinkResources = false
             signingConfig = if (hasFormalReleaseSigning) {
@@ -73,8 +89,10 @@ android {
             }
         }
         debug {
-            // ARM translation on x86 emulators cannot run all Go runtime instructions.
-            ndk { abiFilters += if (providers.gradleProperty("wispEmulator").isPresent) "x86_64" else "arm64-v8a" }
+            if (!abiSplits) {
+                // ARM translation on x86 emulators cannot run all Go runtime instructions.
+                ndk { abiFilters += if (providers.gradleProperty("wispEmulator").isPresent) "x86_64" else "arm64-v8a" }
+            }
             isMinifyEnabled = false
         }
     }

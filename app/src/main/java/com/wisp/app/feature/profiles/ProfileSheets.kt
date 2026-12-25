@@ -43,6 +43,7 @@ import com.wisp.app.ui.SheetHeader
 import com.wisp.app.ui.SheetHint
 import com.wisp.app.ui.SheetPanel
 import com.wisp.app.ui.SheetRow
+import com.wisp.app.ui.SheetSpec
 import com.wisp.app.ui.ToggleRow
 import com.wisp.app.ui.WispIcons
 import com.wisp.app.ui.WispRow
@@ -330,6 +331,10 @@ fun ProfileDetailSheet(
     val index by graph.repository.index.collectAsStateWithLifecycle()
     val live = index.profiles.firstOrNull { it.id == profile.id } ?: profile
     val maintenance by graph.maintenanceStore.state.collectAsStateWithLifecycle()
+    val policyState by graph.policyStore.state.collectAsStateWithLifecycle()
+    val attachedRefs = policyState.policyFor(live.id).attachedNodes
+    val hasOtherSources = index.profiles.any { it.id != live.id }
+    val showAttachedRow = hasOtherSources || attachedRefs.isNotEmpty()
     val prefs = maintenance.auto[live.id] ?: AutoUpdatePrefs()
     var saveFailed by remember(live.id) { mutableStateOf(false) }
     fun updatePrefs(change: (AutoUpdatePrefs) -> AutoUpdatePrefs) {
@@ -394,6 +399,24 @@ fun ProfileDetailSheet(
     }
     Spacer(Modifier.height(12.dp))
     SheetPanel {
+        if (showAttachedRow) {
+            SheetRow(
+                title = "附加节点",
+                value = if (attachedRefs.isEmpty()) "未添加" else "${attachedRefs.size} 个",
+                trailing = { com.wisp.app.ui.Chevron() },
+                onClick = {
+                    controller.open(SheetSpec("attached-nodes-${live.id}") { ctl ->
+                        AttachedNodesSheet(
+                            graph = graph,
+                            hostProfileId = live.id,
+                            hostProfileName = live.name,
+                            controller = ctl,
+                        )
+                    })
+                },
+            )
+            InsetDivider(16.dp)
+        }
         SheetRow(title = "重命名", onClick = { controller.close(); onRename() })
         InsetDivider(16.dp)
         SheetRow(title = "导出配置", onClick = { controller.close(); onExport() })

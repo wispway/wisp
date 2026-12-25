@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -141,8 +142,22 @@ fun normalizeRuleValue(type: String, raw: String): String? {
     }
 }
 
-fun policyTargetLabel(config: WispConfig?, raw: String): String {
+fun policyTargetLabel(
+    config: WispConfig?,
+    raw: String,
+    attachedNodes: List<com.wisp.core.policy.AttachedNodeRef> = emptyList(),
+): String {
     if (raw == APP_FOLLOW) return "跟随规则"
+    if (raw.startsWith("NODE:${com.wisp.core.policy.AttachedNodeResolver.OUTBOUND_PREFIX}")) {
+        val tag = raw.removePrefix("NODE:")
+        config?.nodes?.firstOrNull { it.id == tag }?.let { return it.name }
+        val refId = com.wisp.core.policy.AttachedNodeResolver.refIdOfOutboundTag(tag)
+        val ref = attachedNodes.firstOrNull { it.id == refId }
+        if (ref != null) {
+            val base = ref.cachedNodeName.ifBlank { ref.sourceNodeId }
+            return if (ref.cachedSourceName.isNotBlank()) "$base · ${ref.cachedSourceName}" else base
+        }
+    }
     if (config == null) {
         return when {
             raw == "DIRECT" -> "直连"
@@ -158,7 +173,12 @@ fun policyTargetLabel(config: WispConfig?, raw: String): String {
 
 data class TargetOption(val raw: String, val label: String, val sub: String? = null)
 
-fun policyTargetOptions(config: WispConfig?, includeFollow: Boolean, includeReject: Boolean): List<TargetOption> {
+fun policyTargetOptions(
+    config: WispConfig?,
+    includeFollow: Boolean,
+    includeReject: Boolean,
+    attachedNodes: com.wisp.core.policy.AttachedNodeResolution = com.wisp.core.policy.AttachedNodeResolution(),
+): List<TargetOption> {
     val out = mutableListOf<TargetOption>()
     if (includeFollow) out += TargetOption("FOLLOW", "跟随规则", "按方案与其他规则决定")
     out += TargetOption(PolicyTargets.PROXY, "默认代理", config?.let { c ->
@@ -166,6 +186,13 @@ fun policyTargetOptions(config: WispConfig?, includeFollow: Boolean, includeReje
     })
     out += TargetOption("DIRECT", "直连")
     if (includeReject) out += TargetOption("REJECT", "拒绝")
+    attachedNodes.resolved.forEach { item ->
+        out += TargetOption(
+            raw = item.ref.policyTarget,
+            label = item.sourceNodeName,
+            sub = "附加 · ${item.sourceProfileName}",
+        )
+    }
     config?.nodes?.forEach { node ->
         out += TargetOption(PolicyTargets.node(node.id), node.name, nodeProtocolLabel(node))
     }
@@ -228,7 +255,14 @@ fun PersonalRuleSheet(
     var busy by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
 
-    val options = remember(config) { policyTargetOptions(config, includeFollow = false, includeReject = true) }
+    val attachedRefs = policyState.policyFor(profileId).attachedNodes
+    var attachedRes by remember(profileId) { mutableStateOf(com.wisp.core.policy.AttachedNodeResolution()) }
+    LaunchedEffect(profileId, attachedRefs) {
+        attachedRes = graph.repository.resolveAttachedNodes(profileId, attachedRefs)
+    }
+    val options = remember(config, attachedRes) {
+        policyTargetOptions(config, includeFollow = false, includeReject = true, attachedNodes = attachedRes)
+    }
     val targetRequiresProfile = !PolicyTargets.isGlobalAllowed(target)
     val effectiveScope = if (targetRequiresProfile) PolicyScope.PROFILE else ruleScope
 
@@ -359,7 +393,7 @@ fun PersonalRuleSheet(
         ) {
             Text("去向", style = WispType.body, color = c.ink, modifier = Modifier.weight(1f))
             Text(
-                policyTargetLabel(config, target),
+                policyTargetLabel(config, target, attachedRefs),
                 style = WispType.value,
                 color = c.accent,
                 maxLines = 1,

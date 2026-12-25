@@ -72,6 +72,10 @@ class PolicyTransactionCoordinator(
         fun canAssignApp(packageName: String): Boolean
         fun isCurrent(profileId: String): Boolean
         suspend fun loadConfig(profileId: String): WispConfig?
+        suspend fun resolveAttached(
+            profileId: String,
+            refs: List<com.wisp.core.policy.AttachedNodeRef>,
+        ): com.wisp.core.policy.AttachedNodeResolution = com.wisp.core.policy.AttachedNodeResolution()
         suspend fun applyCandidate(
             epoch: Long,
             profileId: String,
@@ -111,7 +115,8 @@ class PolicyTransactionCoordinator(
         ) return@submit Outcome(false, message = "配置已变化，请重新选择")
         if (target != null) {
             if (!host.canAssignApp(pkg)) return@submit Outcome(false, message = "应用已不可用")
-            validateTarget(config, target, effectiveScope)?.let { return@submit Outcome(false, message = it) }
+            val attached = host.resolveAttached(profileId, policyStore.attachedNodesFor(profileId))
+            validateTarget(config, target, effectiveScope, attached)?.let { return@submit Outcome(false, message = it) }
         }
 
         val logText = when (effectiveScope) {
@@ -180,7 +185,8 @@ class PolicyTransactionCoordinator(
         }.firstOrNull { it.id == rule.id }
         if (fromScope != null && previous == null) return@submit Outcome(false, message = "规则已变化，请重新打开")
         if (effectiveScope != PolicyScope.PROFILE || rule.enabled || previous?.target != rule.target) {
-            validateTarget(config, rule.target, effectiveScope)?.let { return@submit Outcome(false, message = it) }
+            val attached = host.resolveAttached(profileId, old.policyFor(profileId).attachedNodes)
+            validateTarget(config, rule.target, effectiveScope, attached)?.let { return@submit Outcome(false, message = it) }
         }
 
         mutateAndApply(profileId, config, false, emptySet(), "已保存${if (effectiveScope == PolicyScope.GLOBAL) "通用" else "当前配置"}规则：${rule.value}", old) { st ->
@@ -282,6 +288,20 @@ class PolicyTransactionCoordinator(
     }
 
     /** Atomically updates ad-blocking toggle or custom lists (soft-reloads in live RULE mode). */
+    /** Transactionally updates cross-profile attached node references and hot-reloads the running session. */
+    suspend fun setAttachedNodes(
+        profileId: String,
+        refs: List<com.wisp.core.policy.AttachedNodeRef>,
+    ): Outcome = submit {
+        val config = host.loadConfig(profileId) ?: return@submit Outcome(false, message = "配置已删除或不可读")
+        val cleaned = refs.filter { it.id.isNotBlank() && it.sourceProfileId.isNotBlank() && it.sourceProfileId != profileId }
+            .distinctBy { it.sourceProfileId to it.sourceNodeId }
+        val old = policyStore.current()
+        mutateAndApply(profileId, config, false, emptySet(), "已更新附加节点（${cleaned.size} 个）", old) { st ->
+            st.copy(profiles = st.profiles + (profileId to st.policyFor(profileId).copy(attachedNodes = cleaned)))
+        }
+    }
+
     suspend fun updateAdSettings(profileId: String?, change: (AdSettings) -> AdSettings): Outcome = submit {
         val old = policyStore.current()
         val next = old.copy(adSettings = change(old.adSettings))
@@ -594,7 +614,12 @@ class PolicyTransactionCoordinator(
         }
     }.await()
 
-    private fun validateTarget(config: WispConfig, target: String, scope: PolicyScope): String? {
+    private fun validateTarget(
+        config: WispConfig,
+        target: String,
+        scope: PolicyScope,
+        attached: com.wisp.core.policy.AttachedNodeResolution = com.wisp.core.policy.AttachedNodeResolution(),
+    ): String? {
         if (!PolicyTargets.isValid(target)) return "分流目标无效"
         if (scope == PolicyScope.GLOBAL && !PolicyTargets.isGlobalAllowed(target)) {
             return "通用规则仅支持直连、默认代理或拒绝"
@@ -603,7 +628,8 @@ class PolicyTransactionCoordinator(
             target == Targets.DIRECT || target == Targets.REJECT || target == PolicyTargets.PROXY -> null
             target.startsWith("NODE:") -> {
                 val id = target.removePrefix("NODE:")
-                if (config.nodes.any { it.id == id }) null else "所选节点已不存在，请重新选择"
+                val valid = config.nodes.any { it.id == id } || attached.resolved.any { it.outboundTag == id }
+                if (valid) null else "所选节点已不存在，请重新选择"
             }
             target.startsWith("GROUP:") -> {
                 val id = target.removePrefix("GROUP:")

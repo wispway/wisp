@@ -72,9 +72,18 @@ object Compiler {
         customRuleSets: List<com.wisp.core.policy.CustomRuleSet> = emptyList(),
         sceneAppOverrides: Map<String, String> = emptyMap(),
         sceneName: String? = null,
+        attachedNodes: com.wisp.core.policy.AttachedNodeResolution = com.wisp.core.policy.AttachedNodeResolution(),
     ): CompileResult {
         require(mode != ProxyMode.DIRECT) { "direct mode does not compile a config" }
+        val config = com.wisp.core.policy.AttachedNodeResolver.injectOutbounds(config, attachedNodes)
         val warnings = mutableListOf<Diagnostic>()
+        for (missing in attachedNodes.missing) {
+            warnings += Diagnostic(
+                Codes.W_POLICY_TARGET_FALLBACK,
+                "policy.attached.${missing.ref.id}",
+                "附加节点「${missing.label}」已失效（${missing.reason}），相关规则已安全回退默认代理",
+            )
+        }
         val ruleMode = mode == ProxyMode.RULE
         val defaultProxyTag = outboundTag(config.defaultProxy)
         val ruleSetFiles = LinkedHashMap<String, ByteArray>()

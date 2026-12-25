@@ -46,8 +46,10 @@ object PolicyQuery {
         customRuleSets: List<CustomRuleSet> = emptyList(),
         sceneAppOverrides: Map<String, String> = emptyMap(),
         sceneName: String? = null,
+        attachedNodes: AttachedNodeResolution = AttachedNodeResolution(),
     ): PolicyQueryResult {
-        if (config == null) return PolicyQueryResult(error = "没有可用配置")
+        val baseConfig = config ?: return PolicyQueryResult(error = "没有可用配置")
+        val evalConfig = AttachedNodeResolver.injectOutbounds(baseConfig, attachedNodes)
         val raw = normalizeQueryHost(input.host) ?: return PolicyQueryResult(error = "请输入域名或 IP")
         val ip = parseIpAddress(raw)
         val isIp = ip != null
@@ -60,7 +62,7 @@ object PolicyQuery {
         }
 
         val notes = mutableListOf<String>()
-        fun finish(target: PolicyTarget, source: String, conditions: List<String>, cfg: WispConfig = config) =
+        fun finish(target: PolicyTarget, source: String, conditions: List<String>, cfg: WispConfig = evalConfig) =
             PolicyQueryResult(
                 target = target,
                 targetLabel = PolicyEngine.targetLabel(cfg, target),
@@ -87,7 +89,7 @@ object PolicyQuery {
             return PolicyQueryResult(error = "虚拟 IP 无法判断走向，请查询原域名")
         }
         val effective = appliedPolicy ?: PolicyEngine.build(
-            config, scheme, policy, adSettings, data, settings.appRoutingSupported,
+            evalConfig, scheme, policy, adSettings, data, settings.appRoutingSupported,
             temporaryRules, globalPolicy, customRuleSets, sceneAppOverrides, sceneName,
         )
 
@@ -194,7 +196,7 @@ object PolicyQuery {
             }
             if (matched) {
                 if (entry.fallback) conditions += "「${entry.source}」的目标已不存在，已回退到默认代理"
-                return finish(entry.target, entry.source, conditions, config)
+                return finish(entry.target, entry.source, conditions, evalConfig)
             }
         }
 
@@ -207,7 +209,7 @@ object PolicyQuery {
         if (effective.scheme == Scheme.SMART && !effective.domesticDomainsAvailable && !effective.domesticIpsAvailable && !isIp) {
             conditions += "国内分流数据不可用，无法判定的流量按默认代理处理"
         }
-        return finish(effective.finalTarget, source, conditions, config)
+        return finish(effective.finalTarget, source, conditions, evalConfig)
     }
 
     /**

@@ -53,8 +53,10 @@ data class ConnectionFilterState(
     val query: String = "",
     val kind: Int = 0, // 0 all, 1 proxy, 2 direct, 3 reject (matches outboundKind)
     val onlyPackage: String? = null,
+    /** v1.6.0: show only connections created after the latest in-session policy edit. */
+    val onlyAfterEdit: Boolean = false,
 ) {
-    val isActive: Boolean get() = query.isNotBlank() || kind != 0 || onlyPackage != null
+    val isActive: Boolean get() = query.isNotBlank() || kind != 0 || onlyPackage != null || onlyAfterEdit
     fun cleared(): ConnectionFilterState = ConnectionFilterState()
 }
 
@@ -73,11 +75,17 @@ fun filterConnections(
     labels: Map<String, String>,
     kindOf: (ConnectionUi) -> Int,
     exitLabel: (ConnectionUi) -> String,
+    editGenerationFor: ((ConnectionUi) -> Int?)? = null,
 ): List<ConnectionUi> {
     if (!state.isActive) return list
     val query = state.query.trim()
     return list.filter { conn ->
-        (state.onlyPackage == null || singleAppPackage(conn) == state.onlyPackage) &&
+        val passAfterEdit = if (!state.onlyAfterEdit) true else {
+            val gen = editGenerationFor?.invoke(conn)
+            gen != null && conn.sessionGeneration >= gen
+        }
+        passAfterEdit &&
+            (state.onlyPackage == null || singleAppPackage(conn) == state.onlyPackage) &&
             (state.kind == 0 || kindOf(conn) == state.kind) &&
             (query.isEmpty() || connectionMatchesQuery(conn, labels, exitLabel(conn), query))
     }

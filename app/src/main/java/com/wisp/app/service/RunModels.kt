@@ -124,6 +124,9 @@ data class RunState(
     val activeSceneOverridden: Boolean = false,
     /** Non-intrusive fallback notice when a scene's bound node disappeared. */
     val activeSceneNotice: String? = null,
+    /** v1.6.0: attached cross-profile nodes resolved for the active session, plus any missing-node warnings. */
+    val activeAttachedNodes: com.wisp.core.policy.AttachedNodeResolution = com.wisp.core.policy.AttachedNodeResolution(),
+    val missingAttachedNotice: String? = null,
 ) {
     val isPaused: Boolean get() = phase == ConnPhase.DISCONNECTED && pausedUntilMs != null
     fun policyGeneration(pkg: String?): Int? = pkg?.let { appPolicyAppliedGen[it] } ?: rulesAppliedGen

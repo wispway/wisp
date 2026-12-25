@@ -408,6 +408,20 @@ fun HomeScreen(
                 }
             }
         }
+        state.missingAttachedNotice?.let { msg ->
+            Spacer(Modifier.height(12.dp))
+            Panel(padding = PaddingValues(0.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    StatusDot(tone = StatusTone.WARN, size = 7.dp)
+                    Spacer(Modifier.width(9.dp))
+                    Text(msg, style = WispType.caption, color = c.warn, modifier = Modifier.weight(1f), maxLines = 2)
+                    RowAction("知道了", color = c.mid, onClick = { graph.controller.dismissMissingAttachedNotice() })
+                }
+            }
+        }
         if (live && (state.policyDirty || state.nodeDirty)) {
             Spacer(Modifier.height(12.dp))
             PolicyDirtyPanel(graph)
