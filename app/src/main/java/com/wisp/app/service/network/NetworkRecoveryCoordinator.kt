@@ -71,6 +71,7 @@ class NetworkRecoveryCoordinator(
     private var outboundChangedAt: Long? = null
     private var lastNetworkKey: String? = null
     @Volatile private var observedNetworkKey: String? = null
+    private var observedValidated = false
     private var lastHealthyKey: String? = null
     private var lastReloadAtMs: Long? = null
     private var lastAnnouncedSession: Pair<Long, String>? = null
@@ -96,15 +97,30 @@ class NetworkRecoveryCoordinator(
     fun start() {
         if (started) return
         started = true
-        observedNetworkKey = runCatching { env.current()?.changeKey }.getOrNull()
+        val initial = runCatching { env.current() }.getOrNull()
+        observedNetworkKey = initial?.changeKey
+        observedValidated = initial?.validated == true
         unregisterEnv = env.registerCallback {
-            val key = runCatching { env.current()?.changeKey }.getOrNull()
+            val snapshot = runCatching { env.current() }.getOrNull()
+            val key = snapshot?.changeKey
+            val wasValidated = observedValidated
+            observedValidated = snapshot?.validated == true
             if (key != observedNetworkKey) {
                 observedNetworkKey = key
                 // Network identity changed: invalidate & stop old cycle so stale probes cannot win.
                 generation.incrementAndGet()
                 cycleJob?.cancel()
+                setTrafficCheck(null)
+                // A -> offline -> A can collapse into one debounce interval. The old
+                // proof is no longer valid even when the final interface is identical.
+                outboundChangedAt = clock()
+                forceCheck = true
+                if (host.activeSession() != null) reportLinkAvailable(false)
                 manualSchemeHold = false
+            } else if (!wasValidated && observedValidated &&
+                (state.value.phase == RecoveryPhase.UNCONFIRMED || state.value.phase == RecoveryPhase.FAILED)
+            ) {
+                forceCheck = true
             }
             trigger()
         }
@@ -168,10 +184,13 @@ class NetworkRecoveryCoordinator(
         observedNode = session.activeNodeId
         outboundChangedAt = clock()
         // The default interface may already have changed while the VPN was being established.
-        observedNetworkKey = runCatching { env.current()?.changeKey }.getOrNull()
+        val snapshot = runCatching { env.current() }.getOrNull()
+        observedNetworkKey = snapshot?.changeKey
+        observedValidated = snapshot?.validated == true
         lastNetworkKey = observedNetworkKey
         lastReloadAtMs = null
         lastReportedLinkAvailable = null
+        if (snapshot?.connected != true || snapshot.captivePortal) reportLinkAvailable(false)
         retryRequested = false
         wakeCheckRequested = false
         setTrafficCheck(null)
@@ -220,6 +239,12 @@ class NetworkRecoveryCoordinator(
         val check = trafficCheck ?: return
         if (check.node != nodeId) return
         confirmTrafficProof(check)
+    }
+
+    /** A successful explicit proxy check may only settle the exact watch that started it. */
+    fun pendingDiagnosisConfirmation(nodeId: String): (() -> Unit)? {
+        val check = trafficCheck?.takeIf { it.node == nodeId } ?: return null
+        return { confirmTrafficProof(check) }
     }
 
     private fun confirmTrafficProof(check: TrafficCheck) {
@@ -298,17 +323,24 @@ class NetworkRecoveryCoordinator(
         val cycleStart = clock()
         var net = env.current()
         val netKey = net?.changeKey
+        // The debounced read may be newer than the state available inside the Android callback.
+        if (netKey != observedNetworkKey) {
+            observedNetworkKey = netKey
+            observedValidated = net?.validated == true
+            outboundChangedAt = cycleStart
+            forceCheck = true
+        }
         val previousKey = lastNetworkKey
         lastNetworkKey = netKey
         val networkChanged = previousKey != netKey
         // A short request can already be finished by the time the debounce expires.
-        var proofStart = if (networkChanged) cycleStart else outboundChangedAt ?: cycleStart
+        var proofStart = outboundChangedAt ?: cycleStart
         outboundChangedAt = null
         val repair = networkChanged || retryRequested || state.value.phase == RecoveryPhase.WAITING_NETWORK
         retryRequested = false
         val force = forceCheck
         forceCheck = false
-        val isWakeCheck = wakeCheckRequested
+        val isWakeCheck = wakeCheckRequested && !repair
         wakeCheckRequested = false
         if (networkChanged) manualSchemeHold = false
 

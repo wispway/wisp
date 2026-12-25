@@ -345,6 +345,18 @@ class PhaseCLogicTest {
     }
 
     @Test
+    fun complexDefaultResolvesSelectedNodeWithoutGuessingAutomaticChoice() {
+        val nodes = listOf(node("n1", "A"), node("n2", "B"))
+        val auto = Group(id = "auto", type = GroupType.URL_TEST, members = listOf("n1", "n2"))
+        val inner = Group(id = "inner", type = GroupType.SELECT, members = listOf("auto", "n1"))
+        val proxy = Group(id = "proxy", type = GroupType.SELECT, members = listOf("inner"))
+        val cfg = baseConfig(listOf(proxy, inner, auto), nodes)
+        assertEquals(null, DefaultProxyResolver.resolveNodeDown(cfg, emptyList(), emptyMap(), cfg.defaultProxy))
+        val live = listOf(CoreGroup("auto", "urltest", false, "n2", false, emptyList()))
+        assertEquals("n2", DefaultProxyResolver.resolveNodeDown(cfg, live, emptyMap(), cfg.defaultProxy))
+    }
+
+    @Test
     fun defaultProxyComplexGroupIsNotQuickPickable() {
         val nodes = listOf(node("n1", "A"))
         val sub = Group(id = "inner", name = "内层", type = GroupType.SELECT, members = listOf("n1"))

@@ -1,6 +1,7 @@
 package com.wisp.app.feature.connections
 
 import com.wisp.app.service.ConnectionUi
+import com.wisp.app.data.ConnectionStore
 
 /** Pure app-source and connection-filter helpers (PRD §3.8 B, CONTRACT §13.3). JVM-testable, no Android. */
 
@@ -55,6 +56,11 @@ data class ConnectionFilterState(
 ) {
     val isActive: Boolean get() = query.isNotBlank() || kind != 0 || onlyPackage != null
     fun cleared(): ConnectionFilterState = ConnectionFilterState()
+}
+
+/** Filtering and closing operate on the full snapshot. Only rendering is capped. */
+internal class ActiveSelection(val matches: List<ConnectionUi>) {
+    val visible = matches.take(ConnectionStore.MAX_DISPLAY_ACTIVE)
 }
 
 /**

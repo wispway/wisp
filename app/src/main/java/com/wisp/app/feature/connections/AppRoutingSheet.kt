@@ -423,7 +423,7 @@ internal fun AppRoutingSheet(
                     color = c.red,
                     enabled = !busy,
                     onClick = {
-                        graph.controller.closeConnections(closeTargetConns.map { it.id }, identity.label)
+                        graph.controller.closeConnections(closeTargetConns, identity.label)
                     },
                 )
             }

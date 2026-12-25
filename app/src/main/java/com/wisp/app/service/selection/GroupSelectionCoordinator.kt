@@ -109,9 +109,14 @@ class GroupSelectionCoordinator(
             generation.incrementAndGet()
             roundJob?.cancel()
             roundJob = null
-        } else if (wasPaused || (interactive && screenChanged)) {
-            // Waking from Doze or unlocking screen: resume promptly.
-            if (wasPaused) nextRoundAt.clear()
+        } else if (!isPausedForEnvironment && (wasPaused || screenChanged)) {
+            if (wasPaused) {
+                nextRoundAt.clear()
+            } else {
+                // The timer was scheduled under the previous screen state.
+                val deadline = clock() + effectiveRoundIntervalMs()
+                nextRoundAt.replaceAll { _, old -> if (interactive) minOf(old, deadline) else maxOf(old, deadline) }
+            }
             wakeups.trySend(Unit)
         }
     }
@@ -308,7 +313,7 @@ class GroupSelectionCoordinator(
                 nodeDown = healthSnap.mapValues { it.value.down },
             )
             _uiStates.value = nextUi
-            val interval = if (decision.allDown) allDownBackoffMs else effectiveRoundIntervalMs()
+            val interval = if (decision.allDown) maxOf(allDownBackoffMs, effectiveRoundIntervalMs()) else effectiveRoundIntervalMs()
             nextRoundAt[group.id] = clock() + interval
         }
     }

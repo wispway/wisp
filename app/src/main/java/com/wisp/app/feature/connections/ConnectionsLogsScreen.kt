@@ -239,39 +239,21 @@ private fun LiveConnectionsLazyPage(
     }
     val scheme = state.appliedPolicy?.scheme ?: index.profiles.firstOrNull { it.id == profileId }?.scheme
 
-    val liveDisplayActive by graph.connections.connections.collectAsStateWithLifecycle()
     val liveAllActive by graph.connections.allActive.collectAsStateWithLifecycle()
     val liveRecentClosed by graph.connections.recentClosed.collectAsStateWithLifecycle()
-    val liveTotal by graph.connections.total.collectAsStateWithLifecycle()
     val rawUsage by graph.usageStore.state.collectAsStateWithLifecycle()
     val usage = remember(rawUsage) { graph.usageStore.snapshot() }
 
-    var frozen by rememberSaveable(state.runningProfileId) { mutableStateOf(false) }
-    var frozenDisplay by remember(state.runningProfileId) { mutableStateOf<List<ConnectionUi>>(emptyList()) }
-    var frozenAll by remember(state.runningProfileId) { mutableStateOf<List<ConnectionUi>>(emptyList()) }
-    var frozenRecent by remember(state.runningProfileId) { mutableStateOf<List<ConnectionUi>>(emptyList()) }
-    var frozenTotal by remember(state.runningProfileId) { mutableIntStateOf(0) }
-    var confirmCloseBatch by remember { mutableStateOf<List<ConnectionUi>?>(null) }
-
-    val displayActive = if (frozen) frozenDisplay else liveDisplayActive
-    val allActive = if (frozen) frozenAll else liveAllActive
-    val recentClosed = if (frozen) frozenRecent else liveRecentClosed
-    val total = if (frozen) frozenTotal else liveTotal
+    var snapshot by remember(state.runningProfileId, state.startedAtMs) {
+        mutableStateOf<Pair<List<ConnectionUi>, List<ConnectionUi>>?>(null)
+    }
+    var confirmCloseBatch by remember(state.runningProfileId, state.startedAtMs) { mutableStateOf<List<ConnectionUi>?>(null) }
+    val frozen = snapshot != null
+    val allActive = snapshot?.first ?: liveAllActive
+    val recentClosed = snapshot?.second ?: liveRecentClosed
 
     fun toggleFreeze() {
-        if (!frozen) {
-            frozenDisplay = liveDisplayActive
-            frozenAll = liveAllActive
-            frozenRecent = liveRecentClosed
-            frozenTotal = liveTotal
-            frozen = true
-        } else {
-            frozen = false
-        }
-    }
-
-    val customRuleSetNames = remember(policyState.customRuleSets) {
-        policyState.customRuleSets.associate { it.id to it.name }
+        snapshot = if (frozen) null else liveAllActive to liveRecentClosed
     }
 
     var query by rememberSaveable(state.runningProfileId) { mutableStateOf("") }
@@ -363,12 +345,12 @@ private fun LiveConnectionsLazyPage(
     val singleApps = remember(shownGroups) { shownGroups.filter { it.kind == AppBucketKind.SINGLE_APP } }
     val otherBuckets = remember(shownGroups) { shownGroups.filter { it.kind != AppBucketKind.SINGLE_APP } }
 
-    val shownConnections = remember(displayActive, filterState, labels, cfg) {
-        filterConnections(
-            displayActive, filterState, labels,
+    val selection = remember(allActive, filterState, labels, cfg) {
+        ActiveSelection(filterConnections(
+            allActive, filterState, labels,
             kindOf = { outboundKind(cfg, it) },
             exitLabel = { resolveOutboundName(cfg, it) },
-        )
+        ))
     }
     val filteredRecent = remember(recentClosed, filterState, labels, cfg) {
         filterConnections(
@@ -378,7 +360,7 @@ private fun LiveConnectionsLazyPage(
         )
     }
 
-    val hasAnyContent = if (viewMode == 0) orderedGroups.isNotEmpty() else (displayActive.isNotEmpty() || recentClosed.isNotEmpty())
+    val hasAnyContent = if (viewMode == 0) orderedGroups.isNotEmpty() else (allActive.isNotEmpty() || recentClosed.isNotEmpty())
     val headerLabel = if (viewMode == 0) {
         val appCount = orderedGroups.count { it.kind == AppBucketKind.SINGLE_APP }
         val shownAppCount = singleApps.size
@@ -389,9 +371,9 @@ private fun LiveConnectionsLazyPage(
         }
     } else {
         "活动连接" + when {
-            displayActive.isEmpty() -> ""
-            shownConnections.size == displayActive.size -> " · ${displayActive.size}"
-            else -> " · ${shownConnections.size}/${displayActive.size}"
+            allActive.isEmpty() -> ""
+            selection.matches.size == allActive.size -> " · ${allActive.size}"
+            else -> " · ${selection.matches.size}/${allActive.size}"
         }
     }
 
@@ -427,11 +409,11 @@ private fun LiveConnectionsLazyPage(
                         filterOpen = false
                     })
                 }
-                if (viewMode == 1 && shownConnections.isNotEmpty()) {
+                if (viewMode == 1 && selection.matches.isNotEmpty()) {
                     RowAction(
                         text = if (filterState.isActive) "断开筛选" else "断开全部",
                         color = c.red,
-                        onClick = { confirmCloseBatch = shownConnections },
+                        onClick = { confirmCloseBatch = selection.matches },
                     )
                 }
                 if (hasAnyContent || frozen) {
@@ -469,7 +451,7 @@ private fun LiveConnectionsLazyPage(
                 ) {
                     StatusPill(text = "已暂停刷新", tone = StatusTone.WARN)
                     Spacer(Modifier.weight(1f))
-                    RowAction("恢复实时", onClick = { frozen = false })
+                    RowAction("恢复实时", onClick = { snapshot = null })
                 }
             }
             if (viewMode == 1 && onlyPackage != null) {
@@ -588,9 +570,8 @@ private fun LiveConnectionsLazyPage(
             }
         } else {
             flatConnectionsItems(
-                shown = shownConnections,
-                activeTotal = total,
-                activeDisplayed = displayActive.size,
+                shown = selection.visible,
+                activeTotal = selection.matches.size,
                 filteredRecent = filteredRecent,
                 recentTotal = recentClosed.size,
                 filterState = filterState,
@@ -621,13 +602,13 @@ private fun LiveConnectionsLazyPage(
         val title = if (filterState.isActive) "断开筛选中的连接" else "断开全部活动连接"
         WispAlert(
             title = title,
-            message = "将立即断开 ${targets.size} 条活动连接，应用后续请求会自动重建并按最新规则分流",
+            message = if (frozen) "仅断开暂停时选中的 ${targets.size} 条连接，不影响新连接。" else "将断开 ${targets.size} 条连接。应用可按最新规则重新连接。",
             confirmText = "立即断开",
             danger = true,
             onConfirm = {
                 confirmCloseBatch = null
-                frozen = false
-                graph.controller.closeConnections(targets.map { it.id })
+                snapshot = null
+                graph.controller.closeConnections(targets)
             },
             onDismiss = { confirmCloseBatch = null },
         )
@@ -637,7 +618,6 @@ private fun LiveConnectionsLazyPage(
 private fun LazyListScope.flatConnectionsItems(
     shown: List<ConnectionUi>,
     activeTotal: Int,
-    activeDisplayed: Int,
     filteredRecent: List<ConnectionUi>,
     recentTotal: Int,
     filterState: ConnectionFilterState,
@@ -649,8 +629,7 @@ private fun LazyListScope.flatConnectionsItems(
         item(key = "flat-empty") {
             HintText(
                 when {
-                    activeDisplayed == 0 && recentTotal == 0 && !filterState.isActive -> "暂无活动连接"
-                    activeDisplayed == 0 && recentTotal == 0 -> "当前没有活动连接"
+                    recentTotal == 0 && !filterState.isActive -> "暂无活动连接"
                     else -> "没有匹配的活动连接"
                 },
             )
@@ -658,11 +637,11 @@ private fun LazyListScope.flatConnectionsItems(
         return
     }
     if (shown.isNotEmpty()) {
-        if (activeTotal > activeDisplayed) {
+        if (activeTotal > shown.size) {
             item(key = "flat-cap-hint") {
                 val c = LocalWispColors.current
                 Text(
-                    "仅显示最近 $activeDisplayed 条，共 $activeTotal 条",
+                    "仅显示最近 ${shown.size} 条，共 $activeTotal 条",
                     style = WispType.caption,
                     color = c.mid,
                     modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),

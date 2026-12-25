@@ -691,7 +691,13 @@ class RunController(
             gc.start()
             scope.launch {
                 _state.map { s -> Triple(s.phase, s.runningProfileId, active?.epoch) }.distinctUntilChanged().collect { (phase, _, _) ->
-                    if (phase == ConnPhase.CONNECTED) gc.notifySessionChanged() else gc.onSessionCancelled()
+                    if (phase == ConnPhase.CONNECTED) {
+                        gc.notifySessionChanged()
+                    } else {
+                        gc.onSessionCancelled()
+                        // Wait for recovery to identify a usable link before the first automatic round.
+                        if (recoveryCoordinator != null) gc.setNetworkAvailable(false)
+                    }
                 }
             }
         }
@@ -805,9 +811,9 @@ class RunController(
         val session = active ?: return null
         if (s.phase != ConnPhase.CONNECTED) return null
         if (session.mode == ProxyMode.DIRECT) return null
-        val view = DefaultProxyResolver.view(session.profile.config, s.groups, session.selections)
-        val nodeId = view.selectedNodeId ?: return null
-        val name = session.profile.config.nodes.firstOrNull { it.id == nodeId }?.name ?: view.label
+        val config = session.profile.config
+        val nodeId = DefaultProxyResolver.resolveNodeDown(config, s.groups, session.selections, config.defaultProxy) ?: return null
+        val name = config.nodes.firstOrNull { it.id == nodeId }?.name ?: return null
         return ActiveProxy(nodeId, name)
     }
 
@@ -1518,19 +1524,22 @@ class RunController(
     }
 
     /** Batch-closes multiple active connections (e.g. after switching an app's routing rule). */
-    fun closeConnections(ids: Collection<String>, label: String? = null) {
-        val distinct = ids.filter { it.isNotBlank() }.distinct()
-        if (distinct.isEmpty()) return
+    fun closeConnections(targets: List<ConnectionUi>, label: String? = null) {
+        val epoch = active?.epoch ?: return
         scope.launch {
-            var closed = 0
-            for (id in distinct) {
-                if (runCatching { bridge.closeConnection(id) }.isSuccess) closed++
+            if (!isEpochCurrent(epoch)) return@launch
+            val ids = connections.liveIdsFor(targets)
+            val sent = if (ids.isEmpty()) 0 else bridge.closeBatch(ids)
+            if (!isEpochCurrent(epoch)) return@launch
+            val msg = when {
+                ids.isEmpty() -> "所选连接已结束"
+                sent == 0 -> "未能断开所选连接"
+                sent < ids.size -> "已请求断开 $sent/${ids.size} 条连接"
+                label.isNullOrBlank() -> "已请求断开 $sent 条连接"
+                else -> "已请求断开 $label 的 $sent 条连接"
             }
-            if (closed > 0) {
-                val msg = if (label.isNullOrBlank()) "已断开 $closed 条连接" else "已断开 $label 的 $closed 条连接"
-                logStore.add(LogStore.LEVEL_INFO, msg)
-                _state.update { it.copy(banner = msg) }
-            }
+            logStore.add(if (sent < ids.size) LogStore.LEVEL_WARN else LogStore.LEVEL_INFO, msg)
+            _state.update { it.copy(banner = msg) }
         }
     }
 
@@ -2500,7 +2509,7 @@ class RunController(
         suspend fun activate(runtime: CompiledRuntime) {
             ensureEpoch(session.epoch)
             settleUsage()
-            bridge.stopClient()
+            bridge.stopClient(preserveTrafficWatch = true)
             speedTester.beginSession()
             if (preserveSessionMemory) {
                 connections.demoteActiveForSoftReload()

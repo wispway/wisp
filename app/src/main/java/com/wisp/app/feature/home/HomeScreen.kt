@@ -166,8 +166,6 @@ fun HomeScreen(
             sheets.open(SheetSpec("home-quick-diagnosis") { ctl ->
                 QuickDiagnosisSheet(
                     graph = graph,
-                    config = config,
-                    summary = summary,
                     controller = ctl,
                     onSwitchNode = {
                         if (view.canQuickPick || view.singleNodeId != null) onPickDefault()
@@ -175,10 +173,6 @@ fun HomeScreen(
                     },
                     onRefreshSubscription = {
                         summary?.let { graph.controller.updateProfileFromUi(it.id) }
-                    },
-                    onRetryConnect = {
-                        if (state.phase == ConnPhase.CONNECTED) graph.controller.recoverNow()
-                        else graph.controller.toggleConnection()
                     },
                     onOpenProfiles = onOpenProfiles,
                 )

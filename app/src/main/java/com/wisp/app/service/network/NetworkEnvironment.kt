@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -92,35 +93,46 @@ class AndroidNetworkEnvironment(private val context: Context) : NetworkEnvironme
 
     override fun registerCallback(onChange: () -> Unit): () -> Unit {
         val manager = cm ?: return {}
-        var lastStructuralKey: String? = runCatching { current()?.changeKey }.getOrNull()
-        fun emitIfChanged(force: Boolean = false) {
-            val nextKey = runCatching { current()?.changeKey }.getOrNull()
-            if (force || nextKey != lastStructuralKey) {
-                lastStructuralKey = nextKey
+        val handler = Handler(Looper.getMainLooper())
+        // Query the chosen link after the callback returns, not while Android is updating it.
+        var last = current()
+        var topologyChanged = false
+        val refresh = Runnable {
+            val next = current()
+            if (topologyChanged || next != last) {
+                topologyChanged = false
+                last = next
                 onChange()
             }
         }
+        // onLost may precede removal from allNetworks. Reconcile once after the OS settles,
+        // even if the first snapshot still showed the old network and no further callback arrives.
+        val reconcile = Runnable { refresh.run() }
         val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = notifyNonVpn(network, force = true)
-            override fun onLost(network: Network) = emitIfChanged(force = true)
-            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) =
-                notifyNonVpn(network, capabilities, force = false)
-
-            private fun notifyNonVpn(network: Network, knownCaps: NetworkCapabilities? = null, force: Boolean) {
-                val caps = knownCaps ?: runCatching { manager.getNetworkCapabilities(network) }.getOrNull()
-                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) return
-                emitIfChanged(force = force)
+            private fun schedule(structural: Boolean = false) {
+                if (structural) {
+                    topologyChanged = true
+                    handler.removeCallbacks(reconcile)
+                    handler.postDelayed(reconcile, 300L)
+                }
+                handler.removeCallbacks(refresh)
+                handler.post(refresh)
             }
+            override fun onAvailable(network: Network) = schedule(structural = true)
+            override fun onLost(network: Network) = schedule(structural = true)
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = schedule()
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = schedule()
         }
         val request = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
-        val handler = Handler(Looper.getMainLooper())
         return runCatching {
             manager.registerNetworkCallback(request, callback, handler)
             val unregister: () -> Unit = {
                 runCatching { manager.unregisterNetworkCallback(callback) }
+                handler.removeCallbacks(refresh)
+                handler.removeCallbacks(reconcile)
             }
             unregister
         }.getOrDefault {}

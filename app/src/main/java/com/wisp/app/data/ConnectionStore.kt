@@ -38,6 +38,13 @@ class ConnectionStore(
     // libbox replays closed rows on successive snapshots. A reused ID with a new start is a new flow.
     private val ConnectionUi.key get() = id to createdAtMs
 
+    /** A frozen list or confirmation dialog may outlive a connection, even if its id is reused. */
+    fun liveIdsFor(targets: Collection<ConnectionUi>): List<String> {
+        val live = allActive.value.associateBy { it.id }
+        return targets.asSequence().filter { it.isActive && it.id.isNotBlank() && live[it.id]?.key == it.key }
+            .map { it.id }.distinct().toList()
+    }
+
     fun update(list: List<CoreConnection>, nowMs: Long = clock()) = synchronized(lock) {
         val previous = _allActive.value.associateBy { it.key }
         val recent = _recentClosed.value.associateByTo(LinkedHashMap()) { it.key }

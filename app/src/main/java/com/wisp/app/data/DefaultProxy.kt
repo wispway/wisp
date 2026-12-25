@@ -104,8 +104,10 @@ object DefaultProxyResolver {
             if (config.nodes.any { it.id == current }) return current
             val group = config.groups.firstOrNull { it.id == current } ?: return null
             val kg = kernelGroups.firstOrNull { it.tag == group.id }
-            current = kg?.selected?.takeIf { it.isNotBlank() } ?: saved[group.id]?.takeIf { it in group.members }
-                ?: group.members.firstOrNull()
+            // An automatic group has no meaningful saved or first choice before its live selection arrives.
+            val selected = kg?.selected?.takeIf { it in group.members }
+            if (group.type == GroupType.URL_TEST && selected == null) return null
+            current = selected ?: saved[group.id]?.takeIf { it in group.members } ?: group.members.firstOrNull()
             depth++
         }
         return null

@@ -99,23 +99,39 @@ class DiagnosticsTest {
         val r = report(io)
         assertTrue(r.proxyTested)
         assertFalse(r.proxyReachable)
-        assertEquals("本机网络正常，代理不可用", r.conclusion)
+        assertEquals("本机网络正常，代理连接待确认", r.conclusion)
         assertTrue(r.actions.any { it.contains("测延迟") || it.contains("切换节点") })
         assertEquals(CheckStatus.FAIL, r.check("proxy").status)
-        assertEquals(CheckStatus.SKIPPED, r.check("exit").status)
+        assertEquals(CheckStatus.WARN, r.check("exit").status)
         assertEquals(CheckStatus.SKIPPED, r.check("site-cn").status)
     }
 
     @Test
-    fun localDownAndProxyDeadSaysSo() {
+    fun offlineOrPortalSkipsAllNetworkRequestsAndDoesNotBlameNode() {
         val io = FakeIo()
-        io.net = LocalNetworkState(false, "无网络")
-        io.proxyRoute = { _, _ -> ProbeOutcome.Failed("失败") }
+        for (net in listOf(LocalNetworkState(false, "无网络"), LocalNetworkState(true, "Wi-Fi", captivePortal = true))) {
+            io.net = net
+            val r = report(io)
+            assertFalse(r.proxyTested)
+            assertEquals(CheckStatus.FAIL, r.check("local").status)
+            assertEquals(CheckStatus.SKIPPED, r.check("dns").status)
+            assertEquals(CheckStatus.SKIPPED, r.check("proxy").status)
+            assertTrue(io.directCalls.isEmpty() && io.proxyCalls.isEmpty())
+        }
+    }
+
+    @Test fun failedTestSitesDoNotDisproveAWorkingProxy() {
+        val io = FakeIo()
+        io.defaultDirect()
+        io.defaultProxy()
+        val route = io.proxyRoute
+        io.proxyRoute = { id, url ->
+            if (url.contains("generate_204")) ProbeOutcome.Failed("timeout") else route(id, url)
+        }
         val r = report(io)
-        assertEquals("本机网络异常，代理也未能通过测试", r.conclusion)
-        assertEquals(CheckStatus.FAIL, r.check("local").status)
-        assertTrue(io.directCalls.isEmpty())
-        assertTrue(r.actions.any { it.contains("本机网络") })
+        assertTrue(r.proxyReachable)
+        assertEquals(CheckStatus.OK, r.check("site-dev").status)
+        assertEquals(CheckStatus.OK, r.check("proxy").status)
     }
 
     @Test
@@ -302,6 +318,7 @@ class DiagnosticsTest {
         val r = report(io, DiagnosticsProxy.Unknown)
         assertEquals(CheckStatus.OK, r.check("local").status)
         assertTrue(r.conclusion.contains("无法确认代理节点"))
+        assertEquals(com.wisp.app.data.DiagnosisKind.UNKNOWN_NODE, r.kind)
         assertTrue(io.proxyCalls.isEmpty())
         assertEquals(null, r.exitIp)
     }

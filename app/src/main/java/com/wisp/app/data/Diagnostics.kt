@@ -21,6 +21,7 @@ enum class DiagnosisKind {
     CAPTIVE_PORTAL,
     DNS_ERROR,
     SUBSCRIPTION_ISSUE,
+    UNKNOWN_NODE,
     NODE_UNREACHABLE,
     SITE_RESTRICTED,
     DISCONNECTED,
@@ -31,7 +32,7 @@ enum class DiagnosisActionKind {
     RETRY_CONNECT,
     SWITCH_NODE,
     REFRESH_SUBSCRIPTION,
-    OPEN_DNS_SETTINGS,
+    OPEN_NETWORK_SETTINGS,
     OPEN_PROFILES,
 }
 
@@ -120,7 +121,6 @@ class AndroidDiagnosticsIo(
                         (if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) 3 else 0) +
                         (if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) 2 else 0)
                 }
-                ?: activeCaps
         }
         val caps = physicalCaps ?: return@withContext LocalNetworkState(false, "无网络", validated = false)
         if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
@@ -130,7 +130,6 @@ class AndroidDiagnosticsIo(
             caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi‑Fi"
             caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "移动网络"
             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "以太网"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN"
             else -> "其他网络"
         }
         val captivePortal = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
@@ -186,24 +185,18 @@ class DiagnosticsRunner(
 
         onProgress("检查本机网络")
         val net = io.localNetwork()
-        val primary = if (net.connected) safeDirect(LOCAL_TARGET.url, localTimeoutMs) else null
+        if (!net.connected || net.captivePortal) return blockedLink(net)
+        val primary = safeDirect(LOCAL_TARGET.url, localTimeoutMs)
         // A single blocked overseas endpoint says nothing about local connectivity.
         val primaryOk = primary is ProbeOutcome.Ok && LOCAL_TARGET.accepts(primary.response)
-        val portalHijack = net.captivePortal ||
-            (primary is ProbeOutcome.Ok && (primary.response.status in 300..399 ||
-                (primary.response.status == 200 && primary.response.body.isNotBlank())))
-        val direct = if (net.connected && !primaryOk) safeDirect(DOMESTIC_SITE.url, localTimeoutMs) else primary
+        val portalHijack = primary is ProbeOutcome.Ok && (primary.response.status in 300..399 ||
+            (primary.response.status == 200 && primary.response.body.isNotBlank()))
+        val direct = if (!primaryOk) safeDirect(DOMESTIC_SITE.url, localTimeoutMs) else primary
         val directOk = direct is ProbeOutcome.Ok && (primaryOk || (direct.response.status == 200 &&
             direct.response.body.contains("baidu", ignoreCase = true)))
-        val localOk = net.connected && directOk && !net.captivePortal
+        if (!net.validated && portalHijack && !directOk) return blockedLink(net)
+        val localOk = directOk
         checks += when {
-            !net.connected -> DiagnosticCheck(
-                "local", GROUP_LOCAL, "本机网络", CheckStatus.FAIL, "未检测到可用网络连接",
-            )
-            net.captivePortal || (portalHijack && !directOk) -> DiagnosticCheck(
-                "local", GROUP_LOCAL, "本机网络", CheckStatus.FAIL,
-                "${net.transport} · 需要先完成网络登录认证",
-            )
             directOk -> DiagnosticCheck(
                 "local", GROUP_LOCAL, "本机网络", CheckStatus.OK,
                 "${net.transport} · 直连正常（${direct.response.elapsedMs} ms）", direct.response.elapsedMs,
@@ -268,11 +261,13 @@ class DiagnosticsRunner(
                 proxyTested = true
                 onProgress("检查代理可达性")
                 val reach = reachable(proxy.nodeId)
-                if (reach != null) {
+                // A verified exit response is independent evidence when both 204 sites fail.
+                val fallbackExit = if (reach == null) checkExit(proxy.nodeId, minOf(proxyTimeoutMs, 2_000L)) else null
+                if (reach != null || fallbackExit is ExitResult.Found) {
                     proxyReachable = true
                     checks += DiagnosticCheck(
                         "proxy", GROUP_PROXY, "代理可达性", CheckStatus.OK,
-                        "${proxy.name} · 响应正常（$reach ms）", reach,
+                        if (reach != null) "${proxy.name} · 响应正常（$reach ms）" else "${proxy.name} · 出口响应正常", reach,
                     )
                 } else {
                     checks += DiagnosticCheck(
@@ -282,7 +277,7 @@ class DiagnosticsRunner(
                 }
                 if (proxyReachable) {
                     onProgress("检测出口 IP 与地区")
-                    val exit = checkExit(proxy.nodeId)
+                    val exit = fallbackExit ?: checkExit(proxy.nodeId)
                     when (exit) {
                         is ExitResult.Found -> {
                             exitIp = exit.ip
@@ -303,10 +298,10 @@ class DiagnosticsRunner(
                     }
                 } else {
                     checks += DiagnosticCheck(
-                        "exit", GROUP_PROXY, "出口 IP / 地区", CheckStatus.SKIPPED, "代理不可用，未测试",
+                        "exit", GROUP_PROXY, "出口 IP / 地区", CheckStatus.WARN, "未能确认出口",
                     )
                     for (site in SITES) {
-                        checks += DiagnosticCheck(site.id, GROUP_SITES, site.label, CheckStatus.SKIPPED, "代理不可用，未测试")
+                        checks += DiagnosticCheck(site.id, GROUP_SITES, site.label, CheckStatus.SKIPPED, "代理连接待确认，未测试")
                     }
                 }
                 siteFails = checks.count { it.group == GROUP_SITES && it.status == CheckStatus.FAIL }
@@ -315,14 +310,11 @@ class DiagnosticsRunner(
         }
 
         val actions = mutableListOf<String>()
-        if (net.connected && !dns.ok) actions += "本机 DNS 测试失败，可检查系统 DNS 设置"
+        if (!dns.ok) actions += "本机 DNS 测试失败，可检查系统 DNS 设置"
         val localLabel = if (dns.ok) "本机网络正常" else "直连可用，DNS 测试失败"
         val conclusion = when {
             proxy !is DiagnosticsProxy.Node -> {
-                if (!net.connected) {
-                    actions += "检查系统 Wi‑Fi 或移动网络后重新诊断"
-                    "本机网络未连接"
-                } else if (!directOk) {
+                if (!directOk) {
                     actions += "请检查 ${net.transport} 是否需要登录或认证"
                     "本机网络已连接，但直连测试未通过"
                 } else {
@@ -336,8 +328,8 @@ class DiagnosticsRunner(
             }
             !proxyReachable -> {
                 if (localOk) {
-                    actions += "可在代理页测延迟或切换节点后重试"
-                    "$localLabel，代理不可用"
+                    actions += "可稍后重试或切换节点"
+                    "$localLabel，代理连接待确认"
                 } else {
                     actions += "先恢复本机网络，再重新诊断代理"
                     "本机网络异常，代理也未能通过测试"
@@ -359,23 +351,8 @@ class DiagnosticsRunner(
             }
         }
 
-        val isCaptive = net.connected && (net.captivePortal || (portalHijack && !directOk))
-        val subIssue = contextHint.subscriptionExpired || contextHint.subscriptionExhausted
+        val subIssue = contextHint.isSubscription && (contextHint.subscriptionExpired || contextHint.subscriptionExhausted)
         val (kind, headline, detailLine, actionKind, actionLabel) = when {
-            !net.connected -> DiagnosisSummary(
-                kind = DiagnosisKind.NO_NETWORK,
-                headline = "当前设备没有网络",
-                detailLine = "请先检查系统 Wi-Fi 或移动数据开关",
-                actionKind = DiagnosisActionKind.RETRY_CONNECT,
-                actionLabel = "重新检查",
-            )
-            isCaptive -> DiagnosisSummary(
-                kind = DiagnosisKind.CAPTIVE_PORTAL,
-                headline = "当前网络需要登录认证",
-                detailLine = "请先在浏览器完成 ${net.transport} 登录，再恢复代理连接",
-                actionKind = DiagnosisActionKind.RETRY_CONNECT,
-                actionLabel = "认证后重试",
-            )
             proxy is DiagnosticsProxy.Node && !proxyReachable && subIssue -> DiagnosisSummary(
                 kind = DiagnosisKind.SUBSCRIPTION_ISSUE,
                 headline = if (contextHint.subscriptionExpired) "当前订阅已到期" else "当前订阅流量已用尽",
@@ -386,14 +363,14 @@ class DiagnosticsRunner(
             proxy is DiagnosticsProxy.Node && !proxyReachable && !dns.ok -> DiagnosisSummary(
                 kind = DiagnosisKind.DNS_ERROR,
                 headline = "域名解析异常",
-                detailLine = "本机无法解析服务器域名，可能导致节点无法连接",
-                actionKind = DiagnosisActionKind.OPEN_DNS_SETTINGS,
-                actionLabel = "检查 DNS 设置",
+                detailLine = "本机未能解析测试域名，请检查系统 DNS 设置",
+                actionKind = DiagnosisActionKind.OPEN_NETWORK_SETTINGS,
+                actionLabel = "打开网络设置",
             )
             proxy is DiagnosticsProxy.Node && !proxyReachable -> DiagnosisSummary(
                 kind = DiagnosisKind.NODE_UNREACHABLE,
-                headline = "当前节点暂时无法连接",
-                detailLine = if (localOk) "本机网络正常，${proxy.name} 未能响应" else "本机网络与代理路径均未响应",
+                headline = "暂未确认代理连接",
+                detailLine = if (localOk) "本机直连正常，经过 ${proxy.name} 的测试未收到有效响应" else "本机网络与代理路径均未响应",
                 actionKind = when {
                     !localOk -> DiagnosisActionKind.RETRY_CONNECT
                     contextHint.canSwitchNode -> DiagnosisActionKind.SWITCH_NODE
@@ -408,9 +385,9 @@ class DiagnosticsRunner(
                 },
             )
             proxy is DiagnosticsProxy.Unknown -> DiagnosisSummary(
-                kind = DiagnosisKind.SUBSCRIPTION_ISSUE,
-                headline = "当前配置没有可用节点",
-                detailLine = "请检查配置或重新导入有效节点",
+                kind = DiagnosisKind.UNKNOWN_NODE,
+                headline = "暂未确认当前节点",
+                detailLine = "可稍后重试或检查当前配置",
                 actionKind = DiagnosisActionKind.OPEN_PROFILES,
                 actionLabel = "查看配置",
             )
@@ -418,8 +395,8 @@ class DiagnosticsRunner(
                 kind = DiagnosisKind.DNS_ERROR,
                 headline = "域名解析异常",
                 detailLine = "网络连接存在，但系统域名解析失败",
-                actionKind = DiagnosisActionKind.OPEN_DNS_SETTINGS,
-                actionLabel = "检查 DNS 设置",
+                actionKind = DiagnosisActionKind.OPEN_NETWORK_SETTINGS,
+                actionLabel = "打开网络设置",
             )
             proxy !is DiagnosticsProxy.Node -> DiagnosisSummary(
                 kind = DiagnosisKind.DISCONNECTED,
@@ -428,15 +405,15 @@ class DiagnosticsRunner(
                     DiagnosticsProxy.Direct -> "当前为直连模式，未经过代理节点"
                     else -> "尚未开启代理连接"
                 },
-                actionKind = if (directOk) DiagnosisActionKind.NONE else DiagnosisActionKind.RETRY_CONNECT,
-                actionLabel = if (directOk) null else "重新检查",
+                actionKind = if (directOk) DiagnosisActionKind.NONE else DiagnosisActionKind.OPEN_NETWORK_SETTINGS,
+                actionLabel = if (directOk) null else "打开网络设置",
             )
             !dns.ok -> DiagnosisSummary(
                 kind = DiagnosisKind.DNS_ERROR,
                 headline = "代理可用，本机域名解析异常",
                 detailLine = "代理连接正常，但本机系统 DNS 未响应",
-                actionKind = DiagnosisActionKind.OPEN_DNS_SETTINGS,
-                actionLabel = "检查 DNS 设置",
+                actionKind = DiagnosisActionKind.OPEN_NETWORK_SETTINGS,
+                actionLabel = "打开网络设置",
             )
             siteFails > 0 -> DiagnosisSummary(
                 kind = DiagnosisKind.SITE_RESTRICTED,
@@ -469,6 +446,23 @@ class DiagnosticsRunner(
             detailLine = detailLine,
             actionKind = actionKind,
             actionLabel = actionLabel,
+        )
+    }
+
+    private fun blockedLink(net: LocalNetworkState): DiagnosisReport {
+        val title = if (net.connected) "当前网络需要登录认证" else "当前设备没有网络"
+        val message = if (net.connected) "请先完成 ${net.transport} 登录" else "请检查 Wi-Fi 或移动数据开关"
+        val checks = buildList {
+            add(DiagnosticCheck("local", GROUP_LOCAL, "本机网络", CheckStatus.FAIL, title))
+            add(DiagnosticCheck("dns", GROUP_LOCAL, "本机 DNS", CheckStatus.SKIPPED, "未测试"))
+            add(DiagnosticCheck("proxy", GROUP_PROXY, "代理可达性", CheckStatus.SKIPPED, "未测试"))
+            add(DiagnosticCheck("exit", GROUP_PROXY, "出口 IP / 地区", CheckStatus.SKIPPED, "未测试"))
+            SITES.forEach { add(DiagnosticCheck(it.id, GROUP_SITES, it.label, CheckStatus.SKIPPED, "未测试")) }
+        }
+        return DiagnosisReport(
+            conclusion = title, detailLine = message, actions = emptyList(), checks = checks,
+            kind = if (net.connected) DiagnosisKind.CAPTIVE_PORTAL else DiagnosisKind.NO_NETWORK,
+            actionKind = DiagnosisActionKind.OPEN_NETWORK_SETTINGS, actionLabel = "打开网络设置",
         )
     }
 
@@ -506,9 +500,9 @@ class DiagnosticsRunner(
         data object Unavailable : ExitResult
     }
 
-    private suspend fun checkExit(nodeId: String): ExitResult {
+    private suspend fun checkExit(nodeId: String, timeoutMs: Long = proxyTimeoutMs): ExitResult {
         val primary = try {
-            io.viaProxy(nodeId, EXIT_TRACE_URL, proxyTimeoutMs, 2048)
+            io.viaProxy(nodeId, EXIT_TRACE_URL, timeoutMs, 2048)
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) throw t
             ProbeOutcome.Failed(t.message ?: "连接失败")
@@ -517,7 +511,7 @@ class DiagnosticsRunner(
             parseCloudflareTrace(primary.response.body)?.let { return ExitResult.Found(it.first, it.second) }
         }
         val fallback = try {
-            io.viaProxy(nodeId, EXIT_IPINFO_URL, proxyTimeoutMs, 4096)
+            io.viaProxy(nodeId, EXIT_IPINFO_URL, timeoutMs, 4096)
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) throw t
             ProbeOutcome.Failed(t.message ?: "连接失败")

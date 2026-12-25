@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wisp.app.AppGraph
 import com.wisp.app.data.CheckStatus
+import com.wisp.app.data.DiagnosisContext
 import com.wisp.app.data.DiagnosisReport
 import com.wisp.app.data.DiagnosticCheck
 import com.wisp.app.data.DiagnosticsProxy
@@ -44,6 +45,34 @@ import com.wisp.core.compile.ProxyMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+
+internal suspend fun AppGraph.diagnoseCurrent(onProgress: (String) -> Unit): DiagnosisReport {
+    val st = controller.state.value
+    val active = controller.activeProxyForDiagnostics()
+    val proxy = when {
+        (st.activeMode ?: st.mode) == ProxyMode.DIRECT -> DiagnosticsProxy.Direct
+        st.phase != ConnPhase.CONNECTED -> DiagnosticsProxy.Disconnected
+        active == null -> DiagnosticsProxy.Unknown
+        else -> DiagnosticsProxy.Node(active.nodeId, active.name)
+    }
+    val index = repository.index.value
+    val id = st.runningProfileId ?: index.currentId
+    val summary = index.profiles.firstOrNull { it.id == id }
+    val info = summary?.userinfo
+    val ctx = DiagnosisContext(
+        isSubscription = !summary?.sourceUrl.isNullOrBlank(),
+        subscriptionExpired = info?.hasExpire == true && (info.expireEpochSec ?: Long.MAX_VALUE) <= System.currentTimeMillis() / 1000L,
+        subscriptionExhausted = info?.exhausted == true,
+        canSwitchNode = (repository.currentConfig.value?.takeIf { it.id == id }?.nodes?.size ?: 0) > 1,
+    )
+    val confirm = (proxy as? DiagnosticsProxy.Node)?.let { controller.recoveryCoordinator?.pendingDiagnosisConfirmation(it.nodeId) }
+    val result = diagnosticsRunner.run(proxy, ctx, onProgress)
+    currentCoroutineContext().ensureActive()
+    if (result.proxyReachable) confirm?.invoke()
+    return result
+}
 
 /**
  * 设置 → 网络诊断 (PRD §3.5 D): runs only on user action, can be cancelled,
@@ -60,45 +89,31 @@ fun DiagnosticsScreen(graph: AppGraph, onBack: () -> Unit) {
     var progress by remember { mutableStateOf("") }
     var report by remember { mutableStateOf<DiagnosisReport?>(null) }
     var cancelled by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
     var job by remember { mutableStateOf<Job?>(null) }
 
     fun start() {
         job?.cancel()
         changed = false
         cancelled = false
+        failed = false
         report = null
         running = true
         progress = "准备中"
         job = scope.launch {
             try {
-                val st = graph.controller.state.value
-                val active = graph.controller.activeProxyForDiagnostics()
-                val proxy: DiagnosticsProxy = when {
-                    st.mode == ProxyMode.DIRECT -> DiagnosticsProxy.Direct
-                    st.phase != ConnPhase.CONNECTED -> DiagnosticsProxy.Disconnected
-                    active == null -> DiagnosticsProxy.Unknown
-                    else -> DiagnosticsProxy.Node(active.nodeId, active.name)
-                }
-                val summary = graph.repository.index.value.profiles.firstOrNull { it.id == graph.repository.index.value.currentId }
-                val cfg = graph.repository.currentConfig.value
-                val nowSec = System.currentTimeMillis() / 1000L
-                val info = summary?.userinfo
-                val ctx = com.wisp.app.data.DiagnosisContext(
-                    isSubscription = !summary?.sourceUrl.isNullOrBlank(),
-                    subscriptionExpired = info?.hasExpire == true && (info.expireEpochSec ?: Long.MAX_VALUE) <= nowSec,
-                    subscriptionExhausted = info?.hasQuota == true && info.exhausted,
-                    canSwitchNode = (cfg?.nodes?.size ?: 0) > 1,
-                )
-                report = graph.diagnosticsRunner.run(proxy, ctx) { progress = it }
+                report = graph.diagnoseCurrent { progress = it }
             } catch (ce: CancellationException) {
                 cancelled = true
+            } catch (_: Exception) {
+                failed = true
             } finally {
                 running = false
             }
         }
     }
 
-    LaunchedEffect(state.phase, state.runningProfileId, state.startedAtMs, nodeId, state.mode) {
+    LaunchedEffect(state.phase, state.runningProfileId, state.startedAtMs, nodeId, state.mode, state.recovery.networkLabel) {
         if (job == null) start() else {
             job?.cancel()
             report = null
@@ -133,10 +148,10 @@ fun DiagnosticsScreen(graph: AppGraph, onBack: () -> Unit) {
                     RowAction("取消", { job?.cancel() }, enabled = true)
                 }
             }
-            cancelled -> {
+            cancelled || failed -> {
                 Panel(padding = PaddingValues(0.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp)) {
-                        Text(if (changed) "连接已变化" else "已取消诊断", style = WispType.bodyStrong, color = c.ink)
+                        Text(when { changed -> "连接已变化"; failed -> "检查未完成"; else -> "已取消诊断" }, style = WispType.bodyStrong, color = c.ink)
                         Spacer(Modifier.height(8.dp))
                         RowAction("重新诊断", { start() }, enabled = true)
                     }
@@ -188,7 +203,7 @@ private fun ReportContent(report: DiagnosisReport, onRetry: () -> Unit) {
         DiagnosticsRunner.GROUP_SITES,
     )
     for (group in groups) {
-        val items = report.checks.filter { it.group == group }
+        val items = report.checks.filter { it.group == group && it.status != CheckStatus.SKIPPED }
         if (items.isEmpty()) continue
         Text(
             group,
@@ -203,13 +218,6 @@ private fun ReportContent(report: DiagnosisReport, onRetry: () -> Unit) {
             }
         }
     }
-    Text(
-        "DNS 结果来自系统解析，不代表代理端解析",
-        style = WispType.caption,
-        color = c.mid,
-        lineHeight = 19.sp,
-        modifier = Modifier.padding(horizontal = 4.dp, vertical = 14.dp),
-    )
 }
 
 @Composable

@@ -21,6 +21,7 @@ import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.SetupOptions
 import io.nekohasekai.libbox.StatusMessage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -63,10 +64,12 @@ class CoreBridge(private val context: Context) {
      */
     fun setTrafficProofTarget(nodeId: String?, sinceMs: Long = 0L) {
         val next = nodeId?.takeIf { it.isNotBlank() }?.let { TrafficProofTarget(it, sinceMs) }
-        val changed = trafficProofTarget != next
-        trafficProofTarget = next
-        if (next != null && changed && !observeConnections) {
-            val gen = clientGeneration.get()
+        val gen = synchronized(clientLock) {
+            if (trafficProofTarget == next) return
+            trafficProofTarget = next
+            clientGeneration.get()
+        }
+        if (next != null && !observeConnections) {
             Thread({ runCatching { emitConnectionsSnapshot(gen) } }, "wisp-traffic-proof").start()
         }
     }
@@ -79,7 +82,7 @@ class CoreBridge(private val context: Context) {
     fun setObserveConnections(observe: Boolean) {
         val changed = observeConnections != observe
         observeConnections = observe
-        if (observe && changed) {
+        if (changed && (observe || trafficProofTarget != null)) {
             val gen = clientGeneration.get()
             Thread({ runCatching { emitConnectionsSnapshot(gen) } }, "wisp-conn-sync").start()
         }
@@ -105,9 +108,11 @@ class CoreBridge(private val context: Context) {
             }
             val watch = trafficProofTarget ?: return
             if (hasFreshProxyTrafficLocked(connections, watch)) {
-                trafficProofTarget = null
                 synchronized(clientLock) {
-                    if (generation == clientGeneration.get()) listener?.onProxyTrafficConfirmed(watch.nodeId)
+                    // The same node can be re-armed on another network during the scan.
+                    if (generation != clientGeneration.get() || trafficProofTarget !== watch) return
+                    trafficProofTarget = null
+                    listener?.onProxyTrafficConfirmed(watch.nodeId)
                 }
             }
         }
@@ -294,11 +299,11 @@ class CoreBridge(private val context: Context) {
         }
     }
 
-    fun stopClient() {
+    fun stopClient(preserveTrafficWatch: Boolean = false) {
         val old: CommandClient?
         synchronized(clientLock) {
             clientGeneration.incrementAndGet()
-            trafficProofTarget = null
+            if (!preserveTrafficWatch) trafficProofTarget = null
             old = client
             client = null
             clientConnections = null
@@ -329,6 +334,19 @@ class CoreBridge(private val context: Context) {
     suspend fun closeConnection(connectionId: String) {
         withContext(Dispatchers.IO) {
             activeClient().closeConnection(connectionId)
+        }
+    }
+
+    suspend fun closeBatch(ids: List<String>): Int {
+        val channel = synchronized(clientLock) { client } ?: return 0
+        return withContext(Dispatchers.IO) {
+            var sent = 0
+            for (id in ids) {
+                ensureActive()
+                if (synchronized(clientLock) { client !== channel }) break
+                if (runCatching { channel.closeConnection(id) }.isSuccess) sent++
+            }
+            sent
         }
     }
 

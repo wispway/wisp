@@ -1,6 +1,7 @@
 package com.wisp.app
 
 import com.wisp.app.corebridge.CoreGroup
+import com.wisp.app.corebridge.InterfaceReports
 import com.wisp.app.data.AppSettings
 import com.wisp.app.data.DiagnosisActionKind
 import com.wisp.app.data.DiagnosisContext
@@ -136,6 +137,69 @@ class V110StabilityAndUxTest {
     }
 
     // ------------------------------------------------------------------ 1. Background Traffic Proof
+
+    @Test fun sameInterfaceIsReportedAfterLossAndAfterNetworkReplacement() {
+        val indexes = mutableListOf<Int>()
+        val reports = InterfaceReports { _, index, _, _ -> indexes += index }
+        fun wifi(handle: Long) = reports.update(handle, "wlan0", 7, false, false)
+        wifi(1); wifi(1)
+        reports.lost(); reports.lost()
+        wifi(1); wifi(2)
+        assertEquals(listOf(7, -1, 7, 7), indexes)
+    }
+
+    @Test fun briefDisconnectBackToSameLinkInvalidatesOldConfirmation() = runTest {
+        val (env, host, coord) = recoveryHarness()
+        coord.onSessionEpochStarted(10L)
+        advanceTimeBy(1_000); runCurrent()
+        assertEquals(1, host.probeCalls.size)
+        env.emit(null)
+        assertEquals(false, host.linkAvailabilityHistory.last())
+        env.emit(wifi)
+        advanceTimeBy(1_000); runCurrent()
+        assertEquals(2, host.probeCalls.size)
+        assertEquals(true, host.linkAvailabilityHistory.last())
+        assertTrue(host.reloadTimes.isEmpty())
+    }
+
+    @Test fun delayedPlatformSnapshotStillAllowsNewTrafficToConfirm() = runTest {
+        val (env, host, coord) = recoveryHarness()
+        coord.onSessionEpochStarted(10L)
+        advanceTimeBy(1_000); runCurrent()
+        env.emit(wifi)
+        env.snap = null // Android's onLost arrived before the link disappeared from allNetworks.
+        advanceTimeBy(1_000); runCurrent()
+        assertEquals(RecoveryPhase.WAITING_NETWORK, coord.state.value.phase)
+        host.probeResult = { false }
+        env.emit(null)
+        env.snap = cellular
+        advanceTimeBy(900); runCurrent()
+        coord.onProxyTrafficConfirmed("n_a")
+        runCurrent()
+        assertEquals(RecoveryPhase.IDLE, coord.state.value.phase)
+        assertTrue(host.reloadTimes.isEmpty())
+    }
+
+    @Test fun briefDisconnectRearmsBackgroundWatchWhenNodeWasUnconfirmed() = runTest {
+        val (env, host, coord) = recoveryHarness()
+        host.probeResult = { false }
+        coord.onSessionEpochStarted(10L)
+        advanceTimeBy(4_000); runCurrent()
+        val firstWatch = host.trafficWatchHistory.last()
+        val staleResult = checkNotNull(coord.pendingDiagnosisConfirmation("n_a"))
+        env.emit(null)
+        env.emit(wifi)
+        advanceTimeBy(4_000); runCurrent()
+        assertTrue(host.trafficWatchHistory.last().second > firstWatch.second)
+        staleResult()
+        runCurrent()
+        assertEquals(RecoveryPhase.UNCONFIRMED, coord.state.value.phase)
+        assertNull(coord.pendingDiagnosisConfirmation("n_other"))
+        checkNotNull(coord.pendingDiagnosisConfirmation("n_a"))()
+        runCurrent()
+        assertEquals(RecoveryPhase.IDLE, coord.state.value.phase)
+        assertTrue(host.reloadTimes.isEmpty())
+    }
 
     @Test
     fun backgroundTrafficProofResolvesUnconfirmedWithoutForegroundUi() = runTest {
@@ -320,6 +384,15 @@ class V110StabilityAndUxTest {
         coord.triggerImmediateCheck()
         advanceTimeBy(500); runCurrent()
         assertTrue(probe.calls.size > beforeHint)
+
+        // Ordinary screen changes must also adjust an already scheduled round.
+        coord.setPowerState(interactive = true, idle = false)
+        advanceTimeBy(13_000); runCurrent()
+        assertTrue(probe.calls.size > beforeHint + 2)
+        val atLock = probe.calls.size
+        coord.setPowerState(interactive = false, idle = false)
+        advanceTimeBy(30_000); runCurrent()
+        assertEquals(atLock, probe.calls.size)
     }
 
     // ------------------------------------------------------------------ 6. Layered Root-Cause Diagnosis
@@ -347,7 +420,7 @@ class V110StabilityAndUxTest {
             DiagnosticsProxy.Node("n1", "日本 01"),
         )
         assertEquals(DiagnosisKind.NO_NETWORK, rNoNet.kind)
-        assertEquals(DiagnosisActionKind.RETRY_CONNECT, rNoNet.actionKind)
+        assertEquals(DiagnosisActionKind.OPEN_NETWORK_SETTINGS, rNoNet.actionKind)
 
         // 2) Captive portal Wi-Fi
         val rPortal = DiagnosticsRunner(
@@ -378,7 +451,7 @@ class V110StabilityAndUxTest {
             ),
         ).run(DiagnosticsProxy.Node("n1", "日本 01"))
         assertEquals(DiagnosisKind.DNS_ERROR, rDns.kind)
-        assertEquals(DiagnosisActionKind.OPEN_DNS_SETTINGS, rDns.actionKind)
+        assertEquals(DiagnosisActionKind.OPEN_NETWORK_SETTINGS, rDns.actionKind)
 
         // 5) Node unreachable with multi-node switch option
         val rNode = DiagnosticsRunner(

@@ -51,6 +51,24 @@ class RuntimeRegressionTest {
         for (s in listOf("0012", "secret value", "bearerValue", "11111111-2222", "xxxx")) assertFalse(clean.contains(s))
     }
 
+    @Test fun batchUsesFullSnapshotButSkipsReusedClosedAndNewConnections() {
+        val store = ConnectionStore()
+        val rows = (1..210).map {
+            CoreConnection("$it", "tun", "tun", "tcp", "", "", "host$it:443", "", "", "direct", "direct", emptyList(), 0, 0, it.toLong())
+        }
+        store.update(rows)
+        val frozen = com.wisp.app.feature.connections.ActiveSelection(store.allActive.value)
+        assertEquals(200, frozen.visible.size)
+        assertEquals(210, store.liveIdsFor(frozen.matches).size)
+        val filtered = com.wisp.app.feature.connections.filterConnections(
+            frozen.matches, com.wisp.app.feature.connections.ConnectionFilterState(query = "host1:"), emptyMap(), { 2 }, { "直连" },
+        )
+        assertEquals(listOf("1"), store.liveIdsFor(filtered))
+        store.update(rows.drop(2) + rows.first().copy(createdAtMs = 999) + rows.first().copy(id = "new"))
+        assertEquals(emptyList<String>(), store.liveIdsFor(filtered))
+        assertEquals((210 downTo 3).map { "$it" }, store.liveIdsFor(frozen.matches))
+    }
+
     @Test fun connectionsLimitOnlyAffectsDisplay() {
         val store = ConnectionStore()
         val all = (1..210).map {

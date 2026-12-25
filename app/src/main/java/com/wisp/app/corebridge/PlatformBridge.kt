@@ -42,6 +42,21 @@ private class Interfaces(private val items: Iterator<LibboxNetworkInterface>) : 
     override fun next() = items.next()
 }
 
+/** A reconnect can reuse both the interface name and index. Loss is a real update, too. */
+internal class InterfaceReports(private val send: (String, Int, Boolean, Boolean) -> Unit) {
+    private data class Link(val handle: Long, val name: String, val index: Int, val metered: Boolean, val restricted: Boolean)
+    private var last: Link? = null
+
+    fun update(handle: Long, name: String, index: Int, metered: Boolean, restricted: Boolean) {
+        val next = Link(handle, name, index, metered, restricted)
+        if (next == last) return
+        send(name, index, metered, restricted)
+        last = next
+    }
+
+    fun lost() = update(0, "", -1, false, false)
+}
+
 /**
  * Android implementation of the libbox platform callbacks.
  * TUN creation and socket protection are delegated to the live WispVpnService.
@@ -63,23 +78,21 @@ class PlatformBridge(
     private val trackedNetworks = ConcurrentHashMap<Network, Pair<NetworkCapabilities?, LinkProperties?>>()
 
     @Volatile
-    private var interfaceListener: InterfaceUpdateListener? = null
+    private var interfaceReports: InterfaceReports? = null
 
-    @Volatile
-    private var lastReportedInterface: String? = null
+    // A change in the system default is not a physical disconnect. Only the NOT_VPN
+    // subscription owns the cache; the default callback just requests re-selection.
+    private val defaultNetworkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = scheduleUpdate()
+        override fun onLost(network: Network) = scheduleUpdate()
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = scheduleUpdate()
+        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = scheduleUpdate()
+    }
 
-    private fun makeCallback(): ConnectivityManager.NetworkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            connectivity?.let { cm ->
-                val caps = cm.getNetworkCapabilities(network)
-                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) return
-                trackedNetworks[network] = caps to cm.getLinkProperties(network)
-            }
-            scheduleUpdate()
-        }
+    private val physicalNetworkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
             val prev = trackedNetworks[network]
-            val caps = prev?.first ?: connectivity?.getNetworkCapabilities(network)
+            val caps = prev?.first
             if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) return
             trackedNetworks[network] = caps to linkProperties
             scheduleUpdate()
@@ -90,13 +103,10 @@ class PlatformBridge(
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
             if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
             val prev = trackedNetworks[network]
-            trackedNetworks[network] = capabilities to (prev?.second ?: connectivity?.getLinkProperties(network))
+            trackedNetworks[network] = capabilities to prev?.second
             scheduleUpdate()
         }
     }
-
-    private val defaultNetworkCallback = makeCallback()
-    private val physicalNetworkCallback = makeCallback()
 
     private fun scheduleUpdate() {
         if (!registered.get()) return
@@ -122,7 +132,7 @@ class PlatformBridge(
     }
 
     private fun updateDefaultInterface() {
-        val listener = interfaceListener ?: return
+        val reports = interfaceReports ?: return
         val cm = connectivity ?: return
         try {
             val preferred = cm.activeNetwork
@@ -142,35 +152,20 @@ class PlatformBridge(
                     best = entry
                 }
             }
-            val chosen = best
-            if (chosen == null) {
-                listener.updateDefaultInterface("", -1, false, false)
-                return
-            }
-            val (_, caps, link) = chosen
+            val (network, caps, link) = best ?: return reports.lost()
             val name = link?.interfaceName
-            if (name.isNullOrBlank()) {
-                listener.updateDefaultInterface("", -1, false, false)
-                return
-            }
+            if (name.isNullOrBlank()) return reports.lost()
             val index = try {
                 NetworkInterface.getByName(name)?.index ?: -1
             } catch (_: Throwable) {
                 -1
             }
-            if (index < 0) {
-                listener.updateDefaultInterface("", -1, false, false)
-                return
-            }
+            if (index < 0) return reports.lost()
             val expensive = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
             val constrained = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
-            val reportKey = "$name|$index|$expensive|$constrained"
-            if (reportKey == lastReportedInterface) return
-            lastReportedInterface = reportKey
-            listener.updateDefaultInterface(name, index, expensive, constrained)
+            reports.update(network.networkHandle, name, index, expensive, constrained)
         } catch (_: Throwable) {
-            lastReportedInterface = null
-            runCatching { listener.updateDefaultInterface("", -1, false, false) }
+            runCatching { reports.lost() }
         }
     }
 
@@ -187,14 +182,13 @@ class PlatformBridge(
     override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
 
     override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {
-        interfaceListener = listener
-        lastReportedInterface = null
+        interfaceReports = listener?.let { InterfaceReports(it::updateDefaultInterface) }
         if (registered.compareAndSet(false, true)) {
             try {
                 connectivity?.registerDefaultNetworkCallback(defaultNetworkCallback)
             } catch (e: Exception) {
                 registered.set(false)
-                interfaceListener = null
+                interfaceReports = null
                 throw e
             }
         }
@@ -210,8 +204,7 @@ class PlatformBridge(
     }
 
     override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {
-        interfaceListener = null
-        lastReportedInterface = null
+        interfaceReports = null
         trackedNetworks.clear()
         if (registered.compareAndSet(true, false)) {
             runCatching { connectivity?.unregisterNetworkCallback(defaultNetworkCallback) }

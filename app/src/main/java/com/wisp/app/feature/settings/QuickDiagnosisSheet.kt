@@ -1,5 +1,7 @@
 package com.wisp.app.feature.settings
 
+import android.content.Intent
+import android.provider.Settings
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,15 +13,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -27,11 +28,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wisp.app.AppGraph
 import com.wisp.app.data.CheckStatus
 import com.wisp.app.data.DiagnosisActionKind
-import com.wisp.app.data.DiagnosisContext
 import com.wisp.app.data.DiagnosisKind
 import com.wisp.app.data.DiagnosisReport
-import com.wisp.app.data.DiagnosticsProxy
-import com.wisp.app.data.ProfileSummary
 import com.wisp.app.service.ConnPhase
 import com.wisp.app.ui.InsetDivider
 import com.wisp.app.ui.LocalWispColors
@@ -46,11 +44,7 @@ import com.wisp.app.ui.StatusDot
 import com.wisp.app.ui.StatusTone
 import com.wisp.app.ui.WispIcons
 import com.wisp.app.ui.WispType
-import com.wisp.core.compile.ProxyMode
-import com.wisp.core.model.WispConfig
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 
 /**
  * Contextual, exception-driven diagnosis sheet launched straight from Home when an issue occurs.
@@ -59,61 +53,44 @@ import kotlinx.coroutines.launch
 @Composable
 fun QuickDiagnosisSheet(
     graph: AppGraph,
-    config: WispConfig?,
-    summary: ProfileSummary?,
     controller: SheetController,
     onSwitchNode: () -> Unit,
     onRefreshSubscription: () -> Unit,
-    onRetryConnect: () -> Unit,
     onOpenProfiles: () -> Unit,
 ) {
     val c = LocalWispColors.current
-    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val state by graph.controller.state.collectAsStateWithLifecycle()
+    val nodeId = graph.controller.activeProxyForDiagnostics()?.nodeId
 
     var running by remember { mutableStateOf(true) }
     var progress by remember { mutableStateOf("准备检查") }
     var report by remember { mutableStateOf<DiagnosisReport?>(null) }
     var detailsExpanded by remember { mutableStateOf(false) }
-    var job by remember { mutableStateOf<Job?>(null) }
+    var attempt by remember { mutableStateOf(0) }
+    var settingsUnavailable by remember { mutableStateOf(false) }
+    val session = listOf(state.phase, state.runningProfileId, state.startedAtMs, nodeId, state.activeMode)
+    val openedFor = remember { session }
 
-    fun buildContext(): DiagnosisContext {
-        val nowSec = System.currentTimeMillis() / 1000L
-        val info = summary?.userinfo
-        return DiagnosisContext(
-            isSubscription = !summary?.sourceUrl.isNullOrBlank(),
-            subscriptionExpired = info?.hasExpire == true && (info.expireEpochSec ?: Long.MAX_VALUE) <= nowSec,
-            subscriptionExhausted = info?.hasQuota == true && info.exhausted,
-            canSwitchNode = (config?.nodes?.size ?: 0) > 1,
-        )
-    }
-
-    fun startCheck() {
-        job?.cancel()
+    LaunchedEffect(session, state.recovery.networkLabel, attempt) {
+        if (session != openedFor || state.phase != ConnPhase.CONNECTED) {
+            controller.close()
+            return@LaunchedEffect
+        }
         running = true
         report = null
+        detailsExpanded = false
+        settingsUnavailable = false
         progress = "检查本机网络"
-        job = scope.launch {
-            try {
-                val st = graph.controller.state.value
-                val active = graph.controller.activeProxyForDiagnostics()
-                val proxy = when {
-                    st.mode == ProxyMode.DIRECT -> DiagnosticsProxy.Direct
-                    st.phase != ConnPhase.CONNECTED -> DiagnosticsProxy.Disconnected
-                    active == null -> DiagnosticsProxy.Unknown
-                    else -> DiagnosticsProxy.Node(active.nodeId, active.name)
-                }
-                report = graph.diagnosticsRunner.run(proxy, buildContext()) { progress = it }
-            } catch (_: CancellationException) {
-                // Sheet closed or restarted
-            } finally {
-                running = false
-            }
+        report = try {
+            graph.diagnoseCurrent { progress = it }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
         }
+        running = false
     }
-
-    LaunchedEffect(Unit) { startCheck() }
-    DisposableEffect(Unit) { onDispose { job?.cancel() } }
 
     SheetHeader(title = "异常排查", controller = controller)
 
@@ -135,7 +112,12 @@ fun QuickDiagnosisSheet(
         return
     }
 
-    val res = report ?: return
+    val res = report
+    if (res == null) {
+        Text("检查未完成", style = WispType.label, color = c.mid)
+        RowAction("重新检查", onClick = { attempt++ })
+        return
+    }
     val tone = when (res.kind) {
         DiagnosisKind.HEALTHY -> StatusTone.ACCENT
         DiagnosisKind.DISCONNECTED, DiagnosisKind.SITE_RESTRICTED -> StatusTone.WARN
@@ -169,19 +151,18 @@ fun QuickDiagnosisSheet(
         }
         DiagnosisActionKind.RETRY_CONNECT -> {
             {
-                if (state.phase == ConnPhase.CONNECTED) {
-                    controller.close()
-                    onRetryConnect()
-                } else {
-                    startCheck()
-                }
+                controller.close()
+                graph.controller.recoverNow()
             }
         }
         DiagnosisActionKind.OPEN_PROFILES -> {
             { controller.close(); onOpenProfiles() }
         }
-        DiagnosisActionKind.OPEN_DNS_SETTINGS -> {
-            { startCheck() }
+        DiagnosisActionKind.OPEN_NETWORK_SETTINGS -> {
+            {
+                settingsUnavailable = runCatching { context.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS)) }
+                    .recoverCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS)) }.isFailure
+            }
         }
         DiagnosisActionKind.NONE -> null
     }
@@ -189,6 +170,7 @@ fun QuickDiagnosisSheet(
     if (primaryAction != null && !res.actionLabel.isNullOrBlank()) {
         Spacer(Modifier.height(12.dp))
         PrimaryButton(text = res.actionLabel, onClick = primaryAction)
+        if (settingsUnavailable) Text("请在系统设置中检查网络", style = WispType.caption, color = c.mid)
     }
 
     Spacer(Modifier.height(10.dp))
@@ -231,17 +213,5 @@ fun QuickDiagnosisSheet(
         }
     }
 
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RowAction("重新检查", onClick = { startCheck() })
-        Spacer(Modifier.weight(1f))
-        if (state.phase == ConnPhase.CONNECTED && res.kind == DiagnosisKind.HEALTHY) {
-            RowAction("立即恢复状态", onClick = {
-                graph.controller.recoverNow()
-                controller.close()
-            })
-        }
-    }
+    RowAction("重新检查", onClick = { attempt++ })
 }
