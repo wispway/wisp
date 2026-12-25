@@ -1,6 +1,8 @@
 package com.wisp.app.shortcut
 
-import android.app.Activity
+import androidx.activity.ComponentActivity
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import android.content.Context
 import android.content.Intent
 import android.net.VpnService
@@ -136,7 +138,7 @@ object WispShortcuts {
  * Translucent no-UI trampoline so long-press Start/Disconnect and Pause 15m run without flashing
  * the full app window whenever VPN permission is already granted.
  */
-class ShortcutActionActivity : Activity() {
+class ShortcutActionActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val graph = (application as? WispApplication)?.graph
@@ -144,6 +146,21 @@ class ShortcutActionActivity : Activity() {
             finish()
             return
         }
+        lifecycleScope.launch {
+            graph.ready.await()
+            if (isFinishing) return@launch
+            if (graph.repository.currentConfig.value == null && graph.controller.state.value.phase == ConnPhase.DISCONNECTED) {
+                openMainWith(ShortcutCommandBus.ACTION_CONNECT_WITH_CONSENT)
+            } else {
+                execute(graph)
+            }
+            finish()
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        }
+    }
+
+    private fun execute(graph: com.wisp.app.AppGraph) {
         val state = graph.controller.state.value
         when (intent?.action) {
             WispShortcuts.ACTION_TOGGLE -> {
@@ -181,9 +198,6 @@ class ShortcutActionActivity : Activity() {
                 }
             }
         }
-        finish()
-        @Suppress("DEPRECATION")
-        overridePendingTransition(0, 0)
     }
 
     private fun openMainWith(action: String) {

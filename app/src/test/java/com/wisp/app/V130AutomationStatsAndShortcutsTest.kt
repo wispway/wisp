@@ -18,6 +18,9 @@ import com.wisp.app.data.buildPeriodAppUsageReport
 import com.wisp.app.data.nodeParamHash
 import com.wisp.app.service.ConnPhase
 import com.wisp.app.service.RunState
+import com.wisp.app.service.network.NetworkRecoveryCoordinator
+import com.wisp.app.service.network.SessionRouting
+import com.wisp.app.service.network.withRouting
 import com.wisp.app.service.network.NetworkSnapshot
 import com.wisp.app.service.network.NetworkTransport
 import com.wisp.app.shortcut.WispShortcuts
@@ -315,5 +318,122 @@ class V130AutomationStatsAndShortcutsTest {
         val paused = WispShortcuts.buildSpecs(RunState(phase = ConnPhase.DISCONNECTED, pausedUntilMs = 999_999L))
         assertEquals("启动代理", paused[0].shortLabel)
         assertEquals("立即恢复", paused[1].shortLabel)
+    }
+
+    @Test fun sceneSelectionsFollowOnlyReachablePathsAndRestoreAfterDisable() {
+        val cfg = sampleConfig(listOf(ssNode("a", "A", 1001), ssNode("b", "B", 1002))).copy(
+            groups = listOf(
+                Group("other", "独立组", GroupType.SELECT, listOf("b")),
+                Group("g_default", "默认", GroupType.SELECT, listOf("a", "nested")),
+                Group("nested", "嵌套", GroupType.SELECT, listOf("a", "b")),
+            ),
+        )
+        val wifi = NetworkSnapshot("home", NetworkTransport.WIFI, true, true)
+        val saved = mapOf("g_default" to "a")
+        val scene = NetworkScene(id = "wifi", name = "家", targetOutbound = "NODE:b")
+        fun resolve(target: String?, enabled: Boolean = true) = SessionRouting.resolve(
+            NetworkSceneState(enabled, listOf(scene.copy(targetOutbound = target))), wifi, cfg, Scheme.SMART, ProxyMode.RULE, saved,
+        )
+        val route = resolve("NODE:b")
+        assertEquals(mapOf("g_default" to "nested", "nested" to "b"), route.selections)
+        assertTrue(route.pins("g_default") && route.pins("nested"))
+        assertFalse(route.pins("other"))
+        val off = resolve("NODE:b", enabled = false)
+        assertTrue(route.needsReload(off, cfg))
+        assertEquals(saved, off.selections)
+        assertFalse(off.needsReload(resolve("NODE:a"), cfg))
+        assertFalse(off.needsReload(resolve(null), cfg))
+        val missing = resolve("GROUP:other")
+        assertNotNull(missing.plan.fallbackNotice)
+        assertEquals(saved, missing.selections)
+    }
+
+    @Test fun manualSceneChangesAreScopedToNetworkAndNeverBecomeDefaults() {
+        val cfg = sampleConfig(listOf(ssNode("a", "A", 1001), ssNode("b", "B", 1002)))
+        val wifi = NetworkSnapshot("1", NetworkTransport.WIFI, true, true)
+        val scene = NetworkScene(id = "s", name = "自动", mode = AppSettings.MODE_GLOBAL,
+            targetOutbound = "NODE:b", scheme = Scheme.ORIGINAL, appOverrides = mapOf("org.test" to Targets.DIRECT))
+        val scenes = NetworkSceneState(true, listOf(scene))
+        fun resolve(net: NetworkSnapshot, previous: SessionRouting? = null, state: NetworkSceneState = scenes) =
+            SessionRouting.resolve(state, net, cfg, Scheme.SMART, ProxyMode.RULE, emptyMap(), previous)
+        val start = resolve(wifi)
+        assertEquals(ProxyMode.GLOBAL, start.mode)
+        val ui = RunState(mode = ProxyMode.RULE).withRouting(start)
+        assertEquals(ProxyMode.GLOBAL, ui.activeMode)
+        assertEquals(ProxyMode.RULE, ui.mode)
+        val manual = start.withMode(ProxyMode.RULE).withScheme(Scheme.PROXY_ONLY).select("g_default", "a", manual = true)
+        assertTrue(manual.baseSelections.isEmpty())
+        assertTrue(ui.withRouting(manual).activeSceneOverridden)
+        assertEquals(manual, resolve(wifi, manual))
+        assertEquals(scene.appOverrides, manual.plan.appOverrides)
+        assertTrue(manual.needsReload(resolve(wifi), cfg))
+        val other = resolve(wifi.copy(networkId = "2"), manual)
+        assertFalse(other.overridden)
+        assertEquals(ProxyMode.GLOBAL, other.mode)
+        assertEquals("b", other.selections["g_default"])
+        val off = resolve(wifi, manual, scenes.copy(enabled = false))
+        assertEquals(Scheme.SMART, off.scheme)
+        assertFalse(off.overridden)
+        assertTrue(off.selections.isEmpty() && off.plan.appOverrides.isEmpty())
+        assertNull(ui.withRouting(off).activeSceneId)
+    }
+
+    @Test fun recoveryRepairsTheLiveSceneInsteadOfReapplyingLegacyWifiRules() {
+        val session = NetworkRecoveryCoordinator.ActiveRecoverySession(
+            1, "p1", ProxyMode.RULE, Scheme.SMART, Scheme.PROXY_ONLY, "node", scenesManaged = true,
+        )
+        val wifi = NetworkSnapshot("home", NetworkTransport.WIFI, true, true, ssid = "home")
+        val legacy = AppSettings(networkAutoScheme = true, wifiSchemeMap = mapOf("home" to Scheme.ORIGINAL))
+        assertEquals(Scheme.PROXY_ONLY, session.targetScheme(wifi, legacy, false))
+        assertEquals(Scheme.PROXY_ONLY, session.targetScheme(wifi, AppSettings(), true))
+        assertEquals(Scheme.ORIGINAL, session.copy(scenesManaged = false).targetScheme(wifi, legacy, false))
+    }
+
+    @Test fun closedFlowReplaysStaleCountersAndClearNeverRebillOldBytes() {
+        val tracker = AppUsageTracker()
+        val sample = AppFlowSample("flow@100", "example.app", false, false, 10, 100, false)
+        fun bytes(vararg flows: AppFlowSample) = tracker.observe(flows.toList())["example.app"]?.total ?: 0L
+        assertEquals(110L, bytes(sample))
+        assertEquals(0L, bytes(sample.copy(download = 50)))
+        val closed = sample.copy(download = 120, closed = true)
+        assertEquals(20L, bytes(closed, closed))
+        assertEquals(0L, bytes(closed))
+        tracker.clearUsage(200)
+        assertEquals(0L, bytes(closed, sample.copy(key = "old@90")))
+        assertEquals(7L, bytes(sample.copy(key = "old@90", upload = 17)))
+        assertEquals(110L, bytes(sample.copy(key = "flow@201")))
+        tracker.resetSession()
+        assertEquals(130L, bytes(closed))
+    }
+
+    @Test fun reportsReconcileUpAndDownWhenSnapshotsArriveAtDifferentTimes() {
+        val report = buildPeriodAppUsageReport(UsagePeriod.DAY, UsageAmount(20, 90),
+            mapOf("example.app" to AppTrafficTotals(proxyUp = 30, proxyDown = 50)))
+        assertEquals(120L, report.displayTotal)
+        assertEquals(report.displayTotal, report.attributedTotal + report.unattributedTotal)
+        assertEquals(80f / 120f, report.rows.single().shareOfTotal, 0.00001f)
+    }
+
+    @Test fun subscriptionRemapsNeverRetargetAnotherProfilesScene() = runBlocking {
+        val dir = kotlin.io.path.createTempDirectory("scene-profile").toFile()
+        try {
+            val store = NetworkSceneStore(dir)
+            store.initialize()
+            val cfg = sampleConfig(listOf(ssNode("shared", "Different", 1001)))
+            val scene = NetworkScene(id = "home", name = "家", targetProfileId = "p2", targetOutbound = "NODE:shared")
+            assertTrue(store.upsert(scene, enableOnSave = true))
+            store.migrateNodeIds("p1", mapOf("shared" to "renamed"))
+            val state = NetworkSceneStore(dir).apply { initialize() }.current()
+            assertTrue(state.enabled)
+            assertEquals(scene, state.scenes.single())
+            val net = NetworkSnapshot("wifi", NetworkTransport.WIFI, true, true)
+            val plan = NetworkSceneResolver.resolve(state, net, cfg, Scheme.SMART, ProxyMode.RULE)
+            assertNull(plan.selectionOverride)
+            assertNotNull(plan.fallbackNotice)
+            store.migrateNodeIds("p2", mapOf("shared" to "new"))
+            assertEquals("NODE:new", store.current().scenes.single().targetOutbound)
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

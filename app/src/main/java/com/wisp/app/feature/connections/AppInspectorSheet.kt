@@ -368,7 +368,8 @@ fun AppInspectorSheet(
                     if (!policyBusy) {
                         policyBusy = true
                         scope.launch {
-                            graph.controller.temporaryCoordinator?.revoke(activeTempRule.id)
+                            val result = graph.controller.temporaryCoordinator?.revoke(activeTempRule.id)
+                            opError = if (result?.ok == true) null else result?.message ?: "结束临时策略失败"
                             policyBusy = false
                         }
                     }

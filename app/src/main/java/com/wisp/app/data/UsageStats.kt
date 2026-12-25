@@ -220,14 +220,18 @@ class UsageStore(
     fun isDirty(): Boolean = synchronized(lock) { dirty }
 
     suspend fun clear(nowMs: Long = System.currentTimeMillis()): UsageData {
+        clearInMemory(nowMs)
+        flush()
+        return synchronized(lock) { _state.value }
+    }
+
+    internal fun clearInMemory(nowMs: Long) {
         synchronized(lock) {
             val cleared = UsagePeriods.clear(nowMs, zone)
             _state.value = cleared
             dirty = true
             sequence++
         }
-        flush()
-        return synchronized(lock) { _state.value }
     }
 
     // Periodic flush, disconnect and clear must never race on the same temporary file.

@@ -146,24 +146,24 @@ fun WispApp(graph: AppGraph) {
             tab = 1
         }
     }
-    LaunchedEffect(shortcutCmd?.id, config?.id) {
+    LaunchedEffect(shortcutCmd?.id) {
         val cmd = shortcutCmd ?: return@LaunchedEffect
+        graph.ready.await()
+        if (com.wisp.app.shortcut.ShortcutCommandBus.pending.value?.id != cmd.id) return@LaunchedEffect
+        val cfg = graph.repository.currentConfig.value
+        sheetController.closeToPage()
+        if (cfg == null) {
+            tab = 1
+            com.wisp.app.shortcut.ShortcutCommandBus.consume(cmd.id)
+            return@LaunchedEffect
+        }
         when (cmd.action) {
             com.wisp.app.shortcut.ShortcutCommandBus.ACTION_QUICK_NODES -> {
-                val cfg = config
-                if (cfg != null) {
-                    sheetController.open(
-                        SheetSpec("default-proxy") { ctl ->
-                            com.wisp.app.feature.proxy.DefaultProxyPicker(
-                                graph = graph,
-                                profileId = cfg.id,
-                                controller = ctl,
-                            )
-                        },
-                    )
-                } else {
-                    tab = 2
-                }
+                sheetController.open(
+                    SheetSpec("default-proxy") { ctl ->
+                        com.wisp.app.feature.proxy.DefaultProxyPicker(graph, cfg.id, controller = ctl)
+                    },
+                )
             }
             com.wisp.app.shortcut.ShortcutCommandBus.ACTION_SPEEDTEST -> {
                 tab = 0
@@ -171,8 +171,9 @@ fun WispApp(graph: AppGraph) {
             }
             com.wisp.app.shortcut.ShortcutCommandBus.ACTION_CONNECT_WITH_CONSENT -> {
                 tab = 0
-                if (state.isPaused) graph.controller.resumeFromPause()
-                else if (state.phase == com.wisp.app.service.ConnPhase.DISCONNECTED) graph.controller.toggleConnection()
+                if (graph.controller.state.value.phase == com.wisp.app.service.ConnPhase.DISCONNECTED) {
+                    graph.controller.toggleConnection()
+                }
             }
         }
         com.wisp.app.shortcut.ShortcutCommandBus.consume(cmd.id)

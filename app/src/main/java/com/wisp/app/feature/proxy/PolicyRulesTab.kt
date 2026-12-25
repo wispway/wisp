@@ -121,7 +121,7 @@ fun RulesSection(
     val index by graph.repository.index.collectAsStateWithLifecycle()
     val live = state.phase == ConnPhase.CONNECTED && state.runningProfileId == profileId
     val applied = state.appliedPolicy.takeIf { live }
-    val scheme = Scheme.normalize(applied?.scheme ?: index.profiles.firstOrNull { it.id == profileId }?.scheme)
+    val scheme = Scheme.normalize(applied?.scheme ?: state.activeScheme.takeIf { live } ?: index.profiles.firstOrNull { it.id == profileId }?.scheme)
     val policyState by graph.policyStore.state.collectAsStateWithLifecycle()
     val policy = policyState.profiles[profileId] ?: ProfilePolicy()
     val globalPolicy = policyState.global
@@ -162,7 +162,7 @@ fun RulesSection(
         WispRow(
             title = "分流方案",
             leading = { RowIconBadge(WispIcons.Route) },
-            value = Scheme.label(scheme) + if (live && state.recovery.appliedOverrideScheme != null) " · 自动" else "",
+            value = Scheme.label(scheme) + if (live && !state.activeSceneOverridden && (state.activeSceneId != null || state.recovery.appliedOverrideScheme != null)) " · 自动" else "",
             onClick = {
                 sheets.open(SheetSpec("proxy-scheme") { ctl ->
                     SchemeSheet(scheme, reload = live && state.activeMode == ProxyMode.RULE, onSelect = { chosen ->

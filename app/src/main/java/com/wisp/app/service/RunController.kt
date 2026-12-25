@@ -46,6 +46,9 @@ import com.wisp.app.data.NodeProbe
 import com.wisp.app.data.GroupStrategy
 import com.wisp.app.data.GroupStrategyStore
 import com.wisp.app.service.selection.GroupSelectionCoordinator
+import com.wisp.app.data.NetworkSceneState
+import com.wisp.app.service.network.SessionRouting
+import com.wisp.app.service.network.withRouting
 import com.wisp.app.service.network.NetworkEnvironment
 import com.wisp.app.service.network.NetworkRecoveryCoordinator
 import com.wisp.app.service.network.RecoveryPhase
@@ -135,10 +138,6 @@ class RunController(
     private var widgetRateTicks = 0
     private var widgetSelections = emptyMap<String, String>()
     private var inspectors = 0
-    private var activeSceneAppOverrides: Map<String, String> = emptyMap()
-    private var activeSceneNameRuntime: String? = null
-    private var sceneManualOverrideKey: String? = null
-    private var lastSceneNetKey: String? = null
     private var sceneEvalJob: Job? = null
 
     private fun syncAppUsageCollection() {
@@ -221,15 +220,17 @@ class RunController(
 
     private data class ActiveSession(
         val epoch: Long,
-        val mode: ProxyMode,
+        val routing: SessionRouting,
         val profile: CurrentProfile,
         val effective: EffectiveSettings,
-        val selections: Map<String, String>,
         val compiled: CompiledRuntime,
         val warnings: List<Diagnostic>,
         @Volatile var service: WispVpnService? = null,
         var timeoutJob: Job? = null,
-    )
+    ) {
+        val mode get() = routing.mode
+        val selections get() = routing.selections
+    }
 
     // Prevent another import/delete from collecting files belonging to a prepared candidate.
     private val profileWrites = Mutex()
@@ -267,7 +268,12 @@ class RunController(
                 persistedScheme = persisted,
                 appliedScheme = applied,
                 activeNodeId = nodeId,
+                scenesManaged = networkSceneStore != null,
             )
+        }
+
+        override fun onNetworkIdentityChanged() {
+            if (_state.value.phase == ConnPhase.CONNECTED) scheduleSceneEvaluation("网络变化")
         }
 
         override suspend fun probeProxy(nodeId: String, timeoutMs: Long): Boolean {
@@ -335,6 +341,7 @@ class RunController(
             if (sessionEpoch != epoch || session.epoch != epoch || _state.value.phase != ConnPhase.CONNECTED || session.mode == ProxyMode.DIRECT) {
                 return@withLock false
             }
+            if (session.routing.pins(groupId)) return@withLock false
             val key = GroupStrategy.keyFor(session.profile.config.id, groupId)
             if (groupStrategyStore?.current()?.get(key)?.isAutoManaged != true || !isEpochCurrent(epoch)) return@withLock false
             val group = session.profile.config.groups.firstOrNull { it.id == groupId } ?: return@withLock false
@@ -352,7 +359,7 @@ class RunController(
             } != null
             if (!confirmed || sessionEpoch != epoch || active?.epoch != session.epoch) return@withLock false
             // Runtime-only selection: updated in memory so soft reloads keep it, never written to savedSelections.
-            active = session.copy(selections = session.selections + (groupId to nodeId))
+            active = session.copy(routing = session.routing.select(groupId, nodeId, manual = false))
             val groupName = group.name
             val nodeName = resolveMemberName(session.profile.config, nodeId)
             logStore.add(LogStore.LEVEL_INFO, "分组自动选择：$groupName → $nodeName（运行时不改持久手选）")
@@ -374,9 +381,10 @@ class RunController(
         val compiled = try {
             repository.compileRuntime(
                 session.profile.config, session.profile.manifest, session.mode, eff,
-                session.selections, session.compiled.slot.alternate(), scheme = targetScheme,
-                sceneAppOverrides = activeSceneAppOverrides,
-                sceneName = activeSceneNameRuntime,
+                session.selections, session.compiled.slot.alternate(),
+                scheme = if (networkSceneStore != null) session.routing.scheme else targetScheme,
+                sceneAppOverrides = session.routing.plan.appOverrides,
+                sceneName = session.routing.plan.sceneName,
             )
         } catch (ce: CancellationException) {
             throw ce
@@ -457,8 +465,8 @@ class RunController(
                     session.profile.config, session.profile.manifest, session.mode, session.effective,
                     session.selections, session.compiled.slot.alternate(), scheme = appliedScheme,
                     policy = candidatePolicy, temporaryRules = candidateTemp,
-                    sceneAppOverrides = activeSceneAppOverrides,
-                    sceneName = activeSceneNameRuntime,
+                    sceneAppOverrides = session.routing.plan.appOverrides,
+                    sceneName = session.routing.plan.sceneName,
                 )
             } catch (ce: CancellationException) {
                 throw ce
@@ -547,8 +555,8 @@ class RunController(
                     session.profile.config, session.profile.manifest, session.mode, session.effective,
                     session.selections, session.compiled.slot.alternate(), scheme = appliedScheme,
                     policy = candidatePolicy, temporaryRules = activeTemp,
-                    sceneAppOverrides = activeSceneAppOverrides,
-                    sceneName = activeSceneNameRuntime,
+                    sceneAppOverrides = session.routing.plan.appOverrides,
+                    sceneName = session.routing.plan.sceneName,
                 )
             } catch (ce: CancellationException) {
                 throw ce
@@ -672,6 +680,8 @@ class RunController(
                     temporaryRules = activeTemp,
                     globalPolicy = candidateState.global,
                     customRuleSets = candidateState.customRuleSets,
+                    sceneAppOverrides = session.routing.plan.appOverrides,
+                    sceneName = session.routing.plan.sceneName,
                 )
             } catch (ce: CancellationException) {
                 throw ce
@@ -763,19 +773,7 @@ class RunController(
             }
             scope.launch {
                 rc.state.collect { r ->
-                    val prevLabel = _state.value.recovery.networkLabel
                     _state.update { st -> if (st.recovery == r) st else st.copy(recovery = r) }
-                    if (prevLabel != r.networkLabel && _state.value.phase == ConnPhase.CONNECTED) {
-                        scheduleSceneEvaluation("网络变化")
-                    }
-                }
-            }
-            scope.launch {
-                var prev: Triple<Boolean, Map<String, String>, String?>? = null
-                settingsStore.flow.collect { s ->
-                    val cur = Triple(s.networkAutoScheme, s.wifiSchemeMap, s.cellularScheme)
-                    if (prev != null && prev != cur) rc.notifySettingsChanged()
-                    prev = cur
                 }
             }
         }
@@ -798,17 +796,7 @@ class RunController(
                 if (_state.value.phase == ConnPhase.CONNECTED) {
                     scheduleSceneEvaluation("会话已建立")
                 } else if (_state.value.phase == ConnPhase.DISCONNECTED) {
-                    activeSceneAppOverrides = emptyMap()
-                    activeSceneNameRuntime = null
-                    sceneManualOverrideKey = null
-                    _state.update {
-                        it.copy(
-                            activeSceneId = null,
-                            activeSceneName = null,
-                            activeSceneOverridden = false,
-                            activeSceneNotice = null,
-                        )
-                    }
+                    sceneEvalJob?.cancel()
                 }
             }
         }
@@ -966,145 +954,74 @@ class RunController(
         _state.update { it.copy(activeSceneNotice = null) }
     }
 
-    /** Clears manual temporary override on the current network and immediately re-applies matched scene. */
     fun restoreActiveScene() {
-        sceneManualOverrideKey = null
-        _state.update { it.copy(activeSceneOverridden = false) }
-        scheduleSceneEvaluation("恢复网络场景", debounceMs = 0L)
+        scope.launch { evaluateNetworkSceneLocked("恢复网络场景", restore = true) }
     }
 
-    private fun markSceneManuallyOverridden() {
-        val currentSceneId = _state.value.activeSceneId ?: return
-        if (currentSceneId.isBlank()) return
-        val netKey = runCatching { networkEnv?.current()?.changeKey }.getOrNull() ?: lastSceneNetKey ?: return
-        sceneManualOverrideKey = netKey
-        _state.update { it.copy(activeSceneOverridden = true) }
-    }
-
-    private fun scheduleSceneEvaluation(reason: String, debounceMs: Long = 350L) {
+    private fun scheduleSceneEvaluation(reason: String) {
         if (networkSceneStore == null || networkEnv == null) return
         sceneEvalJob?.cancel()
         sceneEvalJob = scope.launch {
-            if (debounceMs > 0L) delay(debounceMs)
+            delay(350L)
+            // Debounce pending work only. Never cancel a kernel transaction in progress.
+            sceneEvalJob = null
             evaluateNetworkSceneLocked(reason)
         }
     }
 
-    private suspend fun evaluateNetworkSceneLocked(reason: String) = gate.withLock {
-        val store = networkSceneStore ?: return@withLock
-        val env = networkEnv ?: return@withLock
-        val session = active ?: return@withLock
-        if (_state.value.phase != ConnPhase.CONNECTED || sessionEpoch != session.epoch) return@withLock
-        if (session.mode == ProxyMode.DIRECT) return@withLock
-
-        val net = runCatching { env.current() }.getOrNull()
-        val netKey = net?.changeKey
-        if (netKey != lastSceneNetKey) {
-            lastSceneNetKey = netKey
-            if (sceneManualOverrideKey != null && sceneManualOverrideKey != netKey) {
-                sceneManualOverrideKey = null
-            }
-        }
-        val overridden = sceneManualOverrideKey != null && netKey != null && sceneManualOverrideKey == netKey
-        val persistedScheme = repository.index.value.profiles
-            .firstOrNull { it.id == session.profile.config.id }?.scheme ?: Scheme.SMART
-        val baseMode = modeOf(settingsStore.current().mode)
-        val plan = com.wisp.app.data.NetworkSceneResolver.resolve(
-            state = store.current(),
-            net = net,
-            config = session.profile.config,
-            persistedScheme = persistedScheme,
-            baseMode = baseMode,
-            manualOverrideActive = overridden,
+    private fun resolveRouting(
+        config: WispConfig, settings: AppSettings, selections: Map<String, String>,
+        previous: ActiveSession? = null, updating: Boolean = false,
+    ): SessionRouting {
+        val saved = repository.index.value.profiles.firstOrNull { it.id == config.id }
+        val base = if (settings.mode == AppSettings.MODE_DIRECT) settings.lastProxyMode else settings.mode
+        val scenes = networkSceneStore?.current() ?: NetworkSceneState()
+        return SessionRouting.resolve(
+            scenes, if (scenes.enabled) runCatching { networkEnv?.current() }.getOrNull() else null,
+            config, Scheme.normalize(saved?.scheme), modeOf(base), selections, previous?.routing,
+            if (updating) previous?.profile?.config else null,
         )
+    }
 
-        if (overridden) {
-            val matchedWhenNotOverridden = com.wisp.app.data.NetworkSceneResolver.match(store.current(), net)
-            _state.update {
-                it.copy(
-                    activeSceneId = matchedWhenNotOverridden?.id,
-                    activeSceneName = matchedWhenNotOverridden?.name,
-                    activeSceneOverridden = matchedWhenNotOverridden != null,
-                )
-            }
+    private suspend fun evaluateNetworkSceneLocked(reason: String, restore: Boolean = false) = gate.withLock {
+        val session = active ?: return@withLock
+        if (_state.value.phase != ConnPhase.CONNECTED || !isEpochCurrent(session.epoch)) return@withLock
+        val config = session.profile.config
+        val route = try {
+            resolveRouting(config, settingsStore.current(), session.routing.baseSelections, session.takeUnless { restore })
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            logStore.add(LogStore.LEVEL_WARN, "读取网络场景失败，已保持原连接")
             return@withLock
         }
-
-        // Apply non-DIRECT modes smoothly (if a scene chooses DIRECT, leave active tunnel untouched or let user toggle).
-        val targetMode = if (plan.effectiveMode == ProxyMode.DIRECT) session.mode else plan.effectiveMode
-        val curScheme = session.compiled.appliedPolicy?.scheme ?: Scheme.normalize(persistedScheme)
-        val needReload = targetMode != session.mode ||
-            (targetMode == ProxyMode.RULE && (plan.effectiveScheme != curScheme || plan.appOverrides != activeSceneAppOverrides))
-        val targetSel = plan.selectionOverride
-
-        if (!needReload) {
-            activeSceneAppOverrides = plan.appOverrides
-            activeSceneNameRuntime = plan.sceneName
-            if (targetSel != null && session.selections[targetSel.first] != targetSel.second) {
-                runCatching { bridge.selectOutbound(targetSel.first, targetSel.second) }
-            }
-            _state.update {
-                it.copy(
-                    activeSceneId = plan.sceneId,
-                    activeSceneName = plan.sceneName,
-                    activeSceneOverridden = false,
-                    activeSceneNotice = plan.fallbackNotice,
-                )
-            }
+        if (!isEpochCurrent(session.epoch) || route == session.routing) return@withLock
+        if (!session.routing.needsReload(route, config)) {
+            active = session.copy(routing = route)
+            _state.update { it.withRouting(route) }
             return@withLock
-        }
-
-        val nextSelections = if (targetSel != null) {
-            session.selections + (targetSel.first to targetSel.second)
-        } else {
-            session.selections
         }
         val compiled = try {
-            repository.compileRuntime(
-                config = session.profile.config,
-                manifest = session.profile.manifest,
-                mode = targetMode,
-                settings = session.effective,
-                selections = nextSelections,
-                slot = session.compiled.slot.alternate(),
-                scheme = plan.effectiveScheme,
-                sceneAppOverrides = plan.appOverrides,
-                sceneName = plan.sceneName,
-            )
+            route.compile(repository, config, session.profile.manifest, session.effective, session.compiled.slot.alternate())
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
             logStore.add(LogStore.LEVEL_WARN, "网络场景编译失败（$reason）：${Redactor.sanitize(t.message ?: "")}")
+            if (isEpochCurrent(session.epoch)) _state.update { it.copy(banner = "场景未生效，已保持原连接") }
             return@withLock
         }
-        when (val ro = applyReload(session, compiled, preserveSessionMemory = true) { /* runtime-only scene */ }) {
+        when (val ro = applyReload(session, compiled, preserveSessionMemory = true)) {
             is ReloadOutcome.Success -> {
                 if (!isEpochCurrent(session.epoch)) return@withLock
-                activeSceneAppOverrides = plan.appOverrides
-                activeSceneNameRuntime = plan.sceneName
-                active = session.copy(
-                    mode = targetMode,
-                    selections = nextSelections,
-                    compiled = compiled,
-                    warnings = compiled.warnings,
-                )
+                active = session.copy(routing = route, compiled = compiled, warnings = compiled.warnings)
                 _state.update {
-                    it.copy(
-                        activeMode = targetMode,
-                        appliedPolicy = compiled.appliedPolicy,
-                        runtimeWarnings = compiled.warnings,
-                        policyDirty = false,
-                        nodeDirty = false,
-                        activeSceneId = plan.sceneId,
-                        activeSceneName = plan.sceneName,
-                        activeSceneOverridden = false,
-                        activeSceneNotice = plan.fallbackNotice,
-                    )
+                    it.withRouting(route).copy(appliedPolicy = compiled.appliedPolicy, runtimeWarnings = compiled.warnings)
                 }
-                val label = plan.sceneName?.let { "已切换网络场景：$it" } ?: "已恢复默认网络策略"
-                logStore.add(LogStore.LEVEL_INFO, label)
+                recoveryCoordinator?.notifySettingsChanged()
+                logStore.add(LogStore.LEVEL_INFO, route.plan.sceneName?.let { "已切换网络场景：$it" } ?: "已恢复默认网络策略")
             }
             is ReloadOutcome.FailedRestored -> {
+                _state.update { it.copy(banner = "场景未生效，已保持原连接") }
                 logStore.add(LogStore.LEVEL_WARN, "应用网络场景失败，已保持原连接")
             }
             is ReloadOutcome.FailedUnrecoverable -> fullStopUnrecoverable(ro.newReason, ro.restoreReason)
@@ -1113,11 +1030,16 @@ class RunController(
 
     /** Clears local usage totals and rebases the session tracker so pre-clear bytes are not re-added. */
     fun clearUsage() {
+        val now = System.currentTimeMillis()
         usageTracker.endSession()
-        appUsageTracker.resetSession()
+        usageStore.clearInMemory(now)
+        synchronized(appUsageTracker) {
+            appUsageTracker.clearUsage(now)
+            appUsageStore?.clearInMemory(now)
+        }
         scope.launch {
-            usageStore.clear()
-            appUsageStore?.clear()
+            usageStore.flush()
+            appUsageStore?.flush()
             refreshWidgetsNow()
         }
     }
@@ -1376,8 +1298,6 @@ class RunController(
         }
         if (result is NodePickResult.Failed) {
             _state.update { it.copy(banner = result.reason) }
-        } else if (result is NodePickResult.Success && _state.value.phase == ConnPhase.CONNECTED) {
-            markSceneManuallyOverridden()
         }
         result
     }
@@ -1391,17 +1311,20 @@ class RunController(
                 if (index.currentId != profileId) return@withLock
                 val saved = index.profiles.firstOrNull { it.id == profileId } ?: return@withLock
                 val session = active?.takeIf {
-                    it.mode == ProxyMode.RULE && it.profile.config.id == profileId &&
-                        isEpochCurrent(it.epoch) && _state.value.phase == ConnPhase.CONNECTED
+                    it.profile.config.id == profileId && isEpochCurrent(it.epoch) && _state.value.phase == ConnPhase.CONNECTED
                 }
-                if (Scheme.normalize(saved.scheme) == normalized &&
-                    (session == null || session.compiled.appliedPolicy?.scheme == normalized)
-                ) return@withLock
+                if ((session?.routing?.scheme ?: Scheme.normalize(saved.scheme)) == normalized) return@withLock
                 try {
-                    if (session != null) {
+                    if (session?.mode == ProxyMode.GLOBAL) {
+                        val route = session.routing.withScheme(normalized)
+                        if (!route.plan.hasScene) check(repository.setScheme(profileId, normalized))
+                        if (active === session && isEpochCurrent(session.epoch)) {
+                            active = session.copy(routing = route)
+                            _state.update { it.withRouting(route) }
+                        }
+                    } else if (session != null) {
                         if (reloadSettingsLocked(session, normalized)) {
                             recoveryCoordinator?.onManualSchemeSelected()
-                            markSceneManuallyOverridden()
                         }
                     } else {
                         check(repository.setScheme(profileId, normalized))
@@ -1731,11 +1654,9 @@ class RunController(
             evaluateReminders(profileId)
             return
         }
+        val route = resolveRouting(payload.config, settings, selRes.selections, session, updating = true)
         val compiled = try {
-            repository.compileRuntime(
-                payload.config, payload.manifest, session.mode, eff, selRes.selections,
-                session.compiled.slot.alternate(), scheme = session.compiled.appliedPolicy?.scheme,
-            )
+            route.compile(repository, payload.config, payload.manifest, eff, session.compiled.slot.alternate())
         } catch (t: Throwable) {
             pendingFailed(t)
             return
@@ -1752,12 +1673,12 @@ class RunController(
                 active = session.copy(
                     profile = updated,
                     effective = eff,
-                    selections = selRes.selections,
+                    routing = route,
                     compiled = compiled,
                     warnings = compiled.warnings,
                 )
                 _state.update {
-                    it.copy(
+                    it.withRouting(route).copy(
                         runningProfileName = updated.config.name,
                         runtimeWarnings = compiled.warnings,
                         appliedPolicy = compiled.appliedPolicy,
@@ -1922,24 +1843,22 @@ class RunController(
             logStore.add(LogStore.LEVEL_WARN, "未能应用设置：仅代理模式没有有效应用")
             return false
         }
+        val route = scheme?.let { session.routing.withScheme(it) } ?: session.routing
         val compiled = try {
-            repository.compileRuntime(
-                session.profile.config, session.profile.manifest, session.mode, eff,
-                session.selections, session.compiled.slot.alternate(), scheme = scheme ?: session.compiled.appliedPolicy?.scheme,
-            )
+            route.compile(repository, session.profile.config, session.profile.manifest, eff, session.compiled.slot.alternate())
         } catch (t: Throwable) {
             _state.update { it.copy(error = ErrorCatalog.describe(Codes.E_CORE_002, t.message)) }
             return false
         }
         val outcome = applyReload(session, compiled) {
-            if (scheme != null) check(repository.setScheme(session.profile.config.id, scheme)) { "配置已移除" }
+            if (scheme != null && !session.routing.plan.hasScene) check(repository.setScheme(session.profile.config.id, scheme)) { "配置已移除" }
             commit()
         }
         when (outcome) {
             is ReloadOutcome.Success -> {
-                active = session.copy(effective = eff, compiled = compiled, warnings = compiled.warnings)
+                active = session.copy(routing = route, effective = eff, compiled = compiled, warnings = compiled.warnings)
                 _state.update {
-                    it.copy(
+                    it.withRouting(route).copy(
                         appliedPolicy = compiled.appliedPolicy,
                         appliedEffective = eff,
                         runtimeWarnings = compiled.warnings,
@@ -2050,7 +1969,7 @@ class RunController(
         if (remap.isEmpty()) return
         val prefs = runCatching { nodePrefs.migrateNodeIds(id, remap) }
         val strategy = runCatching { groupStrategyStore?.migrateNodeIds(id, remap) }
-        runCatching { networkSceneStore?.migrateNodeIds(remap) }
+        runCatching { networkSceneStore?.migrateNodeIds(id, remap) }
         val refreshed = runCatching { if (repository.index.value.currentId == id) repository.refreshEffective() }
         if (!prefs.getOrDefault(false) || strategy.isFailure || refreshed.isFailure) {
             logStore.add(LogStore.LEVEL_WARN, "配置已更新，部分节点偏好未能迁移")
@@ -2085,11 +2004,9 @@ class RunController(
         if (eff.perAppMode == PerAppMode.ALLOW && eff.allowPackages.isEmpty()) {
             return failure(Codes.E_APP_001, "没有有效的所选应用，未更新运行配置")
         }
+        val route = resolveRouting(prepared.config, settings, sel.selections, session, updating = true)
         val compiled = try {
-            repository.compileRuntime(
-                prepared.config, prepared.manifest, session.mode, eff, sel.selections,
-                session.compiled.slot.alternate(), scheme = session.compiled.appliedPolicy?.scheme,
-            )
+            route.compile(repository, prepared.config, prepared.manifest, eff, session.compiled.slot.alternate())
         } catch (e: Exception) {
             return failure(Codes.E_CORE_002, "配置编译失败，已保留旧版本")
         }
@@ -2105,9 +2022,9 @@ class RunController(
             ReloadOutcome.Success -> {
                 active = session.copy(
                     profile = CurrentProfile(summaryFor(prepared), prepared.config.withNodePrefs(nodePrefs.prefsFor(id)), prepared.manifest),
-                    effective = eff, selections = sel.selections, compiled = compiled, warnings = compiled.warnings,
+                    effective = eff, routing = route, compiled = compiled, warnings = compiled.warnings,
                 )
-                _state.update { it.copy(
+                _state.update { it.withRouting(route).copy(
                     runningProfileName = prepared.config.name, runtimeWarnings = compiled.warnings,
                     appliedPolicy = compiled.appliedPolicy,
                     appliedEffective = eff, error = null,
@@ -2309,13 +2226,14 @@ class RunController(
             }
         }
         temporaryRuleStore?.beginVpnSession("vpn-${sessionEpoch + 1}")
+        val route = resolveRouting(profile.config, settings, selRes.selections)
         val compiled = try {
-            repository.compileRuntime(profile.config, profile.manifest, effectiveMode, eff, selRes.selections)
+            route.compile(repository, profile.config, profile.manifest, eff)
         } catch (t: Throwable) {
             failConnectMessage(ErrorCatalog.describe(Codes.E_CORE_002, t.message), t)
             return
         }
-        startSession(profile, effectiveMode, eff, selRes, compiled, comingFromDirect, pendingRevision)
+        startSession(profile, route, eff, selRes, compiled, effectiveMode, comingFromDirect, pendingRevision)
     }
 
     private fun _emitPermission(intent: Intent) {
@@ -2327,22 +2245,23 @@ class RunController(
 
     private suspend fun startSession(
         profile: CurrentProfile,
-        mode: ProxyMode,
+        route: SessionRouting,
         eff: EffectiveSettings,
         selection: SelectionResult,
         compiled: CompiledRuntime,
+        baseMode: ProxyMode,
         comingFromDirect: Boolean,
         pendingRevision: String? = null,
     ) {
+        val mode = route.mode
         val selections = selection.selections
         var appliedProfile = profile
         val epoch = ++sessionEpoch
         val session = ActiveSession(
             epoch = epoch,
-            mode = mode,
+            routing = route,
             profile = appliedProfile,
             effective = eff,
-            selections = selections,
             compiled = compiled,
             warnings = compiled.warnings,
         )
@@ -2436,15 +2355,14 @@ class RunController(
             // Do not erase choices from the last good revision on permission denial or failed start.
             if (pendingRevision == null && selection.changed) runCatching { settingsStore.replaceSelections(appliedProfile.summary.id, selections) }
             if (comingFromDirect) {
-                settingsStore.setMode(mode.name.lowercase())
+                settingsStore.setMode(baseMode.name.lowercase())
             }
             runCatching { settingsStore.setStartNotice(null) }
             ensureEpoch(epoch)
             _state.update {
-                it.copy(
+                it.withRouting(route).copy(
                     phase = ConnPhase.CONNECTED,
-                    mode = mode,
-                    activeMode = mode,
+                    mode = baseMode,
                     recovery = if (recoveryCoordinator == null) it.recovery else it.recovery.copy(phase = RecoveryPhase.CONFIRMING),
                     runningProfileName = appliedProfile.config.name,
                     missingNodeNotice = if (pendingRevision != null) selection.missingNodeNotice else it.missingNodeNotice,
@@ -2603,7 +2521,7 @@ class RunController(
 
     private suspend fun handleSetMode(newMode: ProxyMode) {
         val current = _state.value
-        if (newMode == current.mode) return
+        if (newMode == (current.activeMode ?: current.mode)) return
         if (current.phase == ConnPhase.CONNECTING && newMode != ProxyMode.DIRECT) {
             // Switching between proxy modes must not silently cancel the user's pending connect.
             disconnect()
@@ -2633,19 +2551,21 @@ class RunController(
             gate.withLock {
                 val session = active
                 if (session == null || _state.value.phase != ConnPhase.CONNECTED || sessionEpoch != session.epoch) return@withLock
+                val route = session.routing.withMode(newMode)
                 val compiled = try {
-                    repository.compileRuntime(session.profile.config, session.profile.manifest, newMode, session.effective, session.selections, session.compiled.slot.alternate())
+                    route.compile(repository, session.profile.config, session.profile.manifest, session.effective, session.compiled.slot.alternate())
                 } catch (t: Throwable) {
                     _state.update { it.copy(error = ErrorCatalog.describe(Codes.E_CORE_002, t.message)) }
                     return@withLock
                 }
-                when (val ro = applyReload(session, compiled) { settingsStore.setMode(newMode.name.lowercase()) }) {
+                when (val ro = applyReload(session, compiled) {
+                    if (!route.plan.hasScene) settingsStore.setMode(newMode.name.lowercase())
+                }) {
                     is ReloadOutcome.Success -> {
-                        active = session.copy(mode = newMode, compiled = compiled, warnings = compiled.warnings)
+                        active = session.copy(routing = route, compiled = compiled, warnings = compiled.warnings)
                         _state.update {
-                            it.copy(
-                                mode = newMode,
-                                activeMode = newMode,
+                            it.withRouting(route).copy(
+                                mode = if (route.plan.hasScene) it.mode else newMode,
                                 appliedPolicy = compiled.appliedPolicy,
                                 policyDirty = false, nodeDirty = false,
                                 runtimeWarnings = compiled.warnings,
@@ -2655,8 +2575,6 @@ class RunController(
                             )
                         }
                         logStore.add(LogStore.LEVEL_INFO, "已切换模式：${newMode.label()}")
-                        markSceneManuallyOverridden()
-                        // Mode switch reloads with the persisted scheme; re-sync runtime network override or clear its badge.
                         recoveryCoordinator?.notifySettingsChanged()
                     }
                     is ReloadOutcome.FailedRestored -> {
@@ -2748,9 +2666,10 @@ class RunController(
                 return@withLock NodePickResult.Failed("仅代理范围为空，未切换配置")
             }
             val selRes = SettingsResolver.cleanSelections(cand.config, settings.savedSelections[id].orEmpty())
-            val selections = if (pick != null) selRes.selections + (pick.groupId to pick.memberId) else selRes.selections
+            val base = resolveRouting(cand.config, settings, selRes.selections)
+            val route = if (pick != null) base.select(pick.groupId, pick.memberId, manual = true) else base
             val compiled = try {
-                repository.compileRuntime(cand.config, cand.manifest, session.mode, eff, selections, session.compiled.slot.alternate())
+                route.compile(repository, cand.config, cand.manifest, eff, session.compiled.slot.alternate())
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
@@ -2758,7 +2677,7 @@ class RunController(
                 return@withLock NodePickResult.Failed("新配置编译失败，仍使用原配置")
             }
             when (val ro = applyReload(session, compiled) {
-                if (pick != null) saveManualPick(pick) { repository.setCurrent(cand, from) }
+                if (pick != null && !route.plan.hasScene) saveManualPick(pick) { repository.setCurrent(cand, from) }
                 else {
                     repository.setCurrent(cand, from)
                     if (selRes.changed) runCatching { settingsStore.replaceSelections(id, selRes.selections) }
@@ -2770,12 +2689,12 @@ class RunController(
                     active = session.copy(
                         profile = cand,
                         effective = eff,
-                        selections = selections,
+                        routing = route,
                         compiled = compiled,
                         warnings = compiled.warnings,
                     )
                     _state.update {
-                        it.copy(
+                        it.withRouting(route).copy(
                             runningProfileId = id,
                             runningProfileName = cand.config.name,
                             runtimeWarnings = compiled.warnings,
@@ -2840,7 +2759,7 @@ class RunController(
             }
             try {
                 check(confirmed) { "内核未确认选择" }
-                saveManualPick(pick) {
+                if (!atStart.routing.plan.hasScene) saveManualPick(pick) {
                     check(active === atStart && isEpochCurrent(atStart.epoch))
                 }
             } catch (failure: Exception) {
@@ -2854,7 +2773,9 @@ class RunController(
                 throw failure
             }
             active?.takeIf { it === atStart }?.let { session ->
-                active = session.copy(selections = session.selections + (groupId to memberId))
+                val route = session.routing.select(groupId, memberId, manual = true)
+                active = session.copy(routing = route)
+                _state.update { it.withRouting(route) }
             }
             val memberName = resolveMemberName(freshConfig, memberId)
             logStore.add(LogStore.LEVEL_INFO, "已手选：${group.name} → $memberName")
@@ -2987,17 +2908,16 @@ class RunController(
                     closed = c.closedAtMs > 0L,
                 )
             }
-            if (samples.isNotEmpty()) {
-                val deltas = appUsageTracker.observe(samples)
-                if (deltas.isNotEmpty()) appUsageStore.recordBatch(deltas, System.currentTimeMillis())
-            }
+            onAppFlowSamples(samples)
         }
     }
 
     override fun onAppFlowSamples(samples: List<com.wisp.app.data.AppFlowSample>) {
         if (active == null || appUsageStore == null || samples.isEmpty()) return
-        val deltas = appUsageTracker.observe(samples)
-        if (deltas.isNotEmpty()) appUsageStore.recordBatch(deltas, System.currentTimeMillis())
+        synchronized(appUsageTracker) {
+            val deltas = appUsageTracker.observe(samples)
+            if (deltas.isNotEmpty()) appUsageStore.recordBatch(deltas, System.currentTimeMillis())
+        }
     }
 
     override fun onProxyTrafficConfirmed(nodeId: String) {

@@ -44,6 +44,8 @@ data class NetworkScene(
     val mode: String? = null,
     /** "NODE:<id>" | "GROUP:<id>" | null (keep profile default proxy). */
     val targetOutbound: String? = null,
+    /** Local node and group IDs are only meaningful within the profile they came from. */
+    val targetProfileId: String? = null,
     /** v1.2.0 parameter fingerprint so node renames on subscription update preserve binding. */
     val targetNodeParamHash: String? = null,
     /** Friendly name shown when the bound node/group disappears. */
@@ -71,12 +73,13 @@ data class ResolvedScenePlan(
     val sceneName: String?,
     val effectiveScheme: String,
     val effectiveMode: ProxyMode,
-    /** Optional runtime-only defaultProxy group selection override (groupId -> memberId). */
-    val selectionOverride: Pair<String, String>? = null,
+    /** The full selector path from defaultProxy, not an unrelated group containing the node. */
+    val selectionPath: Map<String, String> = emptyMap(),
     val appOverrides: Map<String, String> = emptyMap(),
     /** Non-null only when a scene's bound node/group vanished and had to fall back safely. */
     val fallbackNotice: String? = null,
 ) {
+    val selectionOverride: Pair<String, String>? get() = selectionPath.entries.firstOrNull()?.toPair()
     val hasScene: Boolean get() = sceneId != null
 }
 
@@ -147,37 +150,56 @@ object NetworkSceneResolver {
             AppSettings.MODE_RULE -> ProxyMode.RULE
             else -> baseMode
         }
-        var selectionOverride: Pair<String, String>? = null
-        var fallbackNotice: String? = null
         val target = scene.targetOutbound?.trim()?.takeIf { it.isNotEmpty() }
-        if (target != null && config != null && effMode != ProxyMode.DIRECT) {
-            val defaultGroup = config.groups.firstOrNull { it.id == config.defaultProxy && it.type == GroupType.SELECT }
-            val resolvedMemberId = resolveTargetMemberId(config, target, scene.targetNodeParamHash)
-            if (resolvedMemberId != null && defaultGroup != null && resolvedMemberId in defaultGroup.members) {
-                selectionOverride = defaultGroup.id to resolvedMemberId
-            } else if (resolvedMemberId != null && defaultGroup != null) {
-                // Target exists in config (e.g., a nested select group or direct node) — check if reachable in any select group.
-                val containing = config.groups.firstOrNull { it.type == GroupType.SELECT && resolvedMemberId in it.members }
-                if (containing != null) {
-                    selectionOverride = containing.id to resolvedMemberId
-                } else {
-                    val missingName = scene.targetLabel?.takeIf { it.isNotBlank() } ?: "指定线路"
-                    fallbackNotice = "场景「${scene.name}」的「$missingName」不可用于当前配置，已回退默认代理"
-                }
-            } else {
-                val missingName = scene.targetLabel?.takeIf { it.isNotBlank() } ?: "指定线路"
-                fallbackNotice = "场景「${scene.name}」的「$missingName」已失效，已回退默认代理"
-            }
-        }
+        val path = if (target != null && config != null && effMode != ProxyMode.DIRECT) {
+            val member = if (scene.targetProfileId == null || scene.targetProfileId == config.id) {
+                resolveTargetMemberId(config, target, scene.targetNodeParamHash)
+            } else null
+            member?.let { selectionPath(config, it) }
+        } else emptyMap()
+        val fallbackNotice = if (path == null) {
+            val label = scene.targetLabel?.takeIf { it.isNotBlank() } ?: "指定线路"
+            "场景「${scene.name}」的「$label」不可用于当前配置，已回退默认代理"
+        } else null
         return ResolvedScenePlan(
             sceneId = scene.id,
             sceneName = scene.name,
             effectiveScheme = effScheme,
             effectiveMode = effMode,
-            selectionOverride = selectionOverride,
+            selectionPath = path.orEmpty(),
             appOverrides = scene.appOverrides.filter { it.key.isNotBlank() && it.value.isNotBlank() },
             fallbackNotice = fallbackNotice,
         )
+    }
+
+    // A URL-test group may itself be selected but its children cannot be pinned manually.
+    fun selectablePaths(config: WispConfig): Map<String, String> {
+        val groups = config.groups.associateBy { it.id }
+        val parents = mutableMapOf<String, String>()
+        val queue = ArrayDeque<String>()
+        queue.add(config.defaultProxy)
+        while (queue.isNotEmpty()) {
+            val group = groups[queue.removeFirst()] ?: continue
+            if (group.type != GroupType.SELECT) continue
+            for (member in group.members) {
+                if (member == config.defaultProxy || member in parents) continue
+                parents[member] = group.id
+                if (member in groups) queue.add(member)
+            }
+        }
+        return parents
+    }
+
+    private fun selectionPath(config: WispConfig, target: String): Map<String, String>? {
+        val parents = selectablePaths(config)
+        var child = target
+        val path = mutableListOf<Pair<String, String>>()
+        while (child != config.defaultProxy) {
+            val parent = parents[child] ?: return null
+            path += parent to child
+            child = parent
+        }
+        return path.asReversed().toMap()
     }
 
     private fun resolveTargetMemberId(config: WispConfig, target: String, paramHash: String?): String? {
@@ -258,7 +280,7 @@ class NetworkSceneStore(private val filesDir: File) {
 
     suspend fun setEnabled(enabled: Boolean): Boolean = update { it.copy(enabled = enabled) }
 
-    suspend fun upsert(scene: NetworkScene): Boolean = update { cur ->
+    suspend fun upsert(scene: NetworkScene, enableOnSave: Boolean = false): Boolean = update { cur ->
         val id = scene.id.ifBlank { "sc_${UUID.randomUUID().toString().replace("-", "").take(12)}" }
         val cleanSsid = if (scene.trigger == SceneTrigger.WIFI_SSID) NetworkPolicyRules.cleanSsid(scene.ssid) else null
         val normalized = scene.copy(
@@ -271,7 +293,7 @@ class NetworkSceneStore(private val filesDir: File) {
         )
         val idx = cur.scenes.indexOfFirst { it.id == id }
         val nextList = if (idx >= 0) cur.scenes.toMutableList().apply { this[idx] = normalized } else cur.scenes + normalized
-        cur.copy(scenes = nextList)
+        cur.copy(enabled = cur.enabled || enableOnSave, scenes = nextList)
     }
 
     suspend fun delete(id: String): Boolean = update { cur ->
@@ -283,10 +305,12 @@ class NetworkSceneStore(private val filesDir: File) {
     }
 
     /** Updates node IDs inside scenes when subscription updates rename nodes cleanly. */
-    suspend fun migrateNodeIds(idMap: Map<String, String>) {
+    suspend fun migrateNodeIds(profileId: String, idMap: Map<String, String>) {
         if (idMap.isEmpty()) return
         update { cur ->
             val updated = cur.scenes.map { sc ->
+                // Older unscoped targets resolve by fingerprint, not another subscription's ID map.
+                if (sc.targetProfileId != profileId) return@map sc
                 val nextTarget = sc.targetOutbound?.let { t ->
                     if (t.startsWith("NODE:")) {
                         val oldId = t.removePrefix("NODE:")

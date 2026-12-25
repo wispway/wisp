@@ -39,11 +39,18 @@ class NetworkRecoveryCoordinator(
         val persistedScheme: String,
         val appliedScheme: String,
         val activeNodeId: String?,
-    )
+        val scenesManaged: Boolean = false,
+    ) {
+        // Once migrated, only scene evaluation may change the scheme. Recovery repairs
+        // the running policy rather than restoring the old Wi-Fi map or saved default.
+        fun targetScheme(net: NetworkSnapshot?, settings: AppSettings, hold: Boolean): String =
+            if (scenesManaged) appliedScheme else NetworkPolicyRules.resolveTargetScheme(net, settings, persistedScheme, hold)
+    }
 
     interface Host {
         /** Non-null only while logically connected in a proxy-carrying mode (not user-stopped or DIRECT). */
         fun activeSession(): ActiveRecoverySession?
+        fun onNetworkIdentityChanged() = Unit
         /** Tests active outbound through multi-target NodeProbe; single-site failure is absorbed inside. */
         suspend fun probeProxy(nodeId: String, timeoutMs: Long): Boolean
         /** Internal reload through RunController's applyReload transaction; must NOT persist scheme. */
@@ -107,6 +114,7 @@ class NetworkRecoveryCoordinator(
             observedValidated = snapshot?.validated == true
             if (key != observedNetworkKey) {
                 observedNetworkKey = key
+                host.onNetworkIdentityChanged()
                 // Network identity changed: invalidate & stop old cycle so stale probes cannot win.
                 generation.incrementAndGet()
                 cycleJob?.cancel()
@@ -273,7 +281,10 @@ class NetworkRecoveryCoordinator(
         trigger()
     }
 
-    fun notifyNetworkOrPermissionChanged() = trigger()
+    fun notifyNetworkOrPermissionChanged() {
+        host.onNetworkIdentityChanged()
+        trigger()
+    }
 
     fun notifySettingsChanged() {
         generation.incrementAndGet()
@@ -326,6 +337,7 @@ class NetworkRecoveryCoordinator(
         // The debounced read may be newer than the state available inside the Android callback.
         if (netKey != observedNetworkKey) {
             observedNetworkKey = netKey
+            host.onNetworkIdentityChanged()
             observedValidated = net?.validated == true
             outboundChangedAt = cycleStart
             forceCheck = true
@@ -353,7 +365,7 @@ class NetworkRecoveryCoordinator(
         val wasHealthyBefore = lastHealthyKey == netKey && !repair && !force
         val settingsAtStart = settingsProvider()
         if (!isCurrent(gen, initialSession.epoch)) return
-        val initialTarget = NetworkPolicyRules.resolveTargetScheme(net, settingsAtStart, initialSession.persistedScheme, manualSchemeHold)
+        val initialTarget = initialSession.targetScheme(net, settingsAtStart, manualSchemeHold)
 
         // Repeated OS callbacks must not restart a failed or inconclusive check on the same link.
         if (!repair && !force && net?.connected == true && !net.captivePortal &&
@@ -390,7 +402,7 @@ class NetworkRecoveryCoordinator(
             if (!isCurrent(gen, session.epoch)) return
             net = env.current()
             val label = net?.label ?: "无可用网络"
-            val targetScheme = NetworkPolicyRules.resolveTargetScheme(net, settings, session.persistedScheme, manualSchemeHold)
+            val targetScheme = session.targetScheme(net, settings, manualSchemeHold)
             val overrideTarget = if (session.mode == ProxyMode.RULE) targetScheme.takeIf { it != session.persistedScheme } else null
 
             // 1. Underlying link check first: never reload or probe when link is down or behind captive portal.

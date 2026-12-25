@@ -158,7 +158,8 @@ class CoreBridge(private val context: Context) {
             val down = c.getDownlinkTotal()
             if (up <= 0L && down <= 0L) continue
             val created = c.getCreatedAt().let { if (it in 1..9_999_999_999L) it * 1000 else it }
-            val closed = c.getClosedAt() > 0L
+            val closedAt = c.getClosedAt().let { if (it in 1..9_999_999_999L) it * 1000 else it }
+            if (closedAt > 0L && lastAppUsageSampleAtMs - closedAt > RECENT_CONNECTION_WINDOW_MS) continue
             val outbound = c.getOutbound() ?: ""
             val singlePkg: String? = runCatching {
                 val pi = c.getProcessInfo() ?: return@runCatching null
@@ -179,7 +180,7 @@ class CoreBridge(private val context: Context) {
                 isReject = com.wisp.app.data.AppUsageTracker.isRejectOutbound(outbound),
                 upload = up,
                 download = down,
-                closed = closed,
+                closed = closedAt > 0L,
             )
         }
         return out

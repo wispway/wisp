@@ -99,7 +99,8 @@ internal fun AppTrafficAnalysisSection(
         buildPeriodAppUsageReport(period, deviceAmount, appSnap.bucket(period))
     }
 
-    val packagesKey = remember(report.rows) { report.rows.map { it.packageName } }
+    var limit by remember(period) { mutableIntStateOf(40) }
+    val packagesKey = remember(report.rows, limit) { report.rows.take(limit).map { it.packageName } }
     var identities by remember { mutableStateOf<Map<String, AppIdentity>>(emptyMap()) }
     LaunchedEffect(packagesKey) {
         if (packagesKey.isNotEmpty()) {
@@ -130,7 +131,7 @@ internal fun AppTrafficAnalysisSection(
         if (report.rows.isEmpty() && report.unattributedTotal <= 0L) {
             WispEmptyRow("${period.label}暂无统计流量，连接后亮屏使用应用将自动汇总")
         } else {
-            report.rows.take(40).forEachIndexed { idx, row ->
+            report.rows.take(limit).forEachIndexed { idx, row ->
                 if (idx > 0) InsetDivider(64.dp)
                 val id = identities[row.packageName]
                 AppTrafficRankRow(
@@ -151,6 +152,10 @@ internal fun AppTrafficAnalysisSection(
                         })
                     },
                 )
+            }
+            if (report.rows.size > limit) {
+                InsetDivider(64.dp)
+                SheetRow(title = "显示更多应用", onClick = { limit += 40 })
             }
             if (report.unattributedTotal > 0L) {
                 if (report.rows.isNotEmpty()) InsetDivider(64.dp)

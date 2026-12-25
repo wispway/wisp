@@ -103,8 +103,8 @@ fun NetworkScenesScreen(
     var netSnapshot by remember(state.recovery.networkLabel, hasLocation) {
         mutableStateOf(runCatching { graph.networkEnv.current() }.getOrNull())
     }
-    val locationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        hasLocation = granted
+    val locationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+        hasLocation = granted[Manifest.permission.ACCESS_FINE_LOCATION] == true
         netSnapshot = runCatching { graph.networkEnv.current() }.getOrNull()
         graph.controller.recoveryCoordinator?.notifyNetworkOrPermissionChanged()
     }
@@ -203,7 +203,7 @@ fun NetworkScenesScreen(
                         modifier = Modifier.weight(1f),
                     )
                     Spacer(Modifier.width(8.dp))
-                    RowAction("去授权", onClick = { locationLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION) })
+                    RowAction("去授权", onClick = { locationLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) })
                 }
             }
         }
@@ -227,7 +227,7 @@ fun NetworkScenesScreen(
             } else {
                 sceneState.scenes.forEachIndexed { idx, scene ->
                     if (idx > 0) InsetDivider(16.dp)
-                    val isMatched = sceneState.enabled && matchedScene?.id == scene.id
+                    val isMatched = state.activeSceneId == scene.id
                     SceneItemRow(
                         scene = scene,
                         config = config,
@@ -291,6 +291,7 @@ private fun sceneActionSummary(scene: NetworkScene, config: WispConfig?): String
     }
     scene.targetOutbound?.let { raw ->
         val label = when {
+            scene.targetProfileId != null && scene.targetProfileId != config?.id -> scene.targetLabel
             raw.startsWith("NODE:") -> config?.nodes?.firstOrNull { it.id == raw.removePrefix("NODE:") }?.name
             raw.startsWith("GROUP:") -> config?.groups?.firstOrNull { it.id == raw.removePrefix("GROUP:") }?.name
             else -> null
@@ -318,12 +319,15 @@ private fun NetworkSceneEditorSheet(
     var scheme by remember { mutableStateOf(initial.scheme) }
     var mode by remember { mutableStateOf(initial.mode) }
     var targetOutbound by remember { mutableStateOf(initial.targetOutbound) }
+    var targetProfileId by remember { mutableStateOf(initial.targetProfileId) }
     var targetHash by remember { mutableStateOf(initial.targetNodeParamHash) }
     var targetLabel by remember { mutableStateOf(initial.targetLabel) }
     var appOverrides by remember { mutableStateOf(initial.appOverrides) }
     var pickingOutbound by remember { mutableStateOf(false) }
     var pickingApp by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var saveError by remember { mutableStateOf(false) }
 
     if (pickingApp) {
         SceneAppOverridePicker(
@@ -398,9 +402,10 @@ private fun NetworkSceneEditorSheet(
         }
         InsetDivider(16.dp)
         // Preferred node / policy group
-        val resolvedLabel = remember(targetOutbound, targetLabel, config) {
+        val resolvedLabel = remember(targetOutbound, targetLabel, targetProfileId, config) {
             when {
                 targetOutbound == null -> "沿用默认代理"
+                targetProfileId != null && targetProfileId != config?.id -> targetLabel ?: "其他配置的线路"
                 targetOutbound!!.startsWith("NODE:") -> config?.nodes?.firstOrNull { it.id == targetOutbound!!.removePrefix("NODE:") }?.name ?: targetLabel ?: "已选节点"
                 targetOutbound!!.startsWith("GROUP:") -> config?.groups?.firstOrNull { it.id == targetOutbound!!.removePrefix("GROUP:") }?.name ?: targetLabel ?: "已选策略组"
                 else -> targetLabel ?: "沿用默认代理"
@@ -414,21 +419,28 @@ private fun NetworkSceneEditorSheet(
         if (pickingOutbound && config != null) {
             InsetDivider(16.dp)
             SheetRow(title = "沿用默认代理", checked = targetOutbound == null, onClick = {
-                targetOutbound = null; targetHash = null; targetLabel = null; pickingOutbound = false
+                targetOutbound = null; targetProfileId = null; targetHash = null; targetLabel = null; pickingOutbound = false
             })
-            config.groups.filter { it.id != config.defaultProxy }.forEach { g ->
+            val reachable = remember(config) { NetworkSceneResolver.selectablePaths(config) }
+            config.groups.filter { it.id in reachable }.forEach { g ->
                 InsetDivider(16.dp)
                 val raw = "GROUP:${g.id}"
-                SheetRow(title = g.name, subtitle = "策略组", checked = targetOutbound == raw, onClick = {
-                    targetOutbound = raw; targetHash = null; targetLabel = g.name; pickingOutbound = false
+                SheetRow(title = g.name, subtitle = "策略组", checked = targetOutbound == raw && (targetProfileId == null || targetProfileId == config.id), onClick = {
+                    targetOutbound = raw; targetProfileId = config.id; targetHash = null; targetLabel = g.name; pickingOutbound = false
                 })
             }
-            config.nodes.take(24).forEach { n ->
+            val nodes = remember(config) { config.nodes.filter { it.id in reachable } }
+            var limit by remember(config) { mutableStateOf(24) }
+            nodes.take(limit).forEach { n ->
                 InsetDivider(16.dp)
                 val raw = "NODE:${n.id}"
-                SheetRow(title = n.name, subtitle = n.type.uppercase(), checked = targetOutbound == raw, onClick = {
-                    targetOutbound = raw; targetHash = nodeParamHash(n); targetLabel = n.name; pickingOutbound = false
+                SheetRow(title = n.name, subtitle = n.type.uppercase(), checked = targetOutbound == raw && (targetProfileId == null || targetProfileId == config.id), onClick = {
+                    targetOutbound = raw; targetProfileId = config.id; targetHash = nodeParamHash(n); targetLabel = n.name; pickingOutbound = false
                 })
+            }
+            if (nodes.size > limit) {
+                InsetDivider(16.dp)
+                SheetRow(title = "显示更多节点", onClick = { limit += 24 })
             }
         }
     }
@@ -460,12 +472,15 @@ private fun NetworkSceneEditorSheet(
 
     Spacer(Modifier.height(16.dp))
     val canSave = trigger != SceneTrigger.WIFI_SSID || ssid.trim().isNotEmpty()
+    if (saveError) Text("未能保存场景，请重试", style = WispType.caption, color = c.red)
     PrimaryButton(
         text = if (isNew) "保存场景" else "更新场景",
-        enabled = canSave,
+        enabled = canSave && !saving,
         onClick = {
+            if (saving) return@PrimaryButton
+            saving = true
             scope.launch {
-                graph.networkSceneStore.upsert(
+                val saved = graph.networkSceneStore.upsert(
                     initial.copy(
                         name = name.trim(),
                         trigger = trigger,
@@ -473,15 +488,16 @@ private fun NetworkSceneEditorSheet(
                         scheme = scheme,
                         mode = mode,
                         targetOutbound = targetOutbound,
+                        targetProfileId = targetProfileId,
                         targetNodeParamHash = targetHash,
                         targetLabel = targetLabel,
                         appOverrides = appOverrides,
                     ),
+                    enableOnSave = isNew,
                 )
-                if (isNew && !graph.networkSceneStore.current().enabled) {
-                    graph.networkSceneStore.setEnabled(true)
-                }
-                controller.close()
+                saving = false
+                saveError = !saved
+                if (saved) controller.close()
             }
         },
     )
@@ -499,8 +515,8 @@ private fun NetworkSceneEditorSheet(
             onConfirm = {
                 confirmDelete = false
                 scope.launch {
-                    graph.networkSceneStore.delete(initial.id)
-                    controller.close()
+                    saveError = !graph.networkSceneStore.delete(initial.id)
+                    if (!saveError) controller.close()
                 }
             },
             onDismiss = { confirmDelete = false },

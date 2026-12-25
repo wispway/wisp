@@ -23,6 +23,7 @@ fun RoutingSheet(graph: AppGraph, profileId: String, controller: SheetController
     val state by graph.controller.state.collectAsStateWithLifecycle()
     val index by graph.repository.index.collectAsStateWithLifecycle()
     val live = state.phase == ConnPhase.CONNECTED
+    val currentMode = state.activeMode ?: state.mode
     var pauseExpanded by remember { mutableStateOf(false) }
 
     SheetHeader(title = "全局路由", controller = controller)
@@ -32,17 +33,17 @@ fun RoutingSheet(graph: AppGraph, profileId: String, controller: SheetController
             SheetRow(
                 title = mode.label(),
                 subtitle = if (mode == ProxyMode.DIRECT && state.phase != ConnPhase.DISCONNECTED) "将断开代理连接" else null,
-                checked = state.mode == mode,
+                checked = currentMode == mode,
                 onClick = {
                     controller.close()
-                    if (mode != state.mode) graph.controller.setMode(mode)
+                    if (mode != currentMode) graph.controller.setMode(mode)
                 },
             )
         }
-        if (state.mode == ProxyMode.RULE && index.currentId == profileId) {
+        if (currentMode == ProxyMode.RULE && index.currentId == profileId) {
             val saved = index.profiles.firstOrNull { it.id == profileId }?.scheme
             val current = Scheme.normalize(state.appliedPolicy?.scheme?.takeIf { live } ?: saved)
-            val auto = live && (state.recovery.appliedOverrideScheme != null || (state.activeSceneName != null && !state.activeSceneOverridden))
+            val auto = live && !state.activeSceneOverridden && (state.recovery.appliedOverrideScheme != null || state.activeSceneId != null)
             InsetDivider(16.dp)
             WispRow(
                 title = "分流方案",

@@ -357,4 +357,33 @@ class TemporaryExceptionTest {
             assertEquals("long.example", ts.items.value.single().value)
         } finally { td.cleanup() }
     }
+
+    @Test fun appPolicyReplacementAndConversionRollbackKeepExactlyOneRule() = runBlocking {
+        val td = TempDir()
+        try {
+            val ts = store(td.dir) { 20_000L }
+            ts.initialize()
+            ts.beginVpnSession("tok1")
+            val ps = PolicyStore(td.dir)
+            ps.initialize()
+            val host = FakeHost()
+            val coord = TemporaryRuleCoordinator(ts, ps, host) { 20_000L }
+            val pkg = "com.example.demo"
+            assertTrue(coord.createForApp("prof1", pkg, Targets.DIRECT, null).ok)
+            assertTrue(coord.createForApp("prof1", pkg, PolicyTargets.PROXY, 900_000L).ok)
+            val rule = ts.items.value.single()
+            assertEquals(PolicyTargets.PROXY, rule.target)
+            host.mode = "fail_after_commit"
+            assertFalse(coord.convertToPermanent(rule.id).ok)
+            assertEquals(rule, ts.items.value.single())
+            assertNull(ps.policyFor("prof1").appPolicies[pkg])
+            host.mode = "ok"
+            assertTrue(coord.convertToPermanent(rule.id).ok)
+            assertTrue(ts.items.value.isEmpty() && host.calls.last().isEmpty())
+            assertEquals(PolicyTargets.PROXY, ps.policyFor("prof1").appPolicies[pkg])
+            assertEquals(ps.policyFor("prof1"), host.policies.last())
+        } finally {
+            td.cleanup()
+        }
+    }
 }

@@ -124,68 +124,54 @@ object AppUsagePeriods {
  * - Keyed by "${id}@${createdAtMs}" so reused IDs never lose or double-count deltas.
  */
 class AppUsageTracker(private val maxTrackedConnections: Int = 4096) {
-    private data class Cursor(var up: Long, var down: Long, var lastTick: Long)
+    private data class Cursor(val up: Long, val down: Long, val createdAtMs: Long)
 
-    private val lock = Any()
-    private val seen = LinkedHashMap<String, Cursor>()
-    private var tick = 0L
+    // Both UI and background snapshots contain recently closed flows. Keep their high-water
+    // marks until eviction, even when a callback arrives late or a counter goes backwards.
+    private val seen = LinkedHashMap<String, Cursor>(128, 0.75f, true)
+    private var baselineThroughMs = Long.MIN_VALUE
 
+    @Synchronized
     fun resetSession() {
-        synchronized(lock) {
-            seen.clear()
-            tick = 0L
-        }
+        seen.clear()
+        baselineThroughMs = Long.MIN_VALUE
     }
 
+    @Synchronized
+    fun clearUsage(nowMs: Long) {
+        // A previously unseen, pre-clear flow must establish a baseline, not replay its lifetime.
+        baselineThroughMs = nowMs
+    }
+
+    @Synchronized
     fun observe(samples: List<AppFlowSample>): Map<String, AppTrafficTotals> {
         if (samples.isEmpty()) return emptyMap()
-        synchronized(lock) {
-            tick++
-            val deltas = LinkedHashMap<String, AppTrafficTotals>()
-            val activeKeys = HashSet<String>(samples.size)
-            for (s in samples) {
-                if (s.key.isEmpty()) continue
-                val up = s.upload.coerceAtLeast(0L)
-                val down = s.download.coerceAtLeast(0L)
-                val prev = seen[s.key]
-                val du = if (prev == null) up else if (up >= prev.up) up - prev.up else 0L
-                val dd = if (prev == null) down else if (down >= prev.down) down - prev.down else 0L
-                if (s.closed) {
-                    seen.remove(s.key)
-                } else {
-                    activeKeys += s.key
-                    if (prev == null) {
-                        seen[s.key] = Cursor(up, down, tick)
-                    } else {
-                        prev.up = up
-                        prev.down = down
-                        prev.lastTick = tick
-                    }
-                }
-                if (s.isReject || (du == 0L && dd == 0L)) continue
-                val pkg = s.packageName?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-                val add = if (s.isDirect) {
-                    AppTrafficTotals(directUp = du, directDown = dd)
-                } else {
-                    AppTrafficTotals(proxyUp = du, proxyDown = dd)
-                }
-                val cur = deltas[pkg]
-                deltas[pkg] = if (cur == null) add else cur + add
+        val deltas = LinkedHashMap<String, AppTrafficTotals>()
+        for (s in samples) {
+            if (s.key.isEmpty()) continue
+            val prev = seen[s.key]
+            val created = prev?.createdAtMs ?: s.key.substringAfterLast('@').toLongOrNull() ?: 0L
+            val up = maxOf(s.upload, prev?.up ?: 0L)
+            val down = maxOf(s.download, prev?.down ?: 0L)
+            if (prev != null && prev.up == up && prev.down == down) continue
+            seen[s.key] = Cursor(up, down, created)
+            if (seen.size > maxTrackedConnections) {
+                val oldest = seen.entries.iterator()
+                baselineThroughMs = maxOf(baselineThroughMs, oldest.next().value.createdAtMs)
+                oldest.remove()
             }
-            // Drop stale connections that disappeared from kernel snapshot without a closed marker.
-            if (seen.size > activeKeys.size + 64) {
-                val it = seen.entries.iterator()
-                while (it.hasNext()) {
-                    val e = it.next()
-                    if (tick - e.value.lastTick > 3L) it.remove()
-                }
+            if (s.isReject || (prev == null && created <= baselineThroughMs)) continue
+            val pkg = s.packageName?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            val du = up - (prev?.up ?: 0L)
+            val dd = down - (prev?.down ?: 0L)
+            val add = if (s.isDirect) {
+                AppTrafficTotals(directUp = du, directDown = dd)
+            } else {
+                AppTrafficTotals(proxyUp = du, proxyDown = dd)
             }
-            while (seen.size > maxTrackedConnections) {
-                val oldest = seen.entries.firstOrNull() ?: break
-                seen.remove(oldest.key)
-            }
-            return deltas
+            deltas[pkg] = deltas[pkg]?.plus(add) ?: add
         }
+        return deltas
     }
 
     companion object {
@@ -222,7 +208,7 @@ data class PeriodAppUsageReport(
     val deviceTotal: Long get() = (deviceUp + deviceDown).coerceAtLeast(0L)
     val attributedTotal: Long get() = (attributedProxyBytes + attributedDirectBytes).coerceAtLeast(0L)
     val unattributedTotal: Long get() = (unattributedUp + unattributedDown).coerceAtLeast(0L)
-    val displayTotal: Long get() = maxOf(deviceTotal, attributedTotal)
+    val displayTotal: Long get() = attributedTotal + unattributedTotal
     val isEmpty: Boolean get() = displayTotal <= 0L && rows.isEmpty()
 }
 
@@ -253,7 +239,7 @@ fun buildPeriodAppUsageReport(
     val devDown = device.down.coerceAtLeast(0L)
     val unattrUp = (devUp - attrUp).coerceAtLeast(0L)
     val unattrDown = (devDown - attrDown).coerceAtLeast(0L)
-    val denom = maxOf(devUp + devDown, attrUp + attrDown).coerceAtLeast(1L)
+    val denom = (attrUp + attrDown + unattrUp + unattrDown).coerceAtLeast(1L)
     val rows = sorted.map { (pkg, t) ->
         AppUsageRowUi(
             packageName = pkg,
@@ -323,14 +309,18 @@ class AppUsageStore(
     fun isDirty(): Boolean = synchronized(lock) { dirty }
 
     suspend fun clear(nowMs: Long = System.currentTimeMillis()): AppUsageData {
+        clearInMemory(nowMs)
+        flush()
+        return synchronized(lock) { _state.value }
+    }
+
+    internal fun clearInMemory(nowMs: Long) {
         synchronized(lock) {
             val cleared = AppUsagePeriods.clear(nowMs, zone)
             _state.value = cleared
             dirty = true
             sequence++
         }
-        flush()
-        return synchronized(lock) { _state.value }
     }
 
     suspend fun flush() = withContext(Dispatchers.IO) { writer.withLock { writeSnapshot() } }
