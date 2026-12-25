@@ -122,21 +122,45 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
     var searching by rememberSaveable(config.id) { mutableStateOf(false) }
     var sortMode by rememberSaveable(config.id) { mutableIntStateOf(0) } // 0 默认, 1 名称, 2 延迟
     var sortMenu by rememberSaveable(config.id) { mutableStateOf(false) }
+    var hideUnreachable by rememberSaveable(config.id) { mutableStateOf(false) }
+    var regionFilter by rememberSaveable(config.id) { mutableStateOf(com.wisp.app.data.NodeRegionClassifier.FILTER_ALL) }
     var allProfiles by rememberSaveable(config.id) { mutableStateOf(false) }
     val crossSearch = searching && allProfiles && index.profiles.size > 1
-    val shownNodes = remember(config, query, sortMode, ranking, connectivity.catalog, prefMap) {
+    val availableRegions = remember(config.nodes) {
+        if (config.nodes.size >= 4) com.wisp.app.data.NodeRegionClassifier.availableRegions(config.nodes) else emptyList()
+    }
+    val hasFavorites = remember(prefMap, config.nodes) {
+        config.nodes.any { prefMap[it.id]?.favorite == true }
+    }
+    val effectiveRegionFilter = remember(regionFilter, availableRegions, hasFavorites) {
+        when {
+            regionFilter == com.wisp.app.data.NodeRegionClassifier.FILTER_ALL -> regionFilter
+            regionFilter == com.wisp.app.data.NodeRegionClassifier.FILTER_FAV && hasFavorites -> regionFilter
+            regionFilter in availableRegions -> regionFilter
+            else -> com.wisp.app.data.NodeRegionClassifier.FILTER_ALL
+        }
+    }
+    val shownNodes = remember(config, query, sortMode, hideUnreachable, effectiveRegionFilter, ranking, speed, connectivity.catalog, prefMap) {
         val q = query.trim()
-        val filtered = if (q.isEmpty()) config.nodes else config.nodes.filter {
+        val textFiltered = if (q.isEmpty()) config.nodes else config.nodes.filter {
             it.name.contains(q, ignoreCase = true) || it.server.contains(q, ignoreCase = true) ||
                 it.type.contains(q, ignoreCase = true)
         }
+        val regionFiltered = com.wisp.app.data.NodeRegionClassifier.filterAndSort(
+            nodes = textFiltered,
+            filterKey = effectiveRegionFilter,
+            prefsById = prefMap,
+            speedById = speed,
+            sortByLatency = false,
+            hideUnreachable = hideUnreachable,
+        )
         val ordered = when (sortMode) {
-            1 -> filtered.sortedBy { it.name.lowercase() }
-            2 -> filtered.sortedBy { node ->
+            1 -> regionFiltered.sortedBy { it.name.lowercase() }
+            2 -> regionFiltered.sortedBy { node ->
                 val key = connectivity.catalog.keyFor(config.id, node)
                 (ranking[key] as? SpeedState.Success)?.delayMs ?: Int.MAX_VALUE
             }
-            else -> filtered
+            else -> regionFiltered
         }
         ordered.sortedWith(
             compareBy<Node> { if (prefMap[it.id]?.pinned == true) 0 else 1 }
@@ -229,11 +253,57 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
                         exit = if (anims) androidx.compose.animation.shrinkVertically() + androidx.compose.animation.fadeOut() else androidx.compose.animation.ExitTransition.None,
                     ) {
                         Panel(padding = PaddingValues(horizontal = 12.dp, vertical = 10.dp), modifier = Modifier.padding(bottom = 10.dp)) {
-                            WispSegment(
-                                options = listOf("默认顺序", "按名称", "按延迟"),
-                                selectedIndex = sortMode,
-                                onSelect = { sortMode = it; sortMenu = false },
-                            )
+                            Column(Modifier.fillMaxWidth()) {
+                                WispSegment(
+                                    options = listOf("默认顺序", "按名称", "按延迟"),
+                                    selectedIndex = sortMode,
+                                    onSelect = { sortMode = it },
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    com.wisp.app.ui.ChoiceChip(
+                                        text = "隐藏未测得 / 超时",
+                                        selected = hideUnreachable,
+                                        onClick = { hideUnreachable = !hideUnreachable },
+                                    )
+                                    Spacer(Modifier.weight(1f))
+                                    RowAction("完成", onClick = { sortMenu = false })
+                                }
+                            }
+                        }
+                    }
+                    if (!crossSearch && (availableRegions.isNotEmpty() || hasFavorites)) {
+                        androidx.compose.foundation.lazy.LazyRow(
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            item("all") {
+                                com.wisp.app.ui.ChoiceChip(
+                                    text = "全部",
+                                    selected = effectiveRegionFilter == com.wisp.app.data.NodeRegionClassifier.FILTER_ALL,
+                                    onClick = { regionFilter = com.wisp.app.data.NodeRegionClassifier.FILTER_ALL },
+                                )
+                            }
+                            if (hasFavorites) {
+                                item("fav") {
+                                    com.wisp.app.ui.ChoiceChip(
+                                        text = "收藏",
+                                        selected = effectiveRegionFilter == com.wisp.app.data.NodeRegionClassifier.FILTER_FAV,
+                                        onClick = { regionFilter = com.wisp.app.data.NodeRegionClassifier.FILTER_FAV },
+                                    )
+                                }
+                            }
+                            items(availableRegions.size, key = { availableRegions[it] }) { idx ->
+                                val reg = availableRegions[idx]
+                                com.wisp.app.ui.ChoiceChip(
+                                    text = reg,
+                                    selected = effectiveRegionFilter == reg,
+                                    onClick = { regionFilter = reg },
+                                )
+                            }
                         }
                     }
                     if (searching) {

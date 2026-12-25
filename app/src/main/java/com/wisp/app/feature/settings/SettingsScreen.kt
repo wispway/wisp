@@ -127,7 +127,7 @@ fun SettingsScreen(
         return
     }
     if (showAbout) {
-        AboutScreen { showAbout = false }
+        AboutScreen(graph = graph, sheets = sheets) { showAbout = false }
         return
     }
     val scopeLabel = when (settings.perAppMode) {
@@ -305,12 +305,34 @@ private fun NetworkRuntimeScreen(
         }
 
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
+            val lanActive = state.appliedEffective?.allowLan ?: settings.allowLan
+            WispRow(
+                title = "局域网共享",
+                subtitle = if (lanActive) "HTTP / SOCKS5 · 端口 ${settings.mixedPort}" else null,
+                value = if (lanActive) "已开启" else "已关闭",
+                onClick = {
+                    sheets.open(SheetSpec("settings-lan") { ctl ->
+                        LanShareSheet(graph = graph, settings = settings, state = state, controller = ctl)
+                    })
+                },
+            )
+            InsetDivider(16.dp)
             WispRow(
                 title = "DNS 解析",
                 value = dnsLabel,
                 onClick = {
                     sheets.open(SheetSpec("settings-dns") { ctl ->
                         DnsSheet(graph = graph, settings = settings, state = state, controller = ctl)
+                    })
+                },
+            )
+            InsetDivider(16.dp)
+            WispRow(
+                title = "本地 Host 映射",
+                value = if (settings.customHosts.isEmpty()) "未配置" else "${settings.customHosts.size} 条",
+                onClick = {
+                    sheets.open(SheetSpec("settings-hosts") { ctl ->
+                        LocalHostsSheet(graph = graph, settings = settings, state = state, controller = ctl)
                     })
                 },
             )
@@ -384,13 +406,39 @@ private fun DnsSheet(
             label = "直连 DNS",
             placeholder = "留空跟随配置，如 223.5.5.5",
         )
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+        ) {
+            AppSettings.DIRECT_DNS_PRESETS.forEach { (label, ip) ->
+                com.wisp.app.ui.ChoiceChip(
+                    text = label,
+                    selected = dnsDirect.trim() == ip,
+                    onClick = { dnsDirect = ip; fieldError = null },
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
         WispTextField(
             value = dnsRemote,
             onValueChange = { dnsRemote = it; fieldError = null },
             label = "远程 DoH",
             placeholder = "留空跟随配置，如 https://dns.google/dns-query",
         )
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+        ) {
+            AppSettings.REMOTE_DOH_PRESETS.take(3).forEach { (label, url) ->
+                com.wisp.app.ui.ChoiceChip(
+                    text = label,
+                    selected = dnsRemote.trim() == url,
+                    onClick = { dnsRemote = url; fieldError = null },
+                )
+            }
+        }
         fieldError?.let { msg ->
             Row(
                 Modifier.fillMaxWidth().padding(top = 6.dp),
@@ -438,6 +486,179 @@ private fun DnsSheet(
         modifier = Modifier.padding(top = 16.dp),
     )
     SheetHint("留空跟随配置")
+}
+
+@Composable
+private fun LanShareSheet(
+    graph: com.wisp.app.AppGraph,
+    settings: AppSettings,
+    state: RunState,
+    controller: SheetController,
+) {
+    val c = LocalWispColors.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val connected = state.phase == com.wisp.app.service.ConnPhase.CONNECTED
+    var enabled by remember(settings.allowLan) { mutableStateOf(settings.allowLan) }
+    var portText by remember(settings.mixedPort) { mutableStateOf(settings.mixedPort.toString()) }
+    var portError by remember { mutableStateOf<String?>(null) }
+    val lanIps = remember(state.recovery.networkLabel) { com.wisp.app.data.LanAddressResolver.localIpv4Addresses() }
+
+    SheetHeader(
+        title = "局域网共享",
+        subtitle = "允许同局域网设备共用本机 HTTP / SOCKS5 代理",
+        controller = controller,
+    )
+    SheetPanel {
+        ToggleRow(
+            title = "允许局域网接入",
+            checked = enabled,
+            onChange = { enabled = it },
+        )
+    }
+    Spacer(Modifier.height(12.dp))
+    WispTextField(
+        value = portText,
+        onValueChange = { v -> portText = v.filter { it.isDigit() }.take(5); portError = null },
+        label = "混合代理端口（HTTP + SOCKS5）",
+        placeholder = "默认 7890（范围 1024–65535）",
+    )
+    portError?.let { msg ->
+        Text(msg, style = WispType.caption, color = c.warn, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
+    }
+
+    if (enabled) {
+        Spacer(Modifier.height(12.dp))
+        SheetPanel {
+            val portNum = portText.toIntOrNull()?.takeIf { it in 1024..65535 } ?: settings.mixedPort
+            if (lanIps.isEmpty()) {
+                WispEmptyRow("当前未检测到 Wi-Fi 或热点局域网地址")
+            } else {
+                lanIps.take(3).forEachIndexed { idx, ip ->
+                    if (idx > 0) InsetDivider(16.dp)
+                    val addr = "$ip:$portNum"
+                    SheetRow(
+                        title = addr,
+                        subtitle = "点击复制并在其他设备填入 HTTP 或 SOCKS5 代理",
+                        value = "复制",
+                        valueColor = c.accent,
+                        onClick = {
+                            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("Wisp LAN Proxy", addr))
+                            Toast.makeText(context, "已复制 $addr", Toast.LENGTH_SHORT).show()
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    val changed = enabled != settings.allowLan || portText.toIntOrNull() != settings.mixedPort
+    if (changed) {
+        PrimaryButton(
+            text = if (connected) "保存并重载" else "保存",
+            onClick = {
+                val p = portText.toIntOrNull()
+                if (p == null || p !in 1024..65535) {
+                    portError = "端口号需在 1024 到 65535 之间"
+                    return@PrimaryButton
+                }
+                scope.launch {
+                    graph.settingsStore.setAllowLan(enabled)
+                    graph.settingsStore.setMixedPort(p)
+                    graph.controller.reapplySettings()
+                    controller.close()
+                }
+            },
+            modifier = Modifier.padding(top = 14.dp),
+        )
+    }
+    SheetHint("也可在「网络场景」中为家庭 Wi-Fi 自动开启、出门自动关闭")
+}
+
+@Composable
+private fun LocalHostsSheet(
+    graph: com.wisp.app.AppGraph,
+    settings: AppSettings,
+    state: RunState,
+    controller: SheetController,
+) {
+    val c = LocalWispColors.current
+    val scope = rememberCoroutineScope()
+    val connected = state.phase == com.wisp.app.service.ConnPhase.CONNECTED
+    val liveSettings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = settings)
+    val hosts = liveSettings.customHosts
+    var domain by remember { mutableStateOf("") }
+    var ip by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    SheetHeader(
+        title = "本地 Host 映射",
+        subtitle = "在 DNS 解析层优先返回指定 IP，绕过远程解析与 Fake-IP",
+        controller = controller,
+    )
+    WispTextField(
+        value = domain,
+        onValueChange = { domain = it; error = null },
+        label = "域名",
+        placeholder = "例如：nas.home 或 dev.local",
+    )
+    Spacer(Modifier.height(10.dp))
+    WispTextField(
+        value = ip,
+        onValueChange = { ip = it; error = null },
+        label = "目标 IP（IPv4 或 IPv6）",
+        placeholder = "例如：192.168.1.10",
+    )
+    error?.let { msg ->
+        Text(msg, style = WispType.caption, color = c.warn, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
+    }
+    PrimaryButton(
+        text = if (connected) "添加并重载" else "添加映射",
+        enabled = domain.trim().isNotEmpty() && ip.trim().isNotEmpty(),
+        onClick = {
+            val d = domain.trim().lowercase().trimEnd('.')
+            val targetIp = ip.trim()
+            if (!d.matches(Regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$"))) {
+                error = "请输入有效域名"
+                return@PrimaryButton
+            }
+            if (com.wisp.core.policy.parseIpAddress(targetIp) == null) {
+                error = "请输入有效的 IPv4 或 IPv6 地址"
+                return@PrimaryButton
+            }
+            scope.launch {
+                graph.settingsStore.upsertCustomHost(d, targetIp)
+                domain = ""
+                ip = ""
+                graph.controller.reapplySettings()
+            }
+        },
+        modifier = Modifier.padding(top = 12.dp),
+    )
+
+    Spacer(Modifier.height(14.dp))
+    SheetPanel {
+        if (hosts.isEmpty()) {
+            WispEmptyRow("尚未添加本地 Host 映射")
+        } else {
+            hosts.entries.sortedBy { it.key }.forEachIndexed { idx, (h, v) ->
+                if (idx > 0) InsetDivider(16.dp)
+                SheetRow(
+                    title = h,
+                    subtitle = v,
+                    value = "删除",
+                    valueColor = c.red,
+                    onClick = {
+                        scope.launch {
+                            graph.settingsStore.removeCustomHost(h)
+                            graph.controller.reapplySettings()
+                        }
+                    },
+                )
+            }
+        }
+    }
 }
 
 @Composable

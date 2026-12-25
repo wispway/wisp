@@ -79,6 +79,9 @@ object SettingsResolver {
             disallowPackages = if (settings.perAppMode == PerAppMode.DISALLOW) disallow else emptyList(),
             logLevel = settings.logLevel,
             probeSecret = settings.probeSecret.ifBlank { "wisp-local-probe" },
+            allowLan = settings.allowLan,
+            mixedPort = settings.mixedPort,
+            customHosts = settings.customHosts,
         )
     }
 

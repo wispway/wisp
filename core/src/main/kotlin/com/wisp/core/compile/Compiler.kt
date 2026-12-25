@@ -43,6 +43,8 @@ import kotlinx.serialization.json.putJsonObject
  */
 object Compiler {
     const val TUN_TAG = "tun-in"
+    const val MIXED_TAG = "mixed-in"
+    const val DNS_HOSTS = "dns-hosts"
     const val DNS_DIRECT = "dns-direct"
     const val DNS_REMOTE = "dns-remote"
     const val DNS_FAKEIP = "dns-fakeip"
@@ -398,6 +400,14 @@ object Compiler {
             put("dns", dns)
             put("inbounds", buildJsonArray {
                 add(tun)
+                if (settings.allowLan && settings.mixedPort in 1024..65535) {
+                    add(buildJsonObject {
+                        put("type", "mixed")
+                        put("tag", MIXED_TAG)
+                        put("listen", "0.0.0.0")
+                        put("listen_port", settings.mixedPort)
+                    })
+                }
                 for (slot in 0 until ProbeSpec.SLOT_COUNT) {
                     add(buildJsonObject {
                         put("type", "socks")
@@ -625,7 +635,28 @@ object Compiler {
         )
         require(NetUtil.isIpv4(dnsSettings.directDns)) { "直连 DNS 需为 IPv4 地址" }
         val parsedDoh = requireNotNull(NetUtil.parseHttps(dnsSettings.remoteDoh)) { "远程 DoH 地址无效" }
+        val validHosts = LinkedHashMap<String, String>()
+        settings.customHosts.entries.sortedBy { it.key.lowercase() }.forEach { (rawHost, rawIp) ->
+            val host = rawHost.trim().lowercase().trimEnd('.')
+            val ip = rawIp.trim()
+            if (host.isNotEmpty() && com.wisp.core.policy.parseIpAddress(ip) != null &&
+                host.matches(Regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$"))
+            ) {
+                validHosts[host] = ip
+            }
+        }
         val servers = mutableListOf<JsonObject>()
+        if (validHosts.isNotEmpty()) {
+            servers += buildJsonObject {
+                put("type", "hosts")
+                put("tag", DNS_HOSTS)
+                putJsonObject("predefined") {
+                    validHosts.forEach { (domain, ip) ->
+                        putJsonArray(domain) { add(JsonPrimitive(ip)) }
+                    }
+                }
+            }
+        }
         servers += buildJsonObject {
             put("type", "udp")
             put("tag", DNS_DIRECT)
@@ -649,6 +680,12 @@ object Compiler {
             }
         }
         val rules = mutableListOf<JsonObject>()
+        if (validHosts.isNotEmpty()) {
+            rules += buildJsonObject {
+                putJsonArray("domain") { validHosts.keys.forEach { add(JsonPrimitive(it)) } }
+                put("server", DNS_HOSTS)
+            }
+        }
         if (ruleMode && dnsDirectException) {
             rules += buildJsonObject {
                 put("rule_set", if (dnsUsesBundled) POLICY_DOMESTIC_DOMAINS_TAG else GEOSITE_CN_TAG)

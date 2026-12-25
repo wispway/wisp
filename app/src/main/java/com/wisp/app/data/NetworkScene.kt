@@ -52,6 +52,8 @@ data class NetworkScene(
     val targetLabel: String? = null,
     /** Runtime-only app overrides while this scene is active (package -> DIRECT/PROXY/NODE:.../GROUP:...). */
     val appOverrides: Map<String, String> = emptyMap(),
+    /** v1.4.0: optional LAN proxy sharing override (null = follow global setting, true = enable, false = disable). */
+    val allowLan: Boolean? = null,
 ) {
     fun triggerSummary(): String = when (trigger) {
         SceneTrigger.WIFI_SSID -> ssid?.takeIf { it.isNotBlank() }?.let { "Wi-Fi · $it" } ?: "指定 Wi-Fi"
@@ -76,6 +78,8 @@ data class ResolvedScenePlan(
     /** The full selector path from defaultProxy, not an unrelated group containing the node. */
     val selectionPath: Map<String, String> = emptyMap(),
     val appOverrides: Map<String, String> = emptyMap(),
+    /** Optional runtime-only LAN sharing override while this scene is active. */
+    val allowLan: Boolean? = null,
     /** Non-null only when a scene's bound node/group vanished and had to fall back safely. */
     val fallbackNotice: String? = null,
 ) {
@@ -168,6 +172,7 @@ object NetworkSceneResolver {
             effectiveMode = effMode,
             selectionPath = path.orEmpty(),
             appOverrides = scene.appOverrides.filter { it.key.isNotBlank() && it.value.isNotBlank() },
+            allowLan = scene.allowLan,
             fallbackNotice = fallbackNotice,
         )
     }

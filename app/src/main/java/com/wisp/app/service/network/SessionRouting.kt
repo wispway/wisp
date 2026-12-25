@@ -38,8 +38,12 @@ internal data class SessionRouting(
     fun withScheme(value: String) = if (plan.hasScene) copy(manualScheme = value)
         else copy(plan = plan.copy(effectiveScheme = value))
 
+    fun effectiveSettingsFor(base: EffectiveSettings): EffectiveSettings =
+        plan.allowLan?.let { base.copy(allowLan = it) } ?: base
+
     fun needsReload(next: SessionRouting, config: WispConfig): Boolean {
         if (mode != next.mode) return true
+        if (plan.allowLan != next.plan.allowLan) return true
         if (mode == ProxyMode.RULE && (scheme != next.scheme || plan.appOverrides != next.plan.appOverrides)) return true
         if (selections == next.selections) return false
         return config.groups.any { group ->
@@ -52,7 +56,7 @@ internal data class SessionRouting(
         repository: ProfileRepository, config: WispConfig, manifest: List<CachedResource>,
         settings: EffectiveSettings, slot: RuntimeSlot = RuntimeSlot.FIRST,
     ) = repository.compileRuntime(
-        config, manifest, mode, settings, selections, slot, scheme = scheme,
+        config, manifest, mode, effectiveSettingsFor(settings), selections, slot, scheme = scheme,
         sceneAppOverrides = plan.appOverrides, sceneName = plan.sceneName,
     )
 

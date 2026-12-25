@@ -299,6 +299,8 @@ private fun sceneActionSummary(scene: NetworkScene, config: WispConfig?): String
         parts += label
     }
     if (scene.appOverrides.isNotEmpty()) parts += "${scene.appOverrides.size} 个应用例外"
+    if (scene.allowLan == true) parts += "局域网共享开"
+    else if (scene.allowLan == false) parts += "局域网共享关"
     return if (parts.isEmpty()) "沿用默认设置" else parts.joinToString(" · ")
 }
 
@@ -323,6 +325,7 @@ private fun NetworkSceneEditorSheet(
     var targetHash by remember { mutableStateOf(initial.targetNodeParamHash) }
     var targetLabel by remember { mutableStateOf(initial.targetLabel) }
     var appOverrides by remember { mutableStateOf(initial.appOverrides) }
+    var allowLan by remember { mutableStateOf(initial.allowLan) }
     var pickingOutbound by remember { mutableStateOf(false) }
     var pickingApp by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -398,6 +401,17 @@ private fun NetworkSceneEditorSheet(
                 ChoiceChip("沿用当前", mode == null, onClick = { mode = null })
                 ChoiceChip("规则模式", mode == AppSettings.MODE_RULE, onClick = { mode = AppSettings.MODE_RULE })
                 ChoiceChip("全局模式", mode == AppSettings.MODE_GLOBAL, onClick = { mode = AppSettings.MODE_GLOBAL })
+            }
+        }
+        InsetDivider(16.dp)
+        // LAN Share scene override
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Text("局域网共享", style = WispType.caption, color = c.mid)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ChoiceChip("沿用全局", allowLan == null, onClick = { allowLan = null })
+                ChoiceChip("开启", allowLan == true, onClick = { allowLan = true })
+                ChoiceChip("关闭", allowLan == false, onClick = { allowLan = false })
             }
         }
         InsetDivider(16.dp)
@@ -492,6 +506,7 @@ private fun NetworkSceneEditorSheet(
                         targetNodeParamHash = targetHash,
                         targetLabel = targetLabel,
                         appOverrides = appOverrides,
+                        allowLan = allowLan,
                     ),
                     enableOnSave = isNew,
                 )

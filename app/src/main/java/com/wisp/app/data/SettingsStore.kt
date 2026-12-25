@@ -42,12 +42,28 @@ data class AppSettings(
     val networkAutoScheme: Boolean = false,
     val wifiSchemeMap: Map<String, String> = emptyMap(),
     val cellularScheme: String? = null,
+    /** v1.4.0: LAN HTTP+SOCKS5 mixed proxy sharing and static local DNS hosts. */
+    val allowLan: Boolean = false,
+    val mixedPort: Int = 7890,
+    val customHosts: Map<String, String> = emptyMap(),
 ) {
     companion object {
         const val MODE_RULE = "rule"
         const val MODE_GLOBAL = "global"
         const val MODE_DIRECT = "direct"
+        const val DEFAULT_MIXED_PORT = 7890
         val LOG_LEVELS = listOf("trace", "debug", "info", "warn", "error")
+        val DIRECT_DNS_PRESETS = listOf(
+            "阿里 DNS" to "223.5.5.5",
+            "腾讯 DNS" to "119.29.29.29",
+            "114 DNS" to "114.114.114.114",
+        )
+        val REMOTE_DOH_PRESETS = listOf(
+            "Cloudflare" to "https://1.1.1.1/dns-query",
+            "Google" to "https://dns.google/dns-query",
+            "Quad9" to "https://dns.quad9.net/dns-query",
+            "阿里 DoH" to "https://dns.alidns.com/dns-query",
+        )
     }
 }
 
@@ -83,6 +99,9 @@ class SettingsStore(context: Context) : SettingsPort {
         val networkAutoScheme = booleanPreferencesKey("network_auto_scheme")
         val wifiSchemeMap = stringPreferencesKey("network_wifi_schemes")
         val cellularScheme = stringPreferencesKey("network_cellular_scheme")
+        val allowLan = booleanPreferencesKey("allow_lan")
+        val mixedPort = intPreferencesKey("mixed_port")
+        val customHosts = stringPreferencesKey("custom_hosts")
     }
 
     private fun validSchemeOrNull(value: String?): String? =
@@ -125,6 +144,11 @@ class SettingsStore(context: Context) : SettingsPort {
                 validSchemeOrNull(v)?.let { k.trim() to it }
             }.filter { it.first.isNotEmpty() }.toMap(),
             cellularScheme = validSchemeOrNull(p[Keys.cellularScheme]),
+            allowLan = p[Keys.allowLan] ?: false,
+            mixedPort = (p[Keys.mixedPort] ?: AppSettings.DEFAULT_MIXED_PORT).takeIf { it in 1024..65535 } ?: AppSettings.DEFAULT_MIXED_PORT,
+            customHosts = runCatching {
+                json.decodeFromString<Map<String, String>>(p[Keys.customHosts] ?: "{}")
+            }.getOrDefault(emptyMap()).filter { it.key.isNotBlank() && it.value.isNotBlank() },
         )
     }
 
@@ -240,5 +264,38 @@ class SettingsStore(context: Context) : SettingsPort {
 
     suspend fun setStartNotice(text: String?) = appContext.wispDataStore.edit {
         if (text.isNullOrBlank()) it.remove(Keys.startNotice) else it[Keys.startNotice] = text
+    }
+
+    suspend fun setAllowLan(enabled: Boolean) = appContext.wispDataStore.edit {
+        it[Keys.allowLan] = enabled
+    }
+
+    suspend fun setMixedPort(port: Int) {
+        if (port !in 1024..65535) return
+        appContext.wispDataStore.edit { it[Keys.mixedPort] = port }
+    }
+
+    suspend fun upsertCustomHost(domain: String, ip: String) {
+        val cleanDomain = domain.trim().lowercase().trimEnd('.')
+        val cleanIp = ip.trim()
+        if (cleanDomain.isEmpty() || cleanIp.isEmpty()) return
+        appContext.wispDataStore.edit { p ->
+            val current = runCatching {
+                json.decodeFromString<Map<String, String>>(p[Keys.customHosts] ?: "{}")
+            }.getOrDefault(emptyMap()).toMutableMap()
+            current[cleanDomain] = cleanIp
+            p[Keys.customHosts] = json.encodeToString(current)
+        }
+    }
+
+    suspend fun removeCustomHost(domain: String) {
+        val cleanDomain = domain.trim().lowercase().trimEnd('.')
+        appContext.wispDataStore.edit { p ->
+            val current = runCatching {
+                json.decodeFromString<Map<String, String>>(p[Keys.customHosts] ?: "{}")
+            }.getOrDefault(emptyMap()).toMutableMap()
+            current.remove(cleanDomain)
+            p[Keys.customHosts] = json.encodeToString(current)
+        }
     }
 }

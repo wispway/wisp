@@ -25,6 +25,11 @@ data class EffectiveSettings(
     val probeSecret: String = "wisp-local-probe",
     /** Connection ownership is separate from VPN include/exclude lists. */
     val appRoutingSupported: Boolean = true,
+    /** v1.4.0: expose local mixed HTTP+SOCKS5 proxy on LAN (0.0.0.0:[mixedPort]). */
+    val allowLan: Boolean = false,
+    val mixedPort: Int = 7890,
+    /** v1.4.0: static local DNS host overrides (exact domain -> IPv4/IPv6). */
+    val customHosts: Map<String, String> = emptyMap(),
 )
 
 /**
