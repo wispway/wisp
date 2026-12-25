@@ -4,13 +4,18 @@ import com.wisp.app.data.AppSettings
 
 /** Pure decision functions for network recovery and per-network routing scheme (CONTRACT §11 A). */
 object NetworkPolicyRules {
-    const val DEBOUNCE_MS = 300L
+    /** Absorbs transient Wi-Fi <-> 5G oscillation before probing or touching the running tunnel. */
+    const val DEBOUNCE_MS = 650L
     const val PROBE_TIMEOUT_MS = 3_000L
     const val PASSIVE_RETRY_DELAY_MS = 1_200L
     const val MAX_ROUNDS = 8
-    const val MAX_RELOADS_PER_CYCLE = 3
+    const val MAX_RELOADS_PER_CYCLE = 2
+    /** Minimum cooldown between soft reloads so flaky cellular links never thrash the VPN service. */
+    const val MIN_RELOAD_INTERVAL_MS = 12_000L
+    /** Only run a passive wake verification after meaningful sleep/idle duration. */
+    const val WAKE_RECHECK_IDLE_MS = 45_000L
 
-    private val backoffs = longArrayOf(500L, 1_200L, 2_500L, 5_000L)
+    private val backoffs = longArrayOf(800L, 1_800L, 3_500L, 6_000L)
 
     fun backoffMs(index: Int): Long = when {
         index < 0 -> backoffs.first()

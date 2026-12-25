@@ -46,11 +46,30 @@ class CoreBridge(private val context: Context) {
     private var clientGeneration = AtomicInteger(0)
     private var clientConnections: Connections? = null
 
+    private data class TrafficProofTarget(val nodeId: String, val sinceMs: Long)
+
     @Volatile
     private var observeConnections = false
 
     @Volatile
+    private var trafficProofTarget: TrafficProofTarget? = null
+
+    @Volatile
     var listener: CoreEventListener? = null
+
+    /**
+     * Enables a zero-allocation background scan when the UI is hidden and recovery needs
+     * proof that real TUN downlink traffic is flowing through [nodeId]. Cleared once healthy.
+     */
+    fun setTrafficProofTarget(nodeId: String?, sinceMs: Long = 0L) {
+        val next = nodeId?.takeIf { it.isNotBlank() }?.let { TrafficProofTarget(it, sinceMs) }
+        val changed = trafficProofTarget != next
+        trafficProofTarget = next
+        if (next != null && changed && !observeConnections) {
+            val gen = clientGeneration.get()
+            Thread({ runCatching { emitConnectionsSnapshot(gen) } }, "wisp-traffic-proof").start()
+        }
+    }
 
     /**
      * Pauses expensive JNI/Kotlin connection-list snapshots while the UI is backgrounded, while
@@ -77,12 +96,42 @@ class CoreBridge(private val context: Context) {
         synchronized(connectionsLock) {
             if (generation != clientGeneration.get()) return
             if (events != null) connections.applyEvents(events)
-            if (!observeConnections) return
-            val list = collectConnectionsLocked(connections)
-            synchronized(clientLock) {
-                if (observeConnections && generation == clientGeneration.get()) listener?.onConnections(list)
+            if (observeConnections) {
+                val list = collectConnectionsLocked(connections)
+                synchronized(clientLock) {
+                    if (observeConnections && generation == clientGeneration.get()) listener?.onConnections(list)
+                }
+                return
+            }
+            val watch = trafficProofTarget ?: return
+            if (hasFreshProxyTrafficLocked(connections, watch)) {
+                trafficProofTarget = null
+                synchronized(clientLock) {
+                    if (generation == clientGeneration.get()) listener?.onProxyTrafficConfirmed(watch.nodeId)
+                }
             }
         }
+    }
+
+    /** Lightweight background check avoiding ProcessInfo/package JNI calls and list allocation. */
+    private fun hasFreshProxyTrafficLocked(connections: Connections, watch: TrafficProofTarget): Boolean {
+        connections.filterState(Libbox.ConnectionStateAll.toInt())
+        val iterator = connections.iterator()
+        while (iterator.hasNext()) {
+            val c = iterator.next() ?: continue
+            if (c.getInbound() != com.wisp.core.compile.Compiler.TUN_TAG) continue
+            if (c.getDownlinkTotal() <= 0L) continue
+            val created = c.getCreatedAt().let { if (it in 1..9_999_999_999L) it * 1000 else it }
+            if (created < watch.sinceMs) continue
+            if (c.getOutbound() == watch.nodeId) return true
+            val chainIt = c.chain()
+            if (chainIt != null) {
+                while (chainIt.hasNext()) {
+                    if (chainIt.next() == watch.nodeId) return true
+                }
+            }
+        }
+        return false
     }
 
     private fun collectConnectionsLocked(connections: Connections): List<CoreConnection> {
@@ -249,6 +298,7 @@ class CoreBridge(private val context: Context) {
         val old: CommandClient?
         synchronized(clientLock) {
             clientGeneration.incrementAndGet()
+            trafficProofTarget = null
             old = client
             client = null
             clientConnections = null

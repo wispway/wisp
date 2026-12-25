@@ -59,33 +59,44 @@ class PlatformBridge(
         val executor = Executors.newSingleThreadExecutor { Thread(it, "wisp-network") }
     }
     private val registered = AtomicBoolean(false)
+    private val physicalRegistered = AtomicBoolean(false)
     private val trackedNetworks = ConcurrentHashMap<Network, Pair<NetworkCapabilities?, LinkProperties?>>()
 
     @Volatile
     private var interfaceListener: InterfaceUpdateListener? = null
 
-    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+    @Volatile
+    private var lastReportedInterface: String? = null
+
+    private fun makeCallback(): ConnectivityManager.NetworkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             connectivity?.let { cm ->
-                trackedNetworks[network] = cm.getNetworkCapabilities(network) to cm.getLinkProperties(network)
+                val caps = cm.getNetworkCapabilities(network)
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) return
+                trackedNetworks[network] = caps to cm.getLinkProperties(network)
             }
             scheduleUpdate()
         }
         override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
             val prev = trackedNetworks[network]
-            trackedNetworks[network] = (prev?.first ?: connectivity?.getNetworkCapabilities(network)) to linkProperties
+            val caps = prev?.first ?: connectivity?.getNetworkCapabilities(network)
+            if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) return
+            trackedNetworks[network] = caps to linkProperties
             scheduleUpdate()
         }
         override fun onLost(network: Network) {
-            trackedNetworks.remove(network)
-            scheduleUpdate()
+            if (trackedNetworks.remove(network) != null) scheduleUpdate()
         }
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+            if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
             val prev = trackedNetworks[network]
             trackedNetworks[network] = capabilities to (prev?.second ?: connectivity?.getLinkProperties(network))
             scheduleUpdate()
         }
     }
+
+    private val defaultNetworkCallback = makeCallback()
+    private val physicalNetworkCallback = makeCallback()
 
     private fun scheduleUpdate() {
         if (!registered.get()) return
@@ -153,8 +164,12 @@ class PlatformBridge(
             }
             val expensive = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
             val constrained = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+            val reportKey = "$name|$index|$expensive|$constrained"
+            if (reportKey == lastReportedInterface) return
+            lastReportedInterface = reportKey
             listener.updateDefaultInterface(name, index, expensive, constrained)
         } catch (_: Throwable) {
+            lastReportedInterface = null
             runCatching { listener.updateDefaultInterface("", -1, false, false) }
         }
     }
@@ -173,23 +188,36 @@ class PlatformBridge(
 
     override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {
         interfaceListener = listener
+        lastReportedInterface = null
         if (registered.compareAndSet(false, true)) {
             try {
-                connectivity?.registerDefaultNetworkCallback(networkCallback)
+                connectivity?.registerDefaultNetworkCallback(defaultNetworkCallback)
             } catch (e: Exception) {
                 registered.set(false)
                 interfaceListener = null
                 throw e
             }
         }
+        if (physicalRegistered.compareAndSet(false, true)) {
+            val req = android.net.NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
+            runCatching { connectivity?.registerNetworkCallback(req, physicalNetworkCallback) }
+                .onFailure { physicalRegistered.set(false) }
+        }
         scheduleUpdate()
     }
 
     override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {
         interfaceListener = null
+        lastReportedInterface = null
         trackedNetworks.clear()
         if (registered.compareAndSet(true, false)) {
-            runCatching { connectivity?.unregisterNetworkCallback(networkCallback) }
+            runCatching { connectivity?.unregisterNetworkCallback(defaultNetworkCallback) }
+        }
+        if (physicalRegistered.compareAndSet(true, false)) {
+            runCatching { connectivity?.unregisterNetworkCallback(physicalNetworkCallback) }
         }
     }
 

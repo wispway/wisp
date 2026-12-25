@@ -45,6 +45,7 @@ class GroupSelectionCoordinator(
     private val host: Host,
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val roundIntervalMs: Long = DEFAULT_ROUND_INTERVAL_MS,
+    private val backgroundRoundIntervalMs: Long = DEFAULT_BACKGROUND_ROUND_INTERVAL_MS,
     private val allDownBackoffMs: Long = DEFAULT_ALL_DOWN_INTERVAL_MS,
     private val probeTimeoutMs: Long = DEFAULT_PROBE_TIMEOUT_MS,
     private val probeConcurrency: Int = MAX_PROBE_CONCURRENCY,
@@ -74,6 +75,53 @@ class GroupSelectionCoordinator(
 
     private val policies = mutableMapOf<String, GroupHealthPolicy>()
     private val nextRoundAt = mutableMapOf<String, Long>()
+    @Volatile private var networkAvailable: Boolean = true
+    @Volatile private var screenInteractive: Boolean = true
+    @Volatile private var deviceIdle: Boolean = false
+
+    private val isPausedForEnvironment: Boolean
+        get() = !networkAvailable || deviceIdle
+
+    private fun effectiveRoundIntervalMs(): Long =
+        if (screenInteractive) roundIntervalMs else maxOf(roundIntervalMs, backgroundRoundIntervalMs)
+
+    fun setNetworkAvailable(available: Boolean) {
+        if (networkAvailable == available) return
+        networkAvailable = available
+        if (!available) {
+            // Freeze in-flight probes immediately so an offline tunnel/elevator never marks nodes Down.
+            generation.incrementAndGet()
+            roundJob?.cancel()
+            roundJob = null
+        } else {
+            // Link returned: drop stale all-down backoff so recovery is immediate.
+            nextRoundAt.clear()
+            wakeups.trySend(Unit)
+        }
+    }
+
+    fun setPowerState(interactive: Boolean, idle: Boolean) {
+        val wasPaused = isPausedForEnvironment
+        val screenChanged = screenInteractive != interactive
+        screenInteractive = interactive
+        deviceIdle = idle
+        if (idle) {
+            generation.incrementAndGet()
+            roundJob?.cancel()
+            roundJob = null
+        } else if (wasPaused || (interactive && screenChanged)) {
+            // Waking from Doze or unlocking screen: resume promptly.
+            if (wasPaused) nextRoundAt.clear()
+            wakeups.trySend(Unit)
+        }
+    }
+
+    /** Called by network recovery when the active outbound stops responding on a healthy link. */
+    fun triggerImmediateCheck() {
+        if (isPausedForEnvironment) return
+        nextRoundAt.clear()
+        wakeups.trySend(Unit)
+    }
 
     fun start() {
         if (worker?.isActive == true) return
@@ -104,8 +152,10 @@ class GroupSelectionCoordinator(
     }
 
     private fun computeWaitMs(): Long? {
+        if (isPausedForEnvironment) return null
         val minAt = nextRoundAt.values.minOrNull() ?: return null
-        return (minAt - clock()).coerceIn(100L, allDownBackoffMs.coerceAtLeast(roundIntervalMs))
+        val maxWait = maxOf(allDownBackoffMs, effectiveRoundIntervalMs())
+        return (minAt - clock()).coerceIn(100L, maxWait)
     }
 
     fun stop() {
@@ -158,6 +208,7 @@ class GroupSelectionCoordinator(
     }
 
     private suspend fun runPass(gen: Long) {
+        if (isPausedForEnvironment) return
         val session = host.activeSession()
         if (session == null || session.mode == ProxyMode.DIRECT) {
             if (policies.isNotEmpty() || _uiStates.value.isNotEmpty()) {
@@ -257,7 +308,7 @@ class GroupSelectionCoordinator(
                 nodeDown = healthSnap.mapValues { it.value.down },
             )
             _uiStates.value = nextUi
-            val interval = if (decision.allDown) allDownBackoffMs else roundIntervalMs
+            val interval = if (decision.allDown) allDownBackoffMs else effectiveRoundIntervalMs()
             nextRoundAt[group.id] = clock() + interval
         }
     }
@@ -282,6 +333,7 @@ class GroupSelectionCoordinator(
 
     companion object {
         const val DEFAULT_ROUND_INTERVAL_MS = 12_000L
+        const val DEFAULT_BACKGROUND_ROUND_INTERVAL_MS = 60_000L
         const val DEFAULT_ALL_DOWN_INTERVAL_MS = 30_000L
         const val DEFAULT_PROBE_TIMEOUT_MS = 3_000L
         const val MAX_PROBE_CONCURRENCY = 2

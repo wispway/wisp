@@ -1,8 +1,13 @@
 package com.wisp.app.service
 
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.VpnService
+import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import com.wisp.app.WispApplication
 
 class WispVpnService : VpnService() {
@@ -18,11 +23,45 @@ class WispVpnService : VpnService() {
     @Volatile
     var destroyed: Boolean = false
         private set
+    private var powerReceiverRegistered = false
+
+    private val powerReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val pm = getSystemService(PowerManager::class.java) ?: return
+            graph.controller.onDevicePowerStateChanged(
+                screenInteractive = pm.isInteractive,
+                deviceIdle = pm.isDeviceIdleMode,
+            )
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         destroyed = false
+        registerPowerReceiver()
         graph.controller.onServiceCreated(this)
+    }
+
+    private fun registerPowerReceiver() {
+        if (powerReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(powerReceiver, filter, RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                registerReceiver(powerReceiver, filter)
+            }
+            powerReceiverRegistered = true
+            val pm = getSystemService(PowerManager::class.java)
+            if (pm != null) {
+                graph.controller.onDevicePowerStateChanged(pm.isInteractive, pm.isDeviceIdleMode)
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -54,6 +93,10 @@ class WispVpnService : VpnService() {
 
     override fun onDestroy() {
         destroyed = true
+        if (powerReceiverRegistered) {
+            powerReceiverRegistered = false
+            runCatching { unregisterReceiver(powerReceiver) }
+        }
         closeTun()
         graph.controller.onServiceDestroyed(this)
         super.onDestroy()

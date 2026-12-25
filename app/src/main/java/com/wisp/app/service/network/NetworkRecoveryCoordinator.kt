@@ -49,6 +49,12 @@ class NetworkRecoveryCoordinator(
         /** Internal reload through RunController's applyReload transaction; must NOT persist scheme. */
         suspend fun softReload(epoch: Long, targetScheme: String, reason: String): Boolean
         fun recordEvent(message: String, isWarning: Boolean = false)
+        /** Keeps background zero-alloc traffic proof in sync when UI is hidden. */
+        fun setTrafficProofWatch(nodeId: String?, sinceMs: Long) = Unit
+        /** Coordinates with group failover so offline rides never mark healthy nodes down. */
+        fun onNetworkAvailabilityChanged(available: Boolean) = Unit
+        /** Hints multi-node failover to evaluate backups immediately when the active node stops answering. */
+        fun onActiveNodeProbingFailed(epoch: Long, nodeId: String) = Unit
     }
 
     private val _state = MutableStateFlow(RecoveryUiState())
@@ -59,18 +65,33 @@ class NetworkRecoveryCoordinator(
     @Volatile private var cycleJob: Job? = null
     @Volatile private var manualSchemeHold: Boolean = false
     @Volatile private var forceCheck: Boolean = false
+    @Volatile private var wakeCheckRequested: Boolean = false
     private var retryRequested = false
     private var observedNode: String? = null
     private var outboundChangedAt: Long? = null
     private var lastNetworkKey: String? = null
     @Volatile private var observedNetworkKey: String? = null
     private var lastHealthyKey: String? = null
+    private var lastReloadAtMs: Long? = null
     private var lastAnnouncedSession: Pair<Long, String>? = null
+    private var lastReportedLinkAvailable: Boolean? = null
     private data class TrafficCheck(val generation: Long, val epoch: Long, val node: String, val sinceMs: Long)
     @Volatile private var trafficCheck: TrafficCheck? = null
     private var worker: Job? = null
     private var unregisterEnv: (() -> Unit)? = null
     @Volatile private var started = false
+
+    private fun setTrafficCheck(next: TrafficCheck?) {
+        trafficCheck = next
+        host.setTrafficProofWatch(next?.node, next?.sinceMs ?: 0L)
+    }
+
+    private fun reportLinkAvailable(available: Boolean) {
+        if (lastReportedLinkAvailable != available) {
+            lastReportedLinkAvailable = available
+            host.onNetworkAvailabilityChanged(available)
+        }
+    }
 
     fun start() {
         if (started) return
@@ -113,14 +134,17 @@ class NetworkRecoveryCoordinator(
 
     /** Explicit cancellation hook for manual disconnect, revoke, DIRECT switch and unrecoverable stop. */
     fun onSessionCancelled() {
-        trafficCheck = null
+        setTrafficCheck(null)
         generation.incrementAndGet()
         cycleJob?.cancel()
         cycleJob = null
         manualSchemeHold = false
         forceCheck = false
+        wakeCheckRequested = false
         lastHealthyKey = null
+        lastReloadAtMs = null
         lastAnnouncedSession = null
+        lastReportedLinkAvailable = null
         retryRequested = false
         observedNode = null
         outboundChangedAt = null
@@ -146,8 +170,11 @@ class NetworkRecoveryCoordinator(
         // The default interface may already have changed while the VPN was being established.
         observedNetworkKey = runCatching { env.current()?.changeKey }.getOrNull()
         lastNetworkKey = observedNetworkKey
+        lastReloadAtMs = null
+        lastReportedLinkAvailable = null
         retryRequested = false
-        trafficCheck = null
+        wakeCheckRequested = false
+        setTrafficCheck(null)
         _state.value = RecoveryUiState(phase = RecoveryPhase.CONFIRMING)
         generation.incrementAndGet()
         cycleJob?.cancel()
@@ -185,15 +212,40 @@ class NetworkRecoveryCoordinator(
                 (row.outbound == check.node || check.node in row.chain)
         }
         if (!confirmed) return
+        confirmTrafficProof(check)
+    }
+
+    /** Fast-path confirmation from CoreBridge's zero-alloc background watcher while UI is hidden. */
+    fun onProxyTrafficConfirmed(nodeId: String) {
+        val check = trafficCheck ?: return
+        if (check.node != nodeId) return
+        confirmTrafficProof(check)
+    }
+
+    private fun confirmTrafficProof(check: TrafficCheck) {
         scope.launch {
             if (trafficCheck !== check || !isCurrent(check.generation, check.epoch)) return@launch
             if (host.activeSession()?.activeNodeId != check.node || lastNetworkKey != observedNetworkKey) return@launch
-            trafficCheck = null
+            setTrafficCheck(null)
             lastHealthyKey = lastNetworkKey
             generation.incrementAndGet()
             cycleJob?.cancel()
             _state.update { it.copy(phase = RecoveryPhase.IDLE, statusText = null, attempt = 0) }
         }
+    }
+
+    /**
+     * Triggered after exiting Doze or waking from a long screen-off period.
+     * Runs a gentle non-reloading verification so stale sockets are spotted without disturbing live sessions.
+     */
+    fun onDeviceWake(idleDurationMs: Long) {
+        if (idleDurationMs < NetworkPolicyRules.WAKE_RECHECK_IDLE_MS) return
+        if (host.activeSession() == null) return
+        val phase = _state.value.phase
+        if (phase != RecoveryPhase.IDLE && phase != RecoveryPhase.RECOVERED && phase != RecoveryPhase.UNCONFIRMED) return
+        wakeCheckRequested = true
+        forceCheck = true
+        trigger()
     }
 
     fun notifyNetworkOrPermissionChanged() = trigger()
@@ -256,6 +308,8 @@ class NetworkRecoveryCoordinator(
         retryRequested = false
         val force = forceCheck
         forceCheck = false
+        val isWakeCheck = wakeCheckRequested
+        wakeCheckRequested = false
         if (networkChanged) manualSchemeHold = false
 
         var retries = 0
@@ -263,20 +317,22 @@ class NetworkRecoveryCoordinator(
         var reloads = 0
         var didReload = false
         var passiveRetried = false
+        var failoverHinted = false
         val wasHealthyBefore = lastHealthyKey == netKey && !repair && !force
         val settingsAtStart = settingsProvider()
         if (!isCurrent(gen, initialSession.epoch)) return
         val initialTarget = NetworkPolicyRules.resolveTargetScheme(net, settingsAtStart, initialSession.persistedScheme, manualSchemeHold)
 
         // Repeated OS callbacks must not restart a failed or inconclusive check on the same link.
-        if (!repair && !force && net?.connected == true &&
+        if (!repair && !force && net?.connected == true && !net.captivePortal &&
             (state.value.phase == RecoveryPhase.UNCONFIRMED || state.value.phase == RecoveryPhase.FAILED) &&
             (initialSession.mode != ProxyMode.RULE || initialSession.appliedScheme == initialTarget)
         ) return
         // Duplicate callbacks on an already-confirmed network with the right scheme: no probe, no reload.
-        if (wasHealthyBefore && net?.connected == true &&
+        if (wasHealthyBefore && net?.connected == true && !net.captivePortal &&
             (initialSession.mode != ProxyMode.RULE || initialSession.appliedScheme == initialTarget)
         ) {
+            reportLinkAvailable(true)
             _state.update {
                 it.copy(
                     phase = RecoveryPhase.IDLE,
@@ -289,11 +345,12 @@ class NetworkRecoveryCoordinator(
             return
         }
 
-        trafficCheck = null
+        setTrafficCheck(null)
         lastHealthyKey = null
         while (true) {
             if (!isCurrent(gen, initialSession.epoch)) return
             val session = host.activeSession()?.takeIf { it.mode != ProxyMode.DIRECT } ?: run {
+                setTrafficCheck(null)
                 _state.update { it.copy(phase = RecoveryPhase.IDLE, statusText = null, appliedOverrideScheme = null) }
                 return
             }
@@ -304,24 +361,27 @@ class NetworkRecoveryCoordinator(
             val targetScheme = NetworkPolicyRules.resolveTargetScheme(net, settings, session.persistedScheme, manualSchemeHold)
             val overrideTarget = if (session.mode == ProxyMode.RULE) targetScheme.takeIf { it != session.persistedScheme } else null
 
-            // 1. Underlying link check first: never reload or probe when link is down.
-            if (net == null || !net.connected) {
-                trafficCheck = null
+            // 1. Underlying link check first: never reload or probe when link is down or behind captive portal.
+            if (net == null || !net.connected || net.captivePortal) {
+                setTrafficCheck(null)
+                reportLinkAvailable(false)
+                val waitText = if (net?.captivePortal == true) "当前 Wi-Fi 需要登录认证" else "等待可用网络…"
                 _state.update {
                     it.copy(
                         phase = RecoveryPhase.WAITING_NETWORK,
                         networkLabel = label,
-                        statusText = "等待可用网络…",
+                        statusText = waitText,
                         overrideScheme = overrideTarget,
                         appliedOverrideScheme = null,
                     )
                 }
                 return
             }
+            reportLinkAvailable(true)
 
             // 2. Apply runtime network scheme override (or restore user's scheme when leaving network) first.
             if (session.mode == ProxyMode.RULE && targetScheme != session.appliedScheme) {
-                trafficCheck = null
+                setTrafficCheck(null)
                 _state.update {
                     it.copy(
                         phase = RecoveryPhase.RECOVERING,
@@ -341,6 +401,7 @@ class NetworkRecoveryCoordinator(
                     continue
                 }
                 didReload = true
+                lastReloadAtMs = clock()
                 proofStart = clock()
                 _state.update { it.copy(appliedOverrideScheme = overrideTarget) }
                 host.recordEvent("按当前网络调整分流：${Scheme.label(targetScheme)}（仅本次运行生效）")
@@ -350,24 +411,26 @@ class NetworkRecoveryCoordinator(
             // 3. Confirm active proxy reachability through multi-target probe.
             val nodeId = session.activeNodeId
             if (nodeId == null) {
-                trafficCheck = null
+                setTrafficCheck(null)
                 _state.update { it.copy(phase = RecoveryPhase.UNCONFIRMED, statusText = null, networkLabel = label,
                     overrideScheme = overrideTarget, appliedOverrideScheme = overrideTarget) }
                 return
             }
-            if (trafficCheck?.node != nodeId) trafficCheck = TrafficCheck(gen, session.epoch, nodeId, proofStart)
-            _state.update {
-                it.copy(
-                    phase = if (repair) RecoveryPhase.RECOVERING else RecoveryPhase.CONFIRMING,
-                    networkLabel = label,
-                    statusText = if (retries == 0) "正在确认代理连接…" else "正在重试代理确认（第 $retries 次）…",
-                    overrideScheme = overrideTarget,
-                )
+            if (trafficCheck?.node != nodeId) setTrafficCheck(TrafficCheck(gen, session.epoch, nodeId, proofStart))
+            if (!isWakeCheck) {
+                _state.update {
+                    it.copy(
+                        phase = if (repair) RecoveryPhase.RECOVERING else RecoveryPhase.CONFIRMING,
+                        networkLabel = label,
+                        statusText = if (retries == 0) "正在确认代理连接…" else "正在重试代理确认（第 $retries 次）…",
+                        overrideScheme = overrideTarget,
+                    )
+                }
             }
             val reachable = host.probeProxy(nodeId, probeTimeoutMs)
             if (!isCurrent(gen, session.epoch)) return
             if (reachable) {
-                trafficCheck = null
+                setTrafficCheck(null)
                 lastHealthyKey = net?.changeKey
                 val countsAsRecovery = networkChanged || retries > 0 || didReload
                 val elapsed = (clock() - cycleStart).coerceAtLeast(0L)
@@ -391,13 +454,17 @@ class NetworkRecoveryCoordinator(
             }
 
             // Test sites can be unavailable even while the user's connections work. A passive
-            // check (including first connect or a new outbound) must not restart the service.
+            // check (including first connect, wake check or new outbound) must not restart the service.
             if (!repair) {
                 // Give a cold kernel / TLS handshake one more chance without reloading the VPN.
                 if (!passiveRetried) {
                     passiveRetried = true
                     if (!backoffOrInterrupt(NetworkPolicyRules.PASSIVE_RETRY_DELAY_MS)) return
                     continue
+                }
+                if (!failoverHinted) {
+                    failoverHinted = true
+                    host.onActiveNodeProbingFailed(session.epoch, nodeId)
                 }
                 _state.update { it.copy(
                     phase = RecoveryPhase.UNCONFIRMED,
@@ -407,10 +474,15 @@ class NetworkRecoveryCoordinator(
                 return
             }
             lastHealthyKey = null
-            // Probe failed: retry with backoff and at most a few soft reloads; never fall back silently to DIRECT.
+            // Probe failed: retry with backoff and guarded soft reloads; never fall back silently to DIRECT.
             retries++
+            if (retries >= 2 && !failoverHinted) {
+                failoverHinted = true
+                host.onActiveNodeProbingFailed(session.epoch, nodeId)
+            }
             if (retries >= NetworkPolicyRules.MAX_ROUNDS) break
-            if (retries >= 2 && reloads < NetworkPolicyRules.MAX_RELOADS_PER_CYCLE && (retries - 2) % 3 == 0) {
+            val reloadCooldownOk = lastReloadAtMs == null || (clock() - lastReloadAtMs!!) >= NetworkPolicyRules.MIN_RELOAD_INTERVAL_MS
+            if (retries >= 2 && reloads < NetworkPolicyRules.MAX_RELOADS_PER_CYCLE && (retries - 2) % 3 == 0 && reloadCooldownOk) {
                 if (!isCurrent(gen, session.epoch)) return
                 _state.update {
                     it.copy(
@@ -421,8 +493,9 @@ class NetworkRecoveryCoordinator(
                     )
                 }
                 reloads++
-                trafficCheck = null
+                setTrafficCheck(null)
                 val ok = host.softReload(session.epoch, targetScheme, "切网恢复")
+                lastReloadAtMs = clock()
                 proofStart = clock()
                 if (!isCurrent(gen, session.epoch)) return
                 if (ok) {

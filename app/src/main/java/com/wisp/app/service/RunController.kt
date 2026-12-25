@@ -123,6 +123,8 @@ class RunController(
     @Volatile private var latestStatus: CoreStatus? = null
     @Volatile private var latestStatusAtMs: Long? = null
     @Volatile private var uiForeground = false
+    @Volatile private var screenOffSinceMs: Long? = null
+    @Volatile private var deviceIdleSinceMs: Long? = null
 
     fun setUiForeground(foreground: Boolean) {
         uiForeground = foreground
@@ -130,6 +132,31 @@ class RunController(
         if (foreground && _state.value.phase == ConnPhase.CONNECTED) {
             connections.expireRecent()
             _traffic.value = trafficSampler.snapshot()
+        }
+    }
+
+    /** Coordinates group probing throttle and gentle wake verification across screen-off / Doze cycles. */
+    fun onDevicePowerStateChanged(screenInteractive: Boolean, deviceIdle: Boolean) {
+        val now = networkClock()
+        val prevIdleStart = deviceIdleSinceMs
+        val prevScreenOffStart = screenOffSinceMs
+        if (deviceIdle) {
+            if (deviceIdleSinceMs == null) deviceIdleSinceMs = now
+        } else {
+            deviceIdleSinceMs = null
+        }
+        if (!screenInteractive) {
+            if (screenOffSinceMs == null) screenOffSinceMs = now
+        } else {
+            screenOffSinceMs = null
+        }
+        groupSelectionCoordinator?.setPowerState(interactive = screenInteractive, idle = deviceIdle)
+        val wokeFromDoze = prevIdleStart != null && !deviceIdle
+        val wokeScreen = prevScreenOffStart != null && screenInteractive
+        if (wokeFromDoze || wokeScreen) {
+            val sleepStart = listOfNotNull(prevIdleStart, prevScreenOffStart).minOrNull()
+            val sleptMs = if (sleepStart != null) (now - sleepStart).coerceAtLeast(0L) else 0L
+            recoveryCoordinator?.onDeviceWake(sleptMs)
         }
     }
 
@@ -219,6 +246,19 @@ class RunController(
 
         override fun recordEvent(message: String, isWarning: Boolean) {
             logStore.add(if (isWarning) LogStore.LEVEL_WARN else LogStore.LEVEL_INFO, message)
+        }
+
+        override fun setTrafficProofWatch(nodeId: String?, sinceMs: Long) {
+            bridge.setTrafficProofTarget(nodeId, sinceMs)
+        }
+
+        override fun onNetworkAvailabilityChanged(available: Boolean) {
+            groupSelectionCoordinator?.setNetworkAvailable(available)
+        }
+
+        override fun onActiveNodeProbingFailed(epoch: Long, nodeId: String) {
+            if (sessionEpoch != epoch || _state.value.phase != ConnPhase.CONNECTED) return
+            groupSelectionCoordinator?.triggerImmediateCheck()
         }
     }
 
@@ -1477,6 +1517,23 @@ class RunController(
         }
     }
 
+    /** Batch-closes multiple active connections (e.g. after switching an app's routing rule). */
+    fun closeConnections(ids: Collection<String>, label: String? = null) {
+        val distinct = ids.filter { it.isNotBlank() }.distinct()
+        if (distinct.isEmpty()) return
+        scope.launch {
+            var closed = 0
+            for (id in distinct) {
+                if (runCatching { bridge.closeConnection(id) }.isSuccess) closed++
+            }
+            if (closed > 0) {
+                val msg = if (label.isNullOrBlank()) "已断开 $closed 条连接" else "已断开 $label 的 $closed 条连接"
+                logStore.add(LogStore.LEVEL_INFO, msg)
+                _state.update { it.copy(banner = msg) }
+            }
+        }
+    }
+
     fun clearLogs() {
         logStore.clear()
         scope.launch { runCatching { bridge.clearLogs() } }
@@ -2537,6 +2594,11 @@ class RunController(
         recoveryCoordinator?.onConnections(connections)
     }
 
+    override fun onProxyTrafficConfirmed(nodeId: String) {
+        if (active == null) return
+        recoveryCoordinator?.onProxyTrafficConfirmed(nodeId)
+    }
+
     override fun onLogs(lines: List<CoreLogLine>) {
         logStore.addCore(lines)
     }
@@ -2624,17 +2686,17 @@ class RunController(
         val modeLabel = content.mode.label()
         val profile = content.profileName ?: "未选择配置"
         val title = when {
-            content.phase == ConnPhase.CONNECTING -> "正在连接…  ${modeLabel}模式"
-            content.health == ConnectionHealth.WAITING_NETWORK -> "无网络  ${modeLabel}模式"
+            content.phase == ConnPhase.CONNECTING -> "正在连接… · ${modeLabel}模式"
+            content.health == ConnectionHealth.WAITING_NETWORK -> "无网络 · ${modeLabel}模式"
             content.health == ConnectionHealth.RECOVERING -> "正在恢复连接…"
             content.health == ConnectionHealth.CHECKING -> "正在确认连接…"
-            content.health == ConnectionHealth.UNCONFIRMED -> "连接待确认  ${modeLabel}模式"
-            content.health == ConnectionHealth.RECOVERY_FAILED -> "恢复未完成  ${modeLabel}模式"
-            else -> "已连接  ${modeLabel}模式"
+            content.health == ConnectionHealth.UNCONFIRMED -> "连接待确认 · ${modeLabel}模式"
+            content.health == ConnectionHealth.RECOVERY_FAILED -> "恢复未完成 · ${modeLabel}模式"
+            else -> "已连接 · ${modeLabel}模式"
         }
         val text = buildString {
             append(profile)
-            if (content.nodeName != null) append("  ").append(content.nodeName)
+            if (content.nodeName != null) append(" · ").append(content.nodeName)
         }
         runCatching {
             svc.updateNotification(

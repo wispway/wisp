@@ -11,6 +11,8 @@ data class NetworkSnapshot(
     val validated: Boolean,
     /** Real SSID when readable (with permission); null when unknown or not Wi-Fi. */
     val ssid: String? = null,
+    /** Android flagged this link as behind a captive portal (hotel/cafe sign-in). */
+    val captivePortal: Boolean = false,
 ) {
     val label: String
         get() = when (transport) {
@@ -20,8 +22,8 @@ data class NetworkSnapshot(
             NetworkTransport.OTHER -> "其他网络"
         }
 
-    /** Identity of the underlying link for debouncing; ignores VALIDATED flaps and signal details. */
-    val changeKey: String get() = "$networkId|${transport.name}|${ssid.orEmpty()}"
+    /** Identity of the underlying link for debouncing; ignores RSSI/bandwidth noise. */
+    val changeKey: String get() = "$networkId|${transport.name}|${ssid.orEmpty()}|$connected|$captivePortal"
 }
 
 enum class RecoveryPhase { IDLE, WAITING_NETWORK, CONFIRMING, RECOVERING, BACKOFF, RECOVERED, UNCONFIRMED, FAILED }

@@ -72,6 +72,7 @@ class AndroidNetworkEnvironment(private val context: Context) : NetworkEnvironme
             connected = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
             validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
             ssid = if (transport == NetworkTransport.WIFI) readSsid(caps) else null,
+            captivePortal = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL),
         )
     }
 
@@ -91,20 +92,29 @@ class AndroidNetworkEnvironment(private val context: Context) : NetworkEnvironme
 
     override fun registerCallback(onChange: () -> Unit): () -> Unit {
         val manager = cm ?: return {}
+        var lastStructuralKey: String? = runCatching { current()?.changeKey }.getOrNull()
+        fun emitIfChanged(force: Boolean = false) {
+            val nextKey = runCatching { current()?.changeKey }.getOrNull()
+            if (force || nextKey != lastStructuralKey) {
+                lastStructuralKey = nextKey
+                onChange()
+            }
+        }
         val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = notifyNonVpn(network)
-            override fun onLost(network: Network) = onChange()
+            override fun onAvailable(network: Network) = notifyNonVpn(network, force = true)
+            override fun onLost(network: Network) = emitIfChanged(force = true)
             override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) =
-                notifyNonVpn(network, capabilities)
+                notifyNonVpn(network, capabilities, force = false)
 
-            private fun notifyNonVpn(network: Network, knownCaps: NetworkCapabilities? = null) {
+            private fun notifyNonVpn(network: Network, knownCaps: NetworkCapabilities? = null, force: Boolean) {
                 val caps = knownCaps ?: runCatching { manager.getNetworkCapabilities(network) }.getOrNull()
                 if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) return
-                onChange()
+                emitIfChanged(force = force)
             }
         }
         val request = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
         val handler = Handler(Looper.getMainLooper())
         return runCatching {

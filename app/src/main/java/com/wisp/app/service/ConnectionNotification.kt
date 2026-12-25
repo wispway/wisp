@@ -96,7 +96,7 @@ class ConnectionNotification(private val context: Context) {
     fun buildPaused(untilMs: Long, profileName: String?): Notification {
         val clock = SimpleDateFormat("HH:mm", Locale.US).format(Date(untilMs))
         val text = buildString {
-            if (!profileName.isNullOrBlank()) append(profileName).append("  ")
+            if (!profileName.isNullOrBlank()) append(profileName).append(" · ")
             append("将于 ").append(clock).append(" 自动恢复")
         }
         return NotificationCompat.Builder(context, CHANNEL_ID)
