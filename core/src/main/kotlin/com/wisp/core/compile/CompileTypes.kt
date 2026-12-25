@@ -36,6 +36,8 @@ data class ResourceSnapshot(
     val geoipFiles: Map<String, ByteArray> = emptyMap(),
     val geositeFiles: Map<String, ByteArray> = emptyMap(),
     val ruleSetContents: Map<String, String> = emptyMap(),
+    val customRuleSetBinary: Map<String, ByteArray> = emptyMap(),
+    val customRuleSetContents: Map<String, String> = emptyMap(),
 )
 
 data class CompileResult(

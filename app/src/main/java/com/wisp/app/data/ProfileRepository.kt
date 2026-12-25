@@ -138,6 +138,7 @@ class ProfileRepository(
     private val nodePrefs: NodePrefsStore,
     private val kernelCheck: suspend (String) -> Unit,
     private val temporaryRuleStore: TemporaryRuleStore? = null,
+    private val customRuleSetService: CustomRuleSetService? = null,
 ) {
     private val mutex = Mutex()
     private val _index = MutableStateFlow(ProfileIndex())
@@ -218,6 +219,19 @@ class ProfileRepository(
     }
 
     suspend fun loadCurrent(): CurrentProfile? = withContext(Dispatchers.IO) { currentProfileSync() }
+
+    /** Finds an existing profile whose node parameter fingerprints exactly match [incomingHashes]. */
+    suspend fun findDuplicateByNodeHashes(incomingHashes: Set<String>): ProfileSummary? = withContext(Dispatchers.IO) {
+        if (incomingHashes.isEmpty()) return@withContext null
+        val profiles = _index.value.profiles
+        for (summary in profiles) {
+            if (summary.nodes != incomingHashes.size) continue
+            val cfg = store.readConfig(summary.id, summary.revision) ?: continue
+            val existing = cfg.nodes.mapTo(LinkedHashSet()) { nodeParamHash(it) }
+            if (existing == incomingHashes) return@withContext summary
+        }
+        null
+    }
 
     private suspend fun loadProviders(text: String): Pair<Map<String, String>, List<Diagnostic>> {
         val refs = runCatching { ClashImporter.listProxyProviderRefs(text) }.getOrDefault(emptyList())
@@ -814,10 +828,12 @@ class ProfileRepository(
         adSettings: AdSettings? = null,
         temporaryRules: List<com.wisp.core.policy.TemporaryException>? = null,
         globalPolicy: ProfilePolicy? = null,
+        customRuleSets: List<com.wisp.core.policy.CustomRuleSet>? = null,
     ): CompiledRuntime = compileWith(
         config, manifest, mode, settings, selections, slot,
         scheme = scheme, policy = policy, adSettings = adSettings,
         temporaryRules = temporaryRules, globalPolicy = globalPolicy,
+        customRuleSets = customRuleSets,
     )
 
     /** Only for an inactive slot: never overwrite the current service's rules or cache. */
@@ -846,6 +862,7 @@ class ProfileRepository(
         adSettings: AdSettings? = null,
         temporaryRules: List<com.wisp.core.policy.TemporaryException>? = null,
         globalPolicy: ProfilePolicy? = null,
+        customRuleSets: List<com.wisp.core.policy.CustomRuleSet>? = null,
     ): CompiledRuntime = withContext(Dispatchers.Default) {
         val entries = resources.readEntries(manifest)
         val geoip = LinkedHashMap<String, ByteArray>()
@@ -858,6 +875,8 @@ class ProfileRepository(
                 SummaryFields.KIND_RULESET -> entry.ruleSetId?.let { ruleSets[it] = bytes.toString(Charsets.UTF_8) }
             }
         }
+        val effectiveCustomSets = customRuleSets ?: policyStore.customRuleSets()
+        val customBlobs = customRuleSetService?.readVerifiedBlobs(effectiveCustomSets)
         val effectiveScheme = scheme ?: _index.value.profiles.firstOrNull { it.id == config.id }?.scheme
         val appliedConfig = effective(config)
         val result: CompileResult = Compiler.compile(
@@ -870,12 +889,15 @@ class ProfileRepository(
                 geoipFiles = geoip,
                 geositeFiles = geosite,
                 ruleSetContents = ruleSets,
+                customRuleSetBinary = customBlobs?.binary.orEmpty(),
+                customRuleSetContents = customBlobs?.source.orEmpty(),
             ),
             policy = policy ?: policyStore.policyFor(config.id),
             adSettings = adSettings ?: policyStore.adSettings(),
             scheme = effectiveScheme,
             temporaryRules = temporaryRules ?: temporaryRuleStore?.activeFor(config.id).orEmpty(),
             globalPolicy = globalPolicy ?: policyStore.globalPolicy(),
+            customRuleSets = effectiveCustomSets,
         )
         CompiledRuntime(appliedConfig, slot, result.configJson, result.ruleSetFiles, result.warnings, result.appliedPolicy)
     }

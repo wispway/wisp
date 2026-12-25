@@ -43,6 +43,7 @@ object PolicyQuery {
         appliedPolicy: EffectivePolicy? = null,
         temporaryRules: List<TemporaryException> = emptyList(),
         globalPolicy: ProfilePolicy = ProfilePolicy(),
+        customRuleSets: List<CustomRuleSet> = emptyList(),
     ): PolicyQueryResult {
         if (config == null) return PolicyQueryResult(error = "没有可用配置")
         val raw = normalizeQueryHost(input.host) ?: return PolicyQueryResult(error = "请输入域名或 IP")
@@ -84,7 +85,7 @@ object PolicyQuery {
             return PolicyQueryResult(error = "虚拟 IP 无法判断走向，请查询原域名")
         }
         val effective = appliedPolicy ?: PolicyEngine.build(
-            config, scheme, policy, adSettings, data, settings.appRoutingSupported, temporaryRules, globalPolicy,
+            config, scheme, policy, adSettings, data, settings.appRoutingSupported, temporaryRules, globalPolicy, customRuleSets,
         )
 
         // 1. Ad layer: allow list only skips this layer; then custom reject, then built-in reject.
@@ -154,6 +155,10 @@ object PolicyQuery {
                 }
                 is PolicyCondition.RuleSet -> {
                     conditions += "规则集「${cond.id}」依赖已生效资源，无法离线判定"
+                    continue
+                }
+                is PolicyCondition.CustomRuleSetRef -> {
+                    conditions += "外部规则集「${cond.name}」依赖已缓存内容，无法离线判定"
                     continue
                 }
                 PolicyCondition.LocalNetwork -> {

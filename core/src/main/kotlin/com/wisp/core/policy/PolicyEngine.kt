@@ -7,7 +7,7 @@ import com.wisp.core.model.RuleTypes
 import com.wisp.core.model.Targets
 import com.wisp.core.model.WispConfig
 
-enum class PolicyLayer { PERSONAL, APP, SCHEME, ORIGINAL, TEMPORARY }
+enum class PolicyLayer { PERSONAL, CUSTOM_RULE_SET, APP, SCHEME, ORIGINAL, TEMPORARY }
 
 sealed interface PolicyCondition {
     data class DomainExact(val value: String) : PolicyCondition
@@ -17,6 +17,7 @@ sealed interface PolicyCondition {
     data class GeoIp(val code: String) : PolicyCondition
     data class GeoSite(val code: String) : PolicyCondition
     data class RuleSet(val id: String) : PolicyCondition
+    data class CustomRuleSetRef(val id: String, val name: String, val format: String, val behavior: String) : PolicyCondition
     data class AppPackage(val packageName: String) : PolicyCondition
     data object LocalNetwork : PolicyCondition {
         // Deliberately exclude carrier NAT, documentation ranges and Fake-IP space.
@@ -98,6 +99,7 @@ object PolicyEngine {
         appRoutingSupported: Boolean = true,
         temporaryRules: List<TemporaryException> = emptyList(),
         globalPolicy: ProfilePolicy = ProfilePolicy(),
+        customRuleSets: List<CustomRuleSet> = emptyList(),
     ): EffectivePolicy {
         val normalizedScheme = Scheme.normalize(scheme)
         val warnings = mutableListOf<Diagnostic>()
@@ -217,6 +219,33 @@ object PolicyEngine {
         }
         emitPersonalRules(policy.personalRules, PolicyScope.PROFILE)
         emitPersonalRules(globalPolicy.personalRules, PolicyScope.GLOBAL)
+
+        // 1.5. Custom remote rule-sets: profile-bound first, then global (after personal rules, before app/scheme).
+        fun emitCustomRuleSets(sets: List<CustomRuleSet>, scope: PolicyScope) {
+            sets.forEach { rs ->
+                if (!rs.enabled) return@forEach
+                val source = "外部规则集「${rs.name}」"
+                if (scope == PolicyScope.GLOBAL && !PolicyTargets.isGlobalAllowed(rs.target)) {
+                    warnings += Diagnostic(
+                        Codes.W_POLICY_TARGET_FALLBACK, "policy.custom_ruleset.${rs.id}",
+                        "$source 指向特定节点或策略组，无法作为通用规则集生效，已跳过",
+                    )
+                    return@forEach
+                }
+                val resolved = resolve(rs.target, source)
+                entries += PolicyEntry(
+                    layer = PolicyLayer.CUSTOM_RULE_SET,
+                    condition = PolicyCondition.CustomRuleSetRef(rs.id, rs.name, rs.format, rs.behavior),
+                    target = resolved.target,
+                    source = source,
+                    ruleId = rs.id,
+                    fallback = resolved.fallback,
+                    scope = scope,
+                )
+            }
+        }
+        emitCustomRuleSets(customRuleSets.filter { it.profileId == config.id }, PolicyScope.PROFILE)
+        emitCustomRuleSets(customRuleSets.filter { it.profileId == null }, PolicyScope.GLOBAL)
 
         // 2. App overrides: profile overrides global (explicit APP_FOLLOW in profile cancels a global override).
         val effectiveApps = LinkedHashMap<String, Pair<String, PolicyScope>>()

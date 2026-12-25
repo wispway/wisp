@@ -6,6 +6,7 @@ import com.wisp.core.model.Targets
 import com.wisp.core.model.WispConfig
 import com.wisp.core.policy.APP_FOLLOW
 import com.wisp.core.policy.AdSettings
+import com.wisp.core.policy.CustomRuleSet
 import com.wisp.core.policy.PolicyAuditor
 import com.wisp.core.policy.PersonalRule
 import com.wisp.core.policy.PolicyAuditIssue
@@ -294,6 +295,68 @@ class PolicyTransactionCoordinator(
         applyLiveSwap(ctx, ctx.profileId, running, false, emptySet(), old, next, "已应用广告拦截设置", null)
     }
 
+    /** Atomically upserts an independent remote rule-set (soft-reloads in live RULE mode when active). */
+    suspend fun upsertCustomRuleSet(profileId: String?, ruleSet: CustomRuleSet): Outcome = submit {
+        val old = policyStore.current()
+        val effectiveScope = if (!PolicyTargets.isGlobalAllowed(ruleSet.target)) PolicyScope.PROFILE else ruleSet.scope
+        val normalized = if (effectiveScope == PolicyScope.PROFILE && ruleSet.profileId == null && profileId != null) {
+            ruleSet.copy(profileId = profileId)
+        } else if (effectiveScope == PolicyScope.GLOBAL) {
+            ruleSet.copy(profileId = null)
+        } else ruleSet
+
+        val boundId = normalized.profileId ?: profileId
+        if (boundId != null) {
+            val config = host.loadConfig(boundId)
+            if (config != null) {
+                validateTarget(config, normalized.target, effectiveScope)?.let { return@submit Outcome(false, message = it) }
+            }
+        } else if (!PolicyTargets.isGlobalAllowed(normalized.target)) {
+            return@submit Outcome(false, message = "通用规则集仅支持直连、默认代理或拒绝")
+        }
+
+        val list = old.customRuleSets.toMutableList()
+        val idx = list.indexOfFirst { it.id == normalized.id }
+        if (idx >= 0) list[idx] = normalized else list += normalized
+        val next = old.copy(customRuleSets = list)
+        if (next == old) return@submit Outcome(true)
+        applyCustomRuleSetChange(old, next, normalized.profileId, "已保存外部规则集：${normalized.name}")
+    }
+
+    suspend fun toggleCustomRuleSet(ruleSetId: String): Outcome = submit {
+        val old = policyStore.current()
+        val existing = old.customRuleSets.firstOrNull { it.id == ruleSetId }
+            ?: return@submit Outcome(false, message = "规则集不存在")
+        val nextList = old.customRuleSets.map { if (it.id == ruleSetId) it.copy(enabled = !it.enabled) else it }
+        val next = old.copy(customRuleSets = nextList)
+        applyCustomRuleSetChange(old, next, existing.profileId, "已切换外部规则集状态：${existing.name}")
+    }
+
+    suspend fun deleteCustomRuleSet(ruleSetId: String): Outcome = submit {
+        val old = policyStore.current()
+        val existing = old.customRuleSets.firstOrNull { it.id == ruleSetId } ?: return@submit Outcome(true)
+        val next = old.copy(customRuleSets = old.customRuleSets.filterNot { it.id == ruleSetId })
+        applyCustomRuleSetChange(old, next, existing.profileId, "已删除外部规则集：${existing.name}")
+    }
+
+    private suspend fun applyCustomRuleSetChange(
+        old: PolicyState,
+        next: PolicyState,
+        boundProfileId: String?,
+        logMessage: String,
+    ): Outcome {
+        val ctx = host.activeContext()
+        val affectsLive = ctx != null && ctx.isRuleMode && (boundProfileId == null || boundProfileId == ctx.profileId)
+        if (!affectsLive) {
+            if (!policyStore.replaceState(old, next)) return@applyCustomRuleSetChange Outcome(false, message = "规则集保存失败")
+            host.log(logMessage, false)
+            return Outcome(true)
+        }
+        val liveCtx = requireNotNull(ctx)
+        val running = host.loadConfig(liveCtx.profileId) ?: return Outcome(false, message = "运行配置不可读")
+        return applyLiveSwap(liveCtx, liveCtx.profileId, running, false, emptySet(), old, next, logMessage, null)
+    }
+
     /** Clears all app overrides (in either GLOBAL or PROFILE scope) transactionally. */
     suspend fun resetAllAppPolicies(profileId: String, includeGlobal: Boolean = true): Outcome = submit {
         val config = host.loadConfig(profileId) ?: return@submit Outcome(false, message = "配置已删除或不可读")
@@ -395,6 +458,7 @@ class PolicyTransactionCoordinator(
                     global = applied.nextGlobal,
                     profiles = nextProfiles,
                     adSettings = applied.nextAdSettings,
+                    customRuleSets = old.customRuleSets,
                 )
                 if (nextState == old) {
                     return@withLock ImportOutcome(true, appliedLive = false, summary = applied.summary)

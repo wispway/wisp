@@ -155,8 +155,8 @@ fun RulesSection(
     }
 
     var queryVisible by rememberSaveable(profileId) { mutableStateOf(false) }
-    val effectivePolicy = applied ?: remember(config, scheme, policy, globalPolicy, ads) {
-        PolicyEngine.build(config, scheme, policy, ads, globalPolicy = globalPolicy)
+    val effectivePolicy = applied ?: remember(config, scheme, policy, globalPolicy, ads, policyState.customRuleSets) {
+        PolicyEngine.build(config, scheme, policy, ads, globalPolicy = globalPolicy, customRuleSets = policyState.customRuleSets)
     }
     Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 4.dp)) {
         WispRow(
@@ -481,6 +481,25 @@ fun RulesSection(
             },
         )
         InsetDivider(56.dp)
+        val profileCustomSets = remember(policyState.customRuleSets, profileId) {
+            policyState.customRuleSetsFor(profileId)
+        }
+        val enabledCustomSets = remember(profileCustomSets) { profileCustomSets.count { it.enabled } }
+        WispRow(
+            title = "外部规则集",
+            leading = { RowIconBadge(WispIcons.CloudRules, tint = c.mid, containerColor = c.neutralBg) },
+            value = when {
+                profileCustomSets.isEmpty() -> "未添加"
+                enabledCustomSets == profileCustomSets.size -> "${profileCustomSets.size} 个"
+                else -> "$enabledCustomSets / ${profileCustomSets.size} 个"
+            },
+            onClick = {
+                sheets.open(SheetSpec("custom-rulesets-$profileId") { ctl ->
+                    CustomRuleSetsSheet(graph, profileId, config, ctl)
+                })
+            },
+        )
+        InsetDivider(56.dp)
         WispRow(
             title = "应用分流",
             leading = { RowIconBadge(WispIcons.AppIcon, tint = c.mid, containerColor = c.neutralBg) },
@@ -528,7 +547,9 @@ private fun PolicyQueryPanel(
     val activeTemp = remember(tempItems, profileId, graph.temporaryRuleStore.currentSessionToken()) {
         graph.temporaryRuleStore.activeFor(profileId)
     }
-    val result = remember(config, scheme, mode, policy, globalPolicy, ads, eff, query, queryApp, applied, activeTemp) {
+    val policyStateForQuery by graph.policyStore.state.collectAsStateWithLifecycle()
+    val customSets = policyStateForQuery.customRuleSets
+    val result = remember(config, scheme, mode, policy, globalPolicy, ads, customSets, eff, query, queryApp, applied, activeTemp) {
         if (query.isBlank()) null
         else PolicyQuery.evaluate(
             config = config,
@@ -541,6 +562,7 @@ private fun PolicyQueryPanel(
             appliedPolicy = applied,
             temporaryRules = activeTemp,
             globalPolicy = globalPolicy,
+            customRuleSets = customSets,
         )
     }
 
@@ -773,7 +795,7 @@ private fun RulesDetailSheet(
         if (ads.enabled && !effectivePolicy.adBuiltinAvailable && ads.blockDomains.isEmpty()) {
             InsetDivider(16.dp)
             Text(
-                "内置广告域名数据不可用，广告拦截未生效。",
+                "内置广告域名数据不可用，广告拦截暂未生效",
                 style = WispType.caption,
                 color = c.warn,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),

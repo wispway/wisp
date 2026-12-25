@@ -75,3 +75,31 @@ data class ProfilePolicy(
     /** packageName -> PolicyTargets value. Absent = follow rules. */
     val appPolicies: Map<String, String> = emptyMap(),
 )
+
+/** Independently managed remote rule-set (v1.0.0), supporting sing-box .srs and Clash yaml/text. */
+@Serializable
+data class CustomRuleSet(
+    val id: String,
+    val name: String,
+    val url: String,
+    /** "srs" | "yaml" | "text" */
+    val format: String = "srs",
+    /** For yaml/text: "domain" | "ipcidr" | "classical"; empty for srs. */
+    val behavior: String = "",
+    /** PolicyTargets value: DIRECT / PROXY / REJECT / GROUP:<id> / NODE:<id> */
+    val target: String = PolicyTargets.PROXY,
+    /** Null = global (all profiles, abstract targets only); non-null = scoped to one profile. */
+    val profileId: String? = null,
+    val enabled: Boolean = true,
+    val autoUpdate: Boolean = true,
+    val updatedAtMs: Long = 0L,
+    /** Parsed entry count for yaml/text; -1 for binary .srs; 0 when never downloaded. */
+    val entryCount: Int = 0,
+    val sizeBytes: Long = 0L,
+    val cachePath: String? = null,
+    val sha256: String? = null,
+    val lastError: String? = null,
+) {
+    val scope: PolicyScope get() = if (profileId == null) PolicyScope.GLOBAL else PolicyScope.PROFILE
+    val hasCache: Boolean get() = !cachePath.isNullOrBlank() && !sha256.isNullOrBlank()
+}

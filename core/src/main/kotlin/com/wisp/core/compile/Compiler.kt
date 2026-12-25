@@ -66,6 +66,7 @@ object Compiler {
         policyData: PolicyData = BundledPolicyData.data,
         temporaryRules: List<com.wisp.core.policy.TemporaryException> = emptyList(),
         globalPolicy: ProfilePolicy = ProfilePolicy(),
+        customRuleSets: List<com.wisp.core.policy.CustomRuleSet> = emptyList(),
     ): CompileResult {
         require(mode != ProxyMode.DIRECT) { "direct mode does not compile a config" }
         val warnings = mutableListOf<Diagnostic>()
@@ -87,9 +88,22 @@ object Compiler {
             }
         }
 
+        val convertedCustomSets = LinkedHashMap<String, RuleSetConverter.Converted>()
+        for (crs in customRuleSets) {
+            if (crs.format == "srs") continue
+            val content = resources.customRuleSetContents[crs.id] ?: continue
+            try {
+                convertedCustomSets[crs.id] = RuleSetConverter.convertRules(crs.behavior, crs.format, content)
+            } catch (_: Exception) {
+                // Reported below if referenced.
+            }
+        }
+
         val declaredGeoip = LinkedHashSet<String>()
         val declaredGeosite = LinkedHashSet<String>()
         val declaredRuleSets = LinkedHashSet<String>()
+        val declaredCustomBinary = LinkedHashSet<String>()
+        val declaredCustomSource = LinkedHashSet<String>()
 
         fun tagFor(target: String): String = when (target) {
             Targets.DIRECT -> Reserved.DIRECT_OUTBOUND
@@ -97,8 +111,10 @@ object Compiler {
         }
 
         val effective: EffectivePolicy? = if (ruleMode) {
-            PolicyEngine.build(config, scheme, policy, adSettings, policyData, settings.appRoutingSupported, temporaryRules, globalPolicy)
-                .also { warnings += it.warnings }
+            PolicyEngine.build(
+                config, scheme, policy, adSettings, policyData, settings.appRoutingSupported,
+                temporaryRules, globalPolicy, customRuleSets,
+            ).also { warnings += it.warnings }
         } else null
         var useDomesticDomainsSet = false
         var useDomesticIpsSet = false
@@ -207,12 +223,38 @@ object Compiler {
                         declaredRuleSets += id
                         mapOf("rule_set" to listOf(id))
                     }
+                    is PolicyCondition.CustomRuleSetRef -> {
+                        val id = cond.id
+                        val tag = "custom-$id"
+                        if (cond.format == "srs") {
+                            if (id !in resources.customRuleSetBinary) {
+                                warnings += Diagnostic(
+                                    Codes.W_COMPILE_RESOURCE_MISSING, "policy.custom_ruleset.$id",
+                                    "外部规则集「${cond.name}」尚未缓存，已跳过",
+                                )
+                                continue
+                            }
+                            declaredCustomBinary += id
+                            mapOf("rule_set" to listOf(tag))
+                        } else {
+                            if (id !in convertedCustomSets) {
+                                warnings += Diagnostic(
+                                    Codes.W_COMPILE_RESOURCE_MISSING, "policy.custom_ruleset.$id",
+                                    "外部规则集「${cond.name}」内容不可用，已跳过",
+                                )
+                                continue
+                            }
+                            declaredCustomSource += id
+                            mapOf("rule_set" to listOf(tag))
+                        }
+                    }
                 }
                 val target = PolicyEngine.outboundTag(entry.target, config) ?: config.defaultProxy
                 val ruleJson = policyRuleJson(fields, target, entry.port)
                 val matchesIp = when (cond) {
                     is PolicyCondition.IpCidr, is PolicyCondition.GeoIp -> true
                     is PolicyCondition.RuleSet -> convertedRuleSets[cond.id]?.matchesIp == true
+                    is PolicyCondition.CustomRuleSetRef -> cond.format == "srs" || convertedCustomSets[cond.id]?.matchesIp == true
                     else -> false
                 }
                 // Kernel Lookup follows DNS rules but excludes Fake-IP. Place it before the first
@@ -282,6 +324,15 @@ object Compiler {
             if (rs.id !in declaredRuleSets || rs.id !in convertedRuleSets) continue
             ruleSetFiles["$ruleSetDirPrefix/${rs.id}.json"] = convertedRuleSets.getValue(rs.id).json.toByteArray()
             routeRuleSets += localSourceRuleSet(rs.id, "$ruleSetDirPrefix/${rs.id}.json")
+        }
+        for (id in declaredCustomBinary.sorted()) {
+            ruleSetFiles["$ruleSetDirPrefix/custom-$id.srs"] = resources.customRuleSetBinary.getValue(id)
+            routeRuleSets += localBinaryRuleSet("custom-$id", "$ruleSetDirPrefix/custom-$id.srs")
+        }
+        for (id in declaredCustomSource.sorted()) {
+            val converted = convertedCustomSets[id] ?: continue
+            ruleSetFiles["$ruleSetDirPrefix/custom-$id.json"] = converted.json.toByteArray()
+            routeRuleSets += localSourceRuleSet("custom-$id", "$ruleSetDirPrefix/custom-$id.json")
         }
 
         // Outbounds.

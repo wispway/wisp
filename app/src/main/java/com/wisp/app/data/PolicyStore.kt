@@ -3,6 +3,7 @@ package com.wisp.app.data
 import com.wisp.core.model.WispJson
 import com.wisp.core.policy.APP_FOLLOW
 import com.wisp.core.policy.AdSettings
+import com.wisp.core.policy.CustomRuleSet
 import com.wisp.core.policy.PersonalRule
 import com.wisp.core.policy.PolicyScope
 import com.wisp.core.policy.PolicyTargets
@@ -24,8 +25,13 @@ data class PolicyState(
     /** Profile-specific overrides (take precedence over [global]; may bind to profile nodes/groups). */
     val profiles: Map<String, ProfilePolicy> = emptyMap(),
     val adSettings: AdSettings = AdSettings(),
+    /** Independently managed remote rule-sets (v1.0.0). */
+    val customRuleSets: List<CustomRuleSet> = emptyList(),
 ) {
     fun policyFor(profileId: String): ProfilePolicy = profiles[profileId] ?: ProfilePolicy()
+
+    fun customRuleSetsFor(profileId: String): List<CustomRuleSet> =
+        customRuleSets.filter { it.profileId == null || it.profileId == profileId }
 
     /** Effective app target for [packageName] under [profileId], plus which tier supplied it. */
     fun effectiveAppPolicy(profileId: String, packageName: String): Pair<String?, PolicyScope?> {
@@ -81,6 +87,8 @@ class PolicyStore(filesDir: File) {
     fun policyFor(profileId: String): ProfilePolicy = _state.value.profiles[profileId] ?: ProfilePolicy()
 
     fun adSettings(): AdSettings = _state.value.adSettings
+
+    fun customRuleSets(): List<CustomRuleSet> = _state.value.customRuleSets
 
     suspend fun initialize() = withContext(Dispatchers.IO) {
         mutex.withLock {
@@ -184,6 +192,8 @@ class PolicyStore(filesDir: File) {
 
     suspend fun clearProfile(profileId: String): Boolean =
         mutate { st ->
-            if (profileId !in st.profiles) st else st.copy(profiles = st.profiles - profileId)
+            val nextSets = st.customRuleSets.filterNot { it.profileId == profileId }
+            if (profileId !in st.profiles && nextSets.size == st.customRuleSets.size) st
+            else st.copy(profiles = st.profiles - profileId, customRuleSets = nextSets)
         }
 }
