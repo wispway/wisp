@@ -236,4 +236,10 @@ object WispIcons {
     val Power: ImageVector by lazy {
         outline("Power", "M12 3.2 V11.4", "M7.2 5.5 A8 8 0 1 0 16.8 5.5")
     }
+    val Filter: ImageVector by lazy {
+        outline("Filter", "M4.4 5.4 H19.6 L14.1 11.8 V18.4 L9.9 20.2 V11.8 Z")
+    }
+    val Sort: ImageVector by lazy {
+        outline("Sort", "M7.2 4.8 V19.2", "M4.2 7.8 L7.2 4.8 L10.2 7.8", "M16.8 19.2 V4.8", "M13.8 16.2 L16.8 19.2 L19.8 16.2")
+    }
 }

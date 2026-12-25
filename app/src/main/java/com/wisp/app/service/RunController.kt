@@ -22,6 +22,8 @@ import com.wisp.app.data.LogStore
 import com.wisp.app.data.MaintenanceStore
 import com.wisp.app.data.NodePref
 import com.wisp.app.data.NodePrefsStore
+import com.wisp.app.data.NodePickResult
+import com.wisp.app.data.NodeQuickPick
 import com.wisp.app.data.PrepareOutcome
 import com.wisp.app.data.PreparedProfile
 import com.wisp.app.data.ProfileRepository
@@ -655,6 +657,43 @@ class RunController(
                 return@launch
             }
             handleSelectProfile(profileId, groupId, nodeId)
+        }
+    }
+
+    /**
+     * Awaited quick-pick selection (PRD §3.8 A, CONTRACT §13.1–13.2). Re-reads the source, effective
+     * node parameter hash and direct group membership before touching selection or active service.
+     * Cross-profile switches run through the existing reload transaction and commit only on success.
+     */
+    suspend fun pickGroupMember(
+        profileId: String,
+        groupId: String,
+        nodeId: String,
+        expectedParamHash: String? = null,
+    ): NodePickResult {
+        if (repository.index.value.profiles.none { it.id == profileId }) {
+            val msg = "来源已删除，请重选"
+            _state.update { it.copy(banner = msg) }
+            return NodePickResult.Failed(msg)
+        }
+        return try {
+            if (transitionJob?.isActive == true) return NodePickResult.Failed("正在切换配置，请稍候")
+            if (profileId != repository.index.value.currentId) {
+                executeSelectProfile(profileId, groupId, nodeId, expectedParamHash)
+            } else {
+                gate.withLock {
+                    if (repository.index.value.currentId != profileId) {
+                        return@withLock NodePickResult.Failed("当前配置已变更，请重试")
+                    }
+                    handleSelectGroupMemberResult(groupId, nodeId, expectedParamHash)
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            val msg = "选择未保存，请重试"
+            _state.update { it.copy(banner = msg) }
+            NodePickResult.Failed(msg)
         }
     }
 
@@ -1815,122 +1854,181 @@ class RunController(
             ConnPhase.CONNECTING -> {
                 _state.update { it.copy(banner = "正在连接中，请先断开后再切换配置") }
             }
-            ConnPhase.DISCONNECTED -> {
-                gate.withLock {
-                    if (active != null || _state.value.phase != ConnPhase.DISCONNECTED) return@withLock
-                    try {
-                        if (targetGroup != null && targetNode != null) {
-                            val config = repository.loadProfile(id)?.config
-                            val valid = config != null && config.nodes.any { it.id == targetNode } &&
-                                config.groups.any { it.id == targetGroup && it.type == GroupType.SELECT && targetNode in it.members }
-                            if (!valid) {
-                                _state.update { it.copy(banner = "节点已变化，请重新选择") }
-                                return@withLock
-                            }
-                            saveExplicitTarget(id, targetGroup, targetNode)
-                        }
-                        repository.setCurrent(id)
-                        logStore.add(LogStore.LEVEL_INFO, "已选择配置")
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (_: Exception) {
-                        _state.update { it.copy(banner = "未能切换配置，请重试") }
-                    }
-                }
-            }
+            ConnPhase.DISCONNECTED -> executeSelectProfile(id, targetGroup, targetNode)
             ConnPhase.CONNECTED -> {
                 if (transitionJob?.isActive == true) return
                 transitionJob = scope.launch {
                     cleanupJob?.join()
-                    gate.withLock {
-                        val session = active
-                        if (session == null || _state.value.phase != ConnPhase.CONNECTED || sessionEpoch != session.epoch) return@withLock
-                        val cand = repository.loadProfile(id)
-                        if (cand == null) {
-                            _state.update { it.copy(error = ErrorCatalog.describe(Codes.E_CORE_002, "配置内容不可读")) }
-                            return@withLock
-                        }
-                        val settings = settingsStore.current()
-                        val eff = SettingsResolver.effectiveSettings(cand.config, settings, ::isInstalled, app.packageName)
-                        if (eff.perAppMode == PerAppMode.ALLOW && eff.allowPackages.isEmpty()) {
-                            _state.update { it.copy(error = ErrorCatalog.describe(Codes.E_APP_001)) }
-                            return@withLock
-                        }
-                        val selRes = SettingsResolver.cleanSelections(cand.config, settings.savedSelections[id].orEmpty())
-                        val targetG = targetGroup?.let { tg ->
-                            cand.config.groups.firstOrNull { it.id == tg && it.type == GroupType.SELECT && targetNode != null && targetNode in it.members }
-                        }
-                        if (targetGroup != null && targetG == null) {
-                            _state.update { it.copy(banner = "节点已变化，请重新选择") }
-                            return@withLock
-                        }
-                        val selections = if (targetG != null && targetNode != null) selRes.selections + (targetG.id to targetNode) else selRes.selections
-                        val compiled = try {
-                            repository.compileRuntime(cand.config, cand.manifest, session.mode, eff, selections, session.compiled.slot.alternate())
-                        } catch (t: Throwable) {
-                            _state.update { it.copy(error = ErrorCatalog.describe(Codes.E_CORE_002, t.message)) }
-                            return@withLock
-                        }
-                        when (val ro = applyReload(session, compiled) {
-                            if (targetG != null && targetNode != null) saveExplicitTarget(id, targetG.id, targetNode)
-                            else if (selRes.changed) runCatching { settingsStore.replaceSelections(id, selRes.selections) }
-                            repository.setCurrent(id)
-                        }) {
-                            is ReloadOutcome.Success -> {
-                                active = session.copy(
-                                    profile = cand,
-                                    effective = eff,
-                                    selections = selections,
-                                    compiled = compiled,
-                                    warnings = compiled.warnings,
-                                )
-                                _state.update {
-                                    it.copy(
-                                        runningProfileId = id,
-                                        runningProfileName = cand.config.name,
-                                        runtimeWarnings = compiled.warnings,
-                                        appliedPolicy = compiled.appliedPolicy,
-                                        appliedEffective = eff,
-                                        policyDirty = false, nodeDirty = false,
-                                        startedAtMs = System.currentTimeMillis(),
-                                        error = null,
-                                        banner = null,
-                                    )
-                                }
-                                logStore.add(LogStore.LEVEL_INFO, "已切换配置：${cand.config.name}")
-                            }
-                            is ReloadOutcome.FailedRestored -> {
-                                _state.update {
-                                    it.copy(
-                                        error = ErrorCatalog.describe(Codes.E_CORE_006, ro.reason),
-                                        banner = "切换配置失败，仍使用原配置",
-                                    )
-                                }
-                                logStore.add(LogStore.LEVEL_WARN, "切换配置失败，仍使用原配置：${Redactor.sanitize(ro.reason)}")
-                            }
-                            is ReloadOutcome.FailedUnrecoverable -> fullStopUnrecoverable(ro.newReason, ro.restoreReason)
-                        }
+                    executeSelectProfile(id, targetGroup, targetNode)
+                }
+            }
+        }
+    }
+
+    private suspend fun executeSelectProfile(
+        id: String,
+        targetGroup: String? = null,
+        targetNode: String? = null,
+        expectedParamHash: String? = null,
+    ): NodePickResult = when (_state.value.phase) {
+        ConnPhase.CONNECTING -> {
+            val msg = "正在连接中，请先断开后再切换配置"
+            _state.update { it.copy(banner = msg) }
+            NodePickResult.Failed(msg)
+        }
+        ConnPhase.DISCONNECTED -> gate.withLock {
+            if (active != null || _state.value.phase != ConnPhase.DISCONNECTED) {
+                return@withLock NodePickResult.Failed("连接状态已变化，请重试")
+            }
+            try {
+                val config = repository.loadProfile(id)?.config
+                if (config == null || repository.index.value.profiles.none { it.id == id }) {
+                    val msg = "来源已删除或不可读，请重选"
+                    _state.update { it.copy(banner = msg) }
+                    return@withLock NodePickResult.Failed(msg)
+                }
+                if (targetGroup != null && targetNode != null) {
+                    val invalid = NodeQuickPick.validateTarget(config, targetGroup, targetNode, expectedParamHash)
+                    if (invalid != null) {
+                        _state.update { it.copy(banner = invalid) }
+                        return@withLock NodePickResult.Failed(invalid)
                     }
+                    saveExplicitTarget(id, targetGroup, targetNode)
+                }
+                repository.setCurrent(id)
+                logStore.add(LogStore.LEVEL_INFO, "已选择配置")
+                NodePickResult.Success
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                _state.update { it.copy(banner = "未能切换配置，请重试") }
+                NodePickResult.Failed("未能切换配置，请重试")
+            }
+        }
+        ConnPhase.CONNECTED -> gate.withLock {
+            val session = active
+            if (session == null || _state.value.phase != ConnPhase.CONNECTED || sessionEpoch != session.epoch) {
+                return@withLock NodePickResult.Failed("连接状态已变化，请重试")
+            }
+            val cand = repository.loadProfile(id)
+            if (cand == null || repository.index.value.profiles.none { it.id == id }) {
+                val msg = "来源已删除或不可读，请重选"
+                _state.update { it.copy(banner = msg) }
+                return@withLock NodePickResult.Failed(msg)
+            }
+            if (targetGroup != null && targetNode != null) {
+                val invalid = NodeQuickPick.validateTarget(cand.config, targetGroup, targetNode, expectedParamHash)
+                if (invalid != null) {
+                    _state.update { it.copy(banner = invalid) }
+                    return@withLock NodePickResult.Failed(invalid)
+                }
+            }
+            val settings = settingsStore.current()
+            val eff = SettingsResolver.effectiveSettings(cand.config, settings, ::isInstalled, app.packageName)
+            if (eff.perAppMode == PerAppMode.ALLOW && eff.allowPackages.isEmpty()) {
+                _state.update { it.copy(error = ErrorCatalog.describe(Codes.E_APP_001)) }
+                return@withLock NodePickResult.Failed("仅代理范围为空，未切换配置")
+            }
+            val selRes = SettingsResolver.cleanSelections(cand.config, settings.savedSelections[id].orEmpty())
+            val targetG = targetGroup?.let { tg ->
+                cand.config.groups.firstOrNull { it.id == tg && it.type == GroupType.SELECT && targetNode != null && targetNode in it.members }
+            }
+            if (targetGroup != null && targetG == null) {
+                _state.update { it.copy(banner = "节点已变化，请重新选择") }
+                return@withLock NodePickResult.Failed("节点已变化，请重新选择")
+            }
+            val selections = if (targetG != null && targetNode != null) selRes.selections + (targetG.id to targetNode) else selRes.selections
+            val compiled = try {
+                repository.compileRuntime(cand.config, cand.manifest, session.mode, eff, selections, session.compiled.slot.alternate())
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _state.update { it.copy(error = ErrorCatalog.describe(Codes.E_CORE_002, t.message)) }
+                return@withLock NodePickResult.Failed("新配置编译失败，仍使用原配置")
+            }
+            when (val ro = applyReload(session, compiled) {
+                if (targetG != null && targetNode != null) saveExplicitTarget(id, targetG.id, targetNode)
+                else if (selRes.changed) runCatching { settingsStore.replaceSelections(id, selRes.selections) }
+                repository.setCurrent(id)
+            }) {
+                is ReloadOutcome.Success -> {
+                    active = session.copy(
+                        profile = cand,
+                        effective = eff,
+                        selections = selections,
+                        compiled = compiled,
+                        warnings = compiled.warnings,
+                    )
+                    _state.update {
+                        it.copy(
+                            runningProfileId = id,
+                            runningProfileName = cand.config.name,
+                            runtimeWarnings = compiled.warnings,
+                            appliedPolicy = compiled.appliedPolicy,
+                            appliedEffective = eff,
+                            policyDirty = false, nodeDirty = false,
+                            startedAtMs = System.currentTimeMillis(),
+                            error = null,
+                            banner = null,
+                        )
+                    }
+                    logStore.add(LogStore.LEVEL_INFO, "已切换配置：${cand.config.name}")
+                    NodePickResult.Success
+                }
+                is ReloadOutcome.FailedRestored -> {
+                    _state.update {
+                        it.copy(
+                            error = ErrorCatalog.describe(Codes.E_CORE_006, ro.reason),
+                            banner = "切换配置失败，仍使用原配置",
+                        )
+                    }
+                    logStore.add(LogStore.LEVEL_WARN, "切换配置失败，仍使用原配置：${Redactor.sanitize(ro.reason)}")
+                    NodePickResult.Failed("切换配置失败，仍使用原配置")
+                }
+                is ReloadOutcome.FailedUnrecoverable -> {
+                    fullStopUnrecoverable(ro.newReason, ro.restoreReason)
+                    NodePickResult.Failed("切换失败，连接已断开")
                 }
             }
         }
     }
 
     private suspend fun handleSelectGroupMember(groupId: String, memberId: String) {
-        try {
-            selectAndSaveMember(groupId, memberId)
+        handleSelectGroupMemberResult(groupId, memberId, null)
+    }
+
+    private suspend fun handleSelectGroupMemberResult(
+        groupId: String,
+        memberId: String,
+        expectedParamHash: String?,
+    ): NodePickResult {
+        return try {
+            selectAndSaveMember(groupId, memberId, expectedParamHash)
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Exception) {
             _state.update { it.copy(banner = "节点选择未能保存，请重试") }
+            NodePickResult.Failed("节点选择未能保存，请重试")
         }
     }
 
-    private suspend fun selectAndSaveMember(groupId: String, memberId: String) {
-        val profile = active?.profile ?: repository.loadCurrent() ?: return
-        val group = profile.config.groups.firstOrNull { it.id == groupId } ?: return
-        if (group.type != GroupType.SELECT || memberId !in group.members) return
+    private suspend fun selectAndSaveMember(
+        groupId: String,
+        memberId: String,
+        expectedParamHash: String? = null,
+    ): NodePickResult {
+        val profile = active?.profile ?: repository.loadCurrent()
+            ?: return NodePickResult.Failed("没有可用配置")
         val profileId = profile.summary.id
+        if (profileId != repository.index.value.currentId) {
+            return NodePickResult.Failed("当前配置已变更，请重试")
+        }
+        val freshConfig = repository.loadProfile(profileId)?.config ?: profile.config
+        NodeQuickPick.validateTarget(freshConfig, groupId, memberId, expectedParamHash)?.let { reason ->
+            _state.update { it.copy(banner = reason) }
+            return NodePickResult.Failed(reason)
+        }
+        val group = freshConfig.groups.first { it.id == groupId }
         val atStart = active
         val connected = _state.value.phase == ConnPhase.CONNECTED && atStart != null
         if (connected) {
@@ -1940,30 +2038,33 @@ class RunController(
             } catch (t: Throwable) {
                 logStore.add(LogStore.LEVEL_WARN, "切换节点失败：${Redactor.sanitize(t.message ?: "未知错误")}")
                 _state.update { it.copy(error = ErrorCatalog.describe(Codes.E_CORE_006, t.message)) }
-                return
+                return NodePickResult.Failed("内核拒绝了该选择")
             }
             val confirmed = withTimeoutOrNull(3_000L) {
                 _state.first { s -> s.groups.any { it.tag == groupId && it.selected == kernelTag } }
             } != null
-            if (active !== atStart) return
+            if (active !== atStart || _state.value.phase != ConnPhase.CONNECTED) {
+                return NodePickResult.Failed("连接已变化，未保存选择")
+            }
             if (!confirmed) {
                 logStore.add(LogStore.LEVEL_WARN, "内核未确认手选，未保存该选择")
                 _state.update { it.copy(error = ErrorCatalog.describe(Codes.E_CORE_006, "内核未确认选择")) }
-                return
+                return NodePickResult.Failed("内核未确认该选择")
             }
             saveExplicitTarget(profileId, groupId, memberId)
             active?.takeIf { it === atStart }?.let { session ->
                 active = session.copy(selections = session.selections + (groupId to memberId))
             }
-            val memberName = resolveMemberName(profile.config, memberId)
+            val memberName = resolveMemberName(freshConfig, memberId)
             logStore.add(LogStore.LEVEL_INFO, "已手选：${group.name} → $memberName")
         } else {
             saveExplicitTarget(profileId, groupId, memberId)
-            val memberName = resolveMemberName(profile.config, memberId)
+            val memberName = resolveMemberName(freshConfig, memberId)
             logStore.add(LogStore.LEVEL_INFO, "已保存手选：${group.name} → $memberName（连接后生效）")
         }
         // Explicit manual choice overrides an automatic group strategy back to manual (PRD §3.6 B).
         groupSelectionCoordinator?.notifyStrategyChanged()
+        return NodePickResult.Success
     }
 
     private suspend fun applyReload(

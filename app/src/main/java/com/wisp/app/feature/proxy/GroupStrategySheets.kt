@@ -147,35 +147,23 @@ fun CrossProfileSwitchSheet(
     hit: CrossNodeHit,
     controller: SheetController,
 ) {
-    val c = LocalWispColors.current
-    val index by graph.repository.index.collectAsStateWithLifecycle()
-    val state by graph.controller.state.collectAsStateWithLifecycle()
-    val fromName = state.runningProfileName ?: index.profiles.firstOrNull { it.id == (state.runningProfileId ?: index.currentId) }?.name ?: "当前未选配置"
-    val live = state.phase == ConnPhase.CONNECTED
-
-    SheetHeader(title = "切换配置", controller = controller)
-    SheetPanel {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
-            Text("当前配置：$fromName", style = WispType.label, color = c.mid)
-            Spacer(Modifier.height(4.dp))
-            Text("切换为：${hit.profileName}", style = WispType.bodyStrong, color = c.ink)
-            Spacer(Modifier.height(4.dp))
-            Text("目标节点：${hit.node.name}", style = WispType.bodyStrong, color = c.accent)
-            Spacer(Modifier.height(4.dp))
-            Text(
-                if (hit.targetGroupName != null) "选入策略组：${hit.targetGroupName}" else "该节点不在可手选的策略组内，仅切换配置",
-                style = WispType.label,
-                color = if (hit.targetGroupId != null) c.mid else c.warn,
-            )
-        }
+    val groupId = hit.targetGroupId
+    if (groupId == null) {
+        // Nodes outside any direct SELECT group never promise an ineffective switch-only choice.
+        NodeDetailSheet(graph, hit.profileId, hit.node.id, controller)
+        return
     }
-    if (live) SheetHint("将使用新配置的规则和 DNS，现有连接可能中断。")
-    Spacer(Modifier.height(12.dp))
-    PrimaryButton(
-        text = if (hit.targetGroupId != null) (if (live) "切换配置并选入该节点" else "切换并保存选择") else "仅切换到此配置",
-        onClick = {
-            graph.controller.selectProfileWithTarget(hit.profileId, hit.targetGroupId, hit.node.id)
-            controller.close()
-        },
+    CrossProfilePickSheet(
+        graph = graph,
+        target = CrossPickTarget(
+            profileId = hit.profileId,
+            profileName = hit.profileName,
+            groupId = groupId,
+            groupName = hit.targetGroupName ?: groupId,
+            nodeId = hit.node.id,
+            nodeName = hit.node.name,
+            paramHash = com.wisp.app.data.nodeParamHash(hit.node),
+        ),
+        controller = controller,
     )
 }

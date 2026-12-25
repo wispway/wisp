@@ -16,6 +16,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -26,8 +27,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wisp.app.AppGraph
+import com.wisp.app.data.AppSettings
 import com.wisp.app.data.LocalNodeEdit
+import com.wisp.app.data.NodePickResult
 import com.wisp.app.data.NodePref
+import com.wisp.app.data.NodeQuickPick
+import com.wisp.app.data.nodeParamHash
 import com.wisp.app.service.ConnPhase
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.PrimaryButton
@@ -42,11 +47,37 @@ import com.wisp.app.ui.ToggleRow
 import com.wisp.app.ui.WispType
 import com.wisp.app.ui.nodeProtocolLabel
 import com.wisp.core.model.Node
+import com.wisp.core.model.WispConfig
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private data class LoadedProfileConfig(val config: WispConfig?, val loaded: Boolean)
+
+@Composable
+private fun rememberProfileConfig(graph: AppGraph, profileId: String): Pair<WispConfig?, Boolean> {
+    val currentConfig by graph.repository.currentConfig.collectAsStateWithLifecycle()
+    val index by graph.repository.index.collectAsStateWithLifecycle()
+    val prefsState by graph.nodePrefs.state.collectAsStateWithLifecycle()
+    val revision = index.profiles.firstOrNull { it.id == profileId }?.revision
+    val prefs = prefsState.profiles[profileId]
+    val state by produceState(
+        initialValue = if (currentConfig?.id == profileId) LoadedProfileConfig(currentConfig, true) else LoadedProfileConfig(null, false),
+        profileId, revision, prefs, currentConfig,
+    ) {
+        if (currentConfig?.id == profileId) {
+            value = LoadedProfileConfig(currentConfig, true)
+        } else {
+            value = LoadedProfileConfig(withContext(Dispatchers.IO) { graph.repository.loadProfile(profileId)?.config }, true)
+        }
+    }
+    return state.config to state.loaded
+}
 
 /**
  * Node details: local alias, favorite/pin and (for manually imported profiles only) local
- * connection-parameter edits. Subscription nodes never edit their source fields.
+ * connection-parameter edits. Also reachable for non-current profiles from quick pick: loads that
+ * source's own config and offers direct SELECT group membership with a single cross-source confirm.
  */
 @Composable
 fun NodeDetailSheet(
@@ -57,29 +88,104 @@ fun NodeDetailSheet(
 ) {
     val c = LocalWispColors.current
     val scope = rememberCoroutineScope()
-    val config by graph.repository.currentConfig.collectAsStateWithLifecycle()
+    val (profileConfig, loaded) = rememberProfileConfig(graph, profileId)
     val index by graph.repository.index.collectAsStateWithLifecycle()
     val prefsState by graph.nodePrefs.state.collectAsStateWithLifecycle()
+    val settings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = AppSettings())
     val state by graph.controller.state.collectAsStateWithLifecycle()
-    val live = config?.takeIf { it.id == profileId }?.nodes?.firstOrNull { it.id == nodeId }
-    if (live == null) {
+    val live = profileConfig?.nodes?.firstOrNull { it.id == nodeId }
+    val sourceExists = index.profiles.any { it.id == profileId }
+    if (live == null || profileConfig == null) {
         SheetHeader(title = "节点详情", controller = controller)
-        SheetPanel {
-            SheetRow(title = "节点已不存在", subtitle = "更新配置后该节点可能已被移除")
+        if (!loaded) {
+            SheetPanel { SheetRow(title = "正在读取节点…") }
+        } else {
+            SheetPanel {
+                SheetRow(
+                    title = if (sourceExists) "节点已不存在" else "来源已删除",
+                    subtitle = if (sourceExists) "更新配置后该节点可能已被移除，请重选" else "该配置已被移除，请重新选择来源",
+                )
+            }
         }
         return
     }
+    val isCurrent = profileConfig.id == index.currentId
     val isSubscription = index.profiles.firstOrNull { it.id == profileId }?.sourceUrl?.isNotBlank() == true
+    val profileName = index.profiles.firstOrNull { it.id == profileId }?.name ?: profileConfig.name
     val pref = prefsState.profiles[profileId]?.get(nodeId) ?: NodePref()
     var aliasDialog by remember { mutableStateOf(false) }
+    var busyGroup by remember { mutableStateOf<String?>(null) }
+    var pickError by remember { mutableStateOf<String?>(null) }
 
     SheetHeader(title = "节点详情", subtitle = live.name, controller = controller)
     SheetPanel {
+        SheetRow(title = "来源", value = profileName)
+        RowDivider(Modifier.padding(horizontal = 20.dp))
         SheetRow(title = "协议", value = nodeProtocolLabel(live))
         RowDivider(Modifier.padding(horizontal = 20.dp))
         SheetRow(title = "服务器", value = live.server)
         RowDivider(Modifier.padding(horizontal = 20.dp))
         SheetRow(title = "端口", value = live.port.toString())
+    }
+
+    val directGroups = NodeQuickPick.directSelectGroups(profileConfig, live.id)
+    val defaultGroup = NodeQuickPick.defaultSelectGroup(profileConfig)
+    if (directGroups.isNotEmpty()) {
+        Spacer(Modifier.height(12.dp))
+        SheetPanel {
+            directGroups.forEachIndexed { i, g ->
+                if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
+                val savedForGroup = settings.savedSelections[profileId].orEmpty()
+                val selectedId = if (g.id == defaultGroup?.id) {
+                    NodeQuickPick.manualSelectedNodeId(profileConfig, if (isCurrent) state.groups else emptyList(), savedForGroup)
+                } else {
+                    (if (isCurrent) state.groups.firstOrNull { it.tag == g.id }?.selected else null)
+                        ?: savedForGroup[g.id]
+                }
+                SheetRow(
+                    title = if (g.id == profileConfig.defaultProxy) "${g.name}（默认）" else g.name,
+                    subtitle = if (g.type == com.wisp.core.model.GroupType.SELECT && !isCurrent) "选入并切换来源" else null,
+                    checked = selectedId == live.id,
+                    value = if (busyGroup == g.id) "…" else null,
+                    onClick = {
+                        if (busyGroup != null || selectedId == live.id) return@SheetRow
+                        pickError = null
+                        if (isCurrent) {
+                            scope.launch {
+                                busyGroup = g.id
+                                val res = graph.controller.pickGroupMember(profileId, g.id, live.id, nodeParamHash(live))
+                                busyGroup = null
+                                if (res is NodePickResult.Failed) pickError = res.reason
+                            }
+                        } else {
+                            controller.open(SheetSpec("cross-pick-$profileId-${g.id}-${live.id}") { ctl ->
+                                CrossProfilePickSheet(
+                                    graph = graph,
+                                    target = CrossPickTarget(
+                                        profileId = profileId,
+                                        profileName = profileName,
+                                        groupId = g.id,
+                                        groupName = g.name,
+                                        nodeId = live.id,
+                                        nodeName = live.name,
+                                        paramHash = nodeParamHash(live),
+                                    ),
+                                    controller = ctl,
+                                )
+                            })
+                        }
+                    },
+                )
+            }
+        }
+        if (pickError != null) {
+            Text(
+                pickError!!,
+                style = WispType.caption,
+                color = c.warn,
+                modifier = Modifier.padding(start = 4.dp, top = 6.dp),
+            )
+        }
     }
     if (!isSubscription) {
         Spacer(Modifier.height(12.dp))
@@ -135,14 +241,6 @@ fun NodeDetailSheet(
             onChange = { on ->
                 scope.launch { graph.controller.saveNodePref(profileId, nodeId) { it.copy(pinned = on) } }
             },
-        )
-    }
-    if (isSubscription) {
-        Text(
-            "收藏与置顶只影响本机列表顺序；订阅节点不提供参数编辑。",
-            style = WispType.caption,
-            color = c.mid,
-            modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 12.dp),
         )
     }
     if (aliasDialog) {
@@ -206,11 +304,11 @@ fun NodeEditSheet(
 ) {
     val c = LocalWispColors.current
     val scope = rememberCoroutineScope()
-    val config by graph.repository.currentConfig.collectAsStateWithLifecycle()
-    val live: Node? = config?.takeIf { it.id == profileId }?.nodes?.firstOrNull { it.id == nodeId }
+    val (profileConfig, loaded) = rememberProfileConfig(graph, profileId)
+    val live: Node? = profileConfig?.nodes?.firstOrNull { it.id == nodeId }
     if (live == null) {
         SheetHeader(title = "编辑节点参数", controller = controller)
-        SheetPanel { SheetRow(title = "节点已不存在") }
+        SheetPanel { SheetRow(title = if (loaded) "节点已不存在" else "正在读取节点…") }
         return
     }
     val tls = live.tls

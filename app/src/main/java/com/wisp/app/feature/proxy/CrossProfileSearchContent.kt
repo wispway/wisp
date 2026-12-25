@@ -89,10 +89,12 @@ fun CrossProfileSearchContent(
                     CrossHitRow(
                         hit = hit,
                         onClick = {
-                            if (hit.isCurrentProfile) {
-                                if (hit.targetGroupId != null) graph.controller.selectGroupMember(hit.targetGroupId, hit.node.id)
-                            } else {
-                                sheets.open(SheetSpec("cross-switch-${hit.identityKey}") { ctl ->
+                            when {
+                                hit.targetGroupId == null -> sheets.open(SheetSpec("node-${hit.identityKey}") { ctl ->
+                                    NodeDetailSheet(graph, hit.profileId, hit.node.id, ctl)
+                                })
+                                hit.isCurrentProfile -> graph.controller.selectGroupMember(hit.targetGroupId, hit.node.id)
+                                else -> sheets.open(SheetSpec("cross-switch-${hit.identityKey}") { ctl ->
                                     CrossProfileSwitchSheet(graph, hit, ctl)
                                 })
                             }

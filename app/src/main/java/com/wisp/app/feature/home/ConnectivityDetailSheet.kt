@@ -1,128 +1,308 @@
 package com.wisp.app.feature.home
 
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.background
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wisp.app.AppGraph
 import com.wisp.app.data.AddressCheckState
+import com.wisp.app.data.AppSettings
+import com.wisp.app.data.NodePickResult
+import com.wisp.app.data.NodePickRouteKind
+import com.wisp.app.data.NodeQuickPick
+import com.wisp.app.data.ProbeNodeFilter
+import com.wisp.app.data.ProbeNodeKey
+import com.wisp.app.data.ProbeSortMode
+import com.wisp.app.data.SpeedState
+import com.wisp.app.data.nodeParamHash
+import com.wisp.app.feature.proxy.CrossPickTarget
+import com.wisp.app.feature.proxy.CrossProfilePickSheet
+import com.wisp.app.feature.proxy.NodeDetailSheet
 import com.wisp.app.ui.IconTool
-import com.wisp.app.ui.WispIcons
 import com.wisp.app.ui.LatencySlot
 import com.wisp.app.ui.LocalWispColors
+import com.wisp.app.ui.ProbeSortFilterBar
 import com.wisp.app.ui.RowAction
 import com.wisp.app.ui.RowDivider
 import com.wisp.app.ui.SheetController
 import com.wisp.app.ui.SheetHeader
-import com.wisp.app.ui.WispRow
+import com.wisp.app.ui.SheetSpec
+import com.wisp.app.ui.WispIcons
 import com.wisp.app.ui.WispType
-import com.wisp.app.ui.addressCheckLabel
 import com.wisp.app.ui.connectivityRowDisplay
+import com.wisp.app.ui.pressFeedback
+import com.wisp.core.model.WispConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * Grouped-by-source connectivity detail sheet (PRD §3.7 A).
- * Subscription address reachability is shown separately from node latency, never mixing them into
- * one count and never displaying full subscription URLs or credentials.
+ * Grouped-by-source connectivity detail sheet (PRD §3.7 A, §3.8 A, CONTRACT §13.1).
+ * - Tapping a node's name picks into the default SELECT group (one cross-source confirm when needed);
+ *   tapping latency only re-tests that node, never selects or switches.
+ * - Checkmark marks the manual default choice only. Non-default-group routes open group/detail.
+ * - Lightweight in-source sort/filter menu; order and rows freeze while a test run is active.
+ * - Subscription URL errors appear only when failed, never as routine "可达" rows.
  */
 @Composable
 fun ConnectivityDetailSheet(graph: AppGraph, controller: SheetController) {
     val c = LocalWispColors.current
+    val scope = rememberCoroutineScope()
     val ui by graph.connectivityTester.ui.collectAsStateWithLifecycle()
+    val index by graph.repository.index.collectAsStateWithLifecycle()
+    val settings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = AppSettings())
+    val runState by graph.controller.state.collectAsStateWithLifecycle()
     val summary = ui.summary
     val display = connectivityRowDisplay(ui)
     val failed = summary.hasFailures || ui.addresses.values.any { it is AddressCheckState.Failed }
     val sources = ui.catalog.sources
+    val totalNodes = sources.sumOf { it.entries.size }
+
+    // Effective configs per source for direct-group routing and manual-default checkmarks.
+    var configsById by remember { mutableStateOf<Map<String, WispConfig>>(emptyMap()) }
+    LaunchedEffect(index.profiles.map { "${it.id}:${it.revision}" }, index.currentId) {
+        configsById = withContext(Dispatchers.IO) {
+            index.profiles.mapNotNull { s -> graph.repository.loadProfile(s.id)?.config?.let { s.id to it } }.toMap()
+        }
+    }
+
+    var menuOpen by remember { mutableStateOf(false) }
+    var sortMode by rememberSaveable { mutableIntStateOf(0) }
+    var filterIndex by rememberSaveable { mutableIntStateOf(0) }
+    var actionError by remember { mutableStateOf<String?>(null) }
+    var busyNode by remember { mutableStateOf<String?>(null) }
+    val sort = if (sortMode == 1) ProbeSortMode.LATENCY else ProbeSortMode.SOURCE
+    val filter = when (filterIndex) {
+        1 -> ProbeNodeFilter.AVAILABLE
+        2 -> ProbeNodeFilter.FAILED
+        else -> ProbeNodeFilter.ALL
+    }
+
+    // Freeze arranged keys once per run (or explicit menu change); never reshuffle rows under a finger.
+    var frozenOrders by remember { mutableStateOf<Map<String, List<ProbeNodeKey>>>(emptyMap()) }
+    LaunchedEffect(ui.running, sort, filter, ui.catalog.capturedAtMs) {
+        frozenOrders = if (ui.running) {
+            sources.associate { src ->
+                src.profileId to NodeQuickPick.arrangeSourceEntries(
+                    src.entries, ui.results, sort, filter, frozenOrder = null,
+                ).map { it.key }
+            }
+        } else emptyMap()
+    }
+    val arrangedBySource = remember(sources, ui.results, sort, filter, frozenOrders) {
+        sources.associate { src ->
+            src.profileId to NodeQuickPick.arrangeSourceEntries(src.entries, ui.results, sort, filter, frozenOrders[src.profileId])
+        }
+    }
+
     SheetHeader(title = "连通性测试", controller = controller)
     if (sources.isEmpty() && !ui.running && ui.probeError == null) {
         Text("暂无节点", style = WispType.label, color = c.mid, modifier = Modifier.padding(8.dp))
         return
     }
 
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(
-            ui.probeError ?: display.text ?: "${summary.total} 个节点",
-            style = WispType.value,
-            color = if (ui.probeError != null) c.warn else c.mid,
-            modifier = Modifier.weight(1f),
+            actionError ?: ui.probeError ?: display.text ?: "${totalNodes} 个节点",
+            style = WispType.label,
+            color = if (actionError != null || ui.probeError != null) c.warn else c.mid,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(start = 4.dp, end = 4.dp),
         )
         if (ui.running) {
             RowAction("取消", onClick = { graph.connectivityTester.cancel() })
         } else {
             if (failed) {
-                RowAction("重试失败项", onClick = { graph.connectivityTester.retryFailed() })
-                Spacer(Modifier.width(16.dp))
+                IconTool(WispIcons.Refresh, "重试失败项", onClick = { graph.connectivityTester.retryFailed() }, tint = c.accent)
             }
-            IconTool(WispIcons.Gauge, "测试全部节点", onClick = { graph.connectivityTester.testAll() })
+            if (totalNodes > 1) {
+                IconTool(
+                    WispIcons.Filter, "排序与筛选",
+                    onClick = { menuOpen = !menuOpen },
+                    tint = if (menuOpen || sortMode != 0 || filterIndex != 0) c.accent else c.mid,
+                )
+            }
+            IconTool(WispIcons.Gauge, "测试全部节点", onClick = { graph.connectivityTester.testAll() }, tint = c.accent)
         }
     }
+    if (menuOpen && totalNodes > 1) {
+        ProbeSortFilterBar(sortMode, { sortMode = it }, filterIndex, { filterIndex = it })
+    }
+
     // Only the results scroll. Cancelling a long run never requires scrolling back to the top.
     LazyColumn(Modifier.fillMaxWidth()) {
         sources.forEach { src ->
             val sourceKey = "${src.profileId.length}:${src.profileId}"
-            item(key = "source:$sourceKey", contentType = "source") {
-                Text(
-                    src.profileName, style = WispType.groupLabel, color = c.mid,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = 12.dp, top = 14.dp, bottom = 6.dp),
-                )
+            val cfg = configsById[src.profileId]
+            val arranged = arrangedBySource[src.profileId].orEmpty()
+            val addr = ui.addresses[src.profileId]
+            val showAddrError = src.isSubscription && addr is AddressCheckState.Failed
+            val selectedNodeId = cfg?.let {
+                val kernelGroups = if (src.profileId == index.currentId) runState.groups else emptyList()
+                NodeQuickPick.manualSelectedNodeId(it, kernelGroups, settings.savedSelections[src.profileId].orEmpty())
             }
-            if (src.isSubscription) {
-                item(key = "url:$sourceKey", contentType = "address") {
-                    val addr = ui.addresses[src.profileId]
-                    WispRow(
-                        title = "订阅地址",
-                        subtitle = (addr as? AddressCheckState.Failed)?.reason,
-                        value = addressCheckLabel(addr),
-                        valueColor = when (addr) {
-                            is AddressCheckState.Failed -> c.warn
-                            is AddressCheckState.Checking -> c.accent
-                            else -> c.mid
-                        },
-                        chevron = false,
-                        modifier = Modifier.background(c.panel, groupShape(first = true, last = src.entries.isEmpty())),
+
+            item(key = "source:$sourceKey", contentType = "source") {
+                Row(
+                    Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        src.profileName, style = WispType.groupLabel, color = c.mid,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                    )
+                    if (src.profileId == index.currentId) Text("当前", style = WispType.caption, color = c.accent)
+                }
+            }
+
+            if (showAddrError) {
+                item(key = "addr:$sourceKey", contentType = "address") {
+                    Column(
+                        Modifier
+                            .padding(horizontal = 0.dp)
+                            .fillMaxWidth()
+                            .background(c.panel, groupShape(first = true, last = arranged.isEmpty())),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 18.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("订阅地址不可达", style = WispType.body, color = c.warn, modifier = Modifier.weight(1f))
+                            Text(
+                                (addr as AddressCheckState.Failed).reason, style = WispType.caption, color = c.mid,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (arranged.isEmpty()) {
+                item(key = "empty:$sourceKey", contentType = "empty") {
+                    Text(
+                        "没有符合筛选的节点", style = WispType.label, color = c.mid,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(c.panel, groupShape(first = !showAddrError, last = true))
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
                     )
                 }
             }
-            if (src.entries.isEmpty()) {
-                item(key = "empty:$sourceKey", contentType = "empty") {
-                    Text("暂无节点", style = WispType.label, color = c.mid, modifier = Modifier.padding(12.dp))
-                }
-            }
+
             itemsIndexed(
-                items = src.entries,
+                items = arranged,
                 key = { _, entry -> "node:$sourceKey:${entry.key.nodeId}" },
                 contentType = { _, _ -> "node" },
-            ) { index, entry ->
-                val first = index == 0 && !src.isSubscription
-                Column(Modifier.fillMaxWidth().background(c.panel, groupShape(first, index == src.entries.lastIndex))) {
+            ) { indexInList, entry ->
+                val first = indexInList == 0 && !showAddrError
+                val last = indexInList == arranged.lastIndex
+                val route = cfg?.let { NodeQuickPick.routeFor(it, entry.node.id) }
+                val kind = route?.kind ?: NodePickRouteKind.DETAIL_ONLY
+                val checked = selectedNodeId == entry.node.id
+                Column(Modifier.fillMaxWidth().background(c.panel, groupShape(first, last))) {
                     if (!first) RowDivider(Modifier.padding(horizontal = 18.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(start = 18.dp, end = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            entry.node.name, style = WispType.body, color = c.ink,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f).padding(vertical = 7.dp),
-                        )
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 56.dp)
+                                .pressFeedback(
+                                    onClick = {
+                                        actionError = null
+                                        val gid = route?.groupId
+                                        when {
+                                            kind == NodePickRouteKind.DEFAULT_GROUP && gid != null && src.profileId == index.currentId -> {
+                                                if (busyNode != null) return@pressFeedback
+                                                scope.launch {
+                                                    busyNode = entry.key.nodeId
+                                                    val res = graph.controller.pickGroupMember(
+                                                        src.profileId, gid, entry.node.id, entry.key.paramHash,
+                                                    )
+                                                    busyNode = null
+                                                    if (res is NodePickResult.Failed) actionError = res.reason
+                                                }
+                                            }
+                                            kind == NodePickRouteKind.DEFAULT_GROUP && gid != null -> {
+                                                controller.open(SheetSpec("cross-pick-${src.profileId}-$gid-${entry.node.id}") { ctl ->
+                                                    CrossProfilePickSheet(
+                                                        graph = graph,
+                                                        target = CrossPickTarget(
+                                                            profileId = src.profileId,
+                                                            profileName = src.profileName,
+                                                            groupId = gid,
+                                                            groupName = route.groupName ?: "默认代理",
+                                                            nodeId = entry.node.id,
+                                                            nodeName = entry.node.name,
+                                                            paramHash = entry.key.paramHash,
+                                                        ),
+                                                        controller = ctl,
+                                                    )
+                                                })
+                                            }
+                                            else -> {
+                                                controller.open(SheetSpec("node-${src.profileId}-${entry.node.id}") { ctl ->
+                                                    NodeDetailSheet(graph, src.profileId, entry.node.id, ctl)
+                                                })
+                                            }
+                                        }
+                                    },
+                                    role = if (kind == NodePickRouteKind.DEFAULT_GROUP) Role.RadioButton else Role.Button,
+                                    checked = if (kind == NodePickRouteKind.DEFAULT_GROUP) checked else null,
+                                )
+                                .padding(start = 16.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.width(24.dp), contentAlignment = Alignment.CenterStart) {
+                                if (checked) {
+                                    Icon(
+                                        WispIcons.Check, contentDescription = "当前默认选择",
+                                        tint = c.accent, modifier = Modifier.size(19.dp),
+                                    )
+                                }
+                            }
+                            Text(
+                                entry.node.name, style = WispType.body,
+                                color = if (checked) c.accent else c.ink,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(vertical = 8.dp),
+                            )
+                            if (kind != NodePickRouteKind.DEFAULT_GROUP) {
+                                Icon(
+                                    WispIcons.Right, contentDescription = null,
+                                    tint = c.quiet.copy(alpha = 0.75f), modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
                         LatencySlot(
-                            state = ui.results[entry.key], enabled = !ui.running,
+                            state = ui.results[entry.key], enabled = !ui.running && busyNode == null,
                             onTest = { graph.connectivityTester.testNode(src.profileId, entry.node.id) },
+                            modifier = Modifier.padding(end = 6.dp),
                         )
                     }
                 }

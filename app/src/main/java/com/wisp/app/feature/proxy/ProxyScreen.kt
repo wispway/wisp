@@ -123,9 +123,11 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
         if (tabs[selectedTabIdx].first == 0 && view.singleNodeId == null) {
             Panel(padding = PaddingValues(0.dp)) {
                 WispRow(title = "默认代理", value = view.label, onClick = {
-                    if (view.canQuickPick) sheets.open(SheetSpec("proxy-pick-${view.groupId}") { ctl ->
-                        DefaultProxyPicker(graph, config, state, ctl, view)
-                    }) else segment = 1
+                    if (view.canQuickPick || com.wisp.app.data.NodeQuickPick.defaultSelectGroup(config) != null) {
+                        sheets.open(SheetSpec("proxy-pick-${view.groupId}") { ctl ->
+                            DefaultProxyPicker(graph, config, state, ctl, view)
+                        })
+                    } else segment = 1
                 })
             }
         }
@@ -148,47 +150,6 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
 /** Single-node configs with one trivial default group hide the redundant group tab (PRD §3.7 B). */
 internal fun shouldShowGroupsTab(config: WispConfig): Boolean =
     config.groups.size > 1 || config.groups.any { it.members.size > 1 }
-
-/** Default proxy chooser shared by the home row and the proxy page (docs/preview sheets.js choose). */
-@Composable
-fun DefaultProxyPicker(
-    graph: AppGraph,
-    config: WispConfig,
-    state: RunState,
-    controller: SheetController,
-    view: DefaultProxyView? = null,
-) {
-    val connectivity by graph.connectivityTester.ui.collectAsStateWithLifecycle()
-    val settings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = com.wisp.app.data.AppSettings())
-    val resolved = view ?: remember(config, state.groups, settings.savedSelections) {
-        DefaultProxyResolver.view(config, state.groups, settings.savedSelections[config.id].orEmpty())
-    }
-    val nodes = config.nodes.associateBy { it.id }
-    SheetHeader(title = "默认代理", controller = controller)
-    SheetPanel {
-        resolved.choices.forEachIndexed { i, choice ->
-            if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
-            val checked = resolved.selectedId == choice.id
-            val node = nodes[choice.id]
-            SheetRow(
-                title = choice.name,
-                subtitle = node?.let { nodeProtocolLabel(it) },
-                checked = checked,
-                onClick = {
-                    if (!checked) graph.controller.selectGroupMember(resolved.groupId, choice.id)
-                    controller.close()
-                },
-                trailing = if (node != null) ({
-                    LatencySlot(
-                        enabled = !connectivity.running,
-                        state = connectivity.stateFor(config.id, node),
-                        onTest = { graph.connectivityTester.testNode(config.id, node.id) },
-                    )
-                }) else null,
-            )
-        }
-    }
-}
 
 @Composable
 private fun NodesSection(
