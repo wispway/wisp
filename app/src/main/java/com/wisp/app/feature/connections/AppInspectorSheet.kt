@@ -101,6 +101,7 @@ fun AppInspectorSheet(
     val config by graph.repository.currentConfig.collectAsStateWithLifecycle()
     val index by graph.repository.index.collectAsStateWithLifecycle()
     val policyState by graph.policyStore.state.collectAsStateWithLifecycle()
+    val tempItems by graph.temporaryRuleStore.items.collectAsStateWithLifecycle()
 
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
         SheetHeader(title = "应用专项排查", controller = controller)
@@ -179,6 +180,31 @@ fun AppInspectorSheet(
     }
     var policyBusy by remember { mutableStateOf(false) }
     var opError by remember { mutableStateOf<String?>(null) }
+    val nowMs = remember(remaining, tick) { System.currentTimeMillis() }
+    val activeTempRule = remember(tempItems, profileId, pkg, nowMs) {
+        profileId?.let { pid ->
+            graph.temporaryRuleStore.activeFor(pid, nowMs).firstOrNull { it.isAppRule && it.value == pkg }
+        }
+    }
+
+    fun applyTempTarget(target: String, durationMs: Long?) {
+        val pid = profileId ?: return
+        if (policyBusy) return
+        policyBusy = true
+        opError = null
+        scope.launch {
+            val res = graph.controller.temporaryCoordinator?.createForApp(pid, pkg, target, durationMs, identity.label)
+            policyBusy = false
+            if (res?.ok == true) {
+                val gen = graph.controller.state.value.policyGeneration(pkg) ?: graph.connections.generation
+                collector.markPolicyAdjusted(gen)
+                observing = true
+                tick++
+            } else {
+                opError = res?.message ?: "临时策略未生效"
+            }
+        }
+    }
 
     fun applyQuickTarget(rawTarget: String?) {
         val pid = profileId ?: return
@@ -326,6 +352,32 @@ fun AppInspectorSheet(
             onClick = { applyQuickTarget(PolicyTargets.PROXY) },
         )
         if (policyBusy) SmallSpinner(size = 16.dp)
+    }
+    if (activeMode == ProxyMode.RULE && state.phase == ConnPhase.CONNECTED) {
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (activeTempRule != null) {
+                val rem = com.wisp.core.policy.TemporaryRules.formatRemaining(activeTempRule.expiresAtMs, nowMs)
+                val lbl = com.wisp.core.policy.TemporaryRules.targetLabel(activeTempRule.target)
+                StatusPill("临时$lbl · $rem", if (activeTempRule.target == Targets.DIRECT) StatusTone.SUCCESS else StatusTone.ACCENT)
+                RowAction("结束", color = c.red, onClick = {
+                    if (!policyBusy) {
+                        policyBusy = true
+                        scope.launch {
+                            graph.controller.temporaryCoordinator?.revoke(activeTempRule.id)
+                            policyBusy = false
+                        }
+                    }
+                })
+            } else {
+                ChoiceChip("临时直连 · 1h", selected = false, enabled = !policyBusy, onClick = { applyTempTarget(Targets.DIRECT, 60 * 60_000L) })
+                ChoiceChip("临时代理 · 1h", selected = false, enabled = !policyBusy, onClick = { applyTempTarget(PolicyTargets.PROXY, 60 * 60_000L) })
+            }
+        }
     }
     if (opError != null) {
         Text(opError!!, style = WispType.caption, color = c.red, modifier = Modifier.padding(start = 4.dp, top = 6.dp))

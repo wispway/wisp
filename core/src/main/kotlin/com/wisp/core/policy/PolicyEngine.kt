@@ -7,7 +7,7 @@ import com.wisp.core.model.RuleTypes
 import com.wisp.core.model.Targets
 import com.wisp.core.model.WispConfig
 
-enum class PolicyLayer { PERSONAL, CUSTOM_RULE_SET, APP, SCHEME, ORIGINAL, TEMPORARY }
+enum class PolicyLayer { PERSONAL, CUSTOM_RULE_SET, SCENE, APP, SCHEME, ORIGINAL, TEMPORARY }
 
 sealed interface PolicyCondition {
     data class DomainExact(val value: String) : PolicyCondition
@@ -100,6 +100,8 @@ object PolicyEngine {
         temporaryRules: List<TemporaryException> = emptyList(),
         globalPolicy: ProfilePolicy = ProfilePolicy(),
         customRuleSets: List<CustomRuleSet> = emptyList(),
+        sceneAppOverrides: Map<String, String> = emptyMap(),
+        sceneName: String? = null,
     ): EffectivePolicy {
         val normalizedScheme = Scheme.normalize(scheme)
         val warnings = mutableListOf<Diagnostic>()
@@ -162,22 +164,32 @@ object PolicyEngine {
                     if (value.isNotEmpty()) PolicyCondition.DomainExact(normalizeDomain(value)) else null
                 com.wisp.core.model.RuleTypes.IP_CIDR, com.wisp.core.model.RuleTypes.IP_CIDR6 ->
                     if (IpPrefix.parse(value) != null) PolicyCondition.IpCidr(value) else null
+                com.wisp.core.model.RuleTypes.PACKAGE_NAME ->
+                    if (appRoutingSupported && value.isNotEmpty()) PolicyCondition.AppPackage(value) else null
                 else -> null
             }
             if (condition == null || rule.target !in TemporaryRules.allowedTargets) {
-                warnings += Diagnostic(
-                    Codes.W_POLICY_TARGET_FALLBACK, "policy.temporary.${rule.id}",
-                    "临时例外「${rule.value}」的匹配值或目标无效，已跳过",
-                )
+                if (rule.type == com.wisp.core.model.RuleTypes.PACKAGE_NAME && !appRoutingSupported) {
+                    warnings += Diagnostic(
+                        Codes.W_POLICY_TARGET_FALLBACK, "policy.temporary.${rule.id}",
+                        "当前系统版本不支持临时应用策略「${rule.value}」，已跳过",
+                    )
+                } else {
+                    warnings += Diagnostic(
+                        Codes.W_POLICY_TARGET_FALLBACK, "policy.temporary.${rule.id}",
+                        "临时例外「${rule.value}」的匹配值或目标无效，已跳过",
+                    )
+                }
                 return@forEach
             }
+            val sourcePrefix = if (rule.isAppRule) "临时应用策略" else "临时例外"
             entries += PolicyEntry(
                 layer = PolicyLayer.TEMPORARY,
                 condition = condition,
-                target = resolve(rule.target, "临时例外").let {
+                target = resolve(rule.target, sourcePrefix).let {
                     if (rule.target == PolicyTargets.PROXY) PolicyTarget.PROXY else it.target
                 },
-                source = "临时例外 · ${TemporaryRules.targetLabel(rule.target)}",
+                source = "$sourcePrefix · ${TemporaryRules.targetLabel(rule.target)}",
                 ruleId = rule.id,
                 noResolve = if (condition is PolicyCondition.IpCidr) true else null,
                 port = rule.port,
@@ -247,6 +259,28 @@ object PolicyEngine {
         emitCustomRuleSets(customRuleSets.filter { it.profileId == config.id }, PolicyScope.PROFILE)
         emitCustomRuleSets(customRuleSets.filter { it.profileId == null }, PolicyScope.GLOBAL)
 
+        // 1.8. Runtime network scene app overrides (active only while matched scene is applied;
+        // takes precedence over permanent app policies, yields to temporary exceptions).
+        val sceneOverriddenPackages = LinkedHashSet<String>()
+        if (appRoutingSupported && sceneAppOverrides.isNotEmpty()) {
+            val labelPrefix = sceneName?.takeIf { it.isNotBlank() }?.let { "场景「$it」" } ?: "网络场景"
+            sceneAppOverrides.entries
+                .filter { it.key.isNotBlank() && it.value.isNotBlank() && it.value != APP_FOLLOW }
+                .sortedBy { it.key }
+                .forEach { (pkg, target) ->
+                    val source = "$labelPrefix · 应用策略「$pkg」"
+                    val resolved = resolve(target, source)
+                    sceneOverriddenPackages += pkg
+                    entries += PolicyEntry(
+                        layer = PolicyLayer.SCENE,
+                        condition = PolicyCondition.AppPackage(pkg),
+                        target = resolved.target,
+                        source = source,
+                        fallback = resolved.fallback,
+                    )
+                }
+        }
+
         // 2. App overrides: profile overrides global (explicit APP_FOLLOW in profile cancels a global override).
         val effectiveApps = LinkedHashMap<String, Pair<String, PolicyScope>>()
         if (appRoutingSupported) {
@@ -262,6 +296,7 @@ object PolicyEngine {
         effectiveApps.entries
             .sortedBy { it.key }
             .forEach { (pkg, pair) ->
+                if (pkg in sceneOverriddenPackages) return@forEach
                 val (target, scope) = pair
                 val source = if (scope == PolicyScope.GLOBAL) "通用应用策略「$pkg」" else "应用策略「$pkg」"
                 val resolved = resolve(target, source)

@@ -141,6 +141,7 @@ internal fun AppRoutingSheet(
     val index by graph.repository.index.collectAsStateWithLifecycle()
     val currentConfig by graph.repository.currentConfig.collectAsStateWithLifecycle()
     val policyState by graph.policyStore.state.collectAsStateWithLifecycle()
+    val tempItems by graph.temporaryRuleStore.items.collectAsStateWithLifecycle()
     val allActive by graph.connections.allActive.collectAsStateWithLifecycle()
     val recentClosed by graph.connections.recentClosed.collectAsStateWithLifecycle()
 
@@ -207,6 +208,22 @@ internal fun AppRoutingSheet(
     }
     var busy by remember { mutableStateOf(false) }
     var opError by remember { mutableStateOf<String?>(null) }
+    var tempBusy by remember { mutableStateOf(false) }
+    var tempDurationIdx by rememberSaveable(packageName) { mutableStateOf(0) } // 0: 15m, 1: 1h, 2: session
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(tempItems, packageName) {
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            delay(30_000L)
+        }
+    }
+    val activeTempRule = remember(tempItems, targetProfileId, packageName, nowMs) {
+        graph.temporaryRuleStore.activeFor(targetProfileId, nowMs)
+            .firstOrNull { it.isAppRule && it.value == packageName }
+    }
+    val liveRuleMode = state.phase == ConnPhase.CONNECTED &&
+        state.runningProfileId == targetProfileId &&
+        (state.activeMode ?: state.mode) == ProxyMode.RULE
     var preChangeExpanded by rememberSaveable(packageName) { mutableStateOf(false) }
     var infoExpanded by rememberSaveable(packageName) { mutableStateOf(false) }
     var confirmExclude by remember { mutableStateOf(false) }
@@ -400,6 +417,100 @@ internal fun AppRoutingSheet(
             color = c.red,
             modifier = Modifier.padding(start = 4.dp, top = 8.dp),
         )
+    }
+
+    // ---- Temporary App Policy (v1.3.0): 15m / 1h / this session, auto-reverts without mutating permanent rules
+    if (supported && (liveRuleMode || activeTempRule != null)) {
+        GroupTitle("临时策略 · 到期自动恢复", horizontal = 4.dp, top = 12.dp, bottom = 6.dp)
+        SheetPanel {
+            if (activeTempRule != null) {
+                val rem = com.wisp.core.policy.TemporaryRules.formatRemaining(activeTempRule.expiresAtMs, nowMs)
+                val targetLbl = com.wisp.core.policy.TemporaryRules.targetLabel(activeTempRule.target)
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    StatusPill(
+                        text = "临时$targetLbl",
+                        tone = if (activeTempRule.target == Targets.DIRECT) StatusTone.SUCCESS else StatusTone.ACCENT,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(rem, style = WispType.caption, color = c.mid, modifier = Modifier.weight(1f))
+                    if (tempBusy) {
+                        SmallSpinner(size = 16.dp)
+                    } else {
+                        RowAction("转为永久", onClick = {
+                            tempBusy = true; opError = null
+                            scope.launch {
+                                val r = graph.controller.temporaryCoordinator?.convertToPermanent(activeTempRule.id)
+                                tempBusy = false
+                                if (r?.ok != true) opError = r?.message ?: "转永久失败"
+                            }
+                        })
+                        Spacer(Modifier.width(12.dp))
+                        RowAction("结束", color = c.red, onClick = {
+                            tempBusy = true; opError = null
+                            scope.launch {
+                                val r = graph.controller.temporaryCoordinator?.revoke(activeTempRule.id)
+                                tempBusy = false
+                                if (r?.ok != true) opError = r?.message ?: "撤销失败"
+                            }
+                        })
+                    }
+                }
+            } else {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    WispSegment(
+                        options = listOf("15 分钟", "1 小时", "本次连接"),
+                        selectedIndex = tempDurationIdx,
+                        onSelect = { tempDurationIdx = it },
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    val durationMs = when (tempDurationIdx) {
+                        0 -> 15 * 60_000L
+                        1 -> 60 * 60_000L
+                        else -> null
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        com.wisp.app.ui.ChoiceChip(
+                            text = "临时直连",
+                            selected = false,
+                            enabled = !tempBusy && !busy,
+                            onClick = {
+                                tempBusy = true; opError = null
+                                scope.launch {
+                                    val r = graph.controller.temporaryCoordinator?.createForApp(
+                                        targetProfileId, packageName, Targets.DIRECT, durationMs, identity.label,
+                                    )
+                                    tempBusy = false
+                                    if (r?.ok != true) opError = r?.message ?: "设置临时直连失败"
+                                }
+                            },
+                        )
+                        com.wisp.app.ui.ChoiceChip(
+                            text = "临时代理",
+                            selected = false,
+                            enabled = !tempBusy && !busy,
+                            onClick = {
+                                tempBusy = true; opError = null
+                                scope.launch {
+                                    val r = graph.controller.temporaryCoordinator?.createForApp(
+                                        targetProfileId, packageName, PolicyTargets.PROXY, durationMs, identity.label,
+                                    )
+                                    tempBusy = false
+                                    if (r?.ok != true) opError = r?.message ?: "设置临时代理失败"
+                                }
+                            },
+                        )
+                        if (tempBusy) SmallSpinner(size = 16.dp)
+                    }
+                }
+            }
+        }
     }
 
     // One-tap close active/stale connections + promote-to-global + restore-to-default.

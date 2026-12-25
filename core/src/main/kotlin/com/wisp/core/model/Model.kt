@@ -155,6 +155,7 @@ object RuleTypes {
     const val GEOIP = "GEOIP"
     const val GEOSITE = "GEOSITE"
     const val RULE_SET = "RULE_SET"
+    const val PACKAGE_NAME = "PACKAGE_NAME"
     const val MATCH = "MATCH"
     val ALL = setOf(
         DOMAIN, DOMAIN_SUFFIX, DOMAIN_KEYWORD, IP_CIDR, IP_CIDR6,

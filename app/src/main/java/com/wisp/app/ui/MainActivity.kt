@@ -48,6 +48,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleExternalIntent(incoming: Intent?) {
+        val shortcutAction = incoming?.getStringExtra(com.wisp.app.shortcut.ShortcutCommandBus.EXTRA_SHORTCUT_ACTION)
+        if (!shortcutAction.isNullOrBlank()) {
+            com.wisp.app.shortcut.ShortcutCommandBus.submit(shortcutAction)
+            incoming.removeExtra(com.wisp.app.shortcut.ShortcutCommandBus.EXTRA_SHORTCUT_ACTION)
+            return
+        }
         val extracted = IncomingImportBus.extract(incoming) ?: return
         IncomingImportBus.submit(extracted)
         // Prevent activity recreation from re-delivering the same external import.

@@ -829,11 +829,13 @@ class ProfileRepository(
         temporaryRules: List<com.wisp.core.policy.TemporaryException>? = null,
         globalPolicy: ProfilePolicy? = null,
         customRuleSets: List<com.wisp.core.policy.CustomRuleSet>? = null,
+        sceneAppOverrides: Map<String, String> = emptyMap(),
+        sceneName: String? = null,
     ): CompiledRuntime = compileWith(
         config, manifest, mode, settings, selections, slot,
         scheme = scheme, policy = policy, adSettings = adSettings,
         temporaryRules = temporaryRules, globalPolicy = globalPolicy,
-        customRuleSets = customRuleSets,
+        customRuleSets = customRuleSets, sceneAppOverrides = sceneAppOverrides, sceneName = sceneName,
     )
 
     /** Only for an inactive slot: never overwrite the current service's rules or cache. */
@@ -863,6 +865,8 @@ class ProfileRepository(
         temporaryRules: List<com.wisp.core.policy.TemporaryException>? = null,
         globalPolicy: ProfilePolicy? = null,
         customRuleSets: List<com.wisp.core.policy.CustomRuleSet>? = null,
+        sceneAppOverrides: Map<String, String> = emptyMap(),
+        sceneName: String? = null,
     ): CompiledRuntime = withContext(Dispatchers.Default) {
         val entries = resources.readEntries(manifest)
         val geoip = LinkedHashMap<String, ByteArray>()
@@ -899,6 +903,8 @@ class ProfileRepository(
             temporaryRules = temporaryRules ?: temporaryRuleStore?.activeFor(config.id).orEmpty(),
             globalPolicy = globalPolicy ?: policyStore.globalPolicy(),
             customRuleSets = effectiveCustomSets,
+            sceneAppOverrides = sceneAppOverrides,
+            sceneName = sceneName,
         )
         CompiledRuntime(appliedConfig, slot, result.configJson, result.ruleSetFiles, result.warnings, result.appliedPolicy)
     }

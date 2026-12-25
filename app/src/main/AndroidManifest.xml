@@ -86,6 +86,13 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".shortcut.ShortcutActionActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <service
             android:name=".service.WispVpnService"
             android:exported="false"

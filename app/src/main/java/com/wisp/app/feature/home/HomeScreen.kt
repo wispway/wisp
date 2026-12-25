@@ -3,7 +3,10 @@ package com.wisp.app.feature.home
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -44,9 +47,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -376,6 +383,20 @@ fun HomeScreen(
                 onDismiss = { graph.controller.dismissMissingNodeNotice() },
             )
         }
+        state.activeSceneNotice?.let { msg ->
+            Spacer(Modifier.height(12.dp))
+            Panel(padding = PaddingValues(0.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    StatusDot(tone = StatusTone.WARN, size = 7.dp)
+                    Spacer(Modifier.width(9.dp))
+                    Text(msg, style = WispType.caption, color = c.warn, modifier = Modifier.weight(1f), maxLines = 2)
+                    RowAction("知道了", color = c.mid, onClick = { graph.controller.dismissSceneNotice() })
+                }
+            }
+        }
         if (live && (state.policyDirty || state.nodeDirty)) {
             Spacer(Modifier.height(12.dp))
             PolicyDirtyPanel(graph)
@@ -403,9 +424,15 @@ fun HomeScreen(
             modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            val routeSub = when {
+                live && state.activeSceneName != null && state.activeSceneOverridden -> "${state.activeSceneName} · 已覆盖"
+                live && state.activeSceneName != null -> "场景 · ${state.activeSceneName}"
+                live -> state.recovery.networkLabel ?: "已连接网络"
+                else -> summary?.name ?: config.name
+            }
             OutboundBentoCard(
-                modeLabel = "${state.mode.label()}模式",
-                networkLabel = if (live) (state.recovery.networkLabel ?: "已连接网络") else (summary?.name ?: config.name),
+                modeLabel = "${(if (live) state.activeMode ?: state.mode else state.mode).label()}模式",
+                networkLabel = routeSub,
                 active = live,
                 onClick = {
                     sheets.open(SheetSpec("home-route") { ctl -> RoutingSheet(graph, config.id, ctl) })
@@ -419,7 +446,7 @@ fun HomeScreen(
             )
         }
 
-        // ---- 3. Compact Control & Profile Card
+        // ---- 3. Compact Control Card (de-duplicated while running so Activity stays the centerpiece)
         Spacer(Modifier.height(12.dp))
         Panel(padding = PaddingValues(0.dp)) {
             WispRow(
@@ -442,20 +469,29 @@ fun HomeScreen(
                     })
                 },
             )
-            InsetDivider(start = 52.dp)
-            ConfigRow(
-                summary = summary,
-                config = config,
-                update = summary?.let { state.updates[it.id] },
-                onOpenProfiles = onOpenProfiles,
-                onRefresh = { summary?.let { graph.controller.updateProfileFromUi(it.id) } },
-                onRetryResources = { summary?.let { graph.controller.retryResourcesFromUi(it.id) } },
-            )
+            if (!live) {
+                InsetDivider(start = 52.dp)
+                ConfigRow(
+                    summary = summary,
+                    config = config,
+                    update = summary?.let { state.updates[it.id] },
+                    onOpenProfiles = onOpenProfiles,
+                    onRefresh = { summary?.let { graph.controller.updateProfileFromUi(it.id) } },
+                    onRetryResources = { summary?.let { graph.controller.retryResourcesFromUi(it.id) } },
+                )
+            }
         }
     }
 }
 
-/** Surge 6-inspired signature Slide-or-Tap Start Card with real drag physics and instant tap support. */
+/**
+ * Surge 6-inspired signature Slide-or-Tap Charging Start Card (v1.3.0):
+ * - Tight, continuous copy ("滑动或轻触启动") with zero awkward gap.
+ * - Spatial wipe mask trailing the thumb edge: crossed text dissolves smoothly with a soft feather
+ *   while untouched text ahead remains crisp.
+ * - Luminous charging energy track expands behind the thumb and locks into Surge emerald with
+ *   haptic feedback once crossing the launch threshold; tapping triggers a 190ms charge burst.
+ */
 @Composable
 private fun SlideToStartCard(
     profileName: String,
@@ -465,88 +501,214 @@ private fun SlideToStartCard(
     val c = LocalWispColors.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     val dragX = remember { Animatable(0f) }
+    var launching by remember { mutableStateOf(false) }
+    var crossedThreshold by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(22.dp)
 
     Panel(padding = PaddingValues(0.dp), shape = shape) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .rowPressFeedback(onClick = onStart)
-                .padding(horizontal = 12.dp, vertical = 12.dp),
+                .padding(horizontal = 10.dp, vertical = 10.dp),
         ) {
-            val handlePx = with(density) { 50.dp.toPx() }
-            val maxDragPx = (with(density) { maxWidth.toPx() } - handlePx).coerceAtLeast(1f)
+            val trackHeight = 56.dp
+            val handleSize = 50.dp
+            val insetDp = 3.dp
+            val totalW = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+            val handlePx = with(density) { handleSize.toPx() }
+            val insetPx = with(density) { insetDp.toPx() }
+            val maxDragPx = (totalW - handlePx - insetPx * 2f).coerceAtLeast(1f)
             val progress = (dragX.value / maxDragPx).coerceIn(0f, 1f)
+            val charged = launching || progress >= 0.58f
+
+            val trailStartColor by animateColorAsState(
+                targetValue = if (charged) c.success.copy(alpha = if (c.dark) 0.24f else 0.16f)
+                else c.accent.copy(alpha = (0.10f + progress * 0.14f).coerceIn(0.10f, 0.26f)),
+                animationSpec = tween(160),
+                label = "chargeTrailStart",
+            )
+            val trailEndColor by animateColorAsState(
+                targetValue = if (charged) c.success.copy(alpha = if (c.dark) 0.56f else 0.40f)
+                else c.accent.copy(alpha = (0.24f + progress * 0.36f).coerceIn(0.24f, 0.62f)),
+                animationSpec = tween(160),
+                label = "chargeTrailEnd",
+            )
+            val handleTopColor by animateColorAsState(
+                targetValue = if (charged) c.success else Color(0xFF389CFF),
+                animationSpec = tween(160),
+                label = "handleTop",
+            )
+            val handleBottomColor by animateColorAsState(
+                targetValue = if (charged) c.success else c.accent,
+                animationSpec = tween(160),
+                label = "handleBottom",
+            )
+            val handleScale by animateFloatAsState(
+                targetValue = if (charged) 1.04f else 1f,
+                animationSpec = spring(dampingRatio = 0.7f, stiffness = 500f),
+                label = "handleScale",
+            )
+
+            fun triggerTapLaunch() {
+                if (launching) return
+                launching = true
+                scope.launch {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    dragX.animateTo(maxDragPx, tween(190, easing = FastOutSlowInEasing))
+                    onStart()
+                    kotlinx.coroutines.delay(140L)
+                    dragX.snapTo(0f)
+                    launching = false
+                    crossedThreshold = false
+                }
+            }
 
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp)
+                    .height(trackHeight)
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(if (c.dark) c.tile.copy(alpha = 0.65f) else c.fieldBg.copy(alpha = 0.72f))
+                    .rowPressFeedback(onClick = ::triggerTapLaunch, role = Role.Button, stateDescription = "滑动或轻触启动")
                     .pointerInput(maxDragPx) {
                         detectHorizontalDragGestures(
+                            onDragStart = {
+                                crossedThreshold = false
+                            },
                             onDragEnd = {
-                                if (dragX.value >= maxDragPx * 0.45f) {
-                                    onStart()
+                                if (launching) return@detectHorizontalDragGestures
+                                val reached = dragX.value >= maxDragPx * 0.58f
+                                if (reached) {
+                                    launching = true
+                                    scope.launch {
+                                        dragX.animateTo(maxDragPx, spring(dampingRatio = 0.85f, stiffness = 620f))
+                                        onStart()
+                                        kotlinx.coroutines.delay(140L)
+                                        dragX.snapTo(0f)
+                                        launching = false
+                                        crossedThreshold = false
+                                    }
+                                } else {
+                                    crossedThreshold = false
+                                    scope.launch { dragX.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = 460f)) }
                                 }
-                                scope.launch { dragX.animateTo(0f, spring(stiffness = 500f, dampingRatio = 0.85f)) }
                             },
                             onDragCancel = {
-                                scope.launch { dragX.animateTo(0f, spring(stiffness = 500f, dampingRatio = 0.85f)) }
+                                if (launching) return@detectHorizontalDragGestures
+                                crossedThreshold = false
+                                scope.launch { dragX.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = 460f)) }
                             },
                             onHorizontalDrag = { _, delta ->
-                                scope.launch {
-                                    dragX.snapTo((dragX.value + delta).coerceIn(0f, maxDragPx))
+                                if (launching) return@detectHorizontalDragGestures
+                                val next = (dragX.value + delta).coerceIn(0f, maxDragPx)
+                                val nowCrossed = next >= maxDragPx * 0.58f
+                                if (nowCrossed && !crossedThreshold) {
+                                    crossedThreshold = true
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                } else if (!nowCrossed && crossedThreshold) {
+                                    crossedThreshold = false
                                 }
+                                scope.launch { dragX.snapTo(next) }
                             },
                         )
                     },
                 contentAlignment = Alignment.CenterStart,
             ) {
-                // Center prompt that gently fades as handle slides across
+                // 1. Luminous charging energy track filling cleanly behind the thumb
+                val fillWidthPx = (insetPx + dragX.value + handlePx).coerceIn(handlePx + insetPx, totalW)
+                if (progress > 0.005f || launching) {
+                    val fillWidthDp = with(density) { fillWidthPx.toDp() }
+                    Box(
+                        modifier = Modifier
+                            .width(fillWidthDp)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(28.dp))
+                            .background(Brush.horizontalGradient(listOf(trailStartColor, trailEndColor))),
+                    )
+                }
+
+                // 2. Spatial wipe text layer: smoothly erased behind thumb edge, crisp ahead of thumb
+                val featherPx = with(density) { 30.dp.toPx() }
+                val wipeEdgePx = insetPx + dragX.value + handlePx * 0.86f
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 64.dp, end = 12.dp),
+                        .padding(start = 66.dp, end = 16.dp)
+                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                        .drawWithContent {
+                            drawContent()
+                            if (progress > 0.005f || launching) {
+                                val w = size.width.coerceAtLeast(1f)
+                                // Convert track-space wipeEdge into this Column's local coordinates (starts at 66dp)
+                                val localStartOffset = with(density) { 66.dp.toPx() }
+                                val localEdge = (wipeEdgePx - localStartOffset).coerceIn(0f, w + featherPx)
+                                if (localEdge > 0.5f) {
+                                    val clearStop = ((localEdge - featherPx) / w).coerceIn(0f, 1f)
+                                    val solidStop = (localEdge / w).coerceIn(clearStop, 1f)
+                                    if (clearStop >= 0.999f) {
+                                        drawRect(color = Color.Transparent, blendMode = BlendMode.DstIn)
+                                    } else {
+                                        drawRect(
+                                            brush = Brush.horizontalGradient(
+                                                colorStops = arrayOf(
+                                                    0f to Color.Transparent,
+                                                    clearStop to Color.Transparent,
+                                                    solidStop to Color.Black,
+                                                    1f to Color.Black,
+                                                ),
+                                            ),
+                                            blendMode = BlendMode.DstIn,
+                                        )
+                                    }
+                                }
+                            }
+                        },
                     verticalArrangement = Arrangement.Center,
                 ) {
                     Text(
                         text = buildAnnotatedString {
                             withStyle(SpanStyle(color = c.ink, fontWeight = FontWeight.SemiBold)) { append("滑动或轻触") }
-                            withStyle(SpanStyle(color = c.accent, fontWeight = FontWeight.Bold)) { append(" 启动") }
+                            withStyle(SpanStyle(color = c.accent, fontWeight = FontWeight.SemiBold)) { append("启动") }
                         },
-                        style = WispType.bodyStrong.copy(fontSize = 16.5.sp),
+                        style = WispType.bodyStrong.copy(fontSize = 16.sp, letterSpacing = 0.sp),
                         maxLines = 1,
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
                         "$profileName · $nodeLabel",
                         style = WispType.caption,
-                        color = c.mid.copy(alpha = (1f - progress * 0.8f).coerceIn(0.2f, 1f)),
+                        color = c.mid,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
 
-                // Vivid gradient circular starter handle
+                // 3. Tactile circular starter handle with luminous charge feedback
                 Box(
                     modifier = Modifier
-                        .offset { IntOffset(dragX.value.roundToInt(), 0) }
-                        .size(50.dp)
-                        .shadow(6.dp, CircleShape, ambientColor = c.accent.copy(alpha = 0.35f), spotColor = c.accent.copy(alpha = 0.35f))
+                        .offset { IntOffset((insetPx + dragX.value).roundToInt(), 0) }
+                        .graphicsLayer {
+                            scaleX = handleScale
+                            scaleY = handleScale
+                        }
+                        .size(handleSize)
+                        .shadow(
+                            elevation = if (charged) 10.dp else 6.dp,
+                            shape = CircleShape,
+                            ambientColor = (if (charged) c.success else c.accent).copy(alpha = 0.42f),
+                            spotColor = (if (charged) c.success else c.accent).copy(alpha = 0.42f),
+                        )
                         .clip(CircleShape)
-                        .background(
-                            Brush.linearGradient(
-                                listOf(Color(0xFF3399FF), c.accent),
-                            ),
-                        ),
+                        .background(Brush.linearGradient(listOf(handleTopColor, handleBottomColor))),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        WispIcons.ArrowRight,
+                        if (charged) WispIcons.Check else WispIcons.ArrowRight,
                         contentDescription = "启动代理",
                         tint = Color.White,
-                        modifier = Modifier.size(22.dp),
+                        modifier = Modifier.size(21.dp),
                     )
                 }
             }

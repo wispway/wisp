@@ -1,7 +1,11 @@
 package com.wisp.app.feature.proxy
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -370,17 +374,31 @@ internal fun SurgeNodeTile(
     onMore: (() -> Unit)? = null,
 ) {
     val c = LocalWispColors.current
+    val haptic = LocalHapticFeedback.current
     val shape = RoundedCornerShape(if (nested) 14.dp else 18.dp)
-    val bg = when {
-        selected -> c.tileSelected
-        nested -> c.tile
-        else -> c.panel
-    }
-    val borderColor = when {
-        selected -> c.accent.copy(alpha = if (c.dark) 0.55f else 0.36f)
-        nested -> c.cardBorder
-        else -> c.cardBorder
-    }
+    val bg by animateColorAsState(
+        targetValue = when {
+            selected -> c.tileSelected
+            nested -> c.tile
+            else -> c.panel
+        },
+        animationSpec = tween(180),
+        label = "tileBg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            selected -> c.accent.copy(alpha = if (c.dark) 0.58f else 0.38f)
+            nested -> c.cardBorder
+            else -> c.cardBorder
+        },
+        animationSpec = tween(180),
+        label = "tileBorder",
+    )
+    val titleColor by animateColorAsState(
+        targetValue = if (selected) c.accent else c.ink,
+        animationSpec = tween(180),
+        label = "tileTitle",
+    )
     val borderWidth = if (selected) 1.dp else 0.5.dp
 
     Box(
@@ -389,7 +407,10 @@ internal fun SurgeNodeTile(
             .background(bg)
             .border(borderWidth, borderColor, shape)
             .rowPressFeedback(
-                onClick = onClick,
+                onClick = {
+                    if (!selected) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                },
                 role = Role.RadioButton,
                 stateDescription = if (selected) "已选中" else "未选中",
             )
@@ -403,7 +424,7 @@ internal fun SurgeNodeTile(
                         fontSize = 14.5.sp,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     ),
-                    color = if (selected) c.accent else c.ink,
+                    color = titleColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),

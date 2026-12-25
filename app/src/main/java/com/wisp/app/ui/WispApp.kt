@@ -139,11 +139,43 @@ fun WispApp(graph: AppGraph) {
     val summary = index.profiles.firstOrNull { it.id == index.currentId }
     var pendingImport by remember { mutableStateOf<com.wisp.app.feature.profiles.ImportKind?>(null) }
     val externalImport by com.wisp.app.feature.profiles.IncomingImportBus.pending.collectAsStateWithLifecycle()
+    val shortcutCmd by com.wisp.app.shortcut.ShortcutCommandBus.pending.collectAsStateWithLifecycle()
 
     LaunchedEffect(externalImport?.id) {
         if (externalImport != null) {
             tab = 1
         }
+    }
+    LaunchedEffect(shortcutCmd?.id, config?.id) {
+        val cmd = shortcutCmd ?: return@LaunchedEffect
+        when (cmd.action) {
+            com.wisp.app.shortcut.ShortcutCommandBus.ACTION_QUICK_NODES -> {
+                val cfg = config
+                if (cfg != null) {
+                    sheetController.open(
+                        SheetSpec("default-proxy") { ctl ->
+                            com.wisp.app.feature.proxy.DefaultProxyPicker(
+                                graph = graph,
+                                profileId = cfg.id,
+                                controller = ctl,
+                            )
+                        },
+                    )
+                } else {
+                    tab = 2
+                }
+            }
+            com.wisp.app.shortcut.ShortcutCommandBus.ACTION_SPEEDTEST -> {
+                tab = 0
+                graph.connectivityTester.testAll()
+            }
+            com.wisp.app.shortcut.ShortcutCommandBus.ACTION_CONNECT_WITH_CONSENT -> {
+                tab = 0
+                if (state.isPaused) graph.controller.resumeFromPause()
+                else if (state.phase == com.wisp.app.service.ConnPhase.DISCONNECTED) graph.controller.toggleConnection()
+            }
+        }
+        com.wisp.app.shortcut.ShortcutCommandBus.consume(cmd.id)
     }
 
     CompositionLocalProvider(LocalWispGlassState provides glassState) {

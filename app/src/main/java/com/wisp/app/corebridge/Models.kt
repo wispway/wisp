@@ -62,6 +62,7 @@ interface CoreEventListener {
     fun onGroups(groups: List<CoreGroup>)
     fun onOutbounds(items: List<CoreGroupItem>)
     fun onConnections(connections: List<CoreConnection>)
+    fun onAppFlowSamples(samples: List<com.wisp.app.data.AppFlowSample>) = Unit
     fun onProxyTrafficConfirmed(nodeId: String) = Unit
     fun onLogs(lines: List<CoreLogLine>)
     fun onLogsCleared()

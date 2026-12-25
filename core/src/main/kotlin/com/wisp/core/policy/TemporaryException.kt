@@ -16,7 +16,7 @@ import kotlinx.serialization.Serializable
 data class TemporaryException(
     val id: String,
     val profileId: String,
-    /** RuleTypes.DOMAIN (exact domain) or RuleTypes.IP_CIDR (/32 or /128 literal). */
+    /** RuleTypes.DOMAIN, RuleTypes.IP_CIDR, or RuleTypes.PACKAGE_NAME (v1.3.0 temporary app policy). */
     val type: String,
     val value: String,
     /** Targets.DIRECT, Targets.REJECT or PolicyTargets.PROXY. */
@@ -25,6 +25,7 @@ data class TemporaryException(
     val expiresAtMs: Long? = null,
     val sessionId: String = "",
 ) {
+    val isAppRule: Boolean get() = type == RuleTypes.PACKAGE_NAME
     fun isExpired(nowMs: Long): Boolean = expiresAtMs != null && nowMs >= expiresAtMs
 }
 
@@ -117,6 +118,53 @@ object TemporaryRules {
         )
     }
 
+    /**
+     * Builds a temporary per-app routing exception (v1.3.0).
+     * Applies only in rule mode, takes priority over permanent app policies, and expires automatically.
+     */
+    fun createForApp(
+        id: String,
+        profileId: String,
+        packageName: String,
+        target: String,
+        nowMs: Long,
+        expiresAtMs: Long?,
+        sessionId: String,
+    ): TemporaryException? {
+        if (profileId.isBlank() || id.isBlank()) return null
+        if (target !in allowedTargets) return null
+        if (expiresAtMs != null && expiresAtMs <= nowMs) return null
+        val clean = packageName.trim()
+        if (clean.isEmpty() || clean.length > 255) return null
+        if (!clean.matches(Regex("^[a-zA-Z0-9._-]+$"))) return null
+        return TemporaryException(
+            id = id,
+            profileId = profileId,
+            type = RuleTypes.PACKAGE_NAME,
+            value = clean,
+            target = target,
+            port = null,
+            expiresAtMs = expiresAtMs,
+            sessionId = sessionId,
+        )
+    }
+
+    /** Formats remaining validity for UI pills (e.g. "本次连接", "剩余 15 分", "剩余 1 时 20 分"). */
+    fun formatRemaining(expiresAtMs: Long?, nowMs: Long): String {
+        if (expiresAtMs == null) return "本次连接"
+        val remMs = (expiresAtMs - nowMs).coerceAtLeast(0L)
+        val totalMin = (remMs + 59_999L) / 60_000L
+        return when {
+            totalMin <= 1L -> "不足 1 分"
+            totalMin < 60L -> "剩余 $totalMin 分"
+            else -> {
+                val h = totalMin / 60L
+                val m = totalMin % 60L
+                if (m == 0L) "剩余 $h 小时" else "剩余 $h 时 $m 分"
+            }
+        }
+    }
+
     /** Active rules for one profile: timed items by absolute expiry, session items by current VPN session token. */
     fun activeFor(
         all: List<TemporaryException>,
@@ -135,9 +183,9 @@ object TemporaryRules {
         else -> target
     }
 
-    /** Converts to a permanent personal rule; port-restricted items cannot be widened silently. */
+    /** Converts host/IP exceptions to a permanent personal rule; app rules convert via PolicyStore app policies. */
     fun toPersonalRule(item: TemporaryException, newId: String): PersonalRule? {
-        if (item.port != null) return null
+        if (item.port != null || item.isAppRule) return null
         return PersonalRule(id = newId, type = item.type, value = item.value, target = item.target, enabled = true)
     }
 }

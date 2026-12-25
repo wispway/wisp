@@ -122,6 +122,56 @@ class TemporaryRuleCoordinator(
         Outcome(true)
     }
 
+    /** Creates or replaces a temporary per-app routing override (15m / 1h / this VPN session). */
+    suspend fun createForApp(
+        profileId: String,
+        packageName: String,
+        target: String,
+        durationMs: Long?,
+        appLabel: String? = null,
+    ): Outcome = mutex.withLock {
+        val ctx = host.activeContext()
+            ?: return@withLock Outcome(false, "请先连接后再设置临时应用策略")
+        if (!ctx.isRuleMode) return@withLock Outcome(false, "临时应用策略仅在规则模式生效")
+        if (ctx.profileId != profileId) return@withLock Outcome(false, "只能为当前运行的配置设置临时策略")
+        if (ctx.sessionId != store.currentSessionToken() || store.currentSessionToken().isEmpty()) {
+            return@withLock Outcome(false, "当前会话已变更，请重试")
+        }
+        val now = clock()
+        val expiresAt = durationMs?.let { now + it }
+        val id = "ta_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val item = TemporaryRules.createForApp(
+            id = id,
+            profileId = profileId,
+            packageName = packageName,
+            target = target,
+            nowMs = now,
+            expiresAtMs = expiresAt,
+            sessionId = ctx.sessionId,
+        ) ?: return@withLock Outcome(false, "应用包名或策略目标无效")
+
+        val candidate = store.activeFor(profileId, now).filterNot {
+            it.type == item.type && it.value == item.value
+        } + item
+        val basePolicy = policyStore.policyFor(profileId)
+        val prevTempSnapshot = store.items.value
+        var wroteTemp = false
+        val ok = runCatching {
+            host.applyCandidate(ctx.epoch, profileId, candidate, basePolicy) {
+                check(store.upsert(item)) { "临时应用策略写入失败" }
+                wroteTemp = true
+            }
+        }.getOrDefault(false)
+        if (!ok) {
+            if (wroteTemp) restore(profileId, prevTempSnapshot)
+            return@withLock Outcome(false, "内核未能应用临时策略，已保留原设置")
+        }
+        val name = appLabel?.takeIf { it.isNotBlank() } ?: item.value
+        val dur = TemporaryRules.formatRemaining(expiresAt, now)
+        host.log("已启用临时应用策略：$name → ${TemporaryRules.targetLabel(item.target)}（$dur）", false)
+        Outcome(true)
+    }
+
     suspend fun revoke(id: String): Outcome = mutex.withLock {
         val existing = store.items.value.firstOrNull { it.id == id } ?: return@withLock Outcome(true)
         val ctx = host.activeContext()
@@ -152,14 +202,43 @@ class TemporaryRuleCoordinator(
     suspend fun convertToPermanent(id: String): Outcome = mutex.withLock {
         val existing = store.items.value.firstOrNull { it.id == id } ?: return@withLock Outcome(false, "例外已失效")
         if (store.activeFor(existing.profileId, clock()).none { it.id == id }) return@withLock Outcome(false, "例外已失效")
-        val personal = TemporaryRules.toPersonalRule(
-            existing, "pr_${UUID.randomUUID().toString().replace("-", "").take(14)}",
-        ) ?: return@withLock Outcome(false, "带端口限制的临时例外不能直接转永久（会扩大匹配范围）")
         val ctx = host.activeContext()
         val liveForCurrent = ctx != null && ctx.isRuleMode && ctx.profileId == existing.profileId
         val basePolicy = policyStore.policyFor(existing.profileId)
         val snapshot = store.items.value
         val candidate = store.activeFor(existing.profileId).filterNot { it.id == id }
+
+        if (existing.isAppRule) {
+            val prevApps = basePolicy.appPolicies
+            val nextApps = prevApps + (existing.value to existing.target)
+            val next = basePolicy.copy(appPolicies = nextApps)
+            var wroteApp = false
+            var removed = false
+            suspend fun commitApp() {
+                check(!existing.isExpired(clock()))
+                check(policyStore.replaceAppPolicies(existing.profileId, prevApps, nextApps))
+                wroteApp = true
+                check(store.remove(id))
+                removed = true
+            }
+            val ok = runCatching {
+                if (liveForCurrent) host.applyCandidate(ctx!!.epoch, existing.profileId, candidate, next) { commitApp() }
+                else withContext(NonCancellable) { commitApp(); true }
+            }.getOrDefault(false)
+            if (!ok) {
+                withContext(NonCancellable) {
+                    if (wroteApp) policyStore.replaceAppPolicies(existing.profileId, nextApps, prevApps)
+                    if (removed) restore(existing.profileId, snapshot)
+                }
+                return@withLock Outcome(false, "转为永久策略失败")
+            }
+            host.log("临时应用策略已转为永久策略：${existing.value}", false)
+            return@withLock Outcome(true)
+        }
+
+        val personal = TemporaryRules.toPersonalRule(
+            existing, "pr_${UUID.randomUUID().toString().replace("-", "").take(14)}",
+        ) ?: return@withLock Outcome(false, "带端口限制的临时例外不能直接转永久（会扩大匹配范围）")
         // Preserve the exception's precedence over existing broad personal rules.
         val next = basePolicy.copy(personalRules = listOf(personal) + basePolicy.personalRules)
         var wrotePersonal = false

@@ -149,6 +149,8 @@ fun translateRuleReason(
             cond is PolicyCondition.AppPackage && cond.packageName == pkg
         }
         return when (entry?.layer) {
+            PolicyLayer.TEMPORARY -> RuleReason(entry.source, HitLayer.TEMPORARY, raw)
+            PolicyLayer.SCENE -> RuleReason(entry.source, HitLayer.APP_POLICY, raw)
             PolicyLayer.APP -> RuleReason(
                 if (entry.scope == com.wisp.core.policy.PolicyScope.GLOBAL) "通用应用分流" else "应用分流",
                 HitLayer.APP_POLICY,
@@ -562,6 +564,14 @@ fun verifyAppRouting(
         summarizeExits(postChange, config, fromRecentOnly = postChange.isNotEmpty())
     }
 
+    val appliedTempAppEntry = appliedPolicy?.entries?.firstOrNull { e ->
+        val cond = e.condition
+        e.layer == PolicyLayer.TEMPORARY && cond is PolicyCondition.AppPackage && cond.packageName == packageName
+    }
+    val appliedSceneAppEntry = appliedPolicy?.entries?.firstOrNull { e ->
+        val cond = e.condition
+        e.layer == PolicyLayer.SCENE && cond is PolicyCondition.AppPackage && cond.packageName == packageName
+    }
     val appliedAppEntry = appliedPolicy?.entries?.firstOrNull { e ->
         val cond = e.condition
         e.layer == PolicyLayer.APP && cond is PolicyCondition.AppPackage && cond.packageName == packageName
@@ -572,6 +582,8 @@ fun verifyAppRouting(
     }
 
     val expectedTarget: PolicyTarget? = when {
+        appliedTempAppEntry != null -> appliedTempAppEntry.target
+        appliedSceneAppEntry != null -> appliedSceneAppEntry.target
         normalizedRaw != null && config != null -> PolicyEngine.targetForRaw(config, normalizedRaw)
         normalizedRaw == Targets.DIRECT -> PolicyTarget.DIRECT
         normalizedRaw == Targets.REJECT -> PolicyTarget.REJECT
@@ -587,6 +599,7 @@ fun verifyAppRouting(
 
     val appliedMatchesConfigured: Boolean = when {
         !isLive || mode != ProxyMode.RULE || appliedPolicy == null -> false
+        appliedTempAppEntry != null || appliedSceneAppEntry != null -> true
         normalizedRaw == null -> appliedAppEntry == null
         configuredTargetMissing -> appliedAppEntry?.fallback == true
         else -> appliedAppEntry != null && appliedAppEntry.target == expectedTarget && !appliedAppEntry.fallback
@@ -599,6 +612,8 @@ fun verifyAppRouting(
         mode == ProxyMode.DIRECT -> "直连模式（未接管）"
         !inVpnScope -> "不经 VPN（始终直连）"
         mode == ProxyMode.GLOBAL -> "默认代理（全局模式）"
+        appliedTempAppEntry != null -> "${PolicyEngine.targetLabel(config, appliedTempAppEntry.target)}（临时策略）"
+        appliedSceneAppEntry != null -> "${PolicyEngine.targetLabel(config, appliedSceneAppEntry.target)}（网络场景）"
         appliedAppEntry != null -> {
             if (appliedAppEntry.fallback) "默认代理（原目标失效）"
             else PolicyEngine.targetLabel(config, appliedAppEntry.target)

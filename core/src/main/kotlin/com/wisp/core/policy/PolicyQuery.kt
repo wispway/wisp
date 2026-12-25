@@ -44,6 +44,8 @@ object PolicyQuery {
         temporaryRules: List<TemporaryException> = emptyList(),
         globalPolicy: ProfilePolicy = ProfilePolicy(),
         customRuleSets: List<CustomRuleSet> = emptyList(),
+        sceneAppOverrides: Map<String, String> = emptyMap(),
+        sceneName: String? = null,
     ): PolicyQueryResult {
         if (config == null) return PolicyQueryResult(error = "没有可用配置")
         val raw = normalizeQueryHost(input.host) ?: return PolicyQueryResult(error = "请输入域名或 IP")
@@ -85,7 +87,8 @@ object PolicyQuery {
             return PolicyQueryResult(error = "虚拟 IP 无法判断走向，请查询原域名")
         }
         val effective = appliedPolicy ?: PolicyEngine.build(
-            config, scheme, policy, adSettings, data, settings.appRoutingSupported, temporaryRules, globalPolicy, customRuleSets,
+            config, scheme, policy, adSettings, data, settings.appRoutingSupported,
+            temporaryRules, globalPolicy, customRuleSets, sceneAppOverrides, sceneName,
         )
 
         // 1. Ad layer: allow list only skips this layer; then custom reject, then built-in reject.

@@ -114,6 +114,13 @@ data class RunState(
     val pauseProfileName: String? = null,
     /** Shown on Home when a subscription update removes the user's previously active node. */
     val missingNodeNotice: com.wisp.app.data.MissingNodeNotice? = null,
+    /** Currently matched network automation scene (v1.3.0), null when none matched or automation off. */
+    val activeSceneId: String? = null,
+    val activeSceneName: String? = null,
+    /** True while user temporarily overrode the active scene on the current network; clears on leave. */
+    val activeSceneOverridden: Boolean = false,
+    /** Non-intrusive fallback notice when a scene's bound node disappeared. */
+    val activeSceneNotice: String? = null,
 ) {
     val isPaused: Boolean get() = phase == ConnPhase.DISCONNECTED && pausedUntilMs != null
     fun policyGeneration(pkg: String?): Int? = pkg?.let { appPolicyAppliedGen[it] } ?: rulesAppliedGen

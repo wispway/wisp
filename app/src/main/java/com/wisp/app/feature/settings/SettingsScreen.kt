@@ -43,6 +43,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.unit.sp
 import com.wisp.app.BuildConfig
 import com.wisp.app.data.AppEntry
@@ -92,6 +93,17 @@ fun SettingsScreen(
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
     var showRuntime by rememberSaveable { mutableStateOf(false) }
     var showPolicyTransfer by rememberSaveable { mutableStateOf(false) }
+    var showNetworkScenes by rememberSaveable { mutableStateOf(false) }
+    val sceneState by graph.networkSceneStore.state.collectAsStateWithLifecycle()
+    if (showNetworkScenes) {
+        NetworkScenesScreen(
+            graph = graph,
+            state = state,
+            sheets = sheets,
+            onBack = { showNetworkScenes = false },
+        )
+        return
+    }
     if (showDiagnostics) {
         DiagnosticsScreen(graph = graph, onBack = { showDiagnostics = false })
         return
@@ -172,38 +184,18 @@ fun SettingsScreen(
         }
 
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
-            ToggleRow(
-                title = "按网络自动分流",
-                leading = { RowSymbol(WispIcons.Wifi, tint = c.mid) },
-                checked = settings.networkAutoScheme,
-                onChange = { on ->
-                    scope.launch {
-                        graph.settingsStore.setNetworkAutoScheme(on)
-                    }
-                },
-            )
-            if (settings.networkAutoScheme) {
-                InsetDivider(start = 52.dp)
-                WispRow(
-                    title = "Wi-Fi 分流方案",
-                    value = if (settings.wifiSchemeMap.isEmpty()) "未指定" else "${settings.wifiSchemeMap.size} 条",
-                    onClick = {
-                        sheets.open(SheetSpec("settings-wifi-scheme") { ctl ->
-                            WifiSchemeSheet(graph = graph, settings = settings, controller = ctl)
-                        })
-                    },
-                )
-                InsetDivider(start = 16.dp)
-                WispRow(
-                    title = "蜂窝网络方案",
-                    value = settings.cellularScheme?.let { com.wisp.core.policy.Scheme.label(it) } ?: "沿用默认方案",
-                    onClick = {
-                        sheets.open(SheetSpec("settings-cellular-scheme") { ctl ->
-                            CellularSchemeSheet(graph = graph, settings = settings, controller = ctl)
-                        })
-                    },
-                )
+            val sceneValue = when {
+                !sceneState.enabled -> "已关闭"
+                state.activeSceneName != null -> state.activeSceneName!!
+                sceneState.scenes.isEmpty() -> "未配置"
+                else -> "${sceneState.scenes.count { it.enabled }} 个场景"
             }
+            WispRow(
+                title = "网络场景",
+                value = sceneValue,
+                leading = { RowSymbol(WispIcons.Wifi, tint = c.mid) },
+                onClick = { showNetworkScenes = true },
+            )
             InsetDivider(start = 52.dp)
             WispRow(
                 title = "网络与运行",

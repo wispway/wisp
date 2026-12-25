@@ -53,6 +53,12 @@ class CoreBridge(private val context: Context) {
     private var observeConnections = false
 
     @Volatile
+    private var collectAppUsage = false
+
+    @Volatile
+    private var lastAppUsageSampleAtMs = 0L
+
+    @Volatile
     private var trafficProofTarget: TrafficProofTarget? = null
 
     @Volatile
@@ -72,6 +78,14 @@ class CoreBridge(private val context: Context) {
         if (next != null && !observeConnections) {
             Thread({ runCatching { emitConnectionsSnapshot(gen) } }, "wisp-traffic-proof").start()
         }
+    }
+
+    /**
+     * Enables throttled (every 3s) zero-domain per-app byte aggregation while the screen is ON
+     * and the UI is backgrounded. Disabled immediately when screen turns off or Doze activates.
+     */
+    fun setCollectAppUsage(enabled: Boolean) {
+        collectAppUsage = enabled
     }
 
     /**
@@ -106,6 +120,18 @@ class CoreBridge(private val context: Context) {
                 }
                 return
             }
+            if (collectAppUsage) {
+                val now = System.currentTimeMillis()
+                if (now - lastAppUsageSampleAtMs >= 3_000L) {
+                    lastAppUsageSampleAtMs = now
+                    val samples = collectAppFlowSamplesLocked(connections)
+                    if (samples.isNotEmpty()) {
+                        synchronized(clientLock) {
+                            if (generation == clientGeneration.get()) listener?.onAppFlowSamples(samples)
+                        }
+                    }
+                }
+            }
             val watch = trafficProofTarget ?: return
             if (hasFreshProxyTrafficLocked(connections, watch)) {
                 synchronized(clientLock) {
@@ -116,6 +142,47 @@ class CoreBridge(private val context: Context) {
                 }
             }
         }
+    }
+
+    /** Minimal screen-on background sweep: reads only byte counters & single package name (zero domains). */
+    private fun collectAppFlowSamplesLocked(connections: Connections): List<com.wisp.app.data.AppFlowSample> {
+        connections.filterState(Libbox.ConnectionStateAll.toInt())
+        val out = mutableListOf<com.wisp.app.data.AppFlowSample>()
+        val iterator = connections.iterator()
+        while (iterator.hasNext()) {
+            val c = iterator.next() ?: continue
+            val inbound = c.getInbound() ?: ""
+            if (ProbeSpec.isInternalTag(inbound)) continue
+            val id = c.getID() ?: continue
+            val up = c.getUplinkTotal()
+            val down = c.getDownlinkTotal()
+            if (up <= 0L && down <= 0L) continue
+            val created = c.getCreatedAt().let { if (it in 1..9_999_999_999L) it * 1000 else it }
+            val closed = c.getClosedAt() > 0L
+            val outbound = c.getOutbound() ?: ""
+            val singlePkg: String? = runCatching {
+                val pi = c.getProcessInfo() ?: return@runCatching null
+                val pkgIt = pi.packageNames() ?: return@runCatching null
+                var first: String? = null
+                while (pkgIt.hasNext()) {
+                    val p = pkgIt.next()?.trim().orEmpty()
+                    if (p.isEmpty()) continue
+                    if (first == null) first = p
+                    else if (first != p) return@runCatching null // shared UID -> unattributed, never guess
+                }
+                first
+            }.getOrNull()
+            out += com.wisp.app.data.AppFlowSample(
+                key = "$id@$created",
+                packageName = singlePkg,
+                isDirect = com.wisp.app.data.AppUsageTracker.isDirectOutbound(outbound),
+                isReject = com.wisp.app.data.AppUsageTracker.isRejectOutbound(outbound),
+                upload = up,
+                download = down,
+                closed = closed,
+            )
+        }
+        return out
     }
 
     /** Lightweight background check avoiding ProcessInfo/package JNI calls and list allocation. */

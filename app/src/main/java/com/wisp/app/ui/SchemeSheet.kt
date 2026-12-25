@@ -42,11 +42,11 @@ fun RoutingSheet(graph: AppGraph, profileId: String, controller: SheetController
         if (state.mode == ProxyMode.RULE && index.currentId == profileId) {
             val saved = index.profiles.firstOrNull { it.id == profileId }?.scheme
             val current = Scheme.normalize(state.appliedPolicy?.scheme?.takeIf { live } ?: saved)
-            val auto = live && state.recovery.appliedOverrideScheme != null
+            val auto = live && (state.recovery.appliedOverrideScheme != null || (state.activeSceneName != null && !state.activeSceneOverridden))
             InsetDivider(16.dp)
             WispRow(
                 title = "分流方案",
-                value = Scheme.label(current) + if (auto) "  自动" else "",
+                value = Scheme.label(current) + if (auto) " · 自动" else "",
                 onClick = {
                     controller.replace(SheetSpec("home-scheme") { ctl ->
                         SchemeSheet(current, reload = live, onSelect = { chosen ->
@@ -55,6 +55,19 @@ fun RoutingSheet(graph: AppGraph, profileId: String, controller: SheetController
                         }, controller = ctl)
                     })
                 },
+            )
+        }
+        if (live && state.activeSceneName != null) {
+            InsetDivider(16.dp)
+            SheetRow(
+                title = "网络场景 · ${state.activeSceneName}",
+                subtitle = if (state.activeSceneOverridden) "已手动临时覆盖，离开该网络后自动恢复" else "当前按场景自动运行",
+                value = if (state.activeSceneOverridden) "立即恢复" else "生效中",
+                valueColor = if (state.activeSceneOverridden) c.accent else c.success,
+                onClick = if (state.activeSceneOverridden) ({
+                    controller.close()
+                    graph.controller.restoreActiveScene()
+                }) else null,
             )
         }
     }

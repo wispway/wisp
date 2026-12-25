@@ -111,6 +111,8 @@ class RunController(
     private val temporaryRuleStore: com.wisp.app.data.TemporaryRuleStore? = null,
     private val pauseScheduler: PauseScheduler? = null,
     private val customRuleSetService: com.wisp.app.data.CustomRuleSetService? = null,
+    private val appUsageStore: com.wisp.app.data.AppUsageStore? = null,
+    private val networkSceneStore: com.wisp.app.data.NetworkSceneStore? = null,
 ) : CoreEventListener {
     private val _state = MutableStateFlow(RunState())
     val state: StateFlow<RunState> = _state.asStateFlow()
@@ -122,6 +124,7 @@ class RunController(
     private val _traffic = MutableStateFlow(TrafficSnapshot())
     val traffic: StateFlow<TrafficSnapshot> = _traffic.asStateFlow()
     private val usageTracker = UsageTracker()
+    private val appUsageTracker = com.wisp.app.data.AppUsageTracker()
     private var usageTicks = 0
     @Volatile private var latestStatus: CoreStatus? = null
     @Volatile private var latestStatusAtMs: Long? = null
@@ -132,10 +135,21 @@ class RunController(
     private var widgetRateTicks = 0
     private var widgetSelections = emptyMap<String, String>()
     private var inspectors = 0
+    private var activeSceneAppOverrides: Map<String, String> = emptyMap()
+    private var activeSceneNameRuntime: String? = null
+    private var sceneManualOverrideKey: String? = null
+    private var lastSceneNetKey: String? = null
+    private var sceneEvalJob: Job? = null
+
+    private fun syncAppUsageCollection() {
+        val enabled = active != null && screenInteractive && deviceIdleSinceMs == null && !uiForeground && inspectors <= 0
+        bridge.setCollectAppUsage(enabled)
+    }
 
     fun setUiForeground(foreground: Boolean) {
         uiForeground = foreground
         bridge.setObserveConnections(foreground || inspectors > 0)
+        syncAppUsageCollection()
         if (foreground && _state.value.phase == ConnPhase.CONNECTED) {
             connections.expireRecent()
             _traffic.value = trafficSampler.snapshot()
@@ -147,6 +161,7 @@ class RunController(
         inspectors++
         try {
             bridge.setObserveConnections(true)
+            syncAppUsageCollection()
             combine(connections.allActive, connections.recentClosed, connections.window) { active, closed, id ->
                 Triple(active, closed, id)
             }.takeWhile { it.third == window && connections.window.value == window }
@@ -154,6 +169,7 @@ class RunController(
         } finally {
             inspectors--
             bridge.setObserveConnections(uiForeground || inspectors > 0)
+            syncAppUsageCollection()
         }
     }
 
@@ -173,6 +189,7 @@ class RunController(
         } else {
             screenOffSinceMs = null
         }
+        syncAppUsageCollection()
         groupSelectionCoordinator?.setPowerState(interactive = screenInteractive, idle = deviceIdle)
         val wokeFromDoze = prevIdleStart != null && !deviceIdle
         val wokeScreen = prevScreenOffStart != null && screenInteractive
@@ -358,6 +375,8 @@ class RunController(
             repository.compileRuntime(
                 session.profile.config, session.profile.manifest, session.mode, eff,
                 session.selections, session.compiled.slot.alternate(), scheme = targetScheme,
+                sceneAppOverrides = activeSceneAppOverrides,
+                sceneName = activeSceneNameRuntime,
             )
         } catch (ce: CancellationException) {
             throw ce
@@ -438,6 +457,8 @@ class RunController(
                     session.profile.config, session.profile.manifest, session.mode, session.effective,
                     session.selections, session.compiled.slot.alternate(), scheme = appliedScheme,
                     policy = candidatePolicy, temporaryRules = candidateTemp,
+                    sceneAppOverrides = activeSceneAppOverrides,
+                    sceneName = activeSceneNameRuntime,
                 )
             } catch (ce: CancellationException) {
                 throw ce
@@ -526,6 +547,8 @@ class RunController(
                     session.profile.config, session.profile.manifest, session.mode, session.effective,
                     session.selections, session.compiled.slot.alternate(), scheme = appliedScheme,
                     policy = candidatePolicy, temporaryRules = activeTemp,
+                    sceneAppOverrides = activeSceneAppOverrides,
+                    sceneName = activeSceneNameRuntime,
                 )
             } catch (ce: CancellationException) {
                 throw ce
@@ -739,7 +762,13 @@ class RunController(
                 }
             }
             scope.launch {
-                rc.state.collect { r -> _state.update { st -> if (st.recovery == r) st else st.copy(recovery = r) } }
+                rc.state.collect { r ->
+                    val prevLabel = _state.value.recovery.networkLabel
+                    _state.update { st -> if (st.recovery == r) st else st.copy(recovery = r) }
+                    if (prevLabel != r.networkLabel && _state.value.phase == ConnPhase.CONNECTED) {
+                        scheduleSceneEvaluation("网络变化")
+                    }
+                }
             }
             scope.launch {
                 var prev: Triple<Boolean, Map<String, String>, String?>? = null
@@ -747,6 +776,39 @@ class RunController(
                     val cur = Triple(s.networkAutoScheme, s.wifiSchemeMap, s.cellularScheme)
                     if (prev != null && prev != cur) rc.notifySettingsChanged()
                     prev = cur
+                }
+            }
+        }
+        networkSceneStore?.let { store ->
+            scope.launch {
+                var first = true
+                store.state.collect {
+                    if (first) {
+                        first = false
+                    } else {
+                        scheduleSceneEvaluation("场景配置更新")
+                    }
+                }
+            }
+        }
+        scope.launch {
+            _state.map { it.phase to it.pausedUntilMs }.distinctUntilChanged().collect {
+                com.wisp.app.shortcut.WispShortcuts.sync(app, _state.value)
+                syncAppUsageCollection()
+                if (_state.value.phase == ConnPhase.CONNECTED) {
+                    scheduleSceneEvaluation("会话已建立")
+                } else if (_state.value.phase == ConnPhase.DISCONNECTED) {
+                    activeSceneAppOverrides = emptyMap()
+                    activeSceneNameRuntime = null
+                    sceneManualOverrideKey = null
+                    _state.update {
+                        it.copy(
+                            activeSceneId = null,
+                            activeSceneName = null,
+                            activeSceneOverridden = false,
+                            activeSceneNotice = null,
+                        )
+                    }
                 }
             }
         }
@@ -809,6 +871,7 @@ class RunController(
                     if (usageTicks >= USAGE_FLUSH_TICKS) {
                         usageTicks = 0
                         if (usageStore.isDirty()) runCatching { usageStore.flush() }
+                        if (appUsageStore?.isDirty() == true) runCatching { appUsageStore.flush() }
                     }
                     widgetRateTicks++
                     if (widgetRateTicks >= 3) {
@@ -884,20 +947,177 @@ class RunController(
         latestStatusAtMs = null
         trafficSampler.reset()
         _traffic.value = TrafficSnapshot()
-        if (reloading) usageTracker.rebase() else usageTracker.endSession()
+        if (reloading) {
+            usageTracker.rebase()
+        } else {
+            usageTracker.endSession()
+            appUsageTracker.resetSession()
+        }
         usageTicks = 0
         if (usageStore.isDirty()) scope.launch { runCatching { usageStore.flush() } }
+        if (appUsageStore?.isDirty() == true) scope.launch { runCatching { appUsageStore.flush() } }
     }
 
     fun dismissMissingNodeNotice() {
         _state.update { it.copy(missingNodeNotice = null) }
     }
 
+    fun dismissSceneNotice() {
+        _state.update { it.copy(activeSceneNotice = null) }
+    }
+
+    /** Clears manual temporary override on the current network and immediately re-applies matched scene. */
+    fun restoreActiveScene() {
+        sceneManualOverrideKey = null
+        _state.update { it.copy(activeSceneOverridden = false) }
+        scheduleSceneEvaluation("恢复网络场景", debounceMs = 0L)
+    }
+
+    private fun markSceneManuallyOverridden() {
+        val currentSceneId = _state.value.activeSceneId ?: return
+        if (currentSceneId.isBlank()) return
+        val netKey = runCatching { networkEnv?.current()?.changeKey }.getOrNull() ?: lastSceneNetKey ?: return
+        sceneManualOverrideKey = netKey
+        _state.update { it.copy(activeSceneOverridden = true) }
+    }
+
+    private fun scheduleSceneEvaluation(reason: String, debounceMs: Long = 350L) {
+        if (networkSceneStore == null || networkEnv == null) return
+        sceneEvalJob?.cancel()
+        sceneEvalJob = scope.launch {
+            if (debounceMs > 0L) delay(debounceMs)
+            evaluateNetworkSceneLocked(reason)
+        }
+    }
+
+    private suspend fun evaluateNetworkSceneLocked(reason: String) = gate.withLock {
+        val store = networkSceneStore ?: return@withLock
+        val env = networkEnv ?: return@withLock
+        val session = active ?: return@withLock
+        if (_state.value.phase != ConnPhase.CONNECTED || sessionEpoch != session.epoch) return@withLock
+        if (session.mode == ProxyMode.DIRECT) return@withLock
+
+        val net = runCatching { env.current() }.getOrNull()
+        val netKey = net?.changeKey
+        if (netKey != lastSceneNetKey) {
+            lastSceneNetKey = netKey
+            if (sceneManualOverrideKey != null && sceneManualOverrideKey != netKey) {
+                sceneManualOverrideKey = null
+            }
+        }
+        val overridden = sceneManualOverrideKey != null && netKey != null && sceneManualOverrideKey == netKey
+        val persistedScheme = repository.index.value.profiles
+            .firstOrNull { it.id == session.profile.config.id }?.scheme ?: Scheme.SMART
+        val baseMode = modeOf(settingsStore.current().mode)
+        val plan = com.wisp.app.data.NetworkSceneResolver.resolve(
+            state = store.current(),
+            net = net,
+            config = session.profile.config,
+            persistedScheme = persistedScheme,
+            baseMode = baseMode,
+            manualOverrideActive = overridden,
+        )
+
+        if (overridden) {
+            val matchedWhenNotOverridden = com.wisp.app.data.NetworkSceneResolver.match(store.current(), net)
+            _state.update {
+                it.copy(
+                    activeSceneId = matchedWhenNotOverridden?.id,
+                    activeSceneName = matchedWhenNotOverridden?.name,
+                    activeSceneOverridden = matchedWhenNotOverridden != null,
+                )
+            }
+            return@withLock
+        }
+
+        // Apply non-DIRECT modes smoothly (if a scene chooses DIRECT, leave active tunnel untouched or let user toggle).
+        val targetMode = if (plan.effectiveMode == ProxyMode.DIRECT) session.mode else plan.effectiveMode
+        val curScheme = session.compiled.appliedPolicy?.scheme ?: Scheme.normalize(persistedScheme)
+        val needReload = targetMode != session.mode ||
+            (targetMode == ProxyMode.RULE && (plan.effectiveScheme != curScheme || plan.appOverrides != activeSceneAppOverrides))
+        val targetSel = plan.selectionOverride
+
+        if (!needReload) {
+            activeSceneAppOverrides = plan.appOverrides
+            activeSceneNameRuntime = plan.sceneName
+            if (targetSel != null && session.selections[targetSel.first] != targetSel.second) {
+                runCatching { bridge.selectOutbound(targetSel.first, targetSel.second) }
+            }
+            _state.update {
+                it.copy(
+                    activeSceneId = plan.sceneId,
+                    activeSceneName = plan.sceneName,
+                    activeSceneOverridden = false,
+                    activeSceneNotice = plan.fallbackNotice,
+                )
+            }
+            return@withLock
+        }
+
+        val nextSelections = if (targetSel != null) {
+            session.selections + (targetSel.first to targetSel.second)
+        } else {
+            session.selections
+        }
+        val compiled = try {
+            repository.compileRuntime(
+                config = session.profile.config,
+                manifest = session.profile.manifest,
+                mode = targetMode,
+                settings = session.effective,
+                selections = nextSelections,
+                slot = session.compiled.slot.alternate(),
+                scheme = plan.effectiveScheme,
+                sceneAppOverrides = plan.appOverrides,
+                sceneName = plan.sceneName,
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            logStore.add(LogStore.LEVEL_WARN, "网络场景编译失败（$reason）：${Redactor.sanitize(t.message ?: "")}")
+            return@withLock
+        }
+        when (val ro = applyReload(session, compiled, preserveSessionMemory = true) { /* runtime-only scene */ }) {
+            is ReloadOutcome.Success -> {
+                if (!isEpochCurrent(session.epoch)) return@withLock
+                activeSceneAppOverrides = plan.appOverrides
+                activeSceneNameRuntime = plan.sceneName
+                active = session.copy(
+                    mode = targetMode,
+                    selections = nextSelections,
+                    compiled = compiled,
+                    warnings = compiled.warnings,
+                )
+                _state.update {
+                    it.copy(
+                        activeMode = targetMode,
+                        appliedPolicy = compiled.appliedPolicy,
+                        runtimeWarnings = compiled.warnings,
+                        policyDirty = false,
+                        nodeDirty = false,
+                        activeSceneId = plan.sceneId,
+                        activeSceneName = plan.sceneName,
+                        activeSceneOverridden = false,
+                        activeSceneNotice = plan.fallbackNotice,
+                    )
+                }
+                val label = plan.sceneName?.let { "已切换网络场景：$it" } ?: "已恢复默认网络策略"
+                logStore.add(LogStore.LEVEL_INFO, label)
+            }
+            is ReloadOutcome.FailedRestored -> {
+                logStore.add(LogStore.LEVEL_WARN, "应用网络场景失败，已保持原连接")
+            }
+            is ReloadOutcome.FailedUnrecoverable -> fullStopUnrecoverable(ro.newReason, ro.restoreReason)
+        }
+    }
+
     /** Clears local usage totals and rebases the session tracker so pre-clear bytes are not re-added. */
     fun clearUsage() {
         usageTracker.endSession()
+        appUsageTracker.resetSession()
         scope.launch {
             usageStore.clear()
+            appUsageStore?.clear()
             refreshWidgetsNow()
         }
     }
@@ -1154,7 +1374,11 @@ class RunController(
         } catch (_: Exception) {
             NodePickResult.Failed("选择未保存，请重试")
         }
-        if (result is NodePickResult.Failed) _state.update { it.copy(banner = result.reason) }
+        if (result is NodePickResult.Failed) {
+            _state.update { it.copy(banner = result.reason) }
+        } else if (result is NodePickResult.Success && _state.value.phase == ConnPhase.CONNECTED) {
+            markSceneManuallyOverridden()
+        }
         result
     }
 
@@ -1175,7 +1399,10 @@ class RunController(
                 ) return@withLock
                 try {
                     if (session != null) {
-                        if (reloadSettingsLocked(session, normalized)) recoveryCoordinator?.onManualSchemeSelected()
+                        if (reloadSettingsLocked(session, normalized)) {
+                            recoveryCoordinator?.onManualSchemeSelected()
+                            markSceneManuallyOverridden()
+                        }
                     } else {
                         check(repository.setScheme(profileId, normalized))
                     }
@@ -1823,6 +2050,7 @@ class RunController(
         if (remap.isEmpty()) return
         val prefs = runCatching { nodePrefs.migrateNodeIds(id, remap) }
         val strategy = runCatching { groupStrategyStore?.migrateNodeIds(id, remap) }
+        runCatching { networkSceneStore?.migrateNodeIds(remap) }
         val refreshed = runCatching { if (repository.index.value.currentId == id) repository.refreshEffective() }
         if (!prefs.getOrDefault(false) || strategy.isFailure || refreshed.isFailure) {
             logStore.add(LogStore.LEVEL_WARN, "配置已更新，部分节点偏好未能迁移")
@@ -2427,6 +2655,7 @@ class RunController(
                             )
                         }
                         logStore.add(LogStore.LEVEL_INFO, "已切换模式：${newMode.label()}")
+                        markSceneManuallyOverridden()
                         // Mode switch reloads with the persisted scheme; re-sync runtime network override or clear its badge.
                         recoveryCoordinator?.notifySettingsChanged()
                     }
@@ -2744,6 +2973,31 @@ class RunController(
         if (active == null) return
         this.connections.update(connections)
         recoveryCoordinator?.onConnections(connections)
+        if (appUsageStore != null && connections.isNotEmpty()) {
+            val samples = connections.mapNotNull { c ->
+                if (c.upload <= 0L && c.download <= 0L) return@mapNotNull null
+                val singlePkg = if (c.packageNames.size == 1) c.packageNames.first() else null
+                com.wisp.app.data.AppFlowSample(
+                    key = "${c.id}@${c.createdAtMs}",
+                    packageName = singlePkg,
+                    isDirect = com.wisp.app.data.AppUsageTracker.isDirectOutbound(c.outbound),
+                    isReject = com.wisp.app.data.AppUsageTracker.isRejectOutbound(c.outbound),
+                    upload = c.upload,
+                    download = c.download,
+                    closed = c.closedAtMs > 0L,
+                )
+            }
+            if (samples.isNotEmpty()) {
+                val deltas = appUsageTracker.observe(samples)
+                if (deltas.isNotEmpty()) appUsageStore.recordBatch(deltas, System.currentTimeMillis())
+            }
+        }
+    }
+
+    override fun onAppFlowSamples(samples: List<com.wisp.app.data.AppFlowSample>) {
+        if (active == null || appUsageStore == null || samples.isEmpty()) return
+        val deltas = appUsageTracker.observe(samples)
+        if (deltas.isNotEmpty()) appUsageStore.recordBatch(deltas, System.currentTimeMillis())
     }
 
     override fun onProxyTrafficConfirmed(nodeId: String) {

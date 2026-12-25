@@ -49,6 +49,8 @@ class AppGraph(val app: Application) {
     val maintenanceStore = MaintenanceStore(app.filesDir)
     val nodePrefs = NodePrefsStore(app.filesDir)
     val usageStore = UsageStore(app.filesDir)
+    val appUsageStore = com.wisp.app.data.AppUsageStore(app.filesDir)
+    val networkSceneStore = com.wisp.app.data.NetworkSceneStore(app.filesDir)
     val resources = ResourceService(store, http)
     val customRuleSetService = com.wisp.app.data.CustomRuleSetService(app.filesDir, http)
     val bridge = CoreBridge(app)
@@ -76,7 +78,7 @@ class AppGraph(val app: Application) {
         temporaryRuleStore = temporaryRuleStore,
         customRuleSetService = customRuleSetService,
     )
-    private val networkEnv = com.wisp.app.service.network.AndroidNetworkEnvironment(app)
+    val networkEnv = com.wisp.app.service.network.AndroidNetworkEnvironment(app)
     val controller = RunController(
         app = app,
         scope = scope,
@@ -98,6 +100,8 @@ class AppGraph(val app: Application) {
         temporaryRuleStore = temporaryRuleStore,
         pauseScheduler = pauseScheduler,
         customRuleSetService = customRuleSetService,
+        appUsageStore = appUsageStore,
+        networkSceneStore = networkSceneStore,
     )
     /** Cross-profile manual connectivity test over the isolated `:probe` process (PRD §3.7 A). */
     val connectivityTester = ConnectivityTester(
@@ -137,6 +141,9 @@ class AppGraph(val app: Application) {
                 runCatching { maintenanceStore.initialize() }
                 runCatching { nodePrefs.initialize() }
                 runCatching { usageStore.initialize() }
+                runCatching { appUsageStore.initialize() }
+                val legacySettings = runCatching { settingsStore.current() }.getOrNull()
+                runCatching { networkSceneStore.initialize(legacySettings) }
                 runCatching { bridge.ensureSetup() }
                     .onFailure { logStore.add(LogStore.LEVEL_WARN, "内核初始化失败：${it.message}") }
                 repository.initialize()
