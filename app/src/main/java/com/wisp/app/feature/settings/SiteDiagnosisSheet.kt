@@ -60,6 +60,7 @@ import com.wisp.core.policy.PolicyTargets
 import com.wisp.core.policy.parseIpAddress
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.UUID
 
@@ -81,6 +82,7 @@ internal suspend fun AppGraph.runSiteDiagnosis(
     val activeCtx = controller.activeRoutingContext()
     val targetProfileId = profileIdOverride ?: activeCtx?.profileId ?: repository.index.value.currentId ?: return null
     val useLive = activeCtx != null && activeCtx.profileId == targetProfileId
+    val initialProfile = repository.index.value.profiles.firstOrNull { it.id == targetProfileId } ?: return null
     val policyState = policyStore.current()
     val tempRules = temporaryRuleStore.activeFor(targetProfileId)
 
@@ -108,6 +110,7 @@ internal suspend fun AppGraph.runSiteDiagnosis(
         )
     } else {
         val preview = controller.computePreviewFor(targetProfileId) ?: return null
+        val bindings = policyState.remapNodeIds(targetProfileId, preview.remappedNodeIds)
         SiteDiagnosisContext(
             profileId = preview.profileId,
             config = preview.config,
@@ -115,10 +118,10 @@ internal suspend fun AppGraph.runSiteDiagnosis(
             contextLabel = preview.contextLabel,
             mode = preview.mode,
             scheme = preview.scheme,
-            policy = policyState.policyFor(preview.profileId),
+            policy = bindings.policyFor(preview.profileId),
             globalPolicy = policyState.global,
             adSettings = policyState.adSettings,
-            customRuleSets = policyState.customRuleSetsFor(preview.profileId),
+            customRuleSets = bindings.customRuleSetsFor(preview.profileId),
             temporaryRules = tempRules,
             sceneAppOverrides = preview.sceneAppOverrides,
             sceneName = preview.sceneName,
@@ -130,15 +133,43 @@ internal suspend fun AppGraph.runSiteDiagnosis(
         )
     }
 
-    return SiteDiagnostics.diagnose(
+    // Never publish a result or credit a node from a superseded VPN session or revision.
+    fun checkRouting() {
+        val current = controller.activeRoutingContext()
+        val profile = repository.index.value.profiles.firstOrNull { it.id == targetProfileId }
+        check(profile?.revision == initialProfile.revision && controller.state.value.phase != ConnPhase.CONNECTING)
+        if (useLive) {
+            check(current != null && current.copy(kernelGroups = activeCtx.kernelGroups) == activeCtx)
+        } else {
+            check(current?.profileId != targetProfileId && profile?.pendingUpdate?.revision == initialProfile.pendingUpdate?.revision)
+            check(profileIdOverride != null || repository.index.value.currentId == targetProfileId)
+        }
+    }
+    checkRouting()
+    val result = SiteDiagnostics.diagnose(
         rawHost = host,
         ctx = ctx,
-        directProbe = { url -> nodeProbe.fetchDirect(url, timeoutMs = 5_000L, method = "GET", maxBodyBytes = 4_096) },
-        proxyProbe = { nodeId, url -> nodeProbe.fetch(nodeId, url, timeoutMs = 6_000L, method = "GET", maxBodyBytes = 4_096) },
-        onProxyMeasured = { pid, nid, ok, latencyMs ->
-            scope.launch { nodeQualityStore.record(pid, nid, ok = ok, latencyMs = latencyMs) }
+        directProbe = { url, ip ->
+            checkRouting()
+            nodeProbe.fetchDirect(url, timeoutMs = 5_000L, maxBodyBytes = 0, connectIp = ip)
         },
-    )
+        proxyProbe = { nodeId, url, ip ->
+            checkRouting()
+            nodeProbe.fetch(nodeId, url, timeoutMs = 6_000L, maxBodyBytes = 0, connectIp = ip)
+        },
+    ) ?: return null
+    checkRouting()
+    if (useLive) {
+        val groups = controller.activeRoutingContext()?.kernelGroups.orEmpty()
+        val chain = SiteDiagnostics.resolveTargetChain(ctx.config, result.target, groups, ctx.selections)
+        check(chain.leafNodeId == result.resolvedNodeId && chain.isDirect == result.isDirect)
+    }
+    val nodeId = result.resolvedNodeId
+    val latency = result.proxyLatencyMs
+    if (nodeId != null && latency != null) {
+        scope.launch { nodeQualityStore.record(targetProfileId, nodeId, ok = true, latencyMs = latency) }
+    }
+    return result
 }
 
 private suspend fun AppGraph.applyDomainRouteOverride(
@@ -198,10 +229,14 @@ internal fun SiteDiagnosisSection(
     var running by remember { mutableStateOf(false) }
     var applying by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
-    var report by remember { mutableStateOf<SiteDiagnosisReport?>(null) }
+    var report by remember(activeProfileId, state.startedAtMs) { mutableStateOf<SiteDiagnosisReport?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
 
     fun trigger(hostInput: String = input) {
+        if (applying) return
+        job?.cancel()
+        running = false
+        report = null
         val normalized = SiteDiagnostics.normalizeHost(hostInput)
         if (normalized == null) {
             errorMsg = "请输入有效域名，例如 github.com"
@@ -210,7 +245,6 @@ internal fun SiteDiagnosisSection(
         input = normalized
         errorMsg = null
         rememberRecentHost(normalized)
-        job?.cancel()
         running = true
         job = scope.launch {
             try {
@@ -221,21 +255,25 @@ internal fun SiteDiagnosisSection(
             } catch (_: Throwable) {
                 errorMsg = "诊断未完成，请重试"
             } finally {
-                running = false
+                if (isActive) running = false
             }
         }
     }
 
-    fun applyOverride(host: String, target: String, label: String) {
-        val pid = activeProfileId ?: return
+    fun applyOverride(host: String, target: String) {
+        val pid = report?.profileId?.takeIf { it == activeProfileId } ?: return
         if (applying || running) return
         applying = true
         scope.launch {
-            val outcome = graph.applyDomainRouteOverride(pid, host, target)
-            applying = false
+            val outcome = try {
+                graph.applyDomainRouteOverride(pid, host, target)
+            } finally {
+                applying = false
+            }
             if (outcome.ok) {
-                Toast.makeText(context, "已设为$label，正在复测", Toast.LENGTH_SHORT).show()
-                trigger(host)
+                val retest = input == host && report?.profileId == pid
+                Toast.makeText(context, if (retest) "规则已保存，正在复测" else "规则已保存", Toast.LENGTH_SHORT).show()
+                if (retest) trigger(host)
             } else {
                 Toast.makeText(context, outcome.message ?: "修改规则失败", Toast.LENGTH_SHORT).show()
             }
@@ -253,7 +291,15 @@ internal fun SiteDiagnosisSection(
             ) {
                 WispSearchField(
                     value = input,
-                    onValueChange = { input = it; errorMsg = null },
+                    onValueChange = {
+                        if (input != it) {
+                            job?.cancel()
+                            running = false
+                            report = null
+                            errorMsg = null
+                            input = it
+                        }
+                    },
                     placeholder = "输入域名，例如 github.com",
                     modifier = Modifier.weight(1f),
                 )
@@ -286,7 +332,7 @@ internal fun SiteDiagnosisSection(
                 Spacer(Modifier.height(8.dp))
                 Text(errorMsg!!, style = WispType.caption, color = c.warn)
             }
-            report?.let { rep ->
+            report?.takeIf { it.profileId == activeProfileId && it.host == input }?.let { rep ->
                 Spacer(Modifier.height(12.dp))
                 InsetDivider(0.dp)
                 Spacer(Modifier.height(12.dp))
@@ -295,12 +341,11 @@ internal fun SiteDiagnosisSection(
                     busy = running || applying,
                     canSwitchNode = sheets != null && activeProfileId != null &&
                         (graph.repository.currentConfig.value?.nodes?.size ?: 0) > 1,
-                    onSetDirect = { applyOverride(rep.host, Targets.DIRECT, "直连") },
-                    onSetProxy = { applyOverride(rep.host, PolicyTargets.PROXY, "代理") },
+                    onSetDirect = { applyOverride(rep.host, Targets.DIRECT) },
+                    onSetProxy = { applyOverride(rep.host, PolicyTargets.PROXY) },
                     onSwitchNode = {
-                        val pid = activeProfileId ?: return@SiteDiagnosisReportBody
                         sheets?.open(SheetSpec("site-diag-pick-node") { ctl ->
-                            DefaultProxyPicker(graph, pid, ctl)
+                            DefaultProxyPicker(graph, rep.profileId, ctl)
                         })
                     },
                     onRetest = { trigger(rep.host) },
@@ -330,6 +375,7 @@ internal fun SiteDiagnosisSheet(
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     fun runNow() {
+        report = null
         running = true
         errorMsg = null
         scope.launch {
@@ -350,14 +396,17 @@ internal fun SiteDiagnosisSheet(
 
     LaunchedEffect(profileId, normalizedInit, appPackage) { runNow() }
 
-    fun applyOverride(host: String, target: String, label: String) {
+    fun applyOverride(host: String, target: String) {
         if (applying || running) return
         applying = true
         scope.launch {
-            val outcome = graph.applyDomainRouteOverride(profileId, host, target)
-            applying = false
+            val outcome = try {
+                graph.applyDomainRouteOverride(profileId, host, target)
+            } finally {
+                applying = false
+            }
             if (outcome.ok) {
-                Toast.makeText(context, "已设为$label，正在复测", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "规则已保存，正在复测", Toast.LENGTH_SHORT).show()
                 runNow()
             } else {
                 Toast.makeText(context, outcome.message ?: "修改规则失败", Toast.LENGTH_SHORT).show()
@@ -398,8 +447,8 @@ internal fun SiteDiagnosisSheet(
                         report = rep,
                         busy = running || applying,
                         canSwitchNode = onSwitchNode != null,
-                        onSetDirect = { applyOverride(rep.host, Targets.DIRECT, "直连") },
-                        onSetProxy = { applyOverride(rep.host, PolicyTargets.PROXY, "代理") },
+                        onSetDirect = { applyOverride(rep.host, Targets.DIRECT) },
+                        onSetProxy = { applyOverride(rep.host, PolicyTargets.PROXY) },
                         onSwitchNode = {
                             controller.close()
                             onSwitchNode?.invoke()
@@ -454,20 +503,20 @@ private fun SiteDiagnosisReportBody(
     StepLine(report.probeStep)
 
     Spacer(Modifier.height(12.dp))
-    val isDirect = report.target?.kind == PolicyTargetKind.DIRECT
+    val isDirect = report.isDirect
     val isReject = report.target?.kind == PolicyTargetKind.REJECT
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (!isDirect) {
+        if (report.canEditRule && !isDirect) {
             ChoiceChip(text = "改走直连", selected = false, onClick = { if (!busy) onSetDirect() })
         }
-        if (isDirect || isReject) {
+        if (report.canEditRule && !report.usesDefaultProxy && (isDirect || isReject)) {
             ChoiceChip(text = "改走代理", selected = false, onClick = { if (!busy) onSetProxy() })
         }
-        if (!isDirect && !isReject && canSwitchNode) {
+        if (report.usesDefaultProxy && canSwitchNode) {
             ChoiceChip(text = "切换节点", selected = false, onClick = { if (!busy) onSwitchNode() })
         }
         Spacer(Modifier.weight(1f))

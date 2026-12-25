@@ -33,6 +33,26 @@ data class PolicyState(
     fun customRuleSetsFor(profileId: String): List<CustomRuleSet> =
         customRuleSets.filter { it.profileId == null || it.profileId == profileId }
 
+    /** Preview, candidate compilation and post-commit persistence must see the same bindings. */
+    fun remapNodeIds(profileId: String, remap: Map<String, String>): PolicyState {
+        if (remap.isEmpty()) return this
+        fun target(value: String): String = if (value.startsWith("NODE:")) {
+            remap[value.removePrefix("NODE:")]?.let(PolicyTargets::node) ?: value
+        } else remap[value] ?: value
+        val updated = profiles[profileId]?.let { policy ->
+            policy.copy(
+                personalRules = policy.personalRules.map { it.copy(target = target(it.target)) },
+                appPolicies = policy.appPolicies.mapValues { target(it.value) },
+            )
+        }
+        return copy(
+            profiles = if (updated == null) profiles else profiles + (profileId to updated),
+            customRuleSets = customRuleSets.map {
+                if (it.profileId == profileId) it.copy(target = target(it.target)) else it
+            },
+        )
+    }
+
     /** Effective app target for [packageName] under [profileId], plus which tier supplied it. */
     fun effectiveAppPolicy(profileId: String, packageName: String): Pair<String?, PolicyScope?> {
         val prof = profiles[profileId]?.appPolicies
@@ -190,42 +210,8 @@ class PolicyStore(filesDir: File) {
             )
         }
 
-    suspend fun migrateNodeIds(profileId: String, remap: Map<String, String>): Boolean {
-        if (remap.isEmpty()) return true
-        fun remapTarget(target: String): String {
-            if (target.startsWith("NODE:")) {
-                val id = target.removePrefix("NODE:")
-                val mapped = remap[id] ?: return target
-                return com.wisp.core.policy.PolicyTargets.node(mapped)
-            }
-            return remap[target] ?: target
-        }
-        return mutate { st ->
-            val current = st.profiles[profileId] ?: return@mutate st
-            var changed = false
-            val nextRules = current.personalRules.map { rule ->
-                val mapped = remapTarget(rule.target)
-                if (mapped != rule.target) {
-                    changed = true
-                    rule.copy(target = mapped)
-                } else rule
-            }
-            val nextApps = LinkedHashMap<String, String>(current.appPolicies.size)
-            for ((pkg, target) in current.appPolicies) {
-                val mapped = remapTarget(target)
-                if (mapped != target) {
-                    changed = true
-                    nextApps[pkg] = mapped
-                } else {
-                    nextApps[pkg] = target
-                }
-            }
-            if (!changed) st
-            else st.copy(
-                profiles = st.profiles + (profileId to current.copy(personalRules = nextRules, appPolicies = nextApps)),
-            )
-        }
-    }
+    suspend fun migrateNodeIds(profileId: String, remap: Map<String, String>): Boolean =
+        if (remap.isEmpty()) true else mutate { it.remapNodeIds(profileId, remap) }
 
     suspend fun clearProfile(profileId: String): Boolean =
         mutate { st ->

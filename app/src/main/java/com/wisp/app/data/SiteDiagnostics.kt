@@ -2,6 +2,8 @@ package com.wisp.app.data
 
 import com.wisp.app.corebridge.CoreGroup
 import com.wisp.core.compile.EffectiveSettings
+import com.wisp.core.compile.LocalNetworkOptions
+import com.wisp.core.compile.PerAppMode
 import com.wisp.core.compile.ProxyMode
 import com.wisp.core.model.GroupType
 import com.wisp.core.model.WispConfig
@@ -33,6 +35,7 @@ data class ResolvedTargetChain(
     val path: List<String>,
     val leafNodeId: String?,
     val leafNodeName: String?,
+    val isDirect: Boolean = false,
 )
 
 data class SiteDnsResult(
@@ -63,6 +66,9 @@ data class SiteDiagnosisContext(
 )
 
 data class SiteDiagnosisReport(
+    val profileId: String,
+    val isDirect: Boolean,
+    val usesDefaultProxy: Boolean,
     val host: String,
     val isIp: Boolean,
     val liveSession: Boolean,
@@ -80,6 +86,8 @@ data class SiteDiagnosisReport(
     val failureReason: String?,
     val overallStatus: SiteStepStatus,
     val conditions: List<String> = emptyList(),
+    val canEditRule: Boolean = false,
+    val proxyLatencyMs: Int? = null,
     val measuredAtMs: Long = System.currentTimeMillis(),
 )
 
@@ -94,26 +102,37 @@ object SiteDiagnostics {
         var s = raw.trim()
         if (s.isEmpty()) return null
         val schemeIdx = s.indexOf("://")
-        if (schemeIdx > 0) s = s.substring(schemeIdx + 3)
+        if (schemeIdx >= 0) {
+            if (s.substring(0, schemeIdx).lowercase() !in setOf("http", "https")) return null
+            s = s.substring(schemeIdx + 3)
+        }
         // Strip path, query, fragment
         val cutIdx = s.indexOfAny(charArrayOf('/', '?', '#'))
         if (cutIdx >= 0) s = s.substring(0, cutIdx)
         // Strip optional userinfo@
         val atIdx = s.lastIndexOf('@')
         if (atIdx >= 0) s = s.substring(atIdx + 1)
-        // Handle bracketed IPv6 [::1]:443 or plain host:port
+        fun validPort(value: String) = value.all { it.isDigit() } && (value.toIntOrNull() ?: 0) in 1..65535
+        // The diagnostic tests HTTPS on 443, but malformed pasted authorities are not valid hosts.
         s = when {
             s.startsWith("[") -> {
                 val close = s.indexOf(']')
                 if (close <= 1) return null
-                s.substring(1, close)
+                val tail = s.substring(close + 1)
+                if (tail.isNotEmpty() && (!tail.startsWith(':') || !validPort(tail.drop(1)))) return null
+                val literal = s.substring(1, close)
+                if (':' !in literal || LocalNetworkOptions.address(literal) == null) return null
+                literal
             }
-            s.count { it == ':' } == 1 -> s.substringBefore(':')
+            s.count { it == ':' } == 1 -> {
+                if (!validPort(s.substringAfter(':'))) return null
+                s.substringBefore(':')
+            }
             else -> s
         }
-        val cleaned = s.trim().trimEnd('.').lowercase()
+        val cleaned = s.removeSuffix(".").lowercase()
         if (cleaned.isEmpty() || cleaned.length > 253) return null
-        if (parseIpAddress(cleaned) != null) return cleaned
+        if (LocalNetworkOptions.address(cleaned) != null) return cleaned
         if (!cleaned.matches(Regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"))) {
             return null
         }
@@ -129,7 +148,7 @@ object SiteDiagnostics {
     ): ResolvedTargetChain {
         if (target == null) return ResolvedTargetChain(emptyList(), null, null)
         when (target.kind) {
-            PolicyTargetKind.DIRECT -> return ResolvedTargetChain(listOf("直连"), null, null)
+            PolicyTargetKind.DIRECT -> return ResolvedTargetChain(listOf("直连"), null, null, isDirect = true)
             PolicyTargetKind.REJECT -> return ResolvedTargetChain(listOf("拒绝"), null, null)
             else -> Unit
         }
@@ -162,7 +181,7 @@ object SiteDiagnostics {
             }
             if (next == com.wisp.core.model.Targets.DIRECT) {
                 path += "直连"
-                return ResolvedTargetChain(path, null, null)
+                return ResolvedTargetChain(path, null, null, isDirect = true)
             }
             current = next
             depth++
@@ -193,12 +212,12 @@ object SiteDiagnostics {
         rawHost: String,
         ctx: SiteDiagnosisContext,
         dnsResolver: suspend (String) -> SiteDnsResult = ::systemDnsResolve,
-        directProbe: suspend (url: String) -> ProbeOutcome,
-        proxyProbe: suspend (nodeId: String, url: String) -> ProbeOutcome,
-        onProxyMeasured: ((profileId: String, nodeId: String, ok: Boolean, latencyMs: Int?) -> Unit)? = null,
+        directProbe: suspend (url: String, connectIp: String?) -> ProbeOutcome,
+        proxyProbe: suspend (nodeId: String, url: String, connectIp: String?) -> ProbeOutcome,
     ): SiteDiagnosisReport? {
         val host = normalizeHost(rawHost) ?: return null
-        val isIp = parseIpAddress(host) != null
+        val address = parseIpAddress(host)
+        val isIp = address != null
 
         // 1. Exact route evaluation (live applied policy or next-launch policy)
         val queryResult = PolicyQuery.evaluate(
@@ -208,7 +227,7 @@ object SiteDiagnostics {
             policy = ctx.policy,
             adSettings = ctx.adSettings,
             settings = ctx.effectiveSettings,
-            input = PolicyQueryInput(host = host, appPackage = ctx.appPackage),
+            input = PolicyQueryInput(host = host, appPackage = ctx.appPackage, port = 443),
             appliedPolicy = if (ctx.liveSession) ctx.appliedPolicy else null,
             temporaryRules = ctx.temporaryRules,
             globalPolicy = ctx.globalPolicy,
@@ -216,13 +235,26 @@ object SiteDiagnostics {
             sceneAppOverrides = ctx.sceneAppOverrides,
             sceneName = ctx.sceneName,
         )
-        val target = queryResult.target
+        // GLOBAL and out-of-scope apps can bypass the rule engine's Fake-IP guard.
+        if (!queryResult.ok || (address != null && ctx.effectiveSettings.fakeIp && PolicyQuery.isFakeIp(address))) {
+            val reason = queryResult.error ?: "虚拟 IP 无法判断走向，请查询原域名"
+            return SiteDiagnosisReport(
+                profileId = ctx.profileId, host = host, isIp = isIp, liveSession = ctx.liveSession,
+                contextLabel = ctx.contextLabel, target = null, targetLabel = "", ruleSource = "",
+                isDirect = false, usesDefaultProxy = false, resolvedPath = emptyList(),
+                resolvedNodeId = null, resolvedNodeName = null, headline = reason, failureReason = null,
+                routeStep = SiteDiagnosisStep("分流命中", "无法判断", status = SiteStepStatus.WARN),
+                dnsStep = SiteDiagnosisStep("DNS 解析", "未发起解析", status = SiteStepStatus.INFO),
+                probeStep = SiteDiagnosisStep("连通测试", "未发起连接", status = SiteStepStatus.INFO),
+                overallStatus = SiteStepStatus.WARN,
+            )
+        }
+        val target = requireNotNull(queryResult.target)
         val targetLabel = queryResult.targetLabel.ifBlank { "未知" }
         val ruleSource = queryResult.source.ifBlank { "默认分流" }
         val chain = resolveTargetChain(ctx.config, target, ctx.kernelGroups, ctx.selections)
-        val isDirect = target?.kind == PolicyTargetKind.DIRECT ||
-            (chain.leafNodeId == null && chain.path.lastOrNull() == "直连")
-        val isReject = target?.kind == PolicyTargetKind.REJECT
+        val isDirect = chain.isDirect
+        val isReject = target.kind == PolicyTargetKind.REJECT
         val isProxy = !isDirect && !isReject
 
         val routeSummary = when {
@@ -233,7 +265,7 @@ object SiteDiagnostics {
         }
         val routeDetail = buildString {
             append(if (queryResult.conditional) "参考命中：$ruleSource" else "命中：$ruleSource")
-            if (isProxy && chain.path.size > 1) {
+            if (chain.path.size > 1) {
                 append("\n链路：${chain.path.joinToString(" → ")}")
             }
         }
@@ -247,11 +279,13 @@ object SiteDiagnostics {
         // 2. DNS step
         val customHostIp = if (!isIp) {
             ctx.effectiveSettings.customHosts.entries
-                .firstOrNull { it.key.equals(host, ignoreCase = true) }?.value
+                .firstOrNull { LocalNetworkOptions.host(it.key) == host }?.value?.let(LocalNetworkOptions::address)
         } else null
 
         val dnsStep: SiteDiagnosisStep
         var localDnsFailed = false
+        var connectIp = customHostIp
+        var proxyLatencyMs: Int? = null
         when {
             isIp -> {
                 dnsStep = SiteDiagnosisStep(
@@ -277,21 +311,22 @@ object SiteDiagnostics {
                     status = SiteStepStatus.OK,
                 )
             }
-            isProxy && ctx.liveSession -> {
+            isProxy -> {
                 val dnsHint = buildString {
                     if (ctx.effectiveSettings.fakeIp) append("Fake-IP 已启用 · ")
                     append("远程 DNS：${ctx.effectiveSettings.remoteDoh}")
                 }
                 dnsStep = SiteDiagnosisStep(
                     title = "DNS 解析",
-                    summary = "由代理链路远程解析",
+                    summary = if (ctx.liveSession) "代理解析 · 未单独观测" else "预计由代理解析 · 未发起查询",
                     detail = dnsHint,
-                    status = SiteStepStatus.OK,
+                    status = SiteStepStatus.INFO,
                 )
             }
             else -> {
                 val dns = dnsResolver(host)
                 if (dns.error == null && dns.addresses.isNotEmpty()) {
+                    connectIp = dns.addresses.first()
                     val previewIps = dns.addresses.take(3).joinToString("、") +
                         if (dns.addresses.size > 3) " 等 ${dns.addresses.size} 个" else ""
                     dnsStep = SiteDiagnosisStep(
@@ -343,7 +378,7 @@ object SiteDiagnostics {
                     failureReason = dnsStep.detail ?: "本机 DNS 无法解析该域名"
                     overall = SiteStepStatus.FAIL
                 } else {
-                    when (val res = directProbe(probeUrl)) {
+                    when (val res = directProbe(probeUrl, connectIp)) {
                         is ProbeOutcome.Ok -> {
                             val ms = res.response.elapsedMs.toInt().coerceAtLeast(1)
                             val code = res.response.status
@@ -424,11 +459,11 @@ object SiteDiagnostics {
             else -> {
                 val nodeId = chain.leafNodeId
                 val nodeName = chain.leafNodeName ?: nodeId
-                when (val res = proxyProbe(nodeId, probeUrl)) {
+                when (val res = proxyProbe(nodeId, probeUrl, connectIp)) {
                     is ProbeOutcome.Ok -> {
                         val ms = res.response.elapsedMs.toInt().coerceAtLeast(1)
                         val code = res.response.status
-                        onProxyMeasured?.invoke(ctx.profileId, nodeId, true, ms)
+                        proxyLatencyMs = ms
                         when {
                             code in 200..399 -> {
                                 probeStep = SiteDiagnosisStep(
@@ -466,7 +501,7 @@ object SiteDiagnostics {
                         }
                     }
                     is ProbeOutcome.Failed -> {
-                        onProxyMeasured?.invoke(ctx.profileId, nodeId, false, null)
+                        // A failed site, certificate or DNS lookup alone does not prove a bad node.
                         val why = classifyError(res.reason)
                         probeStep = SiteDiagnosisStep(
                             title = "连通测试",
@@ -483,6 +518,16 @@ object SiteDiagnostics {
         }
 
         return SiteDiagnosisReport(
+            profileId = ctx.profileId,
+            isDirect = isDirect,
+            usesDefaultProxy = target.kind == PolicyTargetKind.DEFAULT_PROXY ||
+                (target.kind == PolicyTargetKind.GROUP && target.tag == ctx.config.defaultProxy),
+            canEditRule = ctx.mode == ProxyMode.RULE && (ctx.appPackage.isNullOrBlank() || when (ctx.effectiveSettings.perAppMode) {
+                PerAppMode.ALL -> true
+                PerAppMode.ALLOW -> ctx.appPackage in ctx.effectiveSettings.allowPackages
+                PerAppMode.DISALLOW -> ctx.appPackage !in ctx.effectiveSettings.disallowPackages
+            }),
+            proxyLatencyMs = proxyLatencyMs,
             host = host,
             isIp = isIp,
             liveSession = ctx.liveSession,

@@ -112,23 +112,23 @@ class NodePrefsStore(filesDir: File) {
         if (idRemap.isEmpty()) return true
         return mutate { st ->
             val existing = st.profiles[profileId] ?: return@mutate st
-            var changed = false
-            val updated = existing.toMutableMap()
-            for ((oldId, newId) in idRemap) {
-                val pref = updated[oldId] ?: continue
-                if (newId !in updated) {
-                    updated[newId] = pref
-                    updated.remove(oldId)
-                    changed = true
-                }
-            }
-            if (!changed) st else st.copy(profiles = st.profiles + (profileId to updated))
+            val updated = existing.remapPrefs(idRemap)
+            if (updated == existing) st else st.copy(profiles = st.profiles + (profileId to updated))
         }
     }
 
     suspend fun clearProfile(profileId: String): Boolean = mutate { st ->
         if (profileId in st.profiles) st.copy(profiles = st.profiles - profileId) else st
     }
+}
+
+internal fun Map<String, NodePref>.remapPrefs(remap: Map<String, String>): Map<String, NodePref> {
+    if (remap.isEmpty() || isEmpty()) return this
+    val next = toMutableMap()
+    for ((oldId, newId) in remap) {
+        if (newId !in next) next.remove(oldId)?.let { next[newId] = it }
+    }
+    return next
 }
 
 /** Applies local alias + parameter overrides to a raw config without touching the stored source. */

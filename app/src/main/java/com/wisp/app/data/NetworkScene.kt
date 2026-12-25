@@ -310,29 +310,8 @@ class NetworkSceneStore(private val filesDir: File) {
     }
 
     /** Updates node IDs inside scenes when subscription updates rename nodes cleanly. */
-    suspend fun migrateNodeIds(profileId: String, idMap: Map<String, String>) {
-        if (idMap.isEmpty()) return
-        update { cur ->
-            val updated = cur.scenes.map { sc ->
-                // Older unscoped targets resolve by fingerprint, not another subscription's ID map.
-                if (sc.targetProfileId != profileId) return@map sc
-                val nextTarget = sc.targetOutbound?.let { t ->
-                    if (t.startsWith("NODE:")) {
-                        val oldId = t.removePrefix("NODE:")
-                        idMap[oldId]?.let { "NODE:$it" } ?: t
-                    } else t
-                }
-                val nextApps = sc.appOverrides.mapValues { (_, v) ->
-                    if (v.startsWith("NODE:")) {
-                        val oldId = v.removePrefix("NODE:")
-                        idMap[oldId]?.let { "NODE:$it" } ?: v
-                    } else v
-                }
-                sc.copy(targetOutbound = nextTarget, appOverrides = nextApps)
-            }
-            cur.copy(scenes = updated)
-        }
-    }
+    suspend fun migrateNodeIds(profileId: String, idMap: Map<String, String>): Boolean =
+        if (idMap.isEmpty()) true else update { it.remapNodeIds(profileId, idMap) }
 
     private suspend fun update(transform: (NetworkSceneState) -> NetworkSceneState): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
@@ -349,4 +328,20 @@ class NetworkSceneStore(private val filesDir: File) {
         if (ok) _state.value = next
         return ok
     }
+}
+
+internal fun NetworkSceneState.remapNodeIds(profileId: String, remap: Map<String, String>): NetworkSceneState {
+    if (remap.isEmpty()) return this
+    fun target(value: String): String {
+        if (!value.startsWith("NODE:")) return value
+        val id = remap[value.removePrefix("NODE:")] ?: return value
+        return "NODE:$id"
+    }
+    return copy(scenes = scenes.map { scene ->
+        // Older unscoped targets resolve by fingerprint, never by another subscription's ID map.
+        if (scene.targetProfileId != profileId) scene else scene.copy(
+            targetOutbound = scene.targetOutbound?.let(::target),
+            appOverrides = scene.appOverrides.mapValues { target(it.value) },
+        )
+    })
 }

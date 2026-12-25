@@ -211,11 +211,11 @@ class ProfileRepository(
         return CurrentProfile(summary, effective(config), manifest)
     }
 
-    suspend fun loadProfile(id: String): CurrentProfile? = withContext(Dispatchers.IO) {
+    suspend fun loadProfile(id: String, applyPrefs: Boolean = true): CurrentProfile? = withContext(Dispatchers.IO) {
         val summary = _index.value.profiles.firstOrNull { it.id == id } ?: return@withContext null
         val config = store.readConfig(id, summary.revision) ?: return@withContext null
         val manifest = store.readManifest(id, summary.revision)
-        CurrentProfile(summary, effective(config), manifest)
+        CurrentProfile(summary, if (applyPrefs) effective(config) else config, manifest)
     }
 
     suspend fun loadCurrent(): CurrentProfile? = withContext(Dispatchers.IO) { currentProfileSync() }
@@ -339,6 +339,7 @@ class ProfileRepository(
         return checkAndStage(
             config, profileId, resolved, warnings, userinfo, refreshUserinfo,
             scheme = scheme, changes = changes, baseRevision = baseRevision, fetchedAt = fetchedAt,
+            previousConfig = previousConfig,
         )
     }
 
@@ -354,12 +355,16 @@ class ProfileRepository(
         changes: ChangeSummary = ChangeSummary(),
         baseRevision: String? = null,
         fetchedAt: String? = null,
+        previousConfig: WispConfig? = null,
     ): PrepareOutcome {
         val settings = settingsStore.current()
         // Validate the profile independently of a temporarily empty device allowlist.
         val effective = SettingsResolver.effectiveSettings(config, settings).copy(perAppMode = com.wisp.core.compile.PerAppMode.ALL)
-        val cleaned = SettingsResolver.cleanSelections(config, settings.savedSelections[profileId].orEmpty())
-        val compiled = compileWith(config, resolved.entries, ProxyMode.RULE, effective, cleaned.selections, RuntimeSlot.VERIFY, scheme = scheme)
+        val cleaned = SettingsResolver.cleanSelections(config, settings.savedSelections[profileId].orEmpty(), previousConfig)
+        val compiled = compileWith(
+            config, resolved.entries, ProxyMode.RULE, effective, cleaned.selections, RuntimeSlot.VERIFY,
+            scheme = scheme, remappedNodeIds = cleaned.remappedNodeIds,
+        )
         val checkError = try {
             writeRuntimeFiles(compiled)
             kernelCheck(compiled.configJson)
@@ -831,11 +836,13 @@ class ProfileRepository(
         customRuleSets: List<com.wisp.core.policy.CustomRuleSet>? = null,
         sceneAppOverrides: Map<String, String> = emptyMap(),
         sceneName: String? = null,
+        remappedNodeIds: Map<String, String> = emptyMap(),
     ): CompiledRuntime = compileWith(
         config, manifest, mode, settings, selections, slot,
         scheme = scheme, policy = policy, adSettings = adSettings,
         temporaryRules = temporaryRules, globalPolicy = globalPolicy,
         customRuleSets = customRuleSets, sceneAppOverrides = sceneAppOverrides, sceneName = sceneName,
+        remappedNodeIds = remappedNodeIds,
     )
 
     /** Only for an inactive slot: never overwrite the current service's rules or cache. */
@@ -867,6 +874,7 @@ class ProfileRepository(
         customRuleSets: List<com.wisp.core.policy.CustomRuleSet>? = null,
         sceneAppOverrides: Map<String, String> = emptyMap(),
         sceneName: String? = null,
+        remappedNodeIds: Map<String, String> = emptyMap(),
     ): CompiledRuntime = withContext(Dispatchers.Default) {
         val entries = resources.readEntries(manifest)
         val geoip = LinkedHashMap<String, ByteArray>()
@@ -879,11 +887,13 @@ class ProfileRepository(
                 SummaryFields.KIND_RULESET -> entry.ruleSetId?.let { ruleSets[it] = bytes.toString(Charsets.UTF_8) }
             }
         }
-        val effectiveCustomSets = (customRuleSets ?: policyStore.customRuleSets())
+        // A candidate may still roll back. Project the new IDs without mutating the live stores.
+        val bindings = policyStore.current().remapNodeIds(config.id, remappedNodeIds)
+        val effectiveCustomSets = (customRuleSets ?: bindings.customRuleSets)
             .filter { it.profileId == null || it.profileId == config.id }
         val customBlobs = customRuleSetService?.readVerifiedBlobs(effectiveCustomSets)
         val effectiveScheme = scheme ?: _index.value.profiles.firstOrNull { it.id == config.id }?.scheme
-        val appliedConfig = effective(config)
+        val appliedConfig = config.withNodePrefs(nodePrefs.prefsFor(config.id).remapPrefs(remappedNodeIds))
         val result: CompileResult = Compiler.compile(
             config = appliedConfig,
             mode = mode,
@@ -897,11 +907,11 @@ class ProfileRepository(
                 customRuleSetBinary = customBlobs?.binary.orEmpty(),
                 customRuleSetContents = customBlobs?.source.orEmpty(),
             ),
-            policy = policy ?: policyStore.policyFor(config.id),
-            adSettings = adSettings ?: policyStore.adSettings(),
+            policy = policy ?: bindings.policyFor(config.id),
+            adSettings = adSettings ?: bindings.adSettings,
             scheme = effectiveScheme,
             temporaryRules = temporaryRules ?: temporaryRuleStore?.activeFor(config.id).orEmpty(),
-            globalPolicy = globalPolicy ?: policyStore.globalPolicy(),
+            globalPolicy = globalPolicy ?: bindings.global,
             customRuleSets = effectiveCustomSets,
             sceneAppOverrides = sceneAppOverrides,
             sceneName = sceneName,

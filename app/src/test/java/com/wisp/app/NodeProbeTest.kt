@@ -33,6 +33,7 @@ class NodeProbeTest {
     private lateinit var http: ServerSocket
     private lateinit var socks: ServerSocket
     private val hits = ConcurrentHashMap<String, AtomicInteger>()
+    private val hostHeaders = java.util.Collections.synchronizedList(mutableListOf<String>())
     private val connectedHosts = java.util.Collections.synchronizedList(mutableListOf<String>())
     private val password = "probe-secret"
 
@@ -66,6 +67,18 @@ class NodeProbeTest {
     }
 
     private fun url(path: String) = "http://127.0.0.1:${http.localPort}$path"
+
+    @Test fun hostMappingChangesOnlySocketDestinationForDirectAndProxy() = runBlocking {
+        val probe = NodeProbe(transport())
+        val host = "local.invalid:${http.localPort}"
+        val url = "http://$host/ok"
+        assertTrue(probe.fetchDirect(url, connectIp = "127.0.0.1") is ProbeOutcome.Ok)
+        assertTrue(probe.fetch("n1", url, connectIp = "127.0.0.1") is ProbeOutcome.Ok)
+        assertEquals(listOf("127.0.0.1"), connectedHosts)
+        assertEquals(listOf(host, host), hostHeaders)
+        assertTrue(probe.fetchDirect(url, connectIp = "localhost") is ProbeOutcome.Failed)
+        assertEquals(2, hitCount("/ok"))
+    }
 
     @Test fun validFirstSourceReturnsOnlyItsElapsedTimeAndSkipsBackup() = runBlocking {
         val probe = NodeProbe(transport())
@@ -140,6 +153,7 @@ class NodeProbeTest {
             while (true) {
                 line = readLine(input) ?: break
                 if (line.isEmpty()) break
+                if (line.startsWith("Host: ")) hostHeaders += line.substringAfter("Host: ")
             }
             val path = requestLine.split(' ').getOrNull(1) ?: "/"
             hits.computeIfAbsent(path) { AtomicInteger() }.incrementAndGet()

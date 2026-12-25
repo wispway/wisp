@@ -88,8 +88,10 @@ class NodeQualityStore(
         return summarize(rec.samples, nowMs)
     }
 
-    fun summariesFor(profileId: String, nowMs: Long = clock()): Map<String, NodeQualitySummary> {
-        val records = _state.value.profiles[profileId] ?: return emptyMap()
+    fun summariesFor(
+        profileId: String, nowMs: Long = clock(), remappedNodeIds: Map<String, String> = emptyMap(),
+    ): Map<String, NodeQualitySummary> {
+        val records = _state.value.profiles[profileId]?.remapped(remappedNodeIds, nowMs) ?: return emptyMap()
         if (records.isEmpty()) return emptyMap()
         val out = LinkedHashMap<String, NodeQualitySummary>(records.size)
         for ((nodeId, rec) in records) {
@@ -124,22 +126,28 @@ class NodeQualityStore(
         }
     }
 
+    // A single update can remove the selected node and rename its fallback candidates.
+    private fun Map<String, NodeQualityRecord>.remapped(
+        remap: Map<String, String>, now: Long,
+    ): Map<String, NodeQualityRecord> {
+        if (remap.keys.none { it in this }) return this
+        val result = LinkedHashMap<String, NodeQualityRecord>(size)
+        for ((id, rec) in this) {
+            val targetId = remap[id] ?: id
+            val existing = result[targetId]
+            result[targetId] = if (existing == null) rec
+            else NodeQualityRecord(pruneSamples((existing.samples + rec.samples).sortedBy { it.atMs }, now))
+        }
+        return result
+    }
+
     suspend fun migrateNodeIds(profileId: String, remap: Map<String, String>): Boolean = withContext(Dispatchers.IO) {
         if (remap.isEmpty()) return@withContext true
         mutex.withLock {
             val cur = _state.value
             val prof = cur.profiles[profileId] ?: return@withContext true
-            var changed = false
-            val nextProf = LinkedHashMap<String, NodeQualityRecord>(prof.size)
-            val now = clock()
-            for ((id, rec) in prof) {
-                val targetId = remap[id] ?: id
-                if (targetId != id) changed = true
-                val existing = nextProf[targetId]
-                nextProf[targetId] = if (existing == null) rec
-                else NodeQualityRecord(pruneSamples((existing.samples + rec.samples).sortedBy { it.atMs }, now))
-            }
-            if (!changed) return@withContext true
+            val nextProf = prof.remapped(remap, clock())
+            if (nextProf === prof) return@withContext true
             val next = cur.copy(profiles = cur.profiles + (profileId to nextProf))
             _state.value = next
             runCatching { persistLocked(next) }.isSuccess
@@ -168,6 +176,7 @@ class NodeQualityStore(
         candidates: List<String>,
         config: WispConfig,
         nowMs: Long = clock(),
+        remappedNodeIds: Map<String, String> = emptyMap(),
     ): String? {
         if (candidates.isEmpty()) return null
         val nodesById = config.nodes.associateBy { it.id }
@@ -176,7 +185,7 @@ class NodeQualityStore(
 
         val lostRegion = lostNode?.name?.let(NodeRegionClassifier::classify)
             ?.takeIf { it != NodeRegionClassifier.REGION_OTHER }
-        val summaries = summariesFor(profileId, nowMs)
+        val summaries = summariesFor(profileId, nowMs, remappedNodeIds)
         val orderIndex = candidates.withIndex().associate { it.value to it.index }
 
         fun stabilityRank(s: NodeQualitySummary?): Int = when (s?.stability) {

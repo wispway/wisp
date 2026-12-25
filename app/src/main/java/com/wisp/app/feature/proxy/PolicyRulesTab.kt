@@ -562,11 +562,15 @@ private fun PolicyQueryPanel(
         graph.temporaryRuleStore.activeFor(profileId)
     }
     val policyStateForQuery by graph.policyStore.state.collectAsStateWithLifecycle()
-    val customSets = policyStateForQuery.customRuleSets
+    val bindings = remember(profileId, policyStateForQuery, preview?.remappedNodeIds) {
+        policyStateForQuery.remapNodeIds(profileId, preview?.remappedNodeIds.orEmpty())
+    }
+    val queryPolicy = if (preview != null) bindings.policyFor(profileId) else policy
+    val customSets = bindings.customRuleSetsFor(profileId)
     val sceneAppOverrides = preview?.sceneAppOverrides.orEmpty()
     val sceneName = if (live) state.activeSceneName else preview?.sceneName
     val result = remember(
-        evalConfig, evalScheme, evalMode, policy, globalPolicy, ads, customSets, eff, query, queryApp,
+        evalConfig, evalScheme, evalMode, queryPolicy, globalPolicy, ads, customSets, eff, query, queryApp,
         applied, activeTemp, sceneAppOverrides, sceneName,
     ) {
         if (query.isBlank()) null
@@ -574,7 +578,7 @@ private fun PolicyQueryPanel(
             config = evalConfig,
             mode = evalMode,
             scheme = evalScheme,
-            policy = policy,
+            policy = queryPolicy,
             adSettings = ads,
             settings = eff,
             input = PolicyQueryInput(query, queryApp.ifEmpty { null }),

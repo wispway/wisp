@@ -97,9 +97,9 @@ class V150TrustAndDiagnosticsTest {
             mode = AppSettings.MODE_GLOBAL,
             scheme = Scheme.SMART,
             targetProfileId = "p1",
-            targetOutbound = PolicyTargets.node("n_hk1_renamed"),
+            targetOutbound = PolicyTargets.node("n_hk1"),
             allowLan = true,
-            appOverrides = mapOf("com.netease.uu" to Targets.DIRECT),
+            appOverrides = mapOf("com.netease.uu" to PolicyTargets.node("n_hk2")),
         )
         val scenes = NetworkSceneState(enabled = true, scenes = listOf(scene))
         val network = NetworkSnapshot(
@@ -133,7 +133,9 @@ class V150TrustAndDiagnosticsTest {
         assertTrue(preview.effectiveSettings.allowLan)
         assertEquals("n_hk1_renamed", preview.resolvedNodeId)
         assertEquals("香港 IEPL 01", preview.resolvedNodeName)
-        assertEquals(Targets.DIRECT, preview.sceneAppOverrides["com.netease.uu"])
+        assertNull(preview.fallbackNotice)
+        assertEquals(PolicyTargets.node("n_hk2_new"), preview.sceneAppOverrides["com.netease.uu"])
+        assertEquals(PolicyTargets.node("n_hk1"), scene.targetOutbound)
         assertEquals("家庭 Wi-Fi · 香港 IEPL 01 · 含待更新", preview.heroSubtitle)
         assertEquals("下次连接（家庭 Wi-Fi · 待更新订阅）", preview.contextLabel)
     }
@@ -179,8 +181,8 @@ class V150TrustAndDiagnosticsTest {
         val rejected = SiteDiagnostics.diagnose(
             rawHost = "ads.bad.test",
             ctx = baseCtx,
-            directProbe = { directCalled = true; ProbeOutcome.Failed("should not run") },
-            proxyProbe = { _, _ -> proxyCalled = true; ProbeOutcome.Failed("should not run") },
+            directProbe = { _, _ -> directCalled = true; ProbeOutcome.Failed("should not run") },
+            proxyProbe = { _, _, _ -> proxyCalled = true; ProbeOutcome.Failed("should not run") },
         )!!
         assertEquals(PolicyTargetKind.REJECT, rejected.target?.kind)
         assertFalse(directCalled)
@@ -192,8 +194,13 @@ class V150TrustAndDiagnosticsTest {
             rawHost = "nas.home",
             ctx = baseCtx,
             dnsResolver = { error("local host should short-circuit system DNS") },
-            directProbe = { directCalled = true; ProbeOutcome.Ok(ProbeHttpResponse(200, emptyMap(), "", 12)) },
-            proxyProbe = { _, _ -> proxyCalled = true; ProbeOutcome.Failed("should not run") },
+            directProbe = { url, ip ->
+                directCalled = true
+                assertEquals("https://nas.home/", url)
+                assertEquals("192.168.1.10", ip)
+                ProbeOutcome.Ok(ProbeHttpResponse(200, emptyMap(), "", 12))
+            },
+            proxyProbe = { _, _, _ -> proxyCalled = true; ProbeOutcome.Failed("should not run") },
         )!!
         assertTrue(directCalled)
         assertFalse(proxyCalled)
@@ -204,36 +211,127 @@ class V150TrustAndDiagnosticsTest {
         // 3. PROXY rule resolves nested group chain (默认代理 -> 香港自动 -> 香港 02) & uses STRICTLY proxyProbe
         directCalled = false
         var probedNodeId: String? = null
-        var recorded: Triple<String, Boolean, Int?>? = null
         val proxied403 = SiteDiagnostics.diagnose(
             rawHost = "https://claude.ai/new",
             ctx = baseCtx,
-            directProbe = { directCalled = true; ProbeOutcome.Ok(ProbeHttpResponse(200, emptyMap(), "", 10)) },
-            proxyProbe = { nodeId, _ ->
+            directProbe = { _, _ -> directCalled = true; ProbeOutcome.Ok(ProbeHttpResponse(200, emptyMap(), "", 10)) },
+            proxyProbe = { nodeId, _, ip ->
+                assertNull(ip)
                 probedNodeId = nodeId
                 ProbeOutcome.Ok(ProbeHttpResponse(403, emptyMap(), "", 142))
             },
-            onProxyMeasured = { _, nid, ok, ms -> recorded = Triple(nid, ok, ms) },
         )!!
         assertFalse("Proxy diagnosis must never leak to directProbe", directCalled)
         assertEquals("n_hk2", probedNodeId)
         assertEquals(listOf("默认代理", "香港自动", "香港 02"), proxied403.resolvedPath)
         assertEquals(SiteStepStatus.WARN, proxied403.overallStatus)
         assertTrue(proxied403.headline.contains("限制访问"))
-        assertEquals(Triple("n_hk2", true, 142), recorded)
+        assertEquals(142, proxied403.proxyLatencyMs)
+        assertEquals(SiteStepStatus.INFO, proxied403.dnsStep.status)
 
         // 4. Disconnected PROXY prediction skips probe honestly (never fakes direct probe)
         var disconnectedProbeCalled = false
         val offline = SiteDiagnostics.diagnose(
             rawHost = "claude.ai",
             ctx = baseCtx.copy(liveSession = false, contextLabel = "下次连接", kernelGroups = emptyList(), selections = mapOf("g_main" to "n_hk1")),
-            dnsResolver = { SiteDnsResult(listOf("104.18.1.1"), 18) },
-            directProbe = { disconnectedProbeCalled = true; ProbeOutcome.Failed("no") },
-            proxyProbe = { _, _ -> disconnectedProbeCalled = true; ProbeOutcome.Failed("no") },
+            dnsResolver = { error("offline proxy prediction must not resolve locally") },
+            directProbe = { _, _ -> disconnectedProbeCalled = true; ProbeOutcome.Failed("no") },
+            proxyProbe = { _, _, _ -> disconnectedProbeCalled = true; ProbeOutcome.Failed("no") },
         )!!
         assertFalse(disconnectedProbeCalled)
         assertEquals(SiteStepStatus.INFO, offline.probeStep.status)
         assertEquals("n_hk1", offline.resolvedNodeId)
+    }
+
+    @Test
+    fun implicitDefaultFallbackUsesTheNodeAdvertisedInPreview() {
+        val base = sampleConfig()
+        val prev = base.copy(groups = listOf(base.groups.last().copy(members = listOf("n_hk1", "n_us", "n_hk2"))))
+        val next = prev.copy(nodes = prev.nodes.filterNot { it.id == "n_hk1" },
+            groups = listOf(prev.groups.single().copy(members = listOf("n_us", "n_hk2"))))
+        val preview = SessionRouting.resolveNextLaunch(
+            "p1", "主力订阅", prev, Scheme.SMART, AppSettings(), NetworkSceneState(), null, next,
+            preferredFallback = { _, _, _, _ -> "n_hk2" },
+        )
+        assertEquals("香港 02", preview.missingNodeNotice?.fallbackLabel)
+        assertEquals("n_hk2", preview.resolvedNodeId)
+    }
+
+    private fun diagnosisContext() = SiteDiagnosisContext(
+        profileId = "p1", config = sampleConfig(), liveSession = true, contextLabel = "当前连接",
+        mode = ProxyMode.RULE, scheme = Scheme.SMART, policy = ProfilePolicy(), globalPolicy = ProfilePolicy(),
+        adSettings = AdSettings(enabled = false), customRuleSets = emptyList(), temporaryRules = emptyList(),
+        sceneAppOverrides = emptyMap(), sceneName = null, effectiveSettings = EffectiveSettings(fakeIp = true),
+        appliedPolicy = null, selections = emptyMap(), kernelGroups = emptyList(),
+    )
+
+    @Test
+    fun mappedProxyKeepsHostnameAndSiteFailureDoesNotPenalizeNode() = runBlocking {
+        val ctx = diagnosisContext().copy(
+            mode = ProxyMode.GLOBAL, selections = mapOf("g_main" to "n_us"),
+            effectiveSettings = EffectiveSettings(customHosts = mapOf("work.test" to "2001:db8::10")),
+        )
+        val report = SiteDiagnostics.diagnose(
+            "work.test", ctx, dnsResolver = { error("no DNS") }, directProbe = { _, _ -> error("no direct") },
+            proxyProbe = { nodeId, url, ip ->
+                assertEquals("n_us", nodeId)
+                assertEquals("https://work.test/", url)
+                assertEquals("2001:db8::10", ip)
+                ProbeOutcome.Failed("certificate expired")
+            },
+        )!!
+        assertNull(report.proxyLatencyMs)
+        assertFalse(report.canEditRule)
+        assertEquals(SiteStepStatus.FAIL, report.overallStatus)
+    }
+
+    @Test
+    fun httpsProbeIgnoresPort80ExceptionAndUsesTheDisplayedDirectAddress() = runBlocking {
+        val ctx = diagnosisContext().copy(
+            temporaryRules = listOf(com.wisp.core.policy.TemporaryException(
+                "port", "p1", RuleTypes.DOMAIN, "work.test", Targets.REJECT, port = 80, sessionId = "vpn",
+            )),
+            policy = ProfilePolicy(personalRules = listOf(PersonalRule("rule", RuleTypes.DOMAIN, "work.test", Targets.DIRECT))),
+        )
+        val report = SiteDiagnostics.diagnose(
+            "work.test", ctx, dnsResolver = { SiteDnsResult(listOf("192.0.2.20", "192.0.2.21"), 7) },
+            directProbe = { _, ip ->
+                assertEquals("192.0.2.20", ip)
+                ProbeOutcome.Ok(ProbeHttpResponse(200, emptyMap(), "", 22))
+            }, proxyProbe = { _, _, _ -> error("no proxy") },
+        )!!
+        assertTrue(report.isDirect)
+        assertEquals(SiteStepStatus.OK, report.overallStatus)
+    }
+
+    @Test
+    fun rejectsMalformedHostPortsAndIpv6Suffixes() {
+        assertNull(SiteDiagnostics.normalizeHost("https://example.org:not-a-port/"))
+        assertNull(SiteDiagnostics.normalizeHost("[::1]unexpected"))
+        assertNull(SiteDiagnostics.normalizeHost("example.org:70000"))
+        assertEquals("2001:db8::1", SiteDiagnostics.normalizeHost("https://[2001:db8::1]:443/"))
+    }
+
+    @Test
+    fun virtualIpShowsQueryErrorInsteadOfGuessingAnOutbound() = runBlocking {
+        val result = SiteDiagnostics.diagnose(
+            "198.18.1.1", diagnosisContext(), dnsResolver = { error("no DNS") },
+            directProbe = { _, _ -> error("no direct") }, proxyProbe = { _, _, _ -> error("no proxy") },
+        )!!
+        assertTrue(result.headline.contains("虚拟 IP"))
+        assertEquals(SiteStepStatus.INFO, result.probeStep.status)
+    }
+
+    @Test
+    fun unresolvedAutoGroupNamedDirectNeverRunsADirectTest() = runBlocking {
+        val base = sampleConfig()
+        val config = base.copy(groups = base.groups.map { if (it.id == "g_auto") it.copy(name = "直连") else it })
+        val result = SiteDiagnostics.diagnose(
+            "work.test", diagnosisContext().copy(mode = ProxyMode.GLOBAL, config = config),
+            dnsResolver = { error("no local lookup") }, directProbe = { _, _ -> error("no direct") },
+            proxyProbe = { _, _, _ -> error("no selected node") },
+        )!!
+        assertEquals(SiteStepStatus.WARN, result.probeStep.status)
     }
 
     @Test
@@ -304,12 +402,36 @@ class V150TrustAndDiagnosticsTest {
             config = next,
             saved = mapOf("g_main" to "n_hk1"),
             previousConfig = prev,
-            preferredFallback = { lost, candidates, cfg -> quality.pickBestFallback("p1", lost, candidates, cfg) },
+            preferredFallback = { lost, candidates, cfg, remap ->
+                quality.pickBestFallback("p1", lost, candidates, cfg, remappedNodeIds = remap)
+            },
         )
         assertEquals("n_hk2", sel.selections["g_main"])
         assertNotNull(sel.missingNodeNotice)
         assertEquals("香港 01", sel.missingNodeNotice?.lostNodeName)
         assertEquals("香港 02", sel.missingNodeNotice?.fallbackLabel)
+    }
+
+    @Test
+    fun simultaneousRemovalAndRenameUsesQualityBeforePromotion() = runBlocking {
+        val quality = NodeQualityStore(tempDir.newFolder("mixed"))
+        repeat(3) { quality.record("p1", "n_hk2", ok = false) }
+        quality.record("p1", "n_us", ok = true, latencyMs = 60)
+        val old = sampleConfig()
+        val next = sampleConfig(nodes = old.nodes.filterNot { it.id == "n_hk1" }.map {
+            if (it.id == "n_hk2") it.copy(id = "n_hk2_v2") else it
+        })
+        val preview = SessionRouting.resolveNextLaunch(
+            "p1", "主力订阅", old, Scheme.SMART,
+            AppSettings(savedSelections = mapOf("p1" to mapOf("g_main" to "n_hk1"))),
+            NetworkSceneState(), null, next,
+            preferredFallback = { lost, candidates, cfg, remap ->
+                quality.pickBestFallback("p1", lost, candidates, cfg, remappedNodeIds = remap)
+            },
+        )
+        assertEquals("n_us", preview.resolvedNodeId)
+        assertEquals(NodeStability.POOR, quality.summary("p1", "n_hk2").stability)
+        assertEquals(0, quality.summary("p1", "n_hk2_v2").sampleCount)
     }
 
     @Test

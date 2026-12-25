@@ -4,6 +4,7 @@ import android.os.Build
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.PerAppMode
 import com.wisp.core.model.GroupType
+import com.wisp.core.model.Node
 import com.wisp.core.model.WispConfig
 
 data class MissingNodeNotice(
@@ -21,6 +22,10 @@ data class SelectionResult(
     val remappedNodeIds: Map<String, String> = emptyMap(),
     val missingNodeNotice: MissingNodeNotice? = null,
 )
+
+typealias FallbackPicker = (
+    lostNode: Node?, candidates: List<String>, config: WispConfig, remappedNodeIds: Map<String, String>,
+) -> String?
 
 object SettingsResolver {
     /**
@@ -94,7 +99,7 @@ object SettingsResolver {
         config: WispConfig,
         saved: Map<String, String>,
         previousConfig: WispConfig? = null,
-        preferredFallback: ((lostNode: com.wisp.core.model.Node?, candidates: List<String>, config: WispConfig) -> String?)? = null,
+        preferredFallback: FallbackPicker? = null,
     ): SelectionResult {
         val nodeRemap = reconcileNodeIdMap(previousConfig, config)
         val previousDefault = previousConfig?.takeIf { it.id == config.id && it.defaultProxy == config.defaultProxy }
@@ -108,8 +113,7 @@ object SettingsResolver {
         val nextGroupsById = config.groups.associateBy { it.id }
 
         for (group in config.groups) {
-            // An implicit first member may disappear too. Report it without pinning a manual choice.
-            val wasExplicit = group.id in saved
+            // Leave the implicit default unpinned unless the chosen fallback differs from the new first member.
             val chosen = saved[group.id] ?: previousDefault?.takeIf {
                 group.id == config.defaultProxy && group.type == GroupType.SELECT && it in prevNodesById &&
                     it !in group.members && nodeRemap[it] !in group.members
@@ -129,16 +133,16 @@ object SettingsResolver {
             }
             val lostNode = prevNodesById[chosen]
             val lostName = lostNode?.name ?: chosen
-            val smartFallback = preferredFallback?.invoke(lostNode, group.members, config)
+            val smartFallback = preferredFallback?.invoke(lostNode, group.members, config, nodeRemap)
                 ?.takeIf { it in group.members }
             val fallbackId = smartFallback ?: group.members.firstOrNull()
-            if (wasExplicit && smartFallback != null && smartFallback != group.members.firstOrNull()) {
+            if (smartFallback != null && smartFallback != group.members.firstOrNull()) {
                 cleaned[group.id] = smartFallback
             }
             val fallbackLabel = fallbackId?.let { id ->
                 nextNodesById[id]?.name ?: nextGroupsById[id]?.name ?: if (id == com.wisp.core.model.Targets.DIRECT) "直连" else id
             } ?: "默认节点"
-            warnings += "策略组「${group.name}」的原手选成员「$lostName」已失效，已回退为「$fallbackLabel」"
+            warnings += "策略组「${group.name}」的原成员「$lostName」已失效，已回退为「$fallbackLabel」"
             if (missingNotice == null || group.id == config.defaultProxy) {
                 missingNotice = MissingNodeNotice(
                     profileId = config.id,

@@ -1,5 +1,7 @@
 package com.wisp.app.data
 
+import com.wisp.core.compile.LocalNetworkOptions
+import com.wisp.core.policy.parseIpAddress
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -70,6 +72,7 @@ class NodeProbe(
         method: String = "GET",
         maxBodyBytes: Int = 65_536,
         headers: Map<String, String> = emptyMap(),
+        connectIp: String? = null,
     ): ProbeOutcome = withContext(Dispatchers.IO) {
         val started = System.nanoTime()
         try {
@@ -79,7 +82,7 @@ class NodeProbe(
                     withProbeSocket { raw ->
                         raw.connect(InetSocketAddress("127.0.0.1", endpoint.port), 2_000)
                         raw.soTimeout = timeoutMs.toInt().coerceIn(200, Int.MAX_VALUE)
-                        socks5Connect(raw, endpoint, resolveHostPort(url), timeoutMs)
+                        socks5Connect(raw, endpoint, resolveHostPort(url, connectIp), timeoutMs)
                         val response = execute(raw, url, method, timeoutMs, maxBodyBytes, headers)
                         val elapsed = (System.nanoTime() - elapsedStart) / 1_000_000L
                         ProbeOutcome.Ok(response.copy(elapsedMs = elapsed))
@@ -103,11 +106,12 @@ class NodeProbe(
         method: String = "GET",
         maxBodyBytes: Int = 65_536,
         headers: Map<String, String> = emptyMap(),
+        connectIp: String? = null,
     ): ProbeOutcome = withContext(Dispatchers.IO) {
         val started = System.nanoTime()
         try {
             withTimeoutOrNull(timeoutMs) {
-                val hostPort = resolveHostPort(url)
+                val hostPort = resolveHostPort(url, connectIp)
                 val elapsedStart = System.nanoTime()
                 withProbeSocket { raw ->
                     raw.connect(InetSocketAddress(hostPort.host, hostPort.port), 2_000)
@@ -149,11 +153,14 @@ class NodeProbe(
 
     private data class HostPort(val host: String, val port: Int)
 
-    private fun resolveHostPort(url: String): HostPort {
+    // Override only the transport destination; HTTP Host and TLS identity still come from the URL.
+    private fun resolveHostPort(url: String, connectIp: String?): HostPort {
         val uri = URI(url)
         val host = uri.host ?: throw IllegalArgumentException("地址缺少主机名")
         val port = if (uri.port > 0) uri.port else if (uri.scheme == "http") 80 else 443
-        return HostPort(host, port)
+        val destination = if (connectIp == null) host.removeSurrounding("[", "]")
+            else requireNotNull(LocalNetworkOptions.address(connectIp)) { "无效的目标 IP" }
+        return HostPort(destination, port)
     }
 
     private fun socks5Connect(socket: Socket, endpoint: ProbeEndpoint, target: HostPort, timeoutMs: Long) {
@@ -175,9 +182,15 @@ class NodeProbe(
         if (authReply[0] != 1.toByte() || authReply[1] != 0.toByte()) {
             throw IllegalStateException("本地测速端口认证失败")
         }
-        val host = target.host.toByteArray(Charsets.UTF_8)
-        if (host.size > 255) throw IllegalArgumentException("主机名过长")
-        val request = byteArrayOf(5, 1, 0, 3, host.size.toByte()) + host +
+        val ip = LocalNetworkOptions.address(target.host)?.let(::parseIpAddress)
+        val address = if (ip != null) {
+            byteArrayOf(if (ip.size == 4) 1 else 4) + ip
+        } else {
+            val host = target.host.toByteArray(Charsets.UTF_8)
+            require(host.size <= 255) { "主机名过长" }
+            byteArrayOf(3, host.size.toByte()) + host
+        }
+        val request = byteArrayOf(5, 1, 0) + address +
             byteArrayOf(((target.port shr 8) and 0xFF).toByte(), (target.port and 0xFF).toByte())
         out.write(request)
         out.flush()
@@ -204,7 +217,8 @@ class NodeProbe(
     ): ProbeHttpResponse {
         val uri = URI(url)
         val https = uri.scheme.equals("https", ignoreCase = true)
-        val host = uri.host ?: throw IllegalArgumentException("地址缺少主机名")
+        val authorityHost = uri.host ?: throw IllegalArgumentException("地址缺少主机名")
+        val host = authorityHost.removeSurrounding("[", "]")
         val port = if (uri.port > 0) uri.port else if (https) 443 else 80
         val connection: Socket = if (https) {
             val ssl = SSLContext.getDefault().socketFactory.createSocket(raw, host, port, true) as SSLSocket
@@ -222,7 +236,7 @@ class NodeProbe(
             append(uri.rawPath?.takeIf { it.isNotEmpty() } ?: "/")
             if (uri.rawQuery != null) append('?').append(uri.rawQuery)
         }
-        val hostHeader = if ((https && port == 443) || (!https && port == 80)) host else "$host:$port"
+        val hostHeader = if ((https && port == 443) || (!https && port == 80)) authorityHost else "$authorityHost:$port"
         val accept = extraHeaders.entries.firstOrNull { it.key.equals("Accept", true) }?.value ?: "*/*"
         val request = buildString {
             append(method).append(' ').append(path).append(" HTTP/1.1\r\n")

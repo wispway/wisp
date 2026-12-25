@@ -22,6 +22,10 @@ import com.wisp.app.service.network.withRouting
 import com.wisp.core.compile.Compiler
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.ProxyMode
+import com.wisp.core.model.RuleTypes
+import com.wisp.core.policy.CustomRuleSet
+import com.wisp.core.policy.PersonalRule
+import com.wisp.core.policy.PolicyTargets
 import com.wisp.core.policy.ProfilePolicy
 import com.wisp.core.policy.Scheme
 import kotlinx.coroutines.flow.Flow
@@ -535,6 +539,42 @@ class ProfileRepositoryMaintenanceTest {
             assertNull(restored.activeSceneLanOverride)
             assertEquals(base, restored.appliedEffective)
         }
+    }
+
+    @Test fun firstCandidateCompileUsesRemappedBindingsWithoutChangingLastGoodRevision() = runBlocking {
+        val env = Env(dir.root).init()
+        val first = (env.repo.prepareNew(yaml(), "测试", null) as PrepareOutcome.Ready).prepared
+        env.repo.promote(first, noSelection(first.config))
+        val profileId = first.profileId
+        val old = first.config.nodes.first().id
+        val new = "n_renamed"
+        val candidate = first.config.copy(
+            nodes = first.config.nodes.map { if (it.id == old) it.copy(id = new, name = "新名称") else it },
+            groups = first.config.groups.map { group -> group.copy(members = group.members.map { if (it == old) new else it }) },
+        )
+        val original = PolicyTargets.node(old)
+        env.policy.upsertPersonalRule(profileId, PersonalRule("r1", RuleTypes.DOMAIN, "work.test", original))
+        env.policy.setAppPolicy(profileId, "com.example.chat", original)
+        val set = CustomRuleSet("one", "One", "https://example.org/test", target = original, profileId = profileId)
+        val before = env.policy.current()
+        assertTrue(env.policy.replaceState(before, before.copy(customRuleSets = listOf(set, set.copy(id = "two", profileId = "other")))))
+        assertTrue(env.nodePrefs.setPref(profileId, old, NodePref(alias = "我的节点", favorite = true)))
+        val saved = env.policy.current()
+        val remap = SettingsResolver.reconcileNodeIdMap(first.config, candidate)
+        val route = SessionRouting(emptyMap(), ResolvedScenePlan(null, null, Scheme.SMART, ProxyMode.RULE), "wifi")
+        val compiled = route.compile(env.repo, candidate, first.manifest, EffectiveSettings(), remappedNodeIds = remap)
+        val entries = requireNotNull(compiled.appliedPolicy).entries
+        assertEquals(new, entries.single { it.ruleId == "r1" }.target.tag)
+        assertTrue(entries.any { it.target.tag == new && it.source.contains("com.example.chat") })
+        assertEquals("我的节点", compiled.appliedConfig.nodes.first { it.id == new }.name)
+        assertEquals(saved, env.policy.current())
+        assertTrue(env.nodePrefs.pref(profileId, old).favorite)
+        assertEquals(first.revision, env.repo.loadProfile(profileId)!!.summary.revision)
+        assertTrue(env.policy.migrateNodeIds(profileId, remap))
+        val committed = env.policy.current()
+        assertEquals(saved.remapNodeIds(profileId, remap), committed)
+        assertEquals(PolicyTargets.node(new), committed.customRuleSets.first().target)
+        assertEquals(original, committed.customRuleSets.last().target)
     }
 
     @Test fun switchingSchemeCompilesACandidateWithoutReplacingSavedRules() = runBlocking {

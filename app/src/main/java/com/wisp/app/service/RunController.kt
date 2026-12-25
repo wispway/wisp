@@ -31,6 +31,7 @@ import com.wisp.app.data.ProfileSummary
 import com.wisp.app.data.Redactor
 import com.wisp.app.data.ReminderPolicy
 import com.wisp.app.data.RuntimeSlot
+import com.wisp.app.data.FallbackPicker
 import com.wisp.app.data.SettingsResolver
 import com.wisp.app.data.SelectionResult
 import com.wisp.app.data.SettingsStore
@@ -41,6 +42,7 @@ import com.wisp.app.data.UsageStore
 import com.wisp.app.data.UsageTracker
 import com.wisp.app.data.DefaultProxyResolver
 import com.wisp.app.data.TrafficSnapshot
+import com.wisp.app.data.remapPrefs
 import com.wisp.app.data.withNodePrefs
 import com.wisp.app.data.NodeProbe
 import com.wisp.app.data.GroupStrategy
@@ -285,7 +287,7 @@ class RunController(
 
         override suspend fun probeProxy(nodeId: String, timeoutMs: Long): Boolean {
             val probe = nodeProbe ?: return true
-            val profileId = active?.profile?.summary?.id
+            val session = active
             val delayMs = try {
                 probe.testNode(nodeId, NodeProbe.SPEED_TARGETS, timeoutMs)
             } catch (ce: CancellationException) {
@@ -293,7 +295,8 @@ class RunController(
             } catch (_: Throwable) {
                 null
             }
-            if (profileId != null && nodeQualityStore != null) {
+            if (session != null && active === session && nodeQualityStore != null) {
+                val profileId = session.profile.summary.id
                 scope.launch { nodeQualityStore.record(profileId, nodeId, ok = delayMs != null, latencyMs = delayMs) }
             }
             return delayMs != null
@@ -799,7 +802,6 @@ class RunController(
         scope.launch {
             nodePrefs.state.collect { scheduleNextLaunchPreview() }
         }
-        networkEnv?.registerCallback { scheduleNextLaunchPreview() }
         scope.launch {
             _state.map { it.phase to it.pausedUntilMs }.distinctUntilChanged().collect {
                 com.wisp.app.shortcut.WispShortcuts.sync(app, _state.value)
@@ -973,10 +975,17 @@ class RunController(
 
     private fun scheduleNextLaunchPreview() {
         previewJob?.cancel()
-        previewJob = scope.launch(Dispatchers.IO) {
-            val idx = repository.index.value
-            val currentId = idx.currentId
-            val preview = if (currentId == null) null else computePreviewFor(currentId)
+        previewJob = scope.launch {
+            val currentId = repository.index.value.currentId
+            val preview = try {
+                currentId?.let { computePreviewFor(it) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                logStore.add(LogStore.LEVEL_WARN, "下次连接预览暂不可用")
+                null
+            }
+            if (!isActive || currentId != repository.index.value.currentId) return@launch
             _nextLaunchPreview.value = preview
             if (preview != null && _state.value.phase == ConnPhase.DISCONNECTED) {
                 _state.update { st ->
@@ -990,12 +999,12 @@ class RunController(
     /** Exact single-source-of-truth prediction for what connecting [profileId] will run right now. */
     suspend fun computePreviewFor(profileId: String): com.wisp.app.service.network.NextLaunchPreview? =
         withContext(Dispatchers.IO) {
-            val loaded = repository.loadProfile(profileId) ?: return@withContext null
+            val loaded = repository.loadProfile(profileId, applyPrefs = false) ?: return@withContext null
             val settings = settingsStore.current()
             val scenes = networkSceneStore?.current() ?: NetworkSceneState()
             val network = if (scenes.enabled) runCatching { networkEnv?.current() }.getOrNull() else null
             val pending = if (loaded.summary.pendingUpdate != null) {
-                repository.loadPending(profileId)?.config?.withNodePrefs(nodePrefs.prefsFor(profileId))
+                repository.loadPending(profileId)?.config
             } else null
             SessionRouting.resolveNextLaunch(
                 profileId = profileId,
@@ -1009,12 +1018,13 @@ class RunController(
                 packageFilter = ::isInstalled,
                 selfPackage = app.packageName,
                 preferredFallback = fallbackPickerFor(profileId),
+                nodePrefs = nodePrefs.prefsFor(profileId),
             )
         }
 
-    private fun fallbackPickerFor(profileId: String): (com.wisp.core.model.Node?, List<String>, WispConfig) -> String? =
-        { lostNode, candidates, config ->
-            nodeQualityStore?.pickBestFallback(profileId, lostNode, candidates, config)
+    private fun fallbackPickerFor(profileId: String): FallbackPicker =
+        { lostNode, candidates, config, remap ->
+            nodeQualityStore?.pickBestFallback(profileId, lostNode, candidates, config, remappedNodeIds = remap)
                 ?: pickRegionFallback(lostNode, candidates, config)
         }
 
@@ -1043,6 +1053,7 @@ class RunController(
     private fun resolveRouting(
         config: WispConfig, settings: AppSettings, selections: Map<String, String>,
         previous: ActiveSession? = null, updating: Boolean = false,
+        remappedNodeIds: Map<String, String> = emptyMap(),
     ): SessionRouting {
         val saved = repository.index.value.profiles.firstOrNull { it.id == config.id }
         val base = if (settings.mode == AppSettings.MODE_DIRECT) settings.lastProxyMode else settings.mode
@@ -1050,7 +1061,7 @@ class RunController(
         return SessionRouting.resolve(
             scenes, if (scenes.enabled) runCatching { networkEnv?.current() }.getOrNull() else null,
             config, Scheme.normalize(saved?.scheme), modeOf(base), selections, previous?.routing,
-            if (updating) previous?.profile?.config else null,
+            if (updating) previous?.profile?.config else null, remappedNodeIds,
         )
     }
 
@@ -1121,6 +1132,7 @@ class RunController(
         val session = active ?: return null
         if (s.phase != ConnPhase.CONNECTED || sessionEpoch != session.epoch) return null
         return ActiveRoutingContext(
+            epoch = session.epoch,
             profileId = session.profile.summary.id,
             profileName = session.profile.config.name,
             config = session.compiled.appliedConfig,
@@ -1136,6 +1148,7 @@ class RunController(
     }
 
     data class ActiveRoutingContext(
+        val epoch: Long,
         val profileId: String,
         val profileName: String,
         val config: WispConfig,
@@ -1636,7 +1649,7 @@ class RunController(
                                         evaluateReminders(profileId)
                                         logStore.add(LogStore.LEVEL_INFO, "后台更新已暂存，等待应用：${prepared.config.name}")
                                     } else {
-                                        val previous = repository.loadProfile(profileId)?.config
+                                        val previous = repository.loadProfile(profileId, applyPrefs = false)?.config
                                         val sel = reconcileUpdate(prepared.config, settings, previous)
                                         if (!stillWanted()) return@publish
                                         repository.promote(prepared, sel)
@@ -1728,7 +1741,7 @@ class RunController(
             _state.update { it.copy(error = ErrorCatalog.describe(Codes.E_APP_001)) }
             return
         }
-        val previousConfig = repository.loadProfile(profileId)?.config
+        val previousConfig = repository.loadProfile(profileId, applyPrefs = false)?.config
         val selRes = reconcileUpdate(payload.config, settings, previousConfig)
         val session = active?.takeIf { it.profile.summary.id == profileId }
         if (session == null || _state.value.phase != ConnPhase.CONNECTED) {
@@ -1736,6 +1749,7 @@ class RunController(
                 repository.compileRuntime(
                     payload.config, payload.manifest, ProxyMode.RULE,
                     eff.copy(perAppMode = PerAppMode.ALL), selRes.selections, RuntimeSlot.VERIFY,
+                    remappedNodeIds = selRes.remappedNodeIds,
                 )
             } catch (t: Throwable) {
                 pendingFailed(t)
@@ -1759,9 +1773,14 @@ class RunController(
             evaluateReminders(profileId)
             return
         }
-        val route = resolveRouting(payload.config, settings, selRes.selections, session, updating = true)
+        val route = resolveRouting(
+            payload.config, settings, selRes.selections, session, updating = true, remappedNodeIds = selRes.remappedNodeIds,
+        )
         val compiled = try {
-            route.compile(repository, payload.config, payload.manifest, eff, session.compiled.slot.alternate())
+            route.compile(
+                repository, payload.config, payload.manifest, eff, session.compiled.slot.alternate(),
+                remappedNodeIds = selRes.remappedNodeIds,
+            )
         } catch (t: Throwable) {
             pendingFailed(t)
             return
@@ -2105,10 +2124,10 @@ class RunController(
         val prefs = runCatching { nodePrefs.migrateNodeIds(id, remap) }
         val strategy = runCatching { groupStrategyStore?.migrateNodeIds(id, remap) }
         val policy = runCatching { repository.exposePolicyStore().migrateNodeIds(id, remap) }
-        val quality = runCatching { nodeQualityStore?.migrateNodeIds(id, remap) }
-        runCatching { networkSceneStore?.migrateNodeIds(id, remap) }
+        val quality = runCatching { nodeQualityStore?.migrateNodeIds(id, remap) ?: true }
+        val scenes = runCatching { networkSceneStore?.migrateNodeIds(id, remap) ?: true }
         val refreshed = runCatching { if (repository.index.value.currentId == id) repository.refreshEffective() }
-        if (!prefs.getOrDefault(false) || strategy.isFailure || policy.isFailure || quality.isFailure || refreshed.isFailure) {
+        if (strategy.isFailure || refreshed.isFailure || listOf(prefs, policy, quality, scenes).any { !it.getOrDefault(false) }) {
             logStore.add(LogStore.LEVEL_WARN, "配置已更新，部分节点偏好未能迁移")
         }
     }
@@ -2117,7 +2136,7 @@ class RunController(
         val id = prepared.profileId
         // Group choices can change while a subscription downloads. Read them under the commit gate.
         val settings = settingsStore.current()
-        val previousConfig = repository.loadProfile(id)?.config
+        val previousConfig = repository.loadProfile(id, applyPrefs = false)?.config
         val sel = reconcileUpdate(prepared.config, settings, previousConfig)
         val report = repository.reportFor(prepared).copy(warnings = prepared.warnings + sel.warnings.map {
             Diagnostic(Codes.W_IMPORT_SELECTION_INVALID, "groups", it)
@@ -2141,9 +2160,14 @@ class RunController(
         if (eff.perAppMode == PerAppMode.ALLOW && eff.allowPackages.isEmpty()) {
             return failure(Codes.E_APP_001, "没有有效的所选应用，未更新运行配置")
         }
-        val route = resolveRouting(prepared.config, settings, sel.selections, session, updating = true)
+        val route = resolveRouting(
+            prepared.config, settings, sel.selections, session, updating = true, remappedNodeIds = sel.remappedNodeIds,
+        )
         val compiled = try {
-            route.compile(repository, prepared.config, prepared.manifest, eff, session.compiled.slot.alternate())
+            route.compile(
+                repository, prepared.config, prepared.manifest, eff, session.compiled.slot.alternate(),
+                remappedNodeIds = sel.remappedNodeIds,
+            )
         } catch (e: Exception) {
             return failure(Codes.E_CORE_002, "配置编译失败，已保留旧版本")
         }
@@ -2322,16 +2346,20 @@ class RunController(
                 repository.clearPending(profile.summary.id, pending.revision)
                 logStore.add(LogStore.LEVEL_WARN, "待应用更新已失效，继续使用当前配置")
             } else {
-                val candidate = payload.config.withNodePrefs(nodePrefs.prefsFor(profile.summary.id))
+                val previous = repository.loadProfile(profile.summary.id, applyPrefs = false)?.config
+                val candSel = reconcileUpdate(payload.config, settings, previous)
+                val candidate = payload.config.withNodePrefs(nodePrefs.prefsFor(profile.summary.id).remapPrefs(candSel.remappedNodeIds))
                 val candEff = SettingsResolver.effectiveSettings(candidate, settings, ::isInstalled, app.packageName)
-                val candSel = reconcileUpdate(candidate, settings, profile.config)
                 if (candEff.perAppMode == PerAppMode.ALLOW && candEff.allowPackages.isEmpty()) {
                     // A device preference is not a broken subscription; retain the staged update.
                     failConnectMessage(ErrorCatalog.describe(Codes.E_APP_001, "仅代理所选应用列表经筛选后为空"), null)
                     return
                 }
                 val compiledOk = try {
-                    repository.compileRuntime(candidate, payload.manifest, effectiveMode, candEff, candSel.selections)
+                    repository.compileRuntime(
+                        candidate, payload.manifest, effectiveMode, candEff, candSel.selections,
+                        remappedNodeIds = candSel.remappedNodeIds,
+                    )
                     true
                 } catch (e: CancellationException) {
                     throw e
@@ -2364,9 +2392,9 @@ class RunController(
             }
         }
         temporaryRuleStore?.beginVpnSession("vpn-${sessionEpoch + 1}")
-        val route = resolveRouting(profile.config, settings, selRes.selections)
+        val route = resolveRouting(profile.config, settings, selRes.selections, remappedNodeIds = selRes.remappedNodeIds)
         val compiled = try {
-            route.compile(repository, profile.config, profile.manifest, eff)
+            route.compile(repository, profile.config, profile.manifest, eff, remappedNodeIds = selRes.remappedNodeIds)
         } catch (t: Throwable) {
             failConnectMessage(ErrorCatalog.describe(Codes.E_CORE_002, t.message), t)
             return

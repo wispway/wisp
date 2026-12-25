@@ -4,10 +4,15 @@ import com.wisp.app.data.AppSettings
 import com.wisp.app.data.CachedResource
 import com.wisp.app.data.DefaultProxyResolver
 import com.wisp.app.data.DefaultProxyView
+import com.wisp.app.data.FallbackPicker
 import com.wisp.app.data.MissingNodeNotice
 import com.wisp.app.data.NetworkSceneResolver
 import com.wisp.app.data.NetworkSceneState
+import com.wisp.app.data.NodePref
 import com.wisp.app.data.ProfileRepository
+import com.wisp.app.data.remapNodeIds
+import com.wisp.app.data.remapPrefs
+import com.wisp.app.data.withNodePrefs
 import com.wisp.app.data.ResolvedScenePlan
 import com.wisp.app.data.RuntimeSlot
 import com.wisp.app.data.SelectionResult
@@ -15,7 +20,6 @@ import com.wisp.app.data.SettingsResolver
 import com.wisp.app.service.RunState
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.ProxyMode
-import com.wisp.core.model.Node
 import com.wisp.core.model.WispConfig
 import com.wisp.core.policy.AdSettings
 import com.wisp.core.policy.CustomRuleSet
@@ -43,6 +47,7 @@ data class NextLaunchPreview(
     val resolvedNodeId: String?,
     val resolvedNodeName: String?,
     val usesPendingUpdate: Boolean,
+    val remappedNodeIds: Map<String, String> = emptyMap(),
     val missingNodeNotice: MissingNodeNotice? = null,
     val fallbackNotice: String? = null,
 ) {
@@ -118,11 +123,12 @@ internal data class SessionRouting(
         appliedScheme: String? = scheme, policy: ProfilePolicy? = null,
         temporaryRules: List<TemporaryException>? = null, adSettings: AdSettings? = null,
         globalPolicy: ProfilePolicy? = null, customRuleSets: List<CustomRuleSet>? = null,
+        remappedNodeIds: Map<String, String> = emptyMap(),
     ) = repository.compileRuntime(
         config, manifest, mode, effectiveSettingsFor(settings), selections, slot, scheme = appliedScheme ?: scheme,
         policy = policy, temporaryRules = temporaryRules, adSettings = adSettings,
         globalPolicy = globalPolicy, customRuleSets = customRuleSets,
-        sceneAppOverrides = plan.appOverrides, sceneName = plan.sceneName,
+        sceneAppOverrides = plan.appOverrides, sceneName = plan.sceneName, remappedNodeIds = remappedNodeIds,
     )
 
     companion object {
@@ -139,8 +145,11 @@ internal data class SessionRouting(
             scenes: NetworkSceneState, network: NetworkSnapshot?, config: WispConfig, savedScheme: String,
             baseMode: ProxyMode, baseSelections: Map<String, String>, previous: SessionRouting? = null,
             previousConfig: WispConfig? = null,
+            remappedNodeIds: Map<String, String> = emptyMap(),
         ): SessionRouting {
-            val plan = NetworkSceneResolver.resolve(scenes, network, config, savedScheme, baseMode)
+            val plan = NetworkSceneResolver.resolve(
+                scenes.remapNodeIds(config.id, remappedNodeIds), network, config, savedScheme, baseMode,
+            )
             val next = SessionRouting(baseSelections, plan, network?.changeKey)
             if (previous == null || !previous.overridden || !plan.hasScene || previous.plan.sceneId != plan.sceneId ||
                 previous.networkKey != next.networkKey || (previousConfig != null && previousConfig.id != config.id)
@@ -169,16 +178,18 @@ internal data class SessionRouting(
             pendingConfig: WispConfig? = null,
             packageFilter: ((String) -> Boolean)? = null,
             selfPackage: String? = null,
-            preferredFallback: ((Node?, List<String>, WispConfig) -> String?)? = null,
+            preferredFallback: FallbackPicker? = null,
+            nodePrefs: Map<String, NodePref> = emptyMap(),
         ): NextLaunchPreview {
-            val effectiveConfig = pendingConfig ?: currentConfig
+            val source = pendingConfig ?: currentConfig
             val usesPending = pendingConfig != null
             val selRes: SelectionResult = SettingsResolver.cleanSelections(
-                config = effectiveConfig,
+                config = source,
                 saved = settings.savedSelections[profileId].orEmpty(),
                 previousConfig = if (usesPending) currentConfig else null,
                 preferredFallback = preferredFallback,
             )
+            val effectiveConfig = source.withNodePrefs(nodePrefs.remapPrefs(selRes.remappedNodeIds))
             val baseEff = SettingsResolver.effectiveSettings(effectiveConfig, settings, packageFilter, selfPackage)
             val baseMode = launchBaseMode(settings)
             val route = resolve(
@@ -188,6 +199,7 @@ internal data class SessionRouting(
                 savedScheme = Scheme.normalize(savedScheme),
                 baseMode = baseMode,
                 baseSelections = selRes.selections,
+                remappedNodeIds = selRes.remappedNodeIds,
             )
             val effectiveSettings = route.effectiveSettingsFor(baseEff)
             val proxyView = DefaultProxyResolver.view(effectiveConfig, emptyList(), route.selections)
@@ -213,6 +225,7 @@ internal data class SessionRouting(
                 resolvedNodeId = resolvedNodeId,
                 resolvedNodeName = resolvedNodeName,
                 usesPendingUpdate = usesPending,
+                remappedNodeIds = selRes.remappedNodeIds,
                 missingNodeNotice = selRes.missingNodeNotice,
                 fallbackNotice = route.plan.fallbackNotice,
             )
