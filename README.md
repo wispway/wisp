@@ -1,8 +1,8 @@
 # Wisp
 
-Wisp 是一款个人自用的 Android 代理客户端，基于 sing-box。导入自己的节点或订阅后，可一键测试所有来源、切换节点、按应用分流，并查看每条活动连接的实际出口。
+Wisp 是一款个人自用的 Android 代理客户端，基于 sing-box。导入自己的节点或订阅后，可一键测试所有来源、切换节点、按应用分流，并从连接页调整策略、核对新请求的实际出口。
 
-**v0.6.0 · 构建 10** ｜ Android 8.0+ · ARM64 · 简体中文。已完成本地审计修复，待真机验收。安装包位置、校验值和验证范围见 [交接](docs/HANDOFF.md)。
+**v0.7.0 · 构建 12** ｜ Android 8.0+ · ARM64 · 简体中文。已完成本地审计修复，待真机验收。安装包位置、校验值和验证范围见 [交接](docs/HANDOFF.md)。
 
 - 支持 Clash 订阅、分享链接和 Wisp JSON，更新失败保留可用配置。
 - 全局路由可选规则、全局或直连。支持自定义规则、临时例外和可选广告过滤。
@@ -10,7 +10,7 @@ Wisp 是一款个人自用的 Android 代理客户端，基于 sing-box。导入
 
 ## 开发入口
 
-从 [交接](docs/HANDOFF.md) 开始。下一版只需先读 [PRD §3.9](docs/PRD.md) 和 [契约 §14](docs/CONTRACT.md)，按需查 [工程约定](docs/ARCH.md) 和 [决策记录](docs/DECISIONS.md)。`app/` 是 Android 应用，`core/` 负责配置、规则和编译。
+从 [交接](docs/HANDOFF.md) 开始。本版应用分流的需求与验收见 [PRD §3.9](docs/PRD.md) 和 [契约 §14](docs/CONTRACT.md)，按需查 [工程约定](docs/ARCH.md) 和 [决策记录](docs/DECISIONS.md)。`app/` 是 Android 应用，`core/` 负责配置、规则和编译。
 
 ## 构建与安装
 
@@ -23,7 +23,7 @@ bash scripts/fetch-libbox.sh
 # 2. 测试、检查并打包（release 使用测试签名，尚未正式发布）
 ./gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
 
-# 3. 安装到已开启 USB 调试的 arm64 设备
+# 3. 可直接在 ARM64 手机上打开 APK 覆盖安装，或用 ADB 安装
 adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 
