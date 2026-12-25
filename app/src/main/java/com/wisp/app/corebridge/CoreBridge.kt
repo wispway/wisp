@@ -41,12 +41,94 @@ class CoreBridge(private val context: Context) {
     private var server: CommandServer? = null
 
     private val clientLock = Any()
+    private val connectionsLock = Any()
     private var client: CommandClient? = null
     private var clientGeneration = AtomicInteger(0)
     private var clientConnections: Connections? = null
 
     @Volatile
+    private var observeConnections = true
+
+    @Volatile
     var listener: CoreEventListener? = null
+
+    /**
+     * Pauses expensive JNI/Kotlin connection-list snapshots while the UI is backgrounded, while
+     * keeping libbox's internal delta tracker in sync; immediately flushes a fresh snapshot when
+     * the UI returns to the foreground (v0.8.0 battery & memory optimization).
+     */
+    fun setObserveConnections(observe: Boolean) {
+        val changed = observeConnections != observe
+        observeConnections = observe
+        if (observe && changed) {
+            val gen = clientGeneration.get()
+            Thread({ emitConnectionsSnapshot(gen) }, "wisp-conn-sync").start()
+        }
+    }
+
+    private fun emitConnectionsSnapshot(generation: Int) {
+        val connections = synchronized(clientLock) {
+            if (generation == clientGeneration.get()) clientConnections else null
+        } ?: return
+        runCatching {
+            val list = synchronized(connectionsLock) {
+                if (generation != clientGeneration.get()) return@runCatching
+                collectConnectionsLocked(connections)
+            }
+            synchronized(clientLock) {
+                if (generation == clientGeneration.get()) listener?.onConnections(list)
+            }
+        }
+    }
+
+    private fun collectConnectionsLocked(connections: Connections): List<CoreConnection> {
+        connections.filterState(Libbox.ConnectionStateAll.toInt())
+        val nowMs = System.currentTimeMillis()
+        val list = mutableListOf<CoreConnection>()
+        val iterator = connections.iterator()
+        while (iterator.hasNext()) {
+            val c = iterator.next() ?: continue
+            if (ProbeSpec.isInternalTag(c.getInbound() ?: "")) continue
+            val closed = c.getClosedAt().let { if (it in 1..9_999_999_999L) it * 1000 else it }
+            if (closed > 0L && nowMs - closed > RECENT_CONNECTION_WINDOW_MS) continue
+            val chain = mutableListOf<String>()
+            val chainIterator = c.chain()
+            if (chainIterator != null) {
+                while (chainIterator.hasNext()) chain += chainIterator.next() ?: ""
+            }
+            val created = c.getCreatedAt().let { if (it in 1..9_999_999_999L) it * 1000 else it }
+            val packages = runCatching {
+                val pi = c.getProcessInfo() ?: return@runCatching emptyList<String>()
+                val pkgIt = pi.packageNames() ?: return@runCatching emptyList<String>()
+                val out = LinkedHashSet<String>()
+                while (pkgIt.hasNext()) {
+                    val p = pkgIt.next()?.trim().orEmpty()
+                    if (p.isNotEmpty()) out.add(p)
+                }
+                out.toList()
+            }.getOrDefault(emptyList())
+            list += CoreConnection(
+                id = c.getID() ?: "",
+                inbound = c.getInbound() ?: "",
+                inboundType = c.getInboundType() ?: "",
+                network = c.getNetwork() ?: "",
+                protocol = c.getProtocol() ?: "",
+                source = c.getSource() ?: "",
+                destination = c.getDestination() ?: "",
+                domain = c.getDomain() ?: "",
+                rule = c.getRule() ?: "",
+                outbound = c.getOutbound() ?: "",
+                outboundType = c.getOutboundType() ?: "",
+                chain = chain,
+                upload = c.getUplinkTotal(),
+                download = c.getDownlinkTotal(),
+                createdAtMs = created,
+                packageNames = packages,
+                closedAtMs = closed,
+            )
+        }
+        return list
+    }
 
     suspend fun ensureSetup() {
         if (setupDone) return
@@ -295,52 +377,11 @@ class CoreBridge(private val context: Context) {
             if (!active() || events == null) return
             val connections = synchronized(clientLock) { if (active()) clientConnections else null } ?: return
             runCatching {
-                connections.applyEvents(events)
-                connections.filterState(Libbox.ConnectionStateAll.toInt())
-                val nowMs = System.currentTimeMillis()
-                val list = mutableListOf<CoreConnection>()
-                val iterator = connections.iterator()
-                while (iterator.hasNext()) {
-                    val c = iterator.next() ?: continue
-                    if (ProbeSpec.isInternalTag(c.getInbound() ?: "")) continue
-                    val closed = c.getClosedAt().let { if (it in 1..9_999_999_999L) it * 1000 else it }
-                    // Keep active connections and recently closed connections from this session only.
-                    if (closed > 0L && nowMs - closed > RECENT_CONNECTION_WINDOW_MS) continue
-                    val chain = mutableListOf<String>()
-                    val chainIterator = c.chain()
-                    if (chainIterator != null) {
-                        while (chainIterator.hasNext()) chain += chainIterator.next() ?: ""
-                    }
-                    val created = c.getCreatedAt().let { if (it in 1..9_999_999_999L) it * 1000 else it }
-                    val packages = runCatching {
-                        val pi = c.getProcessInfo() ?: return@runCatching emptyList<String>()
-                        val pkgIt = pi.packageNames() ?: return@runCatching emptyList<String>()
-                        val out = LinkedHashSet<String>()
-                        while (pkgIt.hasNext()) {
-                            val p = pkgIt.next()?.trim().orEmpty()
-                            if (p.isNotEmpty()) out.add(p)
-                        }
-                        out.toList()
-                    }.getOrDefault(emptyList())
-                    list += CoreConnection(
-                        id = c.getID() ?: "",
-                        inbound = c.getInbound() ?: "",
-                        inboundType = c.getInboundType() ?: "",
-                        network = c.getNetwork() ?: "",
-                        protocol = c.getProtocol() ?: "",
-                        source = c.getSource() ?: "",
-                        destination = c.getDestination() ?: "",
-                        domain = c.getDomain() ?: "",
-                        rule = c.getRule() ?: "",
-                        outbound = c.getOutbound() ?: "",
-                        outboundType = c.getOutboundType() ?: "",
-                        chain = chain,
-                        upload = c.getUplinkTotal(),
-                        download = c.getDownlinkTotal(),
-                        createdAtMs = created,
-                        packageNames = packages,
-                        closedAtMs = closed,
-                    )
+                val list = synchronized(connectionsLock) {
+                    if (!active()) return@runCatching
+                    connections.applyEvents(events)
+                    if (!observeConnections) return@runCatching
+                    collectConnectionsLocked(connections)
                 }
                 // Do not let a stale client publish after stopClient() cleared its session.
                 synchronized(clientLock) { if (active()) listener?.onConnections(list) }

@@ -811,8 +811,14 @@ class ProfileRepository(
         slot: RuntimeSlot = RuntimeSlot.FIRST,
         scheme: String? = null,
         policy: ProfilePolicy? = null,
+        adSettings: AdSettings? = null,
         temporaryRules: List<com.wisp.core.policy.TemporaryException>? = null,
-    ): CompiledRuntime = compileWith(config, manifest, mode, settings, selections, slot, scheme = scheme, policy = policy, temporaryRules = temporaryRules)
+        globalPolicy: ProfilePolicy? = null,
+    ): CompiledRuntime = compileWith(
+        config, manifest, mode, settings, selections, slot,
+        scheme = scheme, policy = policy, adSettings = adSettings,
+        temporaryRules = temporaryRules, globalPolicy = globalPolicy,
+    )
 
     /** Only for an inactive slot: never overwrite the current service's rules or cache. */
     suspend fun writeRuntimeFiles(compiled: CompiledRuntime) = withContext(Dispatchers.IO) {
@@ -839,6 +845,7 @@ class ProfileRepository(
         policy: ProfilePolicy? = null,
         adSettings: AdSettings? = null,
         temporaryRules: List<com.wisp.core.policy.TemporaryException>? = null,
+        globalPolicy: ProfilePolicy? = null,
     ): CompiledRuntime = withContext(Dispatchers.Default) {
         val entries = resources.readEntries(manifest)
         val geoip = LinkedHashMap<String, ByteArray>()
@@ -868,6 +875,7 @@ class ProfileRepository(
             adSettings = adSettings ?: policyStore.adSettings(),
             scheme = effectiveScheme,
             temporaryRules = temporaryRules ?: temporaryRuleStore?.activeFor(config.id).orEmpty(),
+            globalPolicy = globalPolicy ?: policyStore.globalPolicy(),
         )
         CompiledRuntime(appliedConfig, slot, result.configJson, result.ruleSetFiles, result.warnings, result.appliedPolicy)
     }

@@ -1,0 +1,231 @@
+package com.wisp.core.policy
+
+import com.wisp.core.model.RuleTypes
+import com.wisp.core.model.WispConfig
+
+enum class AuditIssueKind {
+    INVALID_TARGET,
+    DUPLICATE_RULE,
+    SHADOWED_RULE,
+    REDUNDANT_APP_POLICY,
+}
+
+enum class AuditFixAction {
+    DELETE_RULE,
+    MOVE_ABOVE,
+    REPOINT_DEFAULT_PROXY,
+    REMOVE_PROFILE_APP,
+}
+
+data class PolicyAuditIssue(
+    val id: String,
+    val kind: AuditIssueKind,
+    val scope: PolicyScope,
+    val ruleId: String? = null,
+    val relatedRuleId: String? = null,
+    val packageName: String? = null,
+    val title: String,
+    val reason: String,
+    val fixAction: AuditFixAction? = null,
+    val fixLabel: String? = null,
+)
+
+/**
+ * Pure JVM static policy auditor (v0.8.0).
+ * Reports only concrete, evidenced defects (invalid targets, exact duplicates, strictly shadowed
+ * dead rules, and redundant profile app overrides); returns an empty list when policies are healthy.
+ */
+object PolicyAuditor {
+    private data class ScopedRule(val scope: PolicyScope, val rule: PersonalRule, val normValue: String, val ip: IpPrefix?)
+
+    fun audit(
+        config: WispConfig,
+        profilePolicy: ProfilePolicy,
+        globalPolicy: ProfilePolicy,
+    ): List<PolicyAuditIssue> {
+        val issues = mutableListOf<PolicyAuditIssue>()
+
+        fun targetMissing(raw: String): Boolean = when {
+            raw.startsWith("NODE:") -> config.nodes.none { it.id == raw.removePrefix("NODE:") }
+            raw.startsWith("GROUP:") -> config.groups.none { it.id == raw.removePrefix("GROUP:") }
+            else -> false
+        }
+
+        // 1. Invalid node/group targets in profile personal rules and app policies.
+        for (rule in profilePolicy.personalRules) {
+            if (targetMissing(rule.target)) {
+                issues += PolicyAuditIssue(
+                    id = "inv-rule-${rule.id}",
+                    kind = AuditIssueKind.INVALID_TARGET,
+                    scope = PolicyScope.PROFILE,
+                    ruleId = rule.id,
+                    title = rule.value,
+                    reason = "指向的节点或策略组已不存在，当前回退默认代理",
+                    fixAction = AuditFixAction.REPOINT_DEFAULT_PROXY,
+                    fixLabel = "改为默认代理",
+                )
+            }
+        }
+        for ((pkg, target) in profilePolicy.appPolicies.entries.sortedBy { it.key }) {
+            if (target == APP_FOLLOW || target.isBlank()) {
+                if (pkg !in globalPolicy.appPolicies) {
+                    issues += PolicyAuditIssue(
+                        id = "red-app-follow-$pkg",
+                        kind = AuditIssueKind.REDUNDANT_APP_POLICY,
+                        scope = PolicyScope.PROFILE,
+                        packageName = pkg,
+                        title = pkg,
+                        reason = "无需覆盖，通用策略已为跟随规则",
+                        fixAction = AuditFixAction.REMOVE_PROFILE_APP,
+                        fixLabel = "清理",
+                    )
+                }
+                continue
+            }
+            if (targetMissing(target)) {
+                issues += PolicyAuditIssue(
+                    id = "inv-app-$pkg",
+                    kind = AuditIssueKind.INVALID_TARGET,
+                    scope = PolicyScope.PROFILE,
+                    packageName = pkg,
+                    title = pkg,
+                    reason = "应用指定的节点或策略组已不存在，当前回退默认代理",
+                    fixAction = AuditFixAction.REPOINT_DEFAULT_PROXY,
+                    fixLabel = "改为默认代理",
+                )
+            } else if (globalPolicy.appPolicies[pkg] == target) {
+                issues += PolicyAuditIssue(
+                    id = "red-app-$pkg",
+                    kind = AuditIssueKind.REDUNDANT_APP_POLICY,
+                    scope = PolicyScope.PROFILE,
+                    packageName = pkg,
+                    title = pkg,
+                    reason = "与通用应用分流相同，可删除当前配置重复项",
+                    fixAction = AuditFixAction.REMOVE_PROFILE_APP,
+                    fixLabel = "清理重复",
+                )
+            }
+        }
+
+        // 2. Duplicate and strictly shadowed enabled personal rules in effective evaluation order.
+        val ordered = buildList {
+            for (r in profilePolicy.personalRules) if (r.enabled) add(toScoped(PolicyScope.PROFILE, r))
+            for (r in globalPolicy.personalRules) if (r.enabled) add(toScoped(PolicyScope.GLOBAL, r))
+        }
+        val flaggedRuleIds = HashSet<String>()
+
+        for (i in ordered.indices) {
+            val cur = ordered[i]
+            if (cur.rule.id in flaggedRuleIds) continue
+            for (j in 0 until i) {
+                val earlier = ordered[j]
+                if (isExactDuplicate(earlier, cur)) {
+                    flaggedRuleIds += cur.rule.id
+                    val sameScope = earlier.scope == cur.scope
+                    val redundantProfileCopy = earlier.scope == PolicyScope.PROFILE &&
+                        cur.scope == PolicyScope.GLOBAL &&
+                        earlier.rule.target == cur.rule.target
+                    issues += if (redundantProfileCopy) {
+                        PolicyAuditIssue(
+                            id = "dup-prof-${earlier.rule.id}",
+                            kind = AuditIssueKind.DUPLICATE_RULE,
+                            scope = PolicyScope.PROFILE,
+                            ruleId = earlier.rule.id,
+                            relatedRuleId = cur.rule.id,
+                            title = earlier.rule.value,
+                            reason = "与通用规则完全相同，可清理当前配置重复项",
+                            fixAction = AuditFixAction.DELETE_RULE,
+                            fixLabel = "清理重复",
+                        )
+                    } else {
+                        PolicyAuditIssue(
+                            id = "dup-${cur.rule.id}",
+                            kind = AuditIssueKind.DUPLICATE_RULE,
+                            scope = cur.scope,
+                            ruleId = cur.rule.id,
+                            relatedRuleId = earlier.rule.id,
+                            title = cur.rule.value,
+                            reason = if (sameScope) "与上方规则完全重复，永远不会命中"
+                            else "已被当前配置同名规则覆盖，在当前配置不会命中",
+                            fixAction = if (sameScope) AuditFixAction.DELETE_RULE else null,
+                            fixLabel = if (sameScope) "删除重复" else null,
+                        )
+                    }
+                    break
+                }
+                if (strictlySubsumes(earlier, cur)) {
+                    flaggedRuleIds += cur.rule.id
+                    val sameScope = earlier.scope == cur.scope
+                    val sameTarget = earlier.rule.target == cur.rule.target
+                    val (fix, label) = when {
+                        sameScope && sameTarget -> AuditFixAction.DELETE_RULE to "删除冗余"
+                        sameScope && !sameTarget -> AuditFixAction.MOVE_ABOVE to "移至上方"
+                        else -> null to null
+                    }
+                    issues += PolicyAuditIssue(
+                        id = "shd-${cur.rule.id}",
+                        kind = AuditIssueKind.SHADOWED_RULE,
+                        scope = cur.scope,
+                        ruleId = cur.rule.id,
+                        relatedRuleId = earlier.rule.id,
+                        title = cur.rule.value,
+                        reason = if (sameScope) "被上方「${earlier.rule.value}」完全遮蔽，不会生效"
+                        else "在当前配置中被「${earlier.rule.value}」优先覆盖",
+                        fixAction = fix,
+                        fixLabel = label,
+                    )
+                    break
+                }
+            }
+        }
+        return issues
+    }
+
+    fun summaryText(issues: List<PolicyAuditIssue>): String? {
+        if (issues.isEmpty()) return null
+        val invalid = issues.count { it.kind == AuditIssueKind.INVALID_TARGET }
+        val dup = issues.count { it.kind == AuditIssueKind.DUPLICATE_RULE || it.kind == AuditIssueKind.REDUNDANT_APP_POLICY }
+        val shadowed = issues.count { it.kind == AuditIssueKind.SHADOWED_RULE }
+        val parts = buildList {
+            if (invalid > 0) add("$invalid 失效")
+            if (dup > 0) add("$dup 重复")
+            if (shadowed > 0) add("$shadowed 被遮蔽")
+        }
+        return "发现 ${issues.size} 项规则异常（${parts.joinToString(" · ")}）"
+    }
+
+    private fun toScoped(scope: PolicyScope, rule: PersonalRule): ScopedRule {
+        val norm = when (rule.type) {
+            RuleTypes.DOMAIN, RuleTypes.DOMAIN_SUFFIX -> normalizeDomain(rule.value)
+            RuleTypes.DOMAIN_KEYWORD -> rule.value.trim().lowercase()
+            RuleTypes.IP_CIDR, RuleTypes.IP_CIDR6 -> IpPrefix.parse(rule.value)?.text ?: rule.value.trim().lowercase()
+            else -> rule.value.trim().lowercase()
+        }
+        val ip = if (rule.type == RuleTypes.IP_CIDR || rule.type == RuleTypes.IP_CIDR6) IpPrefix.parse(rule.value) else null
+        return ScopedRule(scope, rule, norm, ip)
+    }
+
+    private fun isExactDuplicate(a: ScopedRule, b: ScopedRule): Boolean {
+        val typeA = if (a.rule.type == RuleTypes.IP_CIDR6) RuleTypes.IP_CIDR else a.rule.type
+        val typeB = if (b.rule.type == RuleTypes.IP_CIDR6) RuleTypes.IP_CIDR else b.rule.type
+        return typeA == typeB && a.normValue == b.normValue
+    }
+
+    private fun strictlySubsumes(earlier: ScopedRule, later: ScopedRule): Boolean {
+        return when (earlier.rule.type) {
+            RuleTypes.DOMAIN_SUFFIX -> when (later.rule.type) {
+                RuleTypes.DOMAIN -> later.normValue == earlier.normValue || later.normValue.endsWith(".${earlier.normValue}")
+                RuleTypes.DOMAIN_SUFFIX -> later.normValue.endsWith(".${earlier.normValue}")
+                else -> false
+            }
+            RuleTypes.DOMAIN_KEYWORD -> when (later.rule.type) {
+                RuleTypes.DOMAIN, RuleTypes.DOMAIN_SUFFIX, RuleTypes.DOMAIN_KEYWORD ->
+                    earlier.normValue.isNotEmpty() && later.normValue.contains(earlier.normValue)
+                else -> false
+            }
+            RuleTypes.IP_CIDR, RuleTypes.IP_CIDR6 ->
+                earlier.ip != null && later.ip != null && earlier.ip.subsumes(later.ip)
+            else -> false
+        }
+    }
+}

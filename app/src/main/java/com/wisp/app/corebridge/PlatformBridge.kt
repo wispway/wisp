@@ -26,6 +26,7 @@ import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.libbox.WIFIState
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -58,15 +59,32 @@ class PlatformBridge(
         val executor = Executors.newSingleThreadExecutor { Thread(it, "wisp-network") }
     }
     private val registered = AtomicBoolean(false)
+    private val trackedNetworks = ConcurrentHashMap<Network, Pair<NetworkCapabilities?, LinkProperties?>>()
 
     @Volatile
     private var interfaceListener: InterfaceUpdateListener? = null
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) = scheduleUpdate()
-        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = scheduleUpdate()
-        override fun onLost(network: Network) = scheduleUpdate()
-        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = scheduleUpdate()
+        override fun onAvailable(network: Network) {
+            connectivity?.let { cm ->
+                trackedNetworks[network] = cm.getNetworkCapabilities(network) to cm.getLinkProperties(network)
+            }
+            scheduleUpdate()
+        }
+        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+            val prev = trackedNetworks[network]
+            trackedNetworks[network] = (prev?.first ?: connectivity?.getNetworkCapabilities(network)) to linkProperties
+            scheduleUpdate()
+        }
+        override fun onLost(network: Network) {
+            trackedNetworks.remove(network)
+            scheduleUpdate()
+        }
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+            val prev = trackedNetworks[network]
+            trackedNetworks[network] = capabilities to (prev?.second ?: connectivity?.getLinkProperties(network))
+            scheduleUpdate()
+        }
     }
 
     private fun scheduleUpdate() {
@@ -74,16 +92,33 @@ class PlatformBridge(
         executor.execute { updateDefaultInterface() }
     }
 
+    private fun snapshotNetworks(cm: ConnectivityManager): List<Triple<Network, NetworkCapabilities, LinkProperties?>> {
+        if (trackedNetworks.isNotEmpty()) {
+            val out = ArrayList<Triple<Network, NetworkCapabilities, LinkProperties?>>(trackedNetworks.size)
+            for ((net, pair) in trackedNetworks) {
+                val caps = pair.first ?: cm.getNetworkCapabilities(net) ?: continue
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+                out += Triple(net, caps, pair.second ?: cm.getLinkProperties(net))
+            }
+            if (out.isNotEmpty()) return out
+        }
+        @Suppress("DEPRECATION")
+        return cm.allNetworks.mapNotNull { network ->
+            val caps = cm.getNetworkCapabilities(network) ?: return@mapNotNull null
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@mapNotNull null
+            Triple(network, caps, cm.getLinkProperties(network))
+        }
+    }
+
     private fun updateDefaultInterface() {
         val listener = interfaceListener ?: return
         val cm = connectivity ?: return
         try {
             val preferred = cm.activeNetwork
-            var best: Network? = null
+            var best: Triple<Network, NetworkCapabilities, LinkProperties?>? = null
             var bestScore = -1
-            for (network in cm.allNetworks) {
-                val caps = cm.getNetworkCapabilities(network) ?: continue
-                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+            for (entry in snapshotNetworks(cm)) {
+                val (network, caps, _) = entry
                 if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
                 var score = if (network == preferred) 32 else 0
                 if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) score += 8
@@ -93,16 +128,15 @@ class PlatformBridge(
                 if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) score += 1
                 if (score > bestScore) {
                     bestScore = score
-                    best = network
+                    best = entry
                 }
             }
-            val network = best
-            if (network == null) {
+            val chosen = best
+            if (chosen == null) {
                 listener.updateDefaultInterface("", -1, false, false)
                 return
             }
-            val caps = cm.getNetworkCapabilities(network)
-            val link = cm.getLinkProperties(network)
+            val (_, caps, link) = chosen
             val name = link?.interfaceName
             if (name.isNullOrBlank()) {
                 listener.updateDefaultInterface("", -1, false, false)
@@ -117,8 +151,8 @@ class PlatformBridge(
                 listener.updateDefaultInterface("", -1, false, false)
                 return
             }
-            val expensive = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false
-            val constrained = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED) == false
+            val expensive = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            val constrained = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
             listener.updateDefaultInterface(name, index, expensive, constrained)
         } catch (_: Throwable) {
             runCatching { listener.updateDefaultInterface("", -1, false, false) }
@@ -153,6 +187,7 @@ class PlatformBridge(
 
     override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {
         interfaceListener = null
+        trackedNetworks.clear()
         if (registered.compareAndSet(true, false)) {
             runCatching { connectivity?.unregisterNetworkCallback(networkCallback) }
         }
@@ -161,10 +196,8 @@ class PlatformBridge(
     // libbox resolves the index reported by updateDefaultInterface against this snapshot.
     override fun getInterfaces(): NetworkInterfaceIterator {
         val cm = checkNotNull(connectivity)
-        val items = cm.allNetworks.mapNotNull { network ->
-            val caps = cm.getNetworkCapabilities(network) ?: return@mapNotNull null
-            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@mapNotNull null
-            val link = cm.getLinkProperties(network) ?: return@mapNotNull null
+        val items = snapshotNetworks(cm).mapNotNull { (_, caps, link) ->
+            if (link == null) return@mapNotNull null
             val name = link.interfaceName ?: return@mapNotNull null
             val iface = runCatching { NetworkInterface.getByName(name) }.getOrNull() ?: return@mapNotNull null
             val addresses = link.linkAddresses.mapNotNull { prefix ->

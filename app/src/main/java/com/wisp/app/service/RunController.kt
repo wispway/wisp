@@ -117,6 +117,18 @@ class RunController(
     val traffic: StateFlow<TrafficSnapshot> = _traffic.asStateFlow()
     private val usageTracker = UsageTracker()
     private var usageTicks = 0
+    @Volatile private var latestStatus: CoreStatus? = null
+    @Volatile private var latestStatusAtMs: Long? = null
+    @Volatile private var uiForeground = true
+
+    fun setUiForeground(foreground: Boolean) {
+        uiForeground = foreground
+        bridge.setObserveConnections(foreground)
+        if (foreground && _state.value.phase == ConnPhase.CONNECTED) {
+            connections.expireRecent()
+            _traffic.value = trafficSampler.tick(System.currentTimeMillis(), latestStatus, latestStatusAtMs)
+        }
+    }
 
     private val gate = Mutex()
     private val picks = PickExecutor(scope)
@@ -513,6 +525,100 @@ class RunController(
         }
     }.await()
 
+    val policyCoordinator: com.wisp.app.service.policy.PolicyTransactionCoordinator =
+        com.wisp.app.service.policy.PolicyTransactionCoordinator(
+            policyStore = repository.exposePolicyStore(),
+            host = PolicyTransactionHost(),
+            owner = scope,
+            mutex = gate,
+        )
+
+    private inner class PolicyTransactionHost : com.wisp.app.service.policy.PolicyTransactionCoordinator.Host {
+        override fun canAssignApp(packageName: String): Boolean = packageName != app.packageName && isInstalled(packageName)
+
+        override fun isCurrent(profileId: String): Boolean = repository.index.value.currentId == profileId &&
+            (_state.value.runningProfileId ?: profileId) == profileId
+
+        override fun activeContext(): com.wisp.app.service.policy.PolicyTransactionCoordinator.ActiveContext? {
+            val s = _state.value
+            val session = active ?: return null
+            if (s.phase != ConnPhase.CONNECTED || sessionEpoch != session.epoch) return null
+            return com.wisp.app.service.policy.PolicyTransactionCoordinator.ActiveContext(
+                epoch = session.epoch,
+                profileId = session.profile.summary.id,
+                isRuleMode = session.mode == ProxyMode.RULE && (s.activeMode ?: session.mode) == ProxyMode.RULE,
+            )
+        }
+
+        override suspend fun loadConfig(profileId: String): com.wisp.core.model.WispConfig? =
+            repository.loadProfile(profileId)?.config
+
+        override suspend fun applyCandidate(
+            epoch: Long,
+            profileId: String,
+            affectedPackages: Set<String>,
+            candidateState: com.wisp.app.data.PolicyState,
+            commit: suspend () -> Unit,
+        ): Int? {
+            val session = active ?: return null
+            if (sessionEpoch != epoch || session.epoch != epoch || _state.value.phase != ConnPhase.CONNECTED ||
+                session.mode != ProxyMode.RULE || session.profile.summary.id != profileId || transitionJob?.isActive == true
+            ) return null
+            val appliedScheme = session.compiled.appliedPolicy?.scheme ?: _state.value.appliedPolicy?.scheme
+            val activeTemp = temporaryRuleStore?.activeFor(profileId).orEmpty()
+            val compiled = try {
+                repository.compileRuntime(
+                    session.profile.config, session.profile.manifest, session.mode, session.effective,
+                    session.selections, session.compiled.slot.alternate(), scheme = appliedScheme,
+                    policy = candidateState.policyFor(profileId),
+                    adSettings = candidateState.adSettings,
+                    temporaryRules = activeTemp,
+                    globalPolicy = candidateState.global,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                logStore.add(LogStore.LEVEL_WARN, "策略编译失败：${Redactor.sanitize(t.message ?: "")}")
+                return null
+            }
+            return when (val ro = applyReload(session, compiled, preserveSessionMemory = true) {
+                commit()
+                check(isEpochCurrent(epoch)) { "连接已结束" }
+            }) {
+                is ReloadOutcome.Success -> {
+                    if (!isEpochCurrent(epoch)) return null
+                    val gen = connections.generation
+                    active = session.copy(compiled = compiled, warnings = compiled.warnings)
+                    _state.update {
+                        it.copy(
+                            appliedPolicy = compiled.appliedPolicy,
+                            runtimeWarnings = compiled.warnings,
+                            policyDirty = false,
+                            nodeDirty = false,
+                            error = null,
+                            appPolicyAppliedGen = if (affectedPackages.isEmpty()) it.appPolicyAppliedGen
+                            else it.appPolicyAppliedGen + affectedPackages.associateWith { gen },
+                        )
+                    }
+                    gen
+                }
+                is ReloadOutcome.FailedRestored -> {
+                    _state.update { it.copy(banner = "策略未能生效，已保留原设置") }
+                    logStore.add(LogStore.LEVEL_WARN, "策略应用失败，已恢复原配置：${Redactor.sanitize(ro.reason)}")
+                    null
+                }
+                is ReloadOutcome.FailedUnrecoverable -> {
+                    fullStopUnrecoverable(ro.newReason, ro.restoreReason)
+                    null
+                }
+            }
+        }
+
+        override fun log(message: String, isWarning: Boolean) {
+            logStore.add(if (isWarning) LogStore.LEVEL_WARN else LogStore.LEVEL_INFO, message)
+        }
+    }
+
     private fun endTemporarySession() {
         val store = temporaryRuleStore ?: return
         val ended = store.invalidateSessionNow()
@@ -570,7 +676,12 @@ class RunController(
                 }
         }
         scope.launch {
-            _state.collect { s -> updateNotification(s) }
+            _state.map { s ->
+                if (s.phase != ConnPhase.CONNECTING && s.phase != ConnPhase.CONNECTED) null
+                else NotificationContent(s.phase, s.activeMode ?: s.mode, s.runningProfileName, resolveActualNode(s))
+            }.distinctUntilChanged().collect { content ->
+                if (content != null) updateNotification(content)
+            }
         }
         // One sample per second for the current session only; cleared on connect/disconnect/reload.
         scope.launch {
@@ -579,8 +690,14 @@ class RunController(
                 val s = _state.value
                 if (s.phase == ConnPhase.CONNECTED) {
                     val now = System.currentTimeMillis()
-                    _traffic.value = trafficSampler.tick(now, s.status, s.statusAtMs)
-                    recordUsage(s.status, s.statusAtMs ?: now)
+                    val st = latestStatus
+                    val stAt = latestStatusAtMs
+                    val snap = trafficSampler.tick(now, st, stAt)
+                    if (uiForeground) {
+                        _traffic.value = snap
+                        connections.expireRecent(now)
+                    }
+                    recordUsage(st, stAt ?: now)
                     usageTicks++
                     if (usageTicks >= USAGE_FLUSH_TICKS) {
                         usageTicks = 0
@@ -601,11 +718,12 @@ class RunController(
     }
 
     private fun settleUsage() {
-        val s = _state.value
-        recordUsage(s.status, s.statusAtMs ?: System.currentTimeMillis())
+        recordUsage(latestStatus, latestStatusAtMs ?: System.currentTimeMillis())
     }
 
     private fun clearTraffic() {
+        latestStatus = null
+        latestStatusAtMs = null
         trafficSampler.reset()
         _traffic.value = TrafficSnapshot()
         usageTracker.endSession()
@@ -1635,8 +1753,6 @@ class RunController(
                 activeMode = mode,
                 runningProfileId = profile.summary.id,
                 runningProfileName = profile.config.name,
-                status = null,
-                statusAtMs = null,
                 groups = emptyList(),
                 outbounds = emptyList(),
                 runtimeWarnings = compiled.warnings,
@@ -1831,7 +1947,6 @@ class RunController(
                 activeMode = null,
                 runningProfileId = null,
                 runningProfileName = null,
-                status = null,
                 groups = emptyList(),
                 outbounds = emptyList(),
                 startedAtMs = null,
@@ -1852,8 +1967,6 @@ class RunController(
             activeMode = null,
             runningProfileId = null,
             runningProfileName = null,
-            status = null,
-            statusAtMs = null,
             groups = emptyList(),
             outbounds = emptyList(),
             runtimeWarnings = emptyList(),
@@ -2160,7 +2273,7 @@ class RunController(
                 _state.update { it.copy(appPolicyAppliedGen = emptyMap()) }
             }
             clearTraffic()
-            _state.update { it.copy(groups = emptyList(), outbounds = emptyList(), status = null, statusAtMs = null) }
+            _state.update { it.copy(groups = emptyList(), outbounds = emptyList()) }
             bridge.startOrReloadService(runtime.configJson)
             ensureEpoch(session.epoch)
             // The connection event stream belongs to the old service and must be resubscribed.
@@ -2218,8 +2331,8 @@ class RunController(
 
     override fun onStatus(status: CoreStatus) {
         if (active == null) return
-        connections.expireRecent()
-        _state.update { it.copy(status = status, statusAtMs = System.currentTimeMillis()) }
+        latestStatus = status
+        latestStatusAtMs = System.currentTimeMillis()
     }
 
     override fun onGroups(groups: List<CoreGroup>) {
@@ -2311,16 +2424,21 @@ class RunController(
         private const val USAGE_FLUSH_TICKS = 15
     }
 
-    private fun updateNotification(s: RunState) {
+    private data class NotificationContent(
+        val phase: ConnPhase,
+        val mode: ProxyMode,
+        val profileName: String?,
+        val nodeName: String?,
+    )
+
+    private fun updateNotification(content: NotificationContent) {
         val svc = active?.service ?: return
-        if (s.phase != ConnPhase.CONNECTING && s.phase != ConnPhase.CONNECTED) return
-        val modeLabel = (s.activeMode ?: s.mode).label()
-        val profile = s.runningProfileName ?: "未选择配置"
-        val node = resolveActualNode(s)
-        val title = if (s.phase == ConnPhase.CONNECTING) "正在连接…（${modeLabel}模式）" else "已连接 · ${modeLabel}模式"
+        val modeLabel = content.mode.label()
+        val profile = content.profileName ?: "未选择配置"
+        val title = if (content.phase == ConnPhase.CONNECTING) "正在连接…（${modeLabel}模式）" else "已连接 · ${modeLabel}模式"
         val text = buildString {
             append(profile)
-            if (node != null) append(" · ").append(node)
+            if (content.nodeName != null) append(" · ").append(content.nodeName)
         }
         runCatching { svc.updateNotification(notifications.build(title, text)) }
     }

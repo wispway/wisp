@@ -18,6 +18,16 @@ import androidx.compose.ui.graphics.toArgb
 import com.wisp.app.WispApplication
 
 class MainActivity : ComponentActivity() {
+    override fun onStart() {
+        super.onStart()
+        (application as? WispApplication)?.graph?.controller?.setUiForeground(true)
+    }
+
+    override fun onStop() {
+        (application as? WispApplication)?.graph?.controller?.setUiForeground(false)
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {

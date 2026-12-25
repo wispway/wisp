@@ -139,7 +139,11 @@ fun translateRuleReason(
             cond is PolicyCondition.AppPackage && cond.packageName == pkg
         }
         return when (entry?.layer) {
-            PolicyLayer.APP -> RuleReason("应用分流", HitLayer.APP_POLICY, raw)
+            PolicyLayer.APP -> RuleReason(
+                if (entry.scope == com.wisp.core.policy.PolicyScope.GLOBAL) "通用应用分流" else "应用分流",
+                HitLayer.APP_POLICY,
+                raw,
+            )
             PolicyLayer.SCHEME -> RuleReason("智能分流 · 内置直连", HitLayer.SMART_APP, raw)
             else -> RuleReason("应用分流 · ${labels[pkg]?.takeIf { it.isNotBlank() } ?: pkg}", HitLayer.APP_POLICY, raw)
         }
@@ -180,7 +184,11 @@ fun translateRuleReason(
         if (matchedEntry != null) {
             return when (matchedEntry.layer) {
                 PolicyLayer.TEMPORARY -> RuleReason("临时例外 · $value", HitLayer.TEMPORARY, raw)
-                PolicyLayer.PERSONAL -> RuleReason("个人规则 · $value", HitLayer.PERSONAL, raw)
+                PolicyLayer.PERSONAL -> RuleReason(
+                    if (matchedEntry.scope == com.wisp.core.policy.PolicyScope.GLOBAL) "通用规则 · $value" else "个人规则 · $value",
+                    HitLayer.PERSONAL,
+                    raw,
+                )
                 PolicyLayer.SCHEME -> RuleReason(matchedEntry.source, HitLayer.SCHEME_OR_ORIGINAL, raw)
                 else -> RuleReason(matchedEntry.source, HitLayer.SCHEME_OR_ORIGINAL, raw)
             }

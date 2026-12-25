@@ -86,13 +86,10 @@ data class RunState(
     val activeMode: ProxyMode? = null,
     val runningProfileId: String? = null,
     val runningProfileName: String? = null,
-    val status: CoreStatus? = null,
     val groups: List<CoreGroup> = emptyList(),
     val outbounds: List<CoreGroupItem> = emptyList(),
     val runtimeWarnings: List<Diagnostic> = emptyList(),
     val startedAtMs: Long? = null,
-    /** Arrival time of [status]; stale or missing readings are drawn as gaps, never as zero. */
-    val statusAtMs: Long? = null,
     val error: UiError? = null,
     val banner: String? = null,
     /** Settings that would be used if connecting right now with the selected profile. */

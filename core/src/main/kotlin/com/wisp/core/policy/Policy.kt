@@ -24,6 +24,14 @@ object Scheme {
     }
 }
 
+/** Scope of a personal rule or app policy override (v0.8.0 two-tier policy model). */
+enum class PolicyScope {
+    /** Applies across all profiles; only abstract targets (DIRECT, REJECT, PROXY) are allowed. */
+    GLOBAL,
+    /** Applies only to one profile; overrides GLOBAL and may reference profile-specific nodes/groups. */
+    PROFILE,
+}
+
 /** Target notation for policy overrides. */
 object PolicyTargets {
     /** Use the profile's default proxy (resolved at compile time). */
@@ -33,6 +41,11 @@ object PolicyTargets {
     fun isValid(value: String): Boolean =
         value == com.wisp.core.model.Targets.DIRECT || value == com.wisp.core.model.Targets.REJECT ||
             value == PROXY || value.startsWith("NODE:") || value.startsWith("GROUP:")
+
+    /** Targets allowed in the cross-profile GLOBAL tier (never tied to a profile's node/group IDs). */
+    fun isGlobalAllowed(value: String): Boolean =
+        value == com.wisp.core.model.Targets.DIRECT || value == com.wisp.core.model.Targets.REJECT ||
+            value == PROXY
 }
 
 @Serializable

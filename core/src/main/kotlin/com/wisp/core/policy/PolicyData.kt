@@ -48,6 +48,10 @@ class IpPrefix private constructor(
         return true
     }
 
+    /** True when every IP matched by [other] is also matched by this prefix. */
+    fun subsumes(other: IpPrefix): Boolean =
+        bytes.size == other.bytes.size && bits <= other.bits && contains(other.bytes)
+
     companion object {
         fun parse(text: String): IpPrefix? {
             val raw = text.trim()

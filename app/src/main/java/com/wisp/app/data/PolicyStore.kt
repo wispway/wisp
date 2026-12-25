@@ -1,8 +1,11 @@
 package com.wisp.app.data
 
 import com.wisp.core.model.WispJson
+import com.wisp.core.policy.APP_FOLLOW
 import com.wisp.core.policy.AdSettings
 import com.wisp.core.policy.PersonalRule
+import com.wisp.core.policy.PolicyScope
+import com.wisp.core.policy.PolicyTargets
 import com.wisp.core.policy.ProfilePolicy
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -16,13 +19,49 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data class PolicyState(
+    /** Cross-profile shared personal rules & app policies (abstract targets only: DIRECT/REJECT/PROXY). */
+    val global: ProfilePolicy = ProfilePolicy(),
+    /** Profile-specific overrides (take precedence over [global]; may bind to profile nodes/groups). */
     val profiles: Map<String, ProfilePolicy> = emptyMap(),
     val adSettings: AdSettings = AdSettings(),
-)
+) {
+    fun policyFor(profileId: String): ProfilePolicy = profiles[profileId] ?: ProfilePolicy()
+
+    /** Effective app target for [packageName] under [profileId], plus which tier supplied it. */
+    fun effectiveAppPolicy(profileId: String, packageName: String): Pair<String?, PolicyScope?> {
+        val prof = profiles[profileId]?.appPolicies
+        if (prof != null && packageName in prof) {
+            val raw = prof[packageName]?.trim().orEmpty()
+            return if (raw.isEmpty() || raw == APP_FOLLOW) null to PolicyScope.PROFILE
+            else raw to PolicyScope.PROFILE
+        }
+        val glob = global.appPolicies[packageName]?.trim().orEmpty()
+        if (glob.isNotEmpty() && glob != APP_FOLLOW && PolicyTargets.isGlobalAllowed(glob)) {
+            return glob to PolicyScope.GLOBAL
+        }
+        return null to null
+    }
+
+    /** Merged app-policy map effective for [profileId] (used for list display & verification). */
+    fun effectiveAppPolicies(profileId: String): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        for ((pkg, tgt) in global.appPolicies) {
+            if (tgt.isNotBlank() && tgt != APP_FOLLOW && PolicyTargets.isGlobalAllowed(tgt)) {
+                out[pkg] = tgt
+            }
+        }
+        for ((pkg, tgt) in policyFor(profileId).appPolicies) {
+            if (tgt.isBlank() || tgt == APP_FOLLOW) out.remove(pkg) else out[pkg] = tgt
+        }
+        return out
+    }
+}
 
 /**
- * Local policy overrides stored separately from imported profiles and the IR (CONTRACT §10 B):
- * personal rules and app exceptions are per profile; ad blocking is shared globally.
+ * Local policy overrides stored separately from imported profiles and the IR (CONTRACT §10 B, v0.8.0):
+ * - [PolicyState.global] shares abstract personal rules and app exceptions across all profiles.
+ * - [PolicyState.profiles] holds profile-specific overrides and node/group bindings.
+ * - [PolicyState.adSettings] is shared globally.
  */
 class PolicyStore(filesDir: File) {
     private val dir = File(filesDir, "policy")
@@ -30,6 +69,10 @@ class PolicyStore(filesDir: File) {
     private val mutex = Mutex()
     private val _state = MutableStateFlow(PolicyState())
     val state: StateFlow<PolicyState> = _state.asStateFlow()
+
+    fun current(): PolicyState = _state.value
+
+    fun globalPolicy(): ProfilePolicy = _state.value.global
 
     fun policyFor(profileId: String): ProfilePolicy = _state.value.profiles[profileId] ?: ProfilePolicy()
 
@@ -54,6 +97,10 @@ class PolicyStore(filesDir: File) {
             ok
         }
     }
+
+    /** Compare-and-swap full state update so stale commits or rollbacks never clobber newer edits. */
+    internal suspend fun replaceState(expected: PolicyState, replacement: PolicyState): Boolean =
+        mutate { st -> if (st == expected) replacement else null }
 
     suspend fun setPersonalRules(profileId: String, rules: List<PersonalRule>): Boolean =
         mutate { st ->
@@ -108,7 +155,7 @@ class PolicyStore(filesDir: File) {
         mutate { st ->
             val current = st.profiles[profileId] ?: ProfilePolicy()
             val map = current.appPolicies.toMutableMap()
-            if (target.isNullOrBlank() || target == "FOLLOW") map.remove(packageName) else map[packageName] = target
+            if (target.isNullOrBlank() || target == APP_FOLLOW) map.remove(packageName) else map[packageName] = target
             st.copy(profiles = st.profiles + (profileId to current.copy(appPolicies = map)))
         }
 

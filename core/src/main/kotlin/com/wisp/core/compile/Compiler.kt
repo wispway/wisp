@@ -65,6 +65,7 @@ object Compiler {
         scheme: String? = null,
         policyData: PolicyData = BundledPolicyData.data,
         temporaryRules: List<com.wisp.core.policy.TemporaryException> = emptyList(),
+        globalPolicy: ProfilePolicy = ProfilePolicy(),
     ): CompileResult {
         require(mode != ProxyMode.DIRECT) { "direct mode does not compile a config" }
         val warnings = mutableListOf<Diagnostic>()
@@ -96,7 +97,7 @@ object Compiler {
         }
 
         val effective: EffectivePolicy? = if (ruleMode) {
-            PolicyEngine.build(config, scheme, policy, adSettings, policyData, settings.appRoutingSupported, temporaryRules)
+            PolicyEngine.build(config, scheme, policy, adSettings, policyData, settings.appRoutingSupported, temporaryRules, globalPolicy)
                 .also { warnings += it.warnings }
         } else null
         var useDomesticDomainsSet = false

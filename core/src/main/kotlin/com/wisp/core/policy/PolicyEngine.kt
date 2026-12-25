@@ -54,6 +54,8 @@ data class PolicyEntry(
     val noResolve: Boolean? = null,
     /** Optional exact destination port (used by temporary exceptions). */
     val port: Int? = null,
+    /** Scope of personal/app overrides (GLOBAL vs PROFILE); null for scheme/original/temporary layers. */
+    val scope: PolicyScope? = null,
 )
 
 data class AdFilterPlan(
@@ -95,6 +97,7 @@ object PolicyEngine {
         data: PolicyData = BundledPolicyData.data,
         appRoutingSupported: Boolean = true,
         temporaryRules: List<TemporaryException> = emptyList(),
+        globalPolicy: ProfilePolicy = ProfilePolicy(),
     ): EffectivePolicy {
         val normalizedScheme = Scheme.normalize(scheme)
         val warnings = mutableListOf<Diagnostic>()
@@ -179,36 +182,59 @@ object PolicyEngine {
             )
         }
 
-        // 1. Personal rules, top to bottom.
-        policy.personalRules.forEach { rule ->
-            if (!rule.enabled) return@forEach
-            val source = "个人规则「${rule.value}」"
-            val condition = personalCondition(rule)
-            if (condition == null) {
-                warnings += Diagnostic(
-                    Codes.W_POLICY_TARGET_FALLBACK, "policy.personal.${rule.id}",
-                    "个人规则「${rule.value}」的类型或匹配值无效，已跳过",
+        // 1. Personal rules: profile overrides first, then cross-profile global rules, top to bottom.
+        fun emitPersonalRules(rules: List<PersonalRule>, scope: PolicyScope) {
+            rules.forEach { rule ->
+                if (!rule.enabled) return@forEach
+                val prefix = if (scope == PolicyScope.GLOBAL) "通用规则" else "个人规则"
+                val source = "$prefix「${rule.value}」"
+                val condition = personalCondition(rule)
+                if (condition == null) {
+                    warnings += Diagnostic(
+                        Codes.W_POLICY_TARGET_FALLBACK, "policy.personal.${rule.id}",
+                        "$source 的类型或匹配值无效，已跳过",
+                    )
+                    return@forEach
+                }
+                if (scope == PolicyScope.GLOBAL && !PolicyTargets.isGlobalAllowed(rule.target)) {
+                    warnings += Diagnostic(
+                        Codes.W_POLICY_TARGET_FALLBACK, "policy.personal.${rule.id}",
+                        "$source 指向了特定节点或策略组，无法作为通用规则生效，已跳过",
+                    )
+                    return@forEach
+                }
+                val resolved = resolve(rule.target, source)
+                entries += PolicyEntry(
+                    layer = PolicyLayer.PERSONAL,
+                    condition = condition,
+                    target = resolved.target,
+                    source = source,
+                    ruleId = rule.id,
+                    fallback = resolved.fallback,
+                    scope = scope,
                 )
-                return@forEach
             }
-            val resolved = resolve(rule.target, source)
-            entries += PolicyEntry(
-                layer = PolicyLayer.PERSONAL,
-                condition = condition,
-                target = resolved.target,
-                source = source,
-                ruleId = rule.id,
-                fallback = resolved.fallback,
-            )
         }
+        emitPersonalRules(policy.personalRules, PolicyScope.PROFILE)
+        emitPersonalRules(globalPolicy.personalRules, PolicyScope.GLOBAL)
 
-        // 2. App overrides (sorted for deterministic configs).
-        val overrides = if (appRoutingSupported) policy.appPolicies else emptyMap()
-        overrides.entries
-            .filter { it.value.isNotBlank() && it.value != APP_FOLLOW }
+        // 2. App overrides: profile overrides global (explicit APP_FOLLOW in profile cancels a global override).
+        val effectiveApps = LinkedHashMap<String, Pair<String, PolicyScope>>()
+        if (appRoutingSupported) {
+            globalPolicy.appPolicies.entries
+                .filter { it.value.isNotBlank() && it.value != APP_FOLLOW && PolicyTargets.isGlobalAllowed(it.value) }
+                .forEach { (pkg, target) -> effectiveApps[pkg] = target to PolicyScope.GLOBAL }
+            policy.appPolicies.entries
+                .forEach { (pkg, target) ->
+                    if (target.isBlank() || target == APP_FOLLOW) effectiveApps.remove(pkg)
+                    else effectiveApps[pkg] = target to PolicyScope.PROFILE
+                }
+        }
+        effectiveApps.entries
             .sortedBy { it.key }
-            .forEach { (pkg, target) ->
-                val source = "应用策略「$pkg」"
+            .forEach { (pkg, pair) ->
+                val (target, scope) = pair
+                val source = if (scope == PolicyScope.GLOBAL) "通用应用策略「$pkg」" else "应用策略「$pkg」"
                 val resolved = resolve(target, source)
                 entries += PolicyEntry(
                     layer = PolicyLayer.APP,
@@ -216,6 +242,7 @@ object PolicyEngine {
                     target = resolved.target,
                     source = source,
                     fallback = resolved.fallback,
+                    scope = scope,
                 )
             }
 
@@ -225,7 +252,7 @@ object PolicyEngine {
             Scheme.SMART -> {
                 if (appRoutingSupported) {
                     for ((pkg, name) in smartDirectApps) {
-                        if (!overrides[pkg].isNullOrBlank() && overrides[pkg] != APP_FOLLOW) continue
+                        if (pkg in effectiveApps) continue
                         entries += PolicyEntry(
                             PolicyLayer.SCHEME, PolicyCondition.AppPackage(pkg), PolicyTarget.DIRECT,
                             "智能分流 · $name",
