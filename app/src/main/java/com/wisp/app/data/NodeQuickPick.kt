@@ -244,3 +244,24 @@ object NodeQuickPick {
         return sortByLatency(filtered, results)
     }
 }
+
+/**
+ * Holds the on-screen row order captured before a probe run starts until that run finishes.
+ * Uses the last idle order (not the first running frame's order) because ConnectivityTester marks
+ * results as testing at run start, which would otherwise collapse latency sort to source order immediately.
+ */
+internal class ProbeOrderFreezer {
+    private var lastIdle: Map<String, List<ProbeNodeKey>>? = null
+    private var active: Map<String, List<ProbeNodeKey>>? = null
+
+    fun orders(running: Boolean, liveOrder: Map<String, List<ProbeNodeKey>>): Map<String, List<ProbeNodeKey>> {
+        if (!running) {
+            lastIdle = liveOrder
+            active = null
+            return emptyMap()
+        }
+        val snap = active ?: (lastIdle ?: liveOrder)
+        active = snap
+        return snap
+    }
+}

@@ -25,7 +25,7 @@ import com.wisp.app.data.SpeedState
 /**
  * Single latency control shared by home, node rows and default proxy picker (PRD §3.7 A).
  * Reads unified manual connectivity results and works whether or not the VPN is connected.
- * Untested → gauge; testing → spinner; success → `86 ms`; failed → `失败`; cancelled → `取消`.
+ * Untested → gauge; testing → spinner; success → `86 ms`; failed → `失败`; cancelled → `已取消`.
  * Tapping only tests one entry; it never selects a node or switches profiles.
  */
 @Composable
@@ -88,7 +88,7 @@ fun LatencySlot(
                     maxLines = 1,
                 )
                 is SpeedState.Cancelled -> Text(
-                    "取消",
+                    "已取消",
                     style = WispType.label,
                     fontWeight = FontWeight.Medium,
                     color = c.mid,

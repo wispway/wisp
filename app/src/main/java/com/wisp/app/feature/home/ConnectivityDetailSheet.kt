@@ -37,6 +37,7 @@ import com.wisp.app.data.NodePickRouteKind
 import com.wisp.app.data.NodeQuickPick
 import com.wisp.app.data.ProbeNodeFilter
 import com.wisp.app.data.ProbeNodeKey
+import com.wisp.app.data.ProbeOrderFreezer
 import com.wisp.app.data.ProbeSortMode
 import com.wisp.app.data.SpeedState
 import com.wisp.app.data.nodeParamHash
@@ -104,16 +105,17 @@ fun ConnectivityDetailSheet(graph: AppGraph, controller: SheetController) {
         else -> ProbeNodeFilter.ALL
     }
 
-    // Freeze arranged keys once per run (or explicit menu change); never reshuffle rows under a finger.
-    var frozenOrders by remember { mutableStateOf<Map<String, List<ProbeNodeKey>>>(emptyMap()) }
-    LaunchedEffect(ui.running, sort, filter, ui.catalog.capturedAtMs) {
-        frozenOrders = if (ui.running) {
-            sources.associate { src ->
-                src.profileId to NodeQuickPick.arrangeSourceEntries(
-                    src.entries, ui.results, sort, filter, frozenOrder = null,
-                ).map { it.key }
-            }
-        } else emptyMap()
+    // Freeze on-screen rows once per run from the last idle order; never reshuffle on streaming results.
+    val liveOrder = remember(sources, ui.results, sort, filter) {
+        sources.associate { src ->
+            src.profileId to NodeQuickPick.arrangeSourceEntries(
+                src.entries, ui.results, sort, filter, frozenOrder = null,
+            ).map { it.key }
+        }
+    }
+    val orderFreezer = remember { ProbeOrderFreezer() }
+    val frozenOrders = remember(ui.running, liveOrder, orderFreezer) {
+        orderFreezer.orders(ui.running, liveOrder)
     }
     val arrangedBySource = remember(sources, ui.results, sort, filter, frozenOrders) {
         sources.associate { src ->

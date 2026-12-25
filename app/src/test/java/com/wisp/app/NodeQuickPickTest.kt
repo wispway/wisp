@@ -8,6 +8,8 @@ import com.wisp.app.data.NodePickResult
 import com.wisp.app.data.NodePickRouteKind
 import com.wisp.app.data.NodeQuickPick
 import com.wisp.app.data.ProbeNodeFilter
+import com.wisp.app.data.ProbeNodeKey
+import com.wisp.app.data.ProbeOrderFreezer
 import com.wisp.app.data.ProbeSortMode
 import com.wisp.app.data.SpeedState
 import com.wisp.app.data.buildProbeCatalog
@@ -210,6 +212,26 @@ class NodeQuickPickTest {
         val failedCase = afterResults + (src.entries[2].key to SpeedState.Failed)
         val failedSorted = NodeQuickPick.arrangeSourceEntries(src.entries, failedCase, ProbeSortMode.LATENCY, ProbeNodeFilter.ALL, frozenOrder = null)
         assertEquals(listOf("n1", "n2", "n3", "n4", "n5"), failedSorted.map { it.node.id })
+    }
+
+    @Test
+    fun probeOrderFreezerUsesLastIdleOrderAcrossRunningFrames() {
+        val ka = ProbeNodeKey("pA", "n1", "h1")
+        val kb = ProbeNodeKey("pA", "n2", "h2")
+        val kc = ProbeNodeKey("pB", "n1", "h1")
+        val idleOrder = mapOf("pA" to listOf(kb, ka), "pB" to listOf(kc))
+        val clearedOrder = mapOf("pA" to listOf(ka, kb), "pB" to listOf(kc))
+
+        val freezer = ProbeOrderFreezer()
+        // Idle keeps unfrozen empty map and records last on-screen order.
+        assertEquals(emptyMap<String, List<ProbeNodeKey>>(), freezer.orders(false, idleOrder))
+        // Run start clears latencies (live order collapses to source order): snapshot must still be idle order.
+        assertEquals(idleOrder, freezer.orders(true, clearedOrder))
+        // Streaming results and live reorders never change the frozen snapshot, even for other sources' keys.
+        assertEquals(idleOrder, freezer.orders(true, mapOf("pA" to listOf(ka), "pB" to listOf(kc))))
+        // Unfreeze on completion, then next run freezes from the latest idle order.
+        assertEquals(emptyMap<String, List<ProbeNodeKey>>(), freezer.orders(false, clearedOrder))
+        assertEquals(clearedOrder, freezer.orders(true, idleOrder))
     }
 
     @Test
