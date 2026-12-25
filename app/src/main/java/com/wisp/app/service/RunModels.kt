@@ -107,7 +107,11 @@ data class RunState(
     val recovery: RecoveryUiState = RecoveryUiState(),
     /** In-session generation watermark (`packageName -> generation`) when an app policy applied live. */
     val appPolicyAppliedGen: Map<String, Int> = emptyMap(),
-)
+    /** Personal, temporary and ad rules can affect any package, including unattributed requests. */
+    val rulesAppliedGen: Int? = null,
+) {
+    fun policyGeneration(pkg: String?): Int? = pkg?.let { appPolicyAppliedGen[it] } ?: rulesAppliedGen
+}
 
 data class ConnectionUi(
     val id: String,

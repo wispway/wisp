@@ -109,8 +109,14 @@ object PolicyAuditor {
 
         // 2. Duplicate and strictly shadowed enabled personal rules in effective evaluation order.
         val ordered = buildList {
-            for (r in profilePolicy.personalRules) if (r.enabled) add(toScoped(PolicyScope.PROFILE, r))
-            for (r in globalPolicy.personalRules) if (r.enabled) add(toScoped(PolicyScope.GLOBAL, r))
+            for (r in profilePolicy.personalRules) {
+                if (r.enabled && PolicyEngine.personalCondition(r) != null) add(toScoped(PolicyScope.PROFILE, r))
+            }
+            for (r in globalPolicy.personalRules) {
+                if (r.enabled && PolicyTargets.isGlobalAllowed(r.target) && PolicyEngine.personalCondition(r) != null) {
+                    add(toScoped(PolicyScope.GLOBAL, r))
+                }
+            }
         }
         val flaggedRuleIds = HashSet<String>()
 
@@ -124,7 +130,11 @@ object PolicyAuditor {
                     val sameScope = earlier.scope == cur.scope
                     val redundantProfileCopy = earlier.scope == PolicyScope.PROFILE &&
                         cur.scope == PolicyScope.GLOBAL &&
-                        earlier.rule.target == cur.rule.target
+                        earlier.rule.target == cur.rule.target &&
+                        (j + 1 until i).none { k ->
+                            val between = ordered[k]
+                            between.rule.target != cur.rule.target && mayOverlap(between, cur)
+                        }
                     issues += if (redundantProfileCopy) {
                         PolicyAuditIssue(
                             id = "dup-prof-${earlier.rule.id}",
@@ -145,8 +155,11 @@ object PolicyAuditor {
                             ruleId = cur.rule.id,
                             relatedRuleId = earlier.rule.id,
                             title = cur.rule.value,
-                            reason = if (sameScope) "与上方规则完全重复，永远不会命中"
-                            else "已被当前配置同名规则覆盖，在当前配置不会命中",
+                            reason = when {
+                                !sameScope -> "此配置优先使用当前规则，其他配置仍可使用通用规则"
+                                earlier.rule.target != cur.rule.target -> "匹配条件相同但去向不同，优先使用上方规则"
+                                else -> "与上方规则完全重复，永远不会命中"
+                            },
                             fixAction = if (sameScope) AuditFixAction.DELETE_RULE else null,
                             fixLabel = if (sameScope) "删除重复" else null,
                         )
@@ -209,6 +222,17 @@ object PolicyAuditor {
         val typeA = if (a.rule.type == RuleTypes.IP_CIDR6) RuleTypes.IP_CIDR else a.rule.type
         val typeB = if (b.rule.type == RuleTypes.IP_CIDR6) RuleTypes.IP_CIDR else b.rule.type
         return typeA == typeB && a.normValue == b.normValue
+    }
+
+    // Removing the higher-priority copy is safe only when no intervening rule can redirect it.
+    // A resolved domain can also match an IP rule; two partial keywords may coexist in a host.
+    private fun mayOverlap(a: ScopedRule, b: ScopedRule): Boolean = when {
+        a.ip != null && b.ip != null -> a.ip.subsumes(b.ip) || b.ip.subsumes(a.ip)
+        a.ip != null || b.ip != null -> true
+        a.rule.type == RuleTypes.DOMAIN -> isExactDuplicate(a, b) || strictlySubsumes(b, a)
+        b.rule.type == RuleTypes.DOMAIN -> strictlySubsumes(a, b)
+        a.rule.type == RuleTypes.DOMAIN_KEYWORD || b.rule.type == RuleTypes.DOMAIN_KEYWORD -> true
+        else -> isExactDuplicate(a, b) || strictlySubsumes(a, b) || strictlySubsumes(b, a)
     }
 
     private fun strictlySubsumes(earlier: ScopedRule, later: ScopedRule): Boolean {

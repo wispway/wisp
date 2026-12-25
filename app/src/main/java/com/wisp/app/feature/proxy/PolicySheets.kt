@@ -169,7 +169,6 @@ fun AppPolicySheet(
     val scope = rememberCoroutineScope()
     val state by graph.policyStore.state.collectAsStateWithLifecycle()
     val settings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = com.wisp.app.data.AppSettings())
-    val effectiveApps = remember(state, profileId) { state.effectiveAppPolicies(profileId) }
     val profileApps = state.profiles[profileId]?.appPolicies.orEmpty()
     val globalApps = state.global.appPolicies
 
@@ -193,19 +192,17 @@ fun AppPolicySheet(
         loading = false
     }
 
-    val customizedKeys = remember(effectiveApps, profileApps, globalApps) {
-        effectiveApps.keys + profileApps.keys + globalApps.keys
-    }
+    val customizedKeys = remember(state, profileId) { state.managedAppPolicies(profileId).keys }
     val all = remember(apps, customizedKeys) {
         val extra = customizedKeys
             .filter { pkg -> apps.none { it.packageName == pkg } }
             .map { AppEntry(it, it, null) }
         (apps + extra).sortedBy { it.label.lowercase() }
     }
-    val shown = remember(all, query, onlyExceptions, effectiveApps) {
+    val shown = remember(all, query, onlyExceptions, customizedKeys) {
         val q = query.trim()
         all.filter { app ->
-            (!onlyExceptions || app.packageName in effectiveApps) &&
+            (!onlyExceptions || app.packageName in customizedKeys) &&
                 (q.isEmpty() || app.label.contains(q, ignoreCase = true) || app.packageName.contains(q, ignoreCase = true))
         }
     }
@@ -261,6 +258,7 @@ fun AppPolicySheet(
                 if (i > 0) InsetDivider(16.dp)
                 val profileOnly = option.raw != APP_FOLLOW && !PolicyTargets.isGlobalAllowed(option.raw)
                 val sub = when {
+                    option.raw == APP_FOLLOW && chosenScope == PolicyScope.PROFILE && pickingPkg in globalApps -> "仅当前配置取消通用覆盖"
                     option.raw == APP_FOLLOW && smartDirect(pickingPkg) -> "智能分流 · 直连"
                     option.raw == APP_FOLLOW -> null
                     profileOnly && chosenScope == PolicyScope.GLOBAL -> listOfNotNull(option.sub, "仅当前配置生效").joinToString(" · ")
@@ -308,7 +306,7 @@ fun AppPolicySheet(
             ) {
                 ChoiceChip("全部", selected = !onlyExceptions, onClick = { onlyExceptions = false })
                 ChoiceChip(
-                    "仅例外 · ${effectiveApps.size}",
+                    "仅例外 · ${customizedKeys.size}",
                     selected = onlyExceptions,
                     onClick = { onlyExceptions = true },
                 )
@@ -316,7 +314,7 @@ fun AppPolicySheet(
                 RowAction(
                     "恢复跟随",
                     { confirmReset = true },
-                    enabled = (effectiveApps.isNotEmpty() || profileApps.isNotEmpty() || globalApps.isNotEmpty()) && !busy,
+                    enabled = customizedKeys.isNotEmpty() && !busy,
                     busy = busy,
                 )
             }
@@ -371,7 +369,7 @@ fun AppPolicySheet(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
-                            if (effScope != null && effRaw != null) {
+                            if (effScope != null) {
                                 Spacer(Modifier.width(6.dp))
                                 StatusPill(
                                     text = if (effScope == PolicyScope.GLOBAL) "通用" else "当前",

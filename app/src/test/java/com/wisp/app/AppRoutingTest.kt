@@ -699,4 +699,16 @@ class AppRoutingTest {
         assertNull(result("g_default").issue)
         assertNotNull(result("g_other").issue)
     }
+
+    @Test
+    fun ruleReloadExcludesOldExitsEvenWithoutAnAppOverride() {
+        val recent = listOf(uiConn("before", closedAtMs = 11_000, gen = 1))
+        val groups = aggregateConnectionsByApp(emptyList(), recent, config, emptyMap(), emptyMap(), rulesAppliedGen = 2)
+        assertTrue(groups.single().recentConnections.isEmpty())
+        assertEquals("等待新连接", groups.single().exitSummary.label)
+        val state = com.wisp.app.service.RunState(rulesAppliedGen = 2, appPolicyAppliedGen = mapOf("chat" to 3))
+        assertEquals(3, state.policyGeneration("chat"))
+        assertEquals(2, state.policyGeneration("other"))
+        assertEquals(2, state.policyGeneration(null))
+    }
 }

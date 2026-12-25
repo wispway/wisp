@@ -316,6 +316,7 @@ fun aggregateConnectionsByApp(
     labels: Map<String, String>,
     appPolicies: Map<String, String>,
     appPolicyAppliedGen: Map<String, Int> = emptyMap(),
+    rulesAppliedGen: Int? = null,
 ): List<AppGroupSummary> {
     data class Acc(
         val key: String,
@@ -357,7 +358,7 @@ fun aggregateConnectionsByApp(
             AppBucketKind.UNKNOWN -> "未知来源"
         }
         val disambiguate = acc.kind == AppBucketKind.SINGLE_APP && (labelCounts[label] ?: 0) > 1
-        val appliedGen = acc.packageName?.let { appPolicyAppliedGen[it] }
+        val appliedGen = acc.packageName?.let { appPolicyAppliedGen[it] } ?: rulesAppliedGen
         val relevantActive = if (appliedGen != null) acc.activeList.filter { it.sessionGeneration >= appliedGen } else acc.activeList
         val relevantRecent = if (appliedGen != null) acc.recentList.filter { it.sessionGeneration >= appliedGen } else acc.recentList
         val summary = when {

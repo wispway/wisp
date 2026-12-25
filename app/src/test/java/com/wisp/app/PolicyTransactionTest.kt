@@ -58,10 +58,12 @@ class PolicyTransactionTest {
     ) : PolicyTransactionCoordinator.Host {
         var gen = 0
         var applyCount = 0
+        var appliedProfile: String? = null
+        var appAvailable = true
         var beforeCommit: suspend () -> Unit = {}
 
         override fun activeContext(): PolicyTransactionCoordinator.ActiveContext? = ctx
-        override fun canAssignApp(packageName: String): Boolean = true
+        override fun canAssignApp(packageName: String): Boolean = appAvailable
         override fun isCurrent(profileId: String): Boolean = ctx?.profileId == profileId
         override suspend fun loadConfig(profileId: String): WispConfig? = configs[profileId]
         override suspend fun applyCandidate(
@@ -72,6 +74,7 @@ class PolicyTransactionTest {
             commit: suspend () -> Unit,
         ): Int? {
             applyCount++
+            appliedProfile = profileId
             if (mode == "fail_before") return null
             beforeCommit()
             commit()
@@ -241,5 +244,121 @@ class PolicyTransactionTest {
         val pApp = translateRuleReason(conn("package_name=com.local.app => n_hk"), configB, eff, ProxyMode.RULE)
         assertEquals(HitLayer.APP_POLICY, pApp.layer)
         assertEquals("应用分流", pApp.summary)
+    }
+
+    private fun checkEdit(block: suspend (PolicyStore, FakeHost, PolicyTransactionCoordinator) -> Unit) = runBlocking {
+        val dir = kotlin.io.path.createTempDirectory("wisp-edit").toFile()
+        try {
+            val store = PolicyStore(dir).apply { initialize() }
+            val host = FakeHost(mutableMapOf("p_a" to configA, "p_b" to configB))
+            block(store, host, PolicyTransactionCoordinator(store, host, this))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun globalEditsFromAnotherProfileReloadOnlyTheRunningProfile() = checkEdit { store, host, coord ->
+        assertTrue(coord.setAppPolicy("p_b", "chat", Targets.DIRECT, PolicyScope.PROFILE).ok)
+        assertEquals(0, host.applyCount)
+        val result = coord.setAppPolicy("p_b", "chat", Targets.DIRECT, PolicyScope.GLOBAL)
+        assertTrue(result.ok && result.appliedLive)
+        assertEquals("p_a", host.appliedProfile)
+        assertEquals(Targets.DIRECT, store.current().effectiveAppPolicy("p_a", "chat").first)
+        assertEquals(1, host.applyCount)
+    }
+
+    @Test
+    fun sharedAdChangeMustNotPersistIfRunningProfileRejectsIt() = checkEdit { store, host, coord ->
+        host.mode = "fail_after"
+        assertFalse(coord.updateAdSettings("p_b") { it.copy(enabled = true) }.ok)
+        assertFalse(store.adSettings().enabled)
+        assertEquals("p_a", host.appliedProfile)
+    }
+
+    @Test
+    fun appDisappearingDuringReloadDoesNotLeaveAnOverride() = checkEdit { store, host, coord ->
+        host.beforeCommit = { host.appAvailable = false }
+        val result = coord.setAppPolicy("p_a", "chat", Targets.DIRECT, PolicyScope.GLOBAL)
+        assertFalse(result.ok)
+        assertTrue(store.globalPolicy().appPolicies.isEmpty())
+    }
+
+    @Test
+    fun staleCleanupDoesNotDeleteARuleThatIsNowNeeded() = checkEdit { store, host, coord ->
+        val rule = PersonalRule("one", RuleTypes.DOMAIN, "example.org", Targets.DIRECT)
+        val copy = rule.copy(id = "two")
+        store.setPersonalRules("p_a", listOf(rule, copy))
+        val issue = PolicyAuditor.audit(configA, store.policyFor("p_a"), store.globalPolicy()).single()
+        store.setPersonalRules("p_a", listOf(copy))
+        assertFalse(coord.applyAuditFix("p_a", issue).ok)
+        assertEquals(listOf(copy), store.policyFor("p_a").personalRules)
+        assertEquals(0, host.applyCount)
+    }
+
+    @Test
+    fun aMissingNodeAfterRefreshDoesNotBlockDisablingTheBrokenRule() = checkEdit { store, _, coord ->
+        val gone = PersonalRule("gone", RuleTypes.DOMAIN, "example.org", PolicyTargets.node("removed"))
+        store.setPersonalRules("p_a", listOf(gone))
+        val disabled = gone.copy(enabled = false)
+        assertTrue(coord.commitRuleLists("p_a", emptyList(), listOf(disabled)).ok)
+        assertEquals(listOf(disabled), store.policyFor("p_a").personalRules)
+        assertFalse(coord.commitRuleLists("p_a", emptyList(), listOf(gone)).ok)
+    }
+
+    @Test
+    fun repairAllOverFortyItemsHasOneCommitAndNoPartialStateOnFailure() = checkEdit { store, host, coord ->
+        val broad = PersonalRule("broad", RuleTypes.DOMAIN_SUFFIX, "example.org", PolicyTargets.PROXY)
+        val specific = PersonalRule("one", RuleTypes.DOMAIN, "api.example.org", Targets.DIRECT)
+        val duplicates = List(43) { broad.copy(id = "dup$it") }
+        store.setPersonalRules("p_a", listOf(broad, specific) + duplicates)
+        store.setAppPolicy("p_a", "chat", PolicyTargets.node("removed"))
+        val original = store.current()
+        val issues = PolicyAuditor.audit(configA, original.policyFor("p_a"), original.global)
+        assertEquals(45, issues.size)
+        host.mode = "fail_after"
+        assertFalse(coord.applyAllAuditFixes("p_a", issues).ok)
+        assertEquals(original, store.current())
+        assertEquals(1, host.applyCount)
+        host.mode = "ok"
+        assertTrue(coord.applyAllAuditFixes("p_a", issues).ok)
+        assertEquals(2, host.applyCount)
+        assertEquals(listOf(specific, broad), store.policyFor("p_a").personalRules)
+        assertEquals(PolicyTargets.PROXY, store.policyFor("p_a").appPolicies["chat"])
+        assertTrue(PolicyAuditor.audit(configA, store.policyFor("p_a"), store.globalPolicy()).isEmpty())
+    }
+
+    @Test
+    fun outdatedBatchDoesNotOverwriteMoreRecentRules() = checkEdit { store, host, coord ->
+        val rule = PersonalRule("one", RuleTypes.DOMAIN, "example.org", Targets.DIRECT)
+        store.setPersonalRules("p_a", listOf(rule))
+        val original = store.current()
+        val more = listOf(rule, rule.copy(id = "two", value = "other.org"))
+        store.setPersonalRules("p_a", more)
+        assertFalse(coord.commitRuleLists("p_a", emptyList(), emptyList(), original).ok)
+        assertEquals(more, store.policyFor("p_a").personalRules)
+        assertEquals(0, host.applyCount)
+    }
+
+    @Test
+    fun promotionKeepsTheEditedValuesInsteadOfThePersistedRule() = checkEdit { store, host, coord ->
+        val previous = PersonalRule("one", RuleTypes.DOMAIN, "old.org", PolicyTargets.node("n_a"))
+        store.setPersonalRules("p_a", listOf(previous))
+        val edited = previous.copy(value = "new.org", target = Targets.DIRECT, enabled = false)
+        assertTrue(coord.upsertPersonalRule("p_a", edited, PolicyScope.GLOBAL, PolicyScope.PROFILE, first = true).ok)
+        assertEquals(listOf(edited), store.globalPolicy().personalRules)
+        assertTrue(store.policyFor("p_a").personalRules.isEmpty())
+        assertEquals(1, host.applyCount)
+    }
+
+    @Test
+    fun cancelledGlobalOverrideIsSearchableButNotAnEffectiveRoute() {
+        val state = PolicyState(
+            global = ProfilePolicy(appPolicies = mapOf("chat" to Targets.DIRECT)),
+            profiles = mapOf("p_a" to ProfilePolicy(appPolicies = mapOf("chat" to APP_FOLLOW))),
+        )
+        assertEquals(mapOf("chat" to APP_FOLLOW), state.managedAppPolicies("p_a"))
+        assertTrue(state.effectiveAppPolicies("p_a").isEmpty())
+        assertEquals(mapOf("chat" to Targets.DIRECT), state.managedAppPolicies("p_b"))
     }
 }

@@ -170,7 +170,7 @@ internal fun AppRoutingSheet(
     val appConns = remember(allActive, recentClosed, packageName) {
         (allActive + recentClosed).filter { singleAppPackage(it) == packageName }
     }
-    val appliedGen = state.appPolicyAppliedGen[packageName]
+    val appliedGen = state.policyGeneration(packageName)
     val labels = remember(identity) { mapOf(packageName to identity.label) }
     val verification = remember(
         packageName, config, configuredRaw, scheme, targetProfileId, state, appConns, appliedGen, supported, labels,
@@ -624,6 +624,7 @@ internal fun BucketConnectionsSheet(
                 appliedPolicy = state.appliedPolicy,
                 activeMode = activeMode,
                 labels = emptyMap(),
+                muted = conn.sessionGeneration < (state.rulesAppliedGen ?: 0),
                 onClick = { onOpenFlow(conn) },
             )
         }

@@ -232,4 +232,40 @@ class PolicyV080Test {
         assertEquals(PolicyScope.PROFILE, crossDup.scope)
         assertEquals(AuditFixAction.DELETE_RULE, crossDup.fixAction)
     }
+
+    @Test
+    fun cleanupMustNotMoveAnExceptionBehindAnInterveningRoute() {
+        val direct = PersonalRule("local", RuleTypes.DOMAIN, "api.example.org", Targets.DIRECT)
+        val broad = PersonalRule("broad", RuleTypes.DOMAIN_SUFFIX, "example.org", PolicyTargets.PROXY)
+        val global = ProfilePolicy(personalRules = listOf(direct.copy(id = "shared")))
+        val profile = ProfilePolicy(personalRules = listOf(direct, broad))
+        fun result(p: ProfilePolicy) = PolicyQuery.evaluate(
+            configA, ProxyMode.RULE, Scheme.SMART, p, AdSettings(), EffectiveSettings(),
+            PolicyQueryInput("api.example.org"), globalPolicy = global,
+        ).target
+        assertEquals(PolicyTarget.DIRECT, result(profile))
+        assertEquals(PolicyTarget.PROXY, result(ProfilePolicy(personalRules = listOf(broad))))
+        val issues = PolicyAuditor.audit(configA, profile, global)
+        assertFalse(issues.any { it.ruleId == direct.id && it.fixAction == AuditFixAction.DELETE_RULE })
+    }
+
+    @Test
+    fun aGlobalRuleIgnoredByTheEngineCannotShadowValidRules() {
+        val illegal = PersonalRule("bad", RuleTypes.DOMAIN_SUFFIX, "example.org", PolicyTargets.node("n_hk"))
+        val valid = PersonalRule("ok", RuleTypes.DOMAIN, "api.example.org", Targets.DIRECT)
+        val global = ProfilePolicy(personalRules = listOf(illegal, valid))
+        assertFalse(PolicyAuditor.audit(configA, ProfilePolicy(), global).any { it.ruleId == valid.id })
+    }
+
+    @Test
+    fun conflictingInterveningNetworksProtectNarrowProfileExceptions() {
+        val narrow = PersonalRule("local", RuleTypes.IP_CIDR, "192.0.2.0/24", Targets.DIRECT)
+        val shared = narrow.copy(id = "shared")
+        val other = PersonalRule("other", RuleTypes.IP_CIDR, "192.0.2.128/25", PolicyTargets.PROXY)
+        fun canDelete(middle: PersonalRule) = PolicyAuditor.audit(
+            configA, ProfilePolicy(personalRules = listOf(narrow)), ProfilePolicy(personalRules = listOf(middle, shared)),
+        ).any { it.ruleId == narrow.id && it.fixAction == AuditFixAction.DELETE_RULE }
+        assertFalse(canDelete(other))
+        assertTrue(canDelete(other.copy(value = "198.51.100.0/24")))
+    }
 }

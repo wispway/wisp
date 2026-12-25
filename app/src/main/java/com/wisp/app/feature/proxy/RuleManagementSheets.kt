@@ -181,19 +181,8 @@ fun PolicyAuditSheet(
                 fixingAll = true
                 opError = null
                 scope.launch {
-                    // Re-audit on each step so earlier fixes never invalidate later rule IDs/positions.
-                    var guard = 0
-                    while (guard < 40) {
-                        guard++
-                        val st = graph.policyStore.current()
-                        val nextFixable = PolicyAuditor.audit(config, st.policyFor(profileId), st.global)
-                            .firstOrNull { it.fixAction != null } ?: break
-                        val res = graph.controller.policyCoordinator.applyAuditFix(profileId, nextFixable)
-                        if (!res.ok) {
-                            opError = res.message ?: "部分异常未能修复"
-                            break
-                        }
-                    }
+                    val result = graph.controller.policyCoordinator.applyAllAuditFixes(profileId, issues)
+                    if (!result.ok) opError = result.message ?: "未能应用修复"
                     fixingAll = false
                 }
             },
@@ -216,8 +205,9 @@ fun RuleManageSheet(
     val c = LocalWispColors.current
     val scope = rememberCoroutineScope()
     val policyState by graph.policyStore.state.collectAsStateWithLifecycle()
-    val origGlobal = policyState.global.personalRules
-    val origProfile = policyState.profiles[profileId]?.personalRules.orEmpty()
+    val original = remember(profileId) { policyState }
+    val origGlobal = original.global.personalRules
+    val origProfile = original.policyFor(profileId).personalRules
 
     var draftGlobal by remember(profileId) { mutableStateOf(origGlobal) }
     var draftProfile by remember(profileId) { mutableStateOf(origProfile) }
@@ -440,7 +430,7 @@ fun RuleManageSheet(
             busy = true
             opError = null
             scope.launch {
-                val res = graph.controller.policyCoordinator.commitRuleLists(profileId, draftGlobal, draftProfile)
+                val res = graph.controller.policyCoordinator.commitRuleLists(profileId, draftGlobal, draftProfile, original)
                 busy = false
                 if (res.ok) controller.close() else opError = res.message ?: "应用失败"
             }

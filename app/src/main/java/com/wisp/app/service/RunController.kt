@@ -119,14 +119,14 @@ class RunController(
     private var usageTicks = 0
     @Volatile private var latestStatus: CoreStatus? = null
     @Volatile private var latestStatusAtMs: Long? = null
-    @Volatile private var uiForeground = true
+    @Volatile private var uiForeground = false
 
     fun setUiForeground(foreground: Boolean) {
         uiForeground = foreground
         bridge.setObserveConnections(foreground)
         if (foreground && _state.value.phase == ConnPhase.CONNECTED) {
             connections.expireRecent()
-            _traffic.value = trafficSampler.tick(System.currentTimeMillis(), latestStatus, latestStatusAtMs)
+            _traffic.value = trafficSampler.snapshot()
         }
     }
 
@@ -390,6 +390,7 @@ class RunController(
                             appliedPolicy = compiled.appliedPolicy,
                             runtimeWarnings = compiled.warnings,
                             policyDirty = false, nodeDirty = false,
+                            appPolicyAppliedGen = emptyMap(), rulesAppliedGen = connections.generation,
                             error = null,
                         )
                     }
@@ -509,7 +510,7 @@ class RunController(
                 val session = active
                 if (session == null || !isEpochCurrent(session.epoch) || _state.value.phase != ConnPhase.CONNECTED ||
                     session.profile.summary.id != profileId || transitionJob?.isActive == true ||
-                    repository.exposePolicyStore().policyFor(profileId).appPolicies[packageName] != Targets.DIRECT
+                    repository.exposePolicyStore().current().effectiveAppPolicy(profileId, packageName).first != Targets.DIRECT
                 ) return@withLock "状态已变更，请重新确认"
                 val current = settingsStore.current()
                 val next = SettingsResolver.excludingApp(current, packageName) { it != app.packageName && isInstalled(it) }
@@ -566,6 +567,10 @@ class RunController(
             ) return null
             val appliedScheme = session.compiled.appliedPolicy?.scheme ?: _state.value.appliedPolicy?.scheme
             val activeTemp = temporaryRuleStore?.activeFor(profileId).orEmpty()
+            val previous = repository.exposePolicyStore().current()
+            val affectsAll = previous.adSettings != candidateState.adSettings ||
+                previous.global.personalRules != candidateState.global.personalRules ||
+                previous.policyFor(profileId).personalRules != candidateState.policyFor(profileId).personalRules
             val compiled = try {
                 repository.compileRuntime(
                     session.profile.config, session.profile.manifest, session.mode, session.effective,
@@ -596,8 +601,9 @@ class RunController(
                             policyDirty = false,
                             nodeDirty = false,
                             error = null,
-                            appPolicyAppliedGen = if (affectedPackages.isEmpty()) it.appPolicyAppliedGen
-                            else it.appPolicyAppliedGen + affectedPackages.associateWith { gen },
+                            rulesAppliedGen = if (affectsAll) gen else it.rulesAppliedGen,
+                            appPolicyAppliedGen = if (affectsAll) emptyMap()
+                                else it.appPolicyAppliedGen + affectedPackages.associateWith { gen },
                         )
                     }
                     gen
@@ -1212,7 +1218,7 @@ class RunController(
                         policyDirty = false,
                         nodeDirty = false,
                         banner = null,
-                        appPolicyAppliedGen = emptyMap(),
+                        appPolicyAppliedGen = emptyMap(), rulesAppliedGen = null,
                     )
                 }
                 groupSelectionCoordinator?.notifySessionChanged()
@@ -1373,7 +1379,7 @@ class RunController(
                         policyDirty = false,
                         nodeDirty = false,
                         banner = null,
-                        appPolicyAppliedGen = emptyMap(),
+                        appPolicyAppliedGen = emptyMap(), rulesAppliedGen = null,
                     )
                 }
                 logStore.add(LogStore.LEVEL_INFO, "已应用新设置并重载内核")
@@ -1514,7 +1520,7 @@ class RunController(
                     appliedEffective = eff, startedAtMs = System.currentTimeMillis(), error = null,
                     policyDirty = false, nodeDirty = false,
                     banner = null,
-                    appPolicyAppliedGen = emptyMap(),
+                    appPolicyAppliedGen = emptyMap(), rulesAppliedGen = null,
                 ) }
                 groupSelectionCoordinator?.notifySessionChanged()
                 recoveryCoordinator?.notifySettingsChanged()
@@ -1761,7 +1767,7 @@ class RunController(
                 banner = null,
                 appliedPolicy = compiled.appliedPolicy,
                 appliedEffective = eff,
-                appPolicyAppliedGen = emptyMap(),
+                appPolicyAppliedGen = emptyMap(), rulesAppliedGen = null,
             )
         }
         logStore.add(LogStore.LEVEL_INFO, "开始连接：${profile.config.name}（${mode.label()}模式）")
@@ -2036,7 +2042,7 @@ class RunController(
                                 runtimeWarnings = compiled.warnings,
                                 error = null,
                                 banner = null,
-                                appPolicyAppliedGen = emptyMap(),
+                                appPolicyAppliedGen = emptyMap(), rulesAppliedGen = null,
                             )
                         }
                         logStore.add(LogStore.LEVEL_INFO, "已切换模式：${newMode.label()}")
@@ -2167,7 +2173,7 @@ class RunController(
                             startedAtMs = System.currentTimeMillis(),
                             error = null,
                             banner = null,
-                            appPolicyAppliedGen = emptyMap(),
+                            appPolicyAppliedGen = emptyMap(), rulesAppliedGen = null,
                         )
                     }
                     logStore.add(LogStore.LEVEL_INFO, "已切换配置：${cand.config.name}")
@@ -2270,7 +2276,7 @@ class RunController(
             } else {
                 connections.clear()
                 // Network recovery and rollback also reset the store's generation to zero.
-                _state.update { it.copy(appPolicyAppliedGen = emptyMap()) }
+                _state.update { it.copy(appPolicyAppliedGen = emptyMap(), rulesAppliedGen = null) }
             }
             clearTraffic()
             _state.update { it.copy(groups = emptyList(), outbounds = emptyList()) }
@@ -2291,7 +2297,13 @@ class RunController(
             restore = { restart ->
                 // Candidate verification never touches the active slot. The previous slot still
                 // has its exact rules and the kernel's most recent confirmed manual selection.
-                if (restart) activate(session.compiled)
+                if (restart) {
+                    activate(session.compiled)
+                    if (preserveSessionMemory) {
+                        // Requests during the rejected candidate cannot prove the restored policy.
+                        _state.update { it.copy(appPolicyAppliedGen = emptyMap(), rulesAppliedGen = connections.generation) }
+                    }
+                }
             },
         )
     }

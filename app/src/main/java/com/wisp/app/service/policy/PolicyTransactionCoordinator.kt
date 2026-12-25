@@ -6,7 +6,7 @@ import com.wisp.core.model.Targets
 import com.wisp.core.model.WispConfig
 import com.wisp.core.policy.APP_FOLLOW
 import com.wisp.core.policy.AdSettings
-import com.wisp.core.policy.AuditFixAction
+import com.wisp.core.policy.PolicyAuditor
 import com.wisp.core.policy.PersonalRule
 import com.wisp.core.policy.PolicyAuditIssue
 import com.wisp.core.policy.PolicyScope
@@ -14,6 +14,7 @@ import com.wisp.core.policy.PolicyTargets
 import com.wisp.core.policy.ProfilePolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.isActive
@@ -102,7 +103,7 @@ class PolicyTransactionCoordinator(
             PolicyScope.GLOBAL -> if (target == null) "已恢复通用应用分流：$pkg → 跟随规则" else "已设置通用应用分流：$pkg → $target"
             PolicyScope.PROFILE -> if (target == null) "已设置仅当前配置：$pkg → 跟随规则" else "已设置当前配置应用分流：$pkg → $target"
         }
-        mutateAndApply(profileId, config, requireCurrent, setOf(pkg), logText) { old ->
+        mutateAndApply(profileId, config, requireCurrent, setOf(pkg), logText, assignApp = pkg.takeIf { target != null }) { old ->
             val prof = old.policyFor(profileId)
             when (effectiveScope) {
                 PolicyScope.GLOBAL -> {
@@ -136,7 +137,8 @@ class PolicyTransactionCoordinator(
         if (!PolicyTargets.isGlobalAllowed(raw)) {
             return@submit Outcome(false, message = "指定节点或策略组仅支持当前配置，无法设为通用")
         }
-        mutateAndApply(profileId, config, false, setOf(pkg), "已将 $pkg 应用分流设为通用") { st ->
+        if (!host.canAssignApp(pkg)) return@submit Outcome(false, message = "应用已不可用")
+        mutateAndApply(profileId, config, false, setOf(pkg), "已将 $pkg 应用分流设为通用", old, pkg) { st ->
             val prof = st.policyFor(profileId)
             st.copy(
                 global = st.global.copy(appPolicies = st.global.appPolicies + (pkg to raw)),
@@ -155,9 +157,18 @@ class PolicyTransactionCoordinator(
     ): Outcome = submit {
         val config = host.loadConfig(profileId) ?: return@submit Outcome(false, message = "配置已删除或不可读")
         val effectiveScope = if (!PolicyTargets.isGlobalAllowed(rule.target)) PolicyScope.PROFILE else scope
-        validateTarget(config, rule.target, effectiveScope)?.let { return@submit Outcome(false, message = it) }
+        val old = policyStore.current()
+        val previous = when (fromScope) {
+            PolicyScope.GLOBAL -> old.global.personalRules
+            PolicyScope.PROFILE -> old.policyFor(profileId).personalRules
+            null -> emptyList()
+        }.firstOrNull { it.id == rule.id }
+        if (fromScope != null && previous == null) return@submit Outcome(false, message = "规则已变化，请重新打开")
+        if (effectiveScope != PolicyScope.PROFILE || rule.enabled || previous?.target != rule.target) {
+            validateTarget(config, rule.target, effectiveScope)?.let { return@submit Outcome(false, message = it) }
+        }
 
-        mutateAndApply(profileId, config, false, emptySet(), "已保存${if (effectiveScope == PolicyScope.GLOBAL) "通用" else "当前配置"}规则：${rule.value}") { st ->
+        mutateAndApply(profileId, config, false, emptySet(), "已保存${if (effectiveScope == PolicyScope.GLOBAL) "通用" else "当前配置"}规则：${rule.value}", old) { st ->
             var nextGlobal = st.global.personalRules
             var nextProf = st.policyFor(profileId).personalRules
             if (fromScope != null && fromScope != effectiveScope) {
@@ -204,41 +215,30 @@ class PolicyTransactionCoordinator(
         }
     }
 
-    /** Promotes a profile personal rule (with abstract target) to GLOBAL tier in one atomic commit. */
-    suspend fun promoteRuleToGlobal(profileId: String, ruleId: String): Outcome = submit {
-        val config = host.loadConfig(profileId) ?: return@submit Outcome(false, message = "配置已删除或不可读")
-        val rule = policyStore.policyFor(profileId).personalRules.firstOrNull { it.id == ruleId }
-            ?: return@submit Outcome(false, message = "规则不存在")
-        if (!PolicyTargets.isGlobalAllowed(rule.target)) {
-            return@submit Outcome(false, message = "指定节点或策略组的规则仅适用于当前配置")
-        }
-        mutateAndApply(profileId, config, false, emptySet(), "已将规则「${rule.value}」设为通用") { st ->
-            val prof = st.policyFor(profileId)
-            val nextProf = prof.personalRules.filterNot { it.id == ruleId }
-            val nextGlobal = if (st.global.personalRules.any { it.id == ruleId }) {
-                st.global.personalRules.map { if (it.id == ruleId) rule else it }
-            } else listOf(rule) + st.global.personalRules
-            st.copy(
-                global = st.global.copy(personalRules = nextGlobal),
-                profiles = st.profiles + (profileId to prof.copy(personalRules = nextProf)),
-            )
-        }
-    }
-
     /** Commits batch rule edits (reordering, bulk enable/disable/delete/promote) in a single reload. */
     suspend fun commitRuleLists(
         profileId: String,
         nextGlobalRules: List<PersonalRule>,
         nextProfileRules: List<PersonalRule>,
+        original: PolicyState = policyStore.current(),
     ): Outcome = submit {
         val config = host.loadConfig(profileId) ?: return@submit Outcome(false, message = "配置已删除或不可读")
+        val old = policyStore.current()
+        val previous = old.policyFor(profileId).personalRules
+        if (original.global.personalRules != old.global.personalRules || original.policyFor(profileId).personalRules != previous) {
+            return@submit Outcome(false, message = "规则已变化，请重新打开管理页")
+        }
         for (r in nextGlobalRules) {
             validateTarget(config, r.target, PolicyScope.GLOBAL)?.let { return@submit Outcome(false, message = it) }
         }
+        // A subscription refresh may have removed a target. It must not block unrelated edits or disabling it.
+        val byId = previous.associateBy { it.id }
         for (r in nextProfileRules) {
+            val prev = byId[r.id]
+            if (prev == r || (prev?.target == r.target && !r.enabled)) continue
             validateTarget(config, r.target, PolicyScope.PROFILE)?.let { return@submit Outcome(false, message = it) }
         }
-        mutateAndApply(profileId, config, false, emptySet(), "已应用批量规则修改") { st ->
+        mutateAndApply(profileId, config, false, emptySet(), "已应用批量规则修改", old) { st ->
             val prof = st.policyFor(profileId)
             st.copy(
                 global = st.global.copy(personalRules = nextGlobalRules),
@@ -247,79 +247,39 @@ class PolicyTransactionCoordinator(
         }
     }
 
-    /** Applies a single one-tap fix suggested by [com.wisp.core.policy.PolicyAuditor]. */
-    suspend fun applyAuditFix(profileId: String, issue: PolicyAuditIssue): Outcome = submit {
-        val action = issue.fixAction ?: return@submit Outcome(false, message = "此项不支持自动修复")
+    suspend fun applyAuditFix(profileId: String, issue: PolicyAuditIssue): Outcome =
+        repair(profileId, listOf(issue), all = false)
+
+    suspend fun applyAllAuditFixes(profileId: String, displayed: List<PolicyAuditIssue>): Outcome =
+        repair(profileId, displayed, all = true)
+
+    private suspend fun repair(profileId: String, displayed: List<PolicyAuditIssue>, all: Boolean): Outcome = submit {
         val config = host.loadConfig(profileId) ?: return@submit Outcome(false, message = "配置已删除或不可读")
-        val affected = setOfNotNull(issue.packageName)
-        mutateAndApply(profileId, config, false, affected, "已修复规则异常：${issue.title}") { st ->
-            val prof = st.policyFor(profileId)
-            when (action) {
-                AuditFixAction.DELETE_RULE -> {
-                    val rid = issue.ruleId ?: return@mutateAndApply st
-                    if (issue.scope == PolicyScope.GLOBAL) {
-                        st.copy(global = st.global.copy(personalRules = st.global.personalRules.filterNot { it.id == rid }))
-                    } else {
-                        st.copy(profiles = st.profiles + (profileId to prof.copy(personalRules = prof.personalRules.filterNot { it.id == rid })))
-                    }
-                }
-                AuditFixAction.MOVE_ABOVE -> {
-                    val rid = issue.ruleId ?: return@mutateAndApply st
-                    val anchorId = issue.relatedRuleId ?: return@mutateAndApply st
-                    fun moveAbove(list: List<PersonalRule>): List<PersonalRule> {
-                        val m = list.toMutableList()
-                        val from = m.indexOfFirst { it.id == rid }
-                        val to = m.indexOfFirst { it.id == anchorId }
-                        if (from < 0 || to < 0 || from <= to) return list
-                        val item = m.removeAt(from)
-                        m.add(to, item)
-                        return m
-                    }
-                    if (issue.scope == PolicyScope.GLOBAL) {
-                        st.copy(global = st.global.copy(personalRules = moveAbove(st.global.personalRules)))
-                    } else {
-                        st.copy(profiles = st.profiles + (profileId to prof.copy(personalRules = moveAbove(prof.personalRules))))
-                    }
-                }
-                AuditFixAction.REPOINT_DEFAULT_PROXY -> {
-                    val rid = issue.ruleId
-                    val pkg = issue.packageName
-                    when {
-                        rid != null -> {
-                            val nextRules = prof.personalRules.map {
-                                if (it.id == rid) it.copy(target = PolicyTargets.PROXY) else it
-                            }
-                            st.copy(profiles = st.profiles + (profileId to prof.copy(personalRules = nextRules)))
-                        }
-                        pkg != null -> {
-                            st.copy(profiles = st.profiles + (profileId to prof.copy(appPolicies = prof.appPolicies + (pkg to PolicyTargets.PROXY))))
-                        }
-                        else -> st
-                    }
-                }
-                AuditFixAction.REMOVE_PROFILE_APP -> {
-                    val pkg = issue.packageName ?: return@mutateAndApply st
-                    st.copy(profiles = st.profiles + (profileId to prof.copy(appPolicies = prof.appPolicies - pkg)))
-                }
-            }
-        }
+        val old = policyStore.current()
+        val next = withContext(Dispatchers.Default) {
+            val current = PolicyAuditor.audit(config, old.policyFor(profileId), old.global)
+            if (all && current != displayed) return@withContext null
+            if (all) old.repairAll(config, current)
+            else displayed.single().takeIf { it in current && it.fixAction != null }?.let { old.repairOne(profileId, it) }
+        } ?: return@submit Outcome(false, message = "规则已变化，请重新检查")
+        val affected = displayed.mapNotNull { it.packageName }.toSet()
+        mutateAndApply(profileId, config, false, affected, "已修复规则异常", old) { next }
     }
 
     /** Atomically updates ad-blocking toggle or custom lists (soft-reloads in live RULE mode). */
     suspend fun updateAdSettings(profileId: String?, change: (AdSettings) -> AdSettings): Outcome = submit {
-        val pid = profileId ?: host.activeContext()?.profileId
-        val config = pid?.let { host.loadConfig(it) }
         val old = policyStore.current()
         val next = old.copy(adSettings = change(old.adSettings))
         if (next == old) return@submit Outcome(true)
-
         val ctx = host.activeContext()
-        if (ctx == null || !ctx.isRuleMode || pid == null || ctx.profileId != pid || config == null) {
+        if (ctx == null || !ctx.isRuleMode) {
             if (!policyStore.replaceState(old, next)) return@submit Outcome(false, message = "广告拦截保存失败")
-            host.log(if (next.adSettings.enabled) "已保存广告拦截设置（开启）" else "已保存广告拦截设置（关闭）", false)
+            host.log("已保存广告拦截设置", false)
             return@submit Outcome(true)
         }
-        applyLiveSwap(ctx, pid, config, false, emptySet(), old, next, "已应用广告拦截设置")
+        // Ad settings are shared, even if the sheet was opened on another profile.
+        val running = host.loadConfig(ctx.profileId) ?: return@submit Outcome(false, message = "运行配置不可读")
+        applyLiveSwap(ctx, ctx.profileId, running, false, emptySet(), old, next, "已应用广告拦截设置", null)
     }
 
     /** Clears all app overrides (in either GLOBAL or PROFILE scope) transactionally. */
@@ -346,19 +306,20 @@ class PolicyTransactionCoordinator(
         requireCurrent: Boolean,
         affectedPackages: Set<String>,
         logMessage: String,
+        old: PolicyState = policyStore.current(),
+        assignApp: String? = null,
         transform: (PolicyState) -> PolicyState,
     ): Outcome {
-        val old = policyStore.current()
         val next = transform(old)
         if (next == old) return Outcome(true)
 
         val ctx = host.activeContext()
-        if (ctx == null || !ctx.isRuleMode || ctx.profileId != profileId) {
+        if (ctx == null || !ctx.isRuleMode || (ctx.profileId != profileId && old.global == next.global)) {
             if (!policyStore.replaceState(old, next)) return Outcome(false, message = "策略保存失败")
             host.log("$logMessage（规则模式下生效）", false)
             return Outcome(true)
         }
-        return applyLiveSwap(ctx, profileId, config, requireCurrent, affectedPackages, old, next, logMessage)
+        return applyLiveSwap(ctx, profileId, config, requireCurrent, affectedPackages, old, next, logMessage, assignApp)
     }
 
     private suspend fun applyLiveSwap(
@@ -370,12 +331,17 @@ class PolicyTransactionCoordinator(
         old: PolicyState,
         next: PolicyState,
         logMessage: String,
+        assignApp: String?,
     ): Outcome {
+        val running = if (ctx.profileId == profileId) config else host.loadConfig(ctx.profileId)
+            ?: return Outcome(false, message = "运行配置不可读")
         var wrote = false
         val generation = runCatching {
-            host.applyCandidate(ctx.epoch, profileId, affectedPackages, next) {
+            host.applyCandidate(ctx.epoch, ctx.profileId, affectedPackages, next) {
                 check(host.activeContext() == ctx && host.loadConfig(profileId) == config)
+                check(ctx.profileId == profileId || host.loadConfig(ctx.profileId) == running)
                 check(!requireCurrent || host.isCurrent(profileId))
+                check(assignApp == null || host.canAssignApp(assignApp))
                 check(policyStore.replaceState(old, next))
                 wrote = true
             }

@@ -42,6 +42,10 @@ data class PolicyState(
         return null to null
     }
 
+    /** An explicit profile FOLLOW is an editable exception, not a route to install in the kernel. */
+    fun managedAppPolicies(profileId: String): Map<String, String> =
+        global.appPolicies.filterValues { PolicyTargets.isGlobalAllowed(it) } + policyFor(profileId).appPolicies
+
     /** Merged app-policy map effective for [profileId] (used for list display & verification). */
     fun effectiveAppPolicies(profileId: String): Map<String, String> {
         val out = LinkedHashMap<String, String>()

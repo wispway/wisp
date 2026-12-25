@@ -47,6 +47,7 @@ import com.wisp.app.ui.nodeProtocolLabel
 import com.wisp.app.ui.rowPressFeedback
 import com.wisp.core.model.RuleTypes
 import com.wisp.core.model.WispConfig
+import com.wisp.core.policy.APP_FOLLOW
 import com.wisp.core.policy.IpPrefix
 import com.wisp.core.policy.PersonalRule
 import com.wisp.core.policy.PolicyEngine
@@ -142,6 +143,7 @@ fun normalizeRuleValue(type: String, raw: String): String? {
 }
 
 fun policyTargetLabel(config: WispConfig?, raw: String): String {
+    if (raw == APP_FOLLOW) return "跟随规则"
     if (config == null) {
         return when {
             raw == "DIRECT" -> "直连"
@@ -243,6 +245,39 @@ fun PersonalRuleSheet(
     val options = remember(config) { policyTargetOptions(config, includeFollow = false, includeReject = true) }
     val targetRequiresProfile = !PolicyTargets.isGlobalAllowed(target)
     val effectiveScope = if (targetRequiresProfile) PolicyScope.PROFILE else ruleScope
+
+    fun saveRule(destination: PolicyScope, promote: Boolean = false) {
+        if (busy) return
+        val normalized = normalizeRuleValue(type, value)
+        if (normalized == null) {
+            error = when (type) {
+                RuleTypes.IP_CIDR, RuleTypes.IP_CIDR6 -> "请输入有效 IP 或 CIDR 网段，如 1.2.3.4 或 10.0.0.0/8"
+                RuleTypes.DOMAIN_KEYWORD -> "关键词不能为空或包含空格"
+                else -> "请输入有效域名，如 example.com"
+            }
+            return
+        }
+        if (!PolicyTargets.isValid(target)) return
+        busy = true
+        scope.launch {
+            val rule = PersonalRule(
+                id = existing?.id ?: ("pr_" + UUID.randomUUID().toString().replace("-", "").take(10)),
+                type = type,
+                value = normalized,
+                target = target,
+                enabled = enabled,
+            )
+            val res = graph.controller.policyCoordinator.upsertPersonalRule(
+                profileId = profileId,
+                rule = rule,
+                scope = destination,
+                fromScope = resolvedOriginScope,
+                first = promote,
+            )
+            busy = false
+            if (res.ok) controller.close() else error = res.message ?: "保存失败，请重试"
+        }
+    }
 
     SheetHeader(
         title = if (editing) "编辑个人规则" else "新建个人规则",
@@ -390,14 +425,7 @@ fun PersonalRuleSheet(
                     RowAction(
                         text = "设为通用",
                         enabled = !busy,
-                        onClick = {
-                            busy = true
-                            scope.launch {
-                                val res = graph.controller.policyCoordinator.promoteRuleToGlobal(profileId, existing!!.id)
-                                busy = false
-                                if (res.ok) controller.close() else error = res.message ?: "操作失败"
-                            }
-                        },
+                        onClick = { saveRule(PolicyScope.GLOBAL, promote = true) },
                     )
                 } else {
                     Spacer(Modifier.width(1.dp))
@@ -412,34 +440,7 @@ fun PersonalRuleSheet(
         busy = busy,
         modifier = Modifier.padding(top = 14.dp),
         onClick = {
-            val normalized = normalizeRuleValue(type, value)
-            if (normalized == null) {
-                error = when (type) {
-                    RuleTypes.IP_CIDR, RuleTypes.IP_CIDR6 -> "请输入有效 IP 或 CIDR 网段，如 1.2.3.4 或 10.0.0.0/8"
-                    RuleTypes.DOMAIN_KEYWORD -> "关键词不能为空或包含空格"
-                    else -> "请输入有效域名，如 example.com"
-                }
-                return@PrimaryButton
-            }
-            if (!PolicyTargets.isValid(target)) return@PrimaryButton
-            busy = true
-            scope.launch {
-                val rule = PersonalRule(
-                    id = existing?.id ?: ("pr_" + UUID.randomUUID().toString().replace("-", "").take(10)),
-                    type = type,
-                    value = normalized,
-                    target = target,
-                    enabled = enabled,
-                )
-                val res = graph.controller.policyCoordinator.upsertPersonalRule(
-                    profileId = profileId,
-                    rule = rule,
-                    scope = effectiveScope,
-                    fromScope = resolvedOriginScope,
-                )
-                busy = false
-                if (res.ok) controller.close() else error = res.message ?: "保存失败，请重试"
-            }
+            saveRule(effectiveScope)
         },
     )
     if (targetRequiresProfile) {

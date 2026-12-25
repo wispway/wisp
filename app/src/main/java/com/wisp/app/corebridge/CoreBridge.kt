@@ -47,7 +47,7 @@ class CoreBridge(private val context: Context) {
     private var clientConnections: Connections? = null
 
     @Volatile
-    private var observeConnections = true
+    private var observeConnections = false
 
     @Volatile
     var listener: CoreEventListener? = null
@@ -62,21 +62,25 @@ class CoreBridge(private val context: Context) {
         observeConnections = observe
         if (observe && changed) {
             val gen = clientGeneration.get()
-            Thread({ emitConnectionsSnapshot(gen) }, "wisp-conn-sync").start()
+            Thread({ runCatching { emitConnectionsSnapshot(gen) } }, "wisp-conn-sync").start()
         }
     }
 
-    private fun emitConnectionsSnapshot(generation: Int) {
+    private fun emitConnectionsSnapshot(
+        generation: Int,
+        events: io.nekohasekai.libbox.ConnectionEvents? = null,
+    ) {
         val connections = synchronized(clientLock) {
             if (generation == clientGeneration.get()) clientConnections else null
         } ?: return
-        runCatching {
-            val list = synchronized(connectionsLock) {
-                if (generation != clientGeneration.get()) return@runCatching
-                collectConnectionsLocked(connections)
-            }
+        // A foreground refresh must not publish its older snapshot after a newer delta.
+        synchronized(connectionsLock) {
+            if (generation != clientGeneration.get()) return
+            if (events != null) connections.applyEvents(events)
+            if (!observeConnections) return
+            val list = collectConnectionsLocked(connections)
             synchronized(clientLock) {
-                if (generation == clientGeneration.get()) listener?.onConnections(list)
+                if (observeConnections && generation == clientGeneration.get()) listener?.onConnections(list)
             }
         }
     }
@@ -375,16 +379,8 @@ class CoreBridge(private val context: Context) {
 
         override fun writeConnectionEvents(events: io.nekohasekai.libbox.ConnectionEvents?) {
             if (!active() || events == null) return
-            val connections = synchronized(clientLock) { if (active()) clientConnections else null } ?: return
             runCatching {
-                val list = synchronized(connectionsLock) {
-                    if (!active()) return@runCatching
-                    connections.applyEvents(events)
-                    if (!observeConnections) return@runCatching
-                    collectConnectionsLocked(connections)
-                }
-                // Do not let a stale client publish after stopClient() cleared its session.
-                synchronized(clientLock) { if (active()) listener?.onConnections(list) }
+                emitConnectionsSnapshot(generation, events)
             }.onFailure {
                 if (active()) listener?.onClientDisconnected("读取活动连接失败：${it.javaClass.simpleName}")
             }

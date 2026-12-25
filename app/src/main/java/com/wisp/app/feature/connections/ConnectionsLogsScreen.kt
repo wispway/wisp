@@ -382,8 +382,8 @@ private fun LiveConnectionsLazyPage(
     }
 
     var seenAppOrder by remember(state.runningProfileId) { mutableStateOf<List<String>>(emptyList()) }
-    val rawGroups = remember(allActive, recentClosed, cfg, labels, effectiveAppPolicies, state.appPolicyAppliedGen) {
-        aggregateConnectionsByApp(allActive, recentClosed, cfg, labels, effectiveAppPolicies, state.appPolicyAppliedGen)
+    val rawGroups = remember(allActive, recentClosed, cfg, labels, effectiveAppPolicies, state.appPolicyAppliedGen, state.rulesAppliedGen) {
+        aggregateConnectionsByApp(allActive, recentClosed, cfg, labels, effectiveAppPolicies, state.appPolicyAppliedGen, state.rulesAppliedGen)
     }
     val stableResult = remember(rawGroups, seenAppOrder) { stabilizeAppGroups(rawGroups, seenAppOrder) }
     val orderedGroups = stableResult.first
@@ -555,7 +555,7 @@ private fun LiveConnectionsLazyPage(
                                 policyDirty = state.policyDirty,
                                 appRoutingSupported = true,
                                 appConnections = group.activeConnections + group.recentConnections,
-                                appliedGen = state.appPolicyAppliedGen[pkg],
+                                appliedGen = state.policyGeneration(pkg),
                                 labels = labels,
                             )
                         }
@@ -866,7 +866,7 @@ private fun FlowSheet(
         identityMap = graph.appLabels.resolveIdentities(current.packageNames)
     }
     val labelMap = remember(identityMap) { identityMap.mapValues { it.value.label } }
-    val beforeEdit = onePkg?.let { state.appPolicyAppliedGen[it] }?.let { current.sessionGeneration < it } == true
+    val beforeEdit = current.sessionGeneration < (state.policyGeneration(onePkg) ?: 0)
     val reason = remember(current, config, state.appliedPolicy, activeMode, labelMap, beforeEdit) {
         if (beforeEdit) previousRuleReason(current) else translateRuleReason(current, config, state.appliedPolicy, activeMode, labelMap)
     }

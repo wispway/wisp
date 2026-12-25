@@ -1,5 +1,6 @@
 package com.wisp.app.feature.proxy
 
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +25,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -123,7 +125,8 @@ fun RulesSection(
     val policyState by graph.policyStore.state.collectAsStateWithLifecycle()
     val policy = policyState.profiles[profileId] ?: ProfilePolicy()
     val globalPolicy = policyState.global
-    val effectiveApps = remember(policyState, profileId) { policyState.effectiveAppPolicies(profileId) }
+    val apps = remember(policyState, profileId) { policyState.managedAppPolicies(profileId) }
+    val context = LocalContext.current
     val ads = policyState.adSettings
     val supported = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q
 
@@ -237,7 +240,7 @@ fun RulesSection(
     var ruleSearchOpen by rememberSaveable(profileId) { mutableStateOf(false) }
     var ruleQuery by rememberSaveable(profileId) { mutableStateOf("") }
 
-    val appPkgList = remember(effectiveApps) { effectiveApps.keys.sorted() }
+    val appPkgList = remember(apps) { apps.keys.sorted() }
     var appIdentities by remember { mutableStateOf<Map<String, AppIdentity>>(emptyMap()) }
     LaunchedEffect(appPkgList, ruleSearchOpen) {
         if (ruleSearchOpen && appPkgList.isNotEmpty()) {
@@ -254,10 +257,10 @@ fun RulesSection(
                 policyTargetLabel(config, r.target).contains(q, ignoreCase = true)
         }
     }
-    val filteredAppMatches = remember(effectiveApps, ruleQuery, appIdentities, config) {
+    val filteredAppMatches = remember(apps, ruleQuery, appIdentities, config) {
         val q = ruleQuery.trim()
         if (q.isEmpty()) emptyList()
-        else effectiveApps.entries.filter { (pkg, target) ->
+        else apps.entries.filter { (pkg, target) ->
             val label = appIdentities[pkg]?.label.orEmpty()
             pkg.contains(q, ignoreCase = true) ||
                 label.contains(q, ignoreCase = true) ||
@@ -272,7 +275,7 @@ fun RulesSection(
         sheets.open(SheetSpec("rule-manage-$profileId") { ctl -> RuleManageSheet(graph, profileId, config, ctl) })
     }
 
-    if (combinedRules.isEmpty() && effectiveApps.isEmpty()) {
+    if (combinedRules.isEmpty() && apps.isEmpty()) {
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(top = 12.dp)) {
             WispRow(
                 title = "添加个人规则",
@@ -317,7 +320,7 @@ fun RulesSection(
             )
         }
 
-        if (combinedRules.isEmpty()) {
+        if (combinedRules.isEmpty() && ruleQuery.isBlank()) {
             Panel(padding = PaddingValues(0.dp)) {
                 WispRow(
                     title = "添加个人规则",
@@ -400,7 +403,8 @@ fun RulesSection(
                             Pressable(
                                 onClick = {
                                     scope.launch {
-                                        graph.controller.policyCoordinator.togglePersonalRule(profileId, ruleScope, rule.id)
+                                        val result = graph.controller.policyCoordinator.togglePersonalRule(profileId, ruleScope, rule.id)
+                                        if (!result.ok) Toast.makeText(context, result.message ?: "修改失败", Toast.LENGTH_SHORT).show()
                                     }
                                 },
                                 role = Role.Switch,
@@ -462,7 +466,8 @@ fun RulesSection(
             checked = ads.enabled,
             onChange = { on ->
                 scope.launch {
-                    graph.controller.policyCoordinator.updateAdSettings(profileId) { it.copy(enabled = on) }
+                    val result = graph.controller.policyCoordinator.updateAdSettings(profileId) { it.copy(enabled = on) }
+                    if (!result.ok) Toast.makeText(context, result.message ?: "修改失败", Toast.LENGTH_SHORT).show()
                 }
             },
         )
@@ -483,8 +488,8 @@ fun RulesSection(
             chevron = supported,
             value = when {
                 !supported -> "需要 Android 10 及以上"
-                effectiveApps.isEmpty() -> "跟随规则"
-                else -> "${effectiveApps.size} 个例外"
+                apps.isEmpty() -> "跟随规则"
+                else -> "${apps.size} 个例外"
             },
             onClick = {
                 sheets.open(SheetSpec("app-policy-$profileId") { ctl ->
