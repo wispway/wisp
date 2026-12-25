@@ -1,10 +1,38 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.io.File
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.kotlin.compose)
+}
+
+val releaseKeystoreProps = Properties().apply {
+    val propFile = rootProject.file("keystore.properties")
+    if (propFile.isFile) propFile.inputStream().use { load(it) }
+}
+
+fun signingProp(propKey: String, envKey: String): String? =
+    releaseKeystoreProps.getProperty(propKey)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: System.getenv(envKey)?.trim()?.takeIf { it.isNotEmpty() }
+
+val releaseStorePath = signingProp("storeFile", "WISP_STORE_FILE")
+val releaseStoreFile = releaseStorePath?.let { path ->
+    val raw = File(path)
+    if (raw.isAbsolute) raw else rootProject.file(path)
+}?.takeIf { it.isFile }
+val releaseStorePassword = signingProp("storePassword", "WISP_STORE_PASSWORD")
+val releaseKeyAlias = signingProp("keyAlias", "WISP_KEY_ALIAS")
+val releaseKeyPassword = signingProp("keyPassword", "WISP_KEY_PASSWORD")
+val hasFormalReleaseSigning = releaseStoreFile != null &&
+    !releaseStorePassword.isNullOrEmpty() &&
+    !releaseKeyAlias.isNullOrEmpty() &&
+    !releaseKeyPassword.isNullOrEmpty()
+
+if (providers.gradleProperty("wispRequireReleaseSigning").isPresent && !hasFormalReleaseSigning) {
+    error("Formal release signing required (-PwispRequireReleaseSigning) but keystore.properties or WISP_* env vars are missing.")
 }
 
 android {
@@ -15,8 +43,22 @@ android {
         applicationId = "com.wisp.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
-        versionName = "0.9.0"
+        versionCode = 17
+        versionName = "1.0.0"
+    }
+
+    signingConfigs {
+        if (hasFormalReleaseSigning) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = false
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
     }
 
     buildTypes {
@@ -24,7 +66,11 @@ android {
             ndk { abiFilters += "arm64-v8a" }
             isMinifyEnabled = false
             isShrinkResources = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasFormalReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
         debug {
             // ARM translation on x86 emulators cannot run all Go runtime instructions.

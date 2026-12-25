@@ -9,6 +9,7 @@
 build/
 **/build/
 local.properties
+keystore.properties
 *.iml
 .idea/
 captures/

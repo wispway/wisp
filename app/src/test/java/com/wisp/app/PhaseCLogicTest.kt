@@ -38,7 +38,7 @@ class PhaseCLogicTest {
         val plan = ImportRecognizer.plan("扫码结果", "  https://sub.example.com/api/v1/client?token=SECRET  ")
         assertTrue(plan is PreviewPlan.Subscription)
         plan as PreviewPlan.Subscription
-        assertEquals("https://sub.example.com · 仅显示域名，路径与令牌已隐藏", plan.summary)
+        assertEquals("https://sub.example.com  路径与令牌已隐藏", plan.summary)
         assertFalse(plan.summary.contains("SECRET"))
         assertFalse(plan.summary.contains("api"))
         assertEquals("确认并下载", plan.confirmLabel)
@@ -57,7 +57,7 @@ class PhaseCLogicTest {
         val plan = ImportRecognizer.plan("扫码结果", link)
         assertTrue(plan is PreviewPlan.Content)
         plan as PreviewPlan.Content
-        assertEquals("分享链接", plan.typeTitle)
+        assertEquals("节点链接", plan.typeTitle)
         assertEquals("确认导入", plan.confirmLabel)
         assertEquals(link, plan.text)
         assertFalse(plan.summary.contains("11111111"))
@@ -68,19 +68,19 @@ class PhaseCLogicTest {
     fun multipleShareLinksShowCountAndSkipBlankLines() {
         val text = "vless://a@example.com:443#one\n\n  \ntrojan://pass@example.org:443#two\n"
         val plan = ImportRecognizer.plan("剪贴板", text) as PreviewPlan.Content
-        assertEquals("分享链接 · 2 条", plan.typeTitle)
+        assertEquals("2 个节点链接", plan.typeTitle)
     }
 
     @Test
     fun clashYamlAndWispJsonAreClassified() {
         val yaml = "proxies:\n  - {name: A, type: ss, server: 1.1.1.1, port: 1, cipher: aes-128-gcm, password: x}\n  - name: B\nrules:\n  - MATCH,DIRECT\n"
         val yamlPlan = ImportRecognizer.plan("剪贴板", yaml) as PreviewPlan.Content
-        assertEquals("Clash YAML · 约 2 个条目", yamlPlan.typeTitle)
+        assertEquals("配置文件 · 约 2 个节点", yamlPlan.typeTitle)
         assertEquals(yaml.trim(), yamlPlan.text)
 
         val json = "{\"version\":1}"
         val jsonPlan = ImportRecognizer.plan("剪贴板", json) as PreviewPlan.Content
-        assertEquals("Wisp JSON", jsonPlan.typeTitle)
+        assertEquals("Wisp 配置文件", jsonPlan.typeTitle)
     }
 
     @Test
@@ -90,7 +90,7 @@ class PhaseCLogicTest {
         val plan = ImportRecognizer.plan("剪贴板", encoded)
         assertTrue(plan is PreviewPlan.Content)
         plan as PreviewPlan.Content
-        assertEquals("分享链接", plan.typeTitle)
+        assertEquals("节点链接", plan.typeTitle)
         assertEquals(link, plan.text)
     }
 
@@ -98,7 +98,7 @@ class PhaseCLogicTest {
     fun unknownTextIsInvalidAndShowsNothingSensitive() {
         val plan = ImportRecognizer.plan("扫码结果", "just some random words that are not a config")
         assertTrue(plan is PreviewPlan.Invalid)
-        assertEquals("无法识别的文本", plan.typeTitle)
+        assertEquals("无法识别该内容", plan.typeTitle)
     }
 
     @Test
