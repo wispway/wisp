@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 更新日志（CHANGELOG）
+    url: https://github.com/wispway/wisp/blob/main/CHANGELOG.md
+    about: 查看各版本新增能力与问题修复记录
+  - name: 最新版本下载（Releases）
+    url: https://github.com/wispway/wisp/releases
+    about: 下载最新的正式签名 ARM64 安装包

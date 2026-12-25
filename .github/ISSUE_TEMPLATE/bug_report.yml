@@ -1,0 +1,40 @@
+name: 问题反馈（Bug Report）
+description: 反馈连接异常、分流错误、崩溃或界面显示问题
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Wisp 版本
+      placeholder: 例如：1.4.0 (26)
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: 设备与系统版本
+      placeholder: 例如：小米 14 / Android 15
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 请简要说明遇到的问题以及预期行为（请勿粘贴真实订阅链接或节点密码）
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开 ...
+        2. 切换 ...
+        3. 观察到 ...
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: 补充信息（脱敏日志或截图）
+      description: 如有脱敏后的诊断结论或界面截图可附在此处
