@@ -1,16 +1,24 @@
 # Wisp｜当前交接
 
-Android 个人代理客户端，Kotlin + Compose + sing-box（libbox 1.14.10）。接手先看 `git status -sb`、`git log -3 --oneline` 和相关代码，其余文档按需读取。本页滚动替换。
+Android 个人代理客户端，Kotlin + Compose + sing-box（libbox 1.14.10）。先看 `git status -sb` 和 `git log -3 --oneline`；下文是交接时的快照，以工作区和用户最新反馈为准。
 
 ## 当前落点
-- `feat/v1.4.0`，HEAD `da126bd`（功能 `bad9dac`）。1.4.0（26）审计修复在本地工作树，未提交、未推送或发布。正式包仅 ARM64 / Android 8+，构建与签名见 [RELEASE](RELEASE.md)。
-- 本地候选：`.local/candidates/Wisp-1.4.0-build26-arm64-v8a.apk`，v2/v3 签名验证通过，证书 `3ceafd53…88c65e6`。APK SHA-256：`3507ba2f5edf82434bb825f34407b6b1128f87521a5cb5cbef1f3551447655b8`。
-- 出口查询走运行内核的默认代理节点，不回退本机直连；切换连接或节点后需手动重查。修复滑动启动、隐藏未测得节点和 DNS 预设展示。
-- `SessionRouting` 统一场景共享与重载，保留全局默认；LAN / DNS / Host 连接中重载成功才保存。端口与 Host 编辑、编译共用校验。GitHub 更新校验所选 APK 的 SHA-256、包名、版本、递增构建号和签名。
+- 1.5.0（27），`feat/v1.5.0`，基线 `main@9fccfab`（已合入并推送 v1.4.0 审计修复及大项目标准仓库门面 `README.md`、`CHANGELOG.md`、`CONTRIBUTING.md`、`SECURITY.md` 与 `.github/` 模板），功能 `dfe0ce6`。分支已推送至 `origin/feat/v1.5.0`，未合入 `main`、未打标签，待用户真机验收与审计。
+- 本版功能：
+  1. **精准路由预测**：`SessionRouting.resolveNextLaunch` 统一驱动首页「滑动连接」摘要、规则页「查询走向」与真实连接启动，自动纳入当前命中的网络场景与待应用订阅更新。
+  2. **指定网站全链路诊断**：「设置 → 网络诊断」顶部及「代理 → 规则 → 查询走向 → 实测该网站」联动支持输入域名查看分流命中与落地节点链路、本地 Host / DNS 解析与对应链路实测（代理严格走运行内核，绝不回退本机直连），支持就地「改走直连 / 改走代理 / 切换节点」并一键复测。
+  3. **被动式节点质量记录**：`NodeQualityStore` 零后台偷跑测速，仅被动记录手动测速、恢复探测与网站诊断结果（14 天 / 近 20 次滑动窗口），优化节点排序、下线回退并在不稳定节点上展示克制提示。
+  4. **订阅更新保障**：节点改名但参数指纹一致时同步迁移选择、收藏、网络场景、个人分流规则（`PolicyStore.migrateNodeIds`）与节点质量记录；节点真实下线时按同地区与历史稳定性优先回退。
+  5. **实况 UI 精修**：首页改为「滑动连接」并升级为 70 粒子分层流体微光追尾动效（冰蓝→电光蓝→极光青→翠绿，无紫色、无方块像素、静止零帧）；关于页改为「检查更新 → 开源许可 → 开源仓库」，去除「检查更新」箭头与胶囊、「开源仓库」底部网址与箭头，点击直达。
+- 正式包（本机，不入库）：`.local/candidates/Wisp-1.5.0-dfe0ce6-arm64-v8a.apk`（39,030,507 字节），Android 8+ / ARM64，v2 + v3 正式签名，证书指纹 `3ceafd53...88c65e6` 与前版一致，可直接覆盖安装。
+- APK SHA-256：`b897046bb2ad3f12f7a690902f3975ee9e8ecc88a86d13fe9f6ec60fcaef50f9`。
 
-## 验证与下一步
-- 90 core + 333 app 测试全通过，无跳过；Debug / 正式签名 Release 构建、`lintDebug`（0 错误、22 警告）、`lintVitalRelease` 通过。回归入口：`V140ProFeaturesTest`、`ProfileRepositoryMaintenanceTest`。
-- Android 14 x86_64 模拟器：短滑不启动、长滑与轻触启动；不可达节点查询失败；拒绝保留端口 39080；添加 Host 重载后 7890 仍监听，离开 Wi-Fi 关闭、重入恢复。未验证实际 DNS 应答与公网成功路径。
-- 待真机：ARM64 覆盖安装、滑动触感、跨设备 LAN 实连、真实节点出口、正式 Release 下载到系统安装。
-- 下轮建议（未开工）：让「下次连接」预览复用真实启动的场景和待应用更新逻辑；从指定网站诊断串起命中原因、规则调整和新连接验证。其次考虑长期节点质量与单节点订阅更新保障。
-- 先沟通方向再开发；原创克制、无紫色、少开关。区分自动化、模拟器与真机结论。
+## 证据与缺口
+- 90 core + 338 app（共 428 项）全通过，零失败零跳过；`-PwispRequireReleaseSigning` 正式构建、`lintDebug`（0 错误，本版新增改动 0 警告）与 `lintVitalRelease` 全通过。回归入口：`V150TrustAndDiagnosticsTest`。
+- Android 14 模拟器（`WispAudit34`）实测并视觉核验：70 粒子分层流体追尾充能（蓝青与达阈值翠绿两阶段，无斜纹）、精简版关于页深浅色（三行单行对齐）、以及在真实 `libbox 1.14.10` VPN 会话中对 `example.com` 执行指定网站诊断（代理失败归因 → 点击「改走直连」热重载 → 自动复测直连 HTTPS 200 → 规则页「查询走向 → 实测该网站」弹层联动）。
+- 待真机实测项：真机 60/120Hz 流体粒子滑动手感与双段震动反馈；真实公网节点下「指定网站诊断」代理成功与 HTTP 403 地区受限识别；真实多订阅更新改名/下线回退及 ARM64 覆盖 build 26 安装。
+
+## 按需定位
+- `app`：`service/network/SessionRouting.kt`（`NextLaunchPreview` / `resolveNextLaunch`）、`data/SiteDiagnostics.kt` & `feature/settings/SiteDiagnosisSheet.kt`（指定网站诊断与就地改规则复测）、`data/NodeQualityStore.kt`（被动质量窗口与智能回退）、`data/PolicyStore.kt`（`migrateNodeIds`）、`feature/home/HomeScreen.kt`（分层流体粒子滑块）、`feature/settings/AboutScreen.kt`（极简关于页）。
+- 仓库门面：[README](../README.md)、[CHANGELOG](../CHANGELOG.md)、[CONTRIBUTING](../CONTRIBUTING.md)、[SECURITY](../SECURITY.md)。本页滚动替换，不追加迭代流水账。
+- 偏好：高度对齐 Surge 质感且保持原创克制、无紫色、少解释少开关、先沟通再开发，严格区分自动化、模拟器和真机结论。
