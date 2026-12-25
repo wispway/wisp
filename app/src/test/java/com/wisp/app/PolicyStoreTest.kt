@@ -4,11 +4,13 @@ import com.wisp.app.data.AppEntry
 import com.wisp.app.data.PolicyStore
 import com.wisp.app.data.PolicyState
 import com.wisp.app.feature.connections.outboundKind
+import com.wisp.app.feature.connections.resolveOutboundName
 import com.wisp.app.feature.proxy.RuleDraft
 import com.wisp.app.feature.proxy.hostFromDestination
 import com.wisp.app.feature.proxy.normalizeRuleValue
 import com.wisp.app.feature.proxy.ruleDraftForDestination
 import com.wisp.app.service.ConnectionUi
+import com.wisp.core.model.Node
 import com.wisp.core.model.RuleTypes
 import com.wisp.core.model.WispConfig
 import com.wisp.core.policy.PersonalRule
@@ -163,15 +165,30 @@ class PolicyStoreTest {
 
     @Test
     fun connectionOutboundKindUsesActualTags() {
+        val config = WispConfig(nodes = listOf(Node(id = "n1", name = "A")))
         fun conn(outbound: String, chain: List<String> = emptyList()) = ConnectionUi(
             id = "1", destination = "example.com:443", network = "tcp", protocol = "tls",
             rule = "rule", outbound = outbound, chain = chain, upload = 0, download = 0, createdAtMs = 0,
         )
-        assertEquals(1, outboundKind(conn("n1")))
-        assertEquals(2, outboundKind(conn("direct")))
-        assertEquals(3, outboundKind(conn("reject")))
-        assertEquals(2, outboundKind(conn("n1", listOf("direct"))))
-        assertEquals(3, outboundKind(conn("n1", listOf("reject"))))
+        assertEquals(1, outboundKind(config, conn("n1")))
+        assertEquals(2, outboundKind(config, conn("direct")))
+        assertEquals(3, outboundKind(config, conn("reject")))
+        assertEquals(2, outboundKind(config, conn("n1", listOf("direct"))))
+        assertEquals(3, outboundKind(config, conn("n1", listOf("reject"))))
+        assertEquals("直连", resolveOutboundName(config, conn("n1", listOf("DIRECT"))))
+        assertEquals("拒绝", resolveOutboundName(config, conn("n1", listOf("reject"))))
+        assertEquals(1, outboundKind(config, conn("group", listOf("n1"))))
+    }
+
+    @Test
+    fun unreportedExitIsNotFilteredAsAProxyOrInferredFromGroupName() {
+        val config = WispConfig(nodes = listOf(Node(id = "n1", name = "A")))
+        val missing = ConnectionUi("1", "test", "tcp", "tls", "未知", "", emptyList(), 0, 0, 0)
+        for (event in listOf(missing, missing.copy(outbound = "group"), missing.copy(chain = listOf("removed")))) {
+            assertEquals(0, outboundKind(config, event))
+            assertEquals("未知", resolveOutboundName(config, event))
+        }
+        assertEquals("未知", resolveOutboundName(null, missing.copy(outbound = "g")))
     }
 
     @Test

@@ -270,7 +270,7 @@ private fun ActiveConnectionsList(graph: AppGraph, state: RunState, sheets: Shee
     val shown = remember(list, query, filter, config) {
         val q = query.trim()
         list.filter { conn ->
-            (filter == 0 || outboundKind(conn) == filter) &&
+            (filter == 0 || outboundKind(config, conn) == filter) &&
                 (q.isEmpty() || conn.destination.contains(q, ignoreCase = true) ||
                     conn.rule.contains(q, ignoreCase = true) ||
                     resolveOutboundName(config, conn).contains(q, ignoreCase = true))
@@ -359,15 +359,24 @@ private fun ActiveConnectionsList(graph: AppGraph, state: RunState, sheets: Shee
     }
 }
 
-/** 1 = proxy, 2 = direct, 3 = reject. Taken from actual outbound tags, never the current selection. */
-internal fun outboundKind(conn: ConnectionUi): Int {
+/** One event interpretation for both the list filter and the visible route. Unknown is all-only. */
+private data class RecordedExit(val kind: Int, val label: String)
+
+private fun recordedExit(config: WispConfig?, conn: ConnectionUi): RecordedExit {
     val tags = listOf(conn.outbound) + conn.chain
-    return when {
-        tags.any { it == "reject" || it == "REJECT" } -> 3
-        tags.any { it == "direct" || it == "DIRECT" } -> 2
-        else -> 1
+    if (tags.any { it == "reject" || it == "REJECT" }) return RecordedExit(3, "拒绝")
+    if (tags.any { it == "direct" || it == "DIRECT" }) return RecordedExit(2, "直连")
+    if (config != null) {
+        for (tag in tags) {
+            if (tag.isBlank()) continue
+            val node = config.nodes.firstOrNull { it.id == tag } ?: continue
+            return RecordedExit(1, node.name)
+        }
     }
+    return RecordedExit(0, "未知")
 }
+
+internal fun outboundKind(config: WispConfig?, conn: ConnectionUi): Int = recordedExit(config, conn).kind
 
 internal fun displayRule(rule: String): String {
     val r = rule.trim()
@@ -394,16 +403,7 @@ internal fun routeLine(config: WispConfig?, conn: ConnectionUi): String {
 }
 
 /** Use this connection's event, never the current selection: it may already have changed. */
-internal fun resolveOutboundName(config: WispConfig?, conn: ConnectionUi): String {
-    val tags = listOf(conn.outbound) + conn.chain
-    if (config == null) return tags.firstOrNull { it.isNotBlank() } ?: "未知"
-    for (tag in tags) {
-        if (tag == "direct" || tag == "reject" || config.nodes.any { it.id == tag }) {
-            return kernelTargetName(config, tag)
-        }
-    }
-    return "未知"
-}
+internal fun resolveOutboundName(config: WispConfig?, conn: ConnectionUi): String = recordedExit(config, conn).label
 
 @Composable
 private fun FlowSheet(
