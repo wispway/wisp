@@ -1,5 +1,6 @@
 package com.wisp.app.feature.home
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -11,17 +12,22 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.Icon
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -33,6 +39,7 @@ import com.wisp.app.data.DefaultProxyResolver
 import com.wisp.app.data.ProfileSummary
 import com.wisp.app.data.activeResourceWarnings
 import com.wisp.app.feature.proxy.PolicyDirtyPanel
+import com.wisp.app.feature.settings.QuickDiagnosisSheet
 import com.wisp.app.service.ConnPhase
 import com.wisp.app.service.ConnectionHealth
 import com.wisp.app.service.PauseDurations
@@ -42,24 +49,27 @@ import com.wisp.app.service.connectionHealth
 import com.wisp.app.service.label
 import com.wisp.app.ui.ActivityCard
 import com.wisp.app.ui.Chevron
+import com.wisp.app.ui.CloseButton
 import com.wisp.app.ui.GroupTitle
 import com.wisp.app.ui.IconTool
 import com.wisp.app.ui.InsetDivider
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.Panel
-import com.wisp.app.ui.PowerToggle
 import com.wisp.app.ui.Pressable
 import com.wisp.app.ui.RowAction
-import com.wisp.app.ui.RowIconBadge
+import com.wisp.app.ui.RowDivider
+import com.wisp.app.ui.RowSymbol
 import com.wisp.app.ui.RoutingSheet
 import com.wisp.app.ui.SheetController
 import com.wisp.app.ui.SheetSpec
 import com.wisp.app.ui.SmallSpinner
+import com.wisp.app.ui.StatusDot
 import com.wisp.app.ui.StatusTone
 import com.wisp.app.ui.WispIcons
 import com.wisp.app.ui.WispPage
 import com.wisp.app.ui.WispRow
 import com.wisp.app.ui.WispRowMinHeight
+import com.wisp.app.ui.WispToggle
 import com.wisp.app.ui.WispType
 import com.wisp.app.ui.formatTrafficAmount
 import com.wisp.app.ui.relativeTime
@@ -83,6 +93,7 @@ fun HomeScreen(
     onImport: (HomeImport) -> Unit,
 ) {
     val c = LocalWispColors.current
+    val haptic = LocalHapticFeedback.current
     val connectivity by graph.connectivityTester.ui.collectAsStateWithLifecycle()
     val traffic by graph.controller.traffic.collectAsStateWithLifecycle()
     val connTotal by graph.connections.total.collectAsStateWithLifecycle()
@@ -123,20 +134,20 @@ fun HomeScreen(
     WispPage(
         title = "Wisp",
         backgroundTint = true,
-        actions = {
-            PowerToggle(
-                status = status,
-                checked = checked,
-                tone = statusTone,
-                onClick = {
-                    if (config == null) onImport(HomeImport.ADD)
-                    else graph.controller.toggleConnection()
-                },
-            )
-        },
     ) {
         if (config == null) {
-            GroupTitle("导入配置", top = 4.dp)
+            Panel(padding = PaddingValues(0.dp)) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 18.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        StatusDot(tone = StatusTone.NEUTRAL, size = 8.dp)
+                        Spacer(Modifier.width(9.dp))
+                        Text("尚未配置节点", style = WispType.heroTitle, color = c.ink)
+                    }
+                    Spacer(Modifier.height(5.dp))
+                    Text("导入订阅、链接或本地文件即可开始连接", style = WispType.label, color = c.mid)
+                }
+            }
+            GroupTitle("导入配置", top = 16.dp)
             Panel(padding = PaddingValues(0.dp)) {
                 ImportOptions(onPick = onImport)
             }
@@ -149,35 +160,158 @@ fun HomeScreen(
         val nodeId = view.selectedNodeId ?: if (view.complex) {
             DefaultProxyResolver.resolveNodeDown(config, state.groups, settings.savedSelections[config.id].orEmpty(), config.defaultProxy)
         } else null
+        val selectedNode = nodeId?.let { id -> config.nodes.firstOrNull { it.id == id } }
 
-        // Session activity expands smoothly while connected and stays absent when off.
-        val anims = com.wisp.app.ui.LocalWispAnimationsEnabled.current
-        androidx.compose.animation.AnimatedVisibility(
-            visible = live,
-            enter = if (anims) {
-                androidx.compose.animation.expandVertically(
-                    animationSpec = androidx.compose.animation.core.spring(stiffness = 360f, dampingRatio = 0.92f),
-                    expandFrom = Alignment.Top,
-                ) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180))
-            } else androidx.compose.animation.EnterTransition.None,
-            exit = if (anims) {
-                androidx.compose.animation.shrinkVertically(
-                    animationSpec = androidx.compose.animation.core.spring(stiffness = 420f, dampingRatio = 0.95f),
-                    shrinkTowards = Alignment.Top,
-                ) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(150))
-            } else androidx.compose.animation.ExitTransition.None,
-        ) {
-            val selectedNode = nodeId?.let { id -> config.nodes.firstOrNull { it.id == id } }
-            ActivityCard(
-                traffic = traffic,
-                elapsedMs = state.startedAtMs?.let { (now - it).coerceAtLeast(0) } ?: 0L,
-                connections = connTotal,
-                latency = selectedNode?.let { connectivity.stateFor(config.id, it) },
-                showStrip = true,
-                onOpenConnections = onOpenConnections,
-                canTestLatency = !connectivity.running,
-                onTestLatency = nodeId?.let { id -> { graph.connectivityTester.testNode(config.id, id) } },
-            )
+        fun openQuickDiagnosis() {
+            sheets.open(SheetSpec("home-quick-diagnosis") { ctl ->
+                QuickDiagnosisSheet(
+                    graph = graph,
+                    config = config,
+                    summary = summary,
+                    controller = ctl,
+                    onSwitchNode = {
+                        if (view.canQuickPick || view.singleNodeId != null) onPickDefault()
+                        else onOpenProxy(view.complex)
+                    },
+                    onRefreshSubscription = {
+                        summary?.let { graph.controller.updateProfileFromUi(it.id) }
+                    },
+                    onRetryConnect = {
+                        if (state.phase == ConnPhase.CONNECTED) graph.controller.recoverNow()
+                        else graph.controller.toggleConnection()
+                    },
+                    onOpenProfiles = onOpenProfiles,
+                )
+            })
+        }
+
+        val heroSubline = when {
+            paused -> {
+                val untilMs = state.pausedUntilMs ?: now
+                "剩余 ${PauseDurations.formatRemaining((untilMs - now).coerceAtLeast(0L))} 自动恢复"
+            }
+            direct -> "${summary?.name ?: config.name} · 直连模式"
+            else -> "${summary?.name ?: config.name} · ${view.label}"
+        }
+
+        // Unified Signature Connection Hero Card: anchors Home in both disconnected & connected states.
+        Panel(padding = PaddingValues(0.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        HeroStatusIndicator(tone = statusTone, active = live && health == ConnectionHealth.HEALTHY)
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            status,
+                            style = WispType.heroTitle,
+                            color = c.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.height(5.dp))
+                    Text(
+                        heroSubline,
+                        style = WispType.label,
+                        color = if (paused) c.warn else c.mid,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.width(14.dp))
+                Pressable(
+                    onClick = {
+                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                        graph.controller.toggleConnection()
+                    },
+                    role = Role.Switch,
+                    checked = checked,
+                    stateDescription = status,
+                    modifier = Modifier.semantics { this.role = Role.Switch },
+                ) {
+                    WispToggle(checked = checked, large = true)
+                }
+            }
+
+            // Contextual action strip: completely absent when healthy; surfaces direct recovery or diagnosis on issues.
+            if (paused) {
+                RowDivider(indent = 18.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 18.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("代理已临时暂停", style = WispType.label, color = c.warn, modifier = Modifier.weight(1f))
+                    RowAction("立即恢复", onClick = { graph.controller.resumeFromPause() })
+                    IconTool(WispIcons.Close, "取消暂停", onClick = { graph.controller.cancelPause() }, tint = c.mid)
+                }
+            } else if (live && health != ConnectionHealth.HEALTHY && health != ConnectionHealth.CHECKING) {
+                RowDivider(indent = 18.dp)
+                val issueText = when (health) {
+                    ConnectionHealth.WAITING_NETWORK -> state.recovery.statusText ?: "等待网络恢复"
+                    ConnectionHealth.RECOVERING -> "正在恢复连接"
+                    ConnectionHealth.UNCONFIRMED -> "未能确认代理连接"
+                    ConnectionHealth.RECOVERY_FAILED -> "连接恢复未完成"
+                    else -> ""
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(issueText, style = WispType.label, color = c.warn, modifier = Modifier.weight(1f))
+                    when (health) {
+                        ConnectionHealth.RECOVERING -> SmallSpinner(color = c.warn, size = 16.dp)
+                        ConnectionHealth.WAITING_NETWORK -> RowAction("排查原因", onClick = ::openQuickDiagnosis)
+                        ConnectionHealth.UNCONFIRMED, ConnectionHealth.RECOVERY_FAILED -> {
+                            RowAction("排查原因", onClick = ::openQuickDiagnosis)
+                            Spacer(Modifier.width(12.dp))
+                            RowAction("重试", onClick = { graph.controller.recoverNow() })
+                        }
+                        else -> Unit
+                    }
+                }
+            }
+
+            // Seamless live telemetry unfolding inside the unified Hero Card while connected.
+            val anims = com.wisp.app.ui.LocalWispAnimationsEnabled.current
+            androidx.compose.animation.AnimatedVisibility(
+                visible = live,
+                enter = if (anims) {
+                    androidx.compose.animation.expandVertically(
+                        animationSpec = androidx.compose.animation.core.spring(stiffness = 360f, dampingRatio = 0.92f),
+                        expandFrom = Alignment.Top,
+                    ) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180))
+                } else androidx.compose.animation.EnterTransition.None,
+                exit = if (anims) {
+                    androidx.compose.animation.shrinkVertically(
+                        animationSpec = androidx.compose.animation.core.spring(stiffness = 420f, dampingRatio = 0.95f),
+                        shrinkTowards = Alignment.Top,
+                    ) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(150))
+                } else androidx.compose.animation.ExitTransition.None,
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    RowDivider(indent = 16.dp)
+                    ActivityCard(
+                        traffic = traffic,
+                        elapsedMs = state.startedAtMs?.let { (now - it).coerceAtLeast(0) } ?: 0L,
+                        connections = connTotal,
+                        latency = selectedNode?.let { connectivity.stateFor(config.id, it) },
+                        showStrip = true,
+                        embedded = true,
+                        onOpenConnections = onOpenConnections,
+                        canTestLatency = !connectivity.running,
+                        onTestLatency = nodeId?.let { id -> { graph.connectivityTester.testNode(config.id, id) } },
+                    )
+                }
+            }
         }
 
         if (live && (state.policyDirty || state.nodeDirty)) {
@@ -192,80 +326,35 @@ fun HomeScreen(
                 detail = buildString {
                     if (err.code.isNotBlank()) append("错误码 ${err.code}")
                     if (!err.detail.isNullOrBlank()) {
-                        if (isNotEmpty()) append("  ")
+                        if (isNotEmpty()) append(" · ")
                         append(err.detail)
                     }
                 },
+                onDiagnose = ::openQuickDiagnosis,
                 dismiss = { graph.controller.dismissError() },
             )
         }
+
         Spacer(Modifier.height(14.dp))
         Panel(padding = PaddingValues(0.dp)) {
             WispRow(
                 title = "全局路由",
                 value = state.mode.label(),
-                leading = { RowIconBadge(WispIcons.Route, tint = c.accent, containerColor = c.focus) },
+                leading = { RowSymbol(WispIcons.Route, tint = c.accent) },
                 onClick = {
                     sheets.open(SheetSpec("home-route") { ctl -> RoutingSheet(graph, config.id, ctl) })
                 },
             )
-            InsetDivider(start = 56.dp)
-            if (paused) {
-                val untilMs = state.pausedUntilMs ?: now
-                val remaining = PauseDurations.formatRemaining((untilMs - now).coerceAtLeast(0L))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = WispRowMinHeight)
-                        .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RowIconBadge(WispIcons.Pause, tint = c.warn, containerColor = c.warnBg)
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("已暂停代理", style = WispType.bodyStrong, color = c.warn, maxLines = 1)
-                        Spacer(Modifier.height(2.dp))
-                        Text("剩余 $remaining 自动恢复", style = WispType.caption, color = c.mid, maxLines = 1)
-                    }
-                    RowAction("立即恢复", onClick = { graph.controller.resumeFromPause() })
-                    IconTool(WispIcons.Close, "取消暂停", onClick = { graph.controller.cancelPause() }, tint = c.mid)
-                }
-                InsetDivider(start = 56.dp)
-            } else if (live && health != ConnectionHealth.HEALTHY && health != ConnectionHealth.CHECKING) {
-                when (health) {
-                    ConnectionHealth.WAITING_NETWORK -> WispRow(
-                        title = "无网络连接",
-                        subtitle = "等待网络恢复",
-                        leading = { RowIconBadge(WispIcons.Wifi, tint = c.warn, containerColor = c.warnBg) },
-                        chevron = false,
-                    )
-                    ConnectionHealth.RECOVERING -> WispRow(
-                        title = "正在恢复连接",
-                        leading = { RowIconBadge(WispIcons.Wifi, tint = c.warn, containerColor = c.warnBg) },
-                        chevron = false,
-                        trailing = { SmallSpinner(color = c.warn, size = 16.dp) },
-                    )
-                    ConnectionHealth.UNCONFIRMED, ConnectionHealth.RECOVERY_FAILED -> WispRow(
-                        title = if (health == ConnectionHealth.UNCONFIRMED) "未能确认代理连接" else "连接恢复未完成",
-                        value = "重试",
-                        valueColor = c.accent,
-                        leading = { RowIconBadge(WispIcons.Wifi, tint = c.warn, containerColor = c.warnBg) },
-                        chevron = false,
-                        onClick = { graph.controller.recoverNow() },
-                    )
-                    ConnectionHealth.HEALTHY, ConnectionHealth.CHECKING -> Unit
-                }
-                InsetDivider(start = 56.dp)
-            }
+            InsetDivider(start = 52.dp)
             WispRow(
                 title = "默认代理",
                 value = view.label,
-                leading = { RowIconBadge(WispIcons.NodesOutline, tint = c.accent, containerColor = c.focus) },
+                leading = { RowSymbol(WispIcons.NodesOutline, tint = c.accent) },
                 onClick = {
                     if (view.canQuickPick || view.singleNodeId != null) onPickDefault() else onOpenProxy(view.complex)
                 },
             )
-            InsetDivider(start = 56.dp)
+            InsetDivider(start = 52.dp)
             ConnectivityTestRow(
                 connectivity = connectivity,
                 latencyVisible = live && nodeId != null,
@@ -276,7 +365,7 @@ fun HomeScreen(
                     })
                 },
             )
-            InsetDivider(start = 56.dp)
+            InsetDivider(start = 52.dp)
             ConfigRow(
                 summary = summary,
                 config = config,
@@ -289,7 +378,27 @@ fun HomeScreen(
     }
 }
 
-/** Before a result exists the whole row, including the gauge, starts the same test. */
+@Composable
+private fun HeroStatusIndicator(tone: StatusTone, active: Boolean) {
+    val c = LocalWispColors.current
+    val halo = when (tone) {
+        StatusTone.ACCENT -> c.accent.copy(alpha = if (active) 0.16f else 0.10f)
+        StatusTone.WARN -> c.warn.copy(alpha = 0.16f)
+        StatusTone.DANGER -> c.red.copy(alpha = 0.16f)
+        StatusTone.NEUTRAL -> c.neutralBg
+    }
+    Box(
+        modifier = Modifier
+            .size(18.dp)
+            .clip(CircleShape)
+            .background(halo),
+        contentAlignment = Alignment.Center,
+    ) {
+        StatusDot(tone = tone, size = 8.dp)
+    }
+}
+
+/** Before a result exists the whole row starts the same test. */
 @Composable
 private fun ConnectivityTestRow(
     connectivity: com.wisp.app.data.ConnectivityUiState,
@@ -307,7 +416,7 @@ private fun ConnectivityTestRow(
             .padding(start = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RowIconBadge(WispIcons.Gauge, tint = c.accent, containerColor = c.focus)
+        RowSymbol(WispIcons.Gauge, tint = c.accent)
         Spacer(Modifier.width(12.dp))
         Text("连通性测试", style = WispType.bodyStrong, color = c.ink, modifier = Modifier.weight(1f))
         if (display.text != null) {
@@ -397,7 +506,7 @@ private fun ConfigRow(
             .padding(start = 16.dp, end = 8.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RowIconBadge(WispIcons.FolderOutline, tint = c.mid, containerColor = c.neutralBg)
+        RowSymbol(WispIcons.FolderOutline, tint = c.mid)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -443,25 +552,37 @@ private fun configSubline(summary: ProfileSummary?, isSubscription: Boolean): St
         }
     }
     val whenText = relativeTime(summary.lastSuccessAt ?: summary.updatedAt)
-    if (parts.isEmpty()) return if (isSubscription) "更新于 $whenText" else "本地配置  $whenText"
-    return "${parts.first()}  $whenText"
+    if (parts.isEmpty()) return if (isSubscription) "更新于 $whenText" else "本地配置 · $whenText"
+    return "${parts.first()} · $whenText"
 }
 
 @Composable
-private fun ErrorPanel(title: String, hint: String, detail: String, dismiss: () -> Unit) {
+private fun ErrorPanel(
+    title: String,
+    hint: String,
+    detail: String,
+    onDiagnose: () -> Unit,
+    dismiss: () -> Unit,
+) {
     val c = LocalWispColors.current
-    var expanded by remember(title, detail) { androidx.compose.runtime.mutableStateOf(false) }
+    var expanded by remember(title, detail) { mutableStateOf(false) }
     Panel(padding = PaddingValues(0.dp)) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                StatusDot(tone = StatusTone.WARN, size = 7.dp)
+                Spacer(Modifier.width(9.dp))
                 Text(title, style = WispType.bodyStrong, color = c.warn, modifier = Modifier.weight(1f))
-                if (detail.isNotBlank()) RowAction(if (expanded) "收起" else "详情", { expanded = !expanded })
-                com.wisp.app.ui.CloseButton(dismiss)
+                RowAction("排查原因", onDiagnose)
+                CloseButton(dismiss)
             }
-            if (hint.isNotBlank() && hint != title) Text(hint, style = WispType.label, color = c.mid)
-            if (expanded) {
-                Spacer(Modifier.height(4.dp))
-                Text(detail, style = WispType.caption, color = c.mid)
+            if (hint.isNotBlank() && hint != title) {
+                Text(hint, style = WispType.label, color = c.mid, modifier = Modifier.padding(end = 8.dp))
+            }
+            if (detail.isNotBlank()) {
+                RowAction(if (expanded) "收起详情" else "查看详情", { expanded = !expanded }, color = c.mid)
+            }
+            if (expanded && detail.isNotBlank()) {
+                Text(detail, style = WispType.caption, color = c.mid, modifier = Modifier.padding(end = 8.dp))
             }
         }
     }

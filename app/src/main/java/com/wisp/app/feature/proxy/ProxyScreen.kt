@@ -91,8 +91,8 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
     val c = LocalWispColors.current
     if (config == null) {
         WispPage(title = "代理") {
-            Panel {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp)) {
+            Panel(padding = PaddingValues(0.dp)) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp)) {
                     Text("还没有可用配置", style = WispType.bodyStrong, color = c.ink)
                     Spacer(Modifier.height(4.dp))
                     Text("请在配置页导入订阅、节点链接或文件", style = WispType.label, color = c.mid)

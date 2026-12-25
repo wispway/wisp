@@ -58,7 +58,7 @@ import com.wisp.app.ui.Panel
 import com.wisp.app.ui.PrimaryButton
 import com.wisp.app.ui.RowAction
 import com.wisp.app.ui.RowDivider
-import com.wisp.app.ui.RowIconBadge
+import com.wisp.app.ui.RowSymbol
 import com.wisp.app.ui.SheetController
 import com.wisp.app.ui.SheetHeader
 import com.wisp.app.ui.SheetHint
@@ -129,17 +129,17 @@ fun SettingsScreen(
             WispRow(
                 title = "代理范围",
                 value = scopeLabel,
-                leading = { RowIconBadge(WispIcons.AppIcon, tint = c.accent, containerColor = c.focus) },
+                leading = { RowSymbol(WispIcons.AppIcon, tint = c.mid) },
                 onClick = {
                     sheets.open(SheetSpec("settings-perapp") { ctl ->
                         PerAppSheet(graph, settings, state.phase == com.wisp.app.service.ConnPhase.CONNECTED, ctl)
                     })
                 },
             )
-            InsetDivider(start = 56.dp)
+            InsetDivider(start = 52.dp)
             ToggleRow(
                 title = "按网络自动分流",
-                leading = { RowIconBadge(WispIcons.Wifi, tint = c.mid, containerColor = c.neutralBg) },
+                leading = { RowSymbol(WispIcons.Wifi, tint = c.mid) },
                 checked = settings.networkAutoScheme,
                 onChange = { on ->
                     scope.launch {
@@ -148,7 +148,7 @@ fun SettingsScreen(
                 },
             )
             if (settings.networkAutoScheme) {
-                InsetDivider(start = 56.dp)
+                InsetDivider(start = 52.dp)
                 WispRow(
                     title = "Wi-Fi 分流方案",
                     value = if (settings.wifiSchemeMap.isEmpty()) "未指定" else "${settings.wifiSchemeMap.size} 条",
@@ -176,7 +176,7 @@ fun SettingsScreen(
             WispRow(
                 title = "主题",
                 value = themes.first { it.first == settings.darkTheme }.second,
-                leading = { RowIconBadge(if (c.dark) WispIcons.Moon else WispIcons.Sun, tint = c.mid, containerColor = c.neutralBg) },
+                leading = { RowSymbol(if (c.dark) WispIcons.Moon else WispIcons.Sun, tint = c.mid) },
                 onClick = {
                     sheets.open(SheetSpec("settings-theme") { ctl ->
                         SheetHeader(title = "主题", controller = ctl)
@@ -192,22 +192,22 @@ fun SettingsScreen(
                     })
                 },
             )
-            InsetDivider(start = 56.dp)
+            InsetDivider(start = 52.dp)
             WispRow(
                 title = "网络与运行",
-                leading = { RowIconBadge(WispIcons.Layers, tint = c.mid, containerColor = c.neutralBg) },
+                leading = { RowSymbol(WispIcons.Layers, tint = c.mid) },
                 onClick = { showRuntime = true },
             )
-            InsetDivider(start = 56.dp)
+            InsetDivider(start = 52.dp)
             WispRow(
                 title = "个人策略迁移",
-                leading = { RowIconBadge(WispIcons.Transfer, tint = c.mid, containerColor = c.neutralBg) },
+                leading = { RowSymbol(WispIcons.Transfer, tint = c.mid) },
                 onClick = { showPolicyTransfer = true },
             )
-            InsetDivider(start = 56.dp)
+            InsetDivider(start = 52.dp)
             WispRow(
                 title = "网络诊断",
-                leading = { RowIconBadge(WispIcons.Shield, tint = c.mid, containerColor = c.neutralBg) },
+                leading = { RowSymbol(WispIcons.Shield, tint = c.mid) },
                 onClick = { showDiagnostics = true },
             )
         }
@@ -215,7 +215,7 @@ fun SettingsScreen(
             WispRow(
                 title = "关于",
                 value = BuildConfig.VERSION_NAME,
-                leading = { RowIconBadge(WispIcons.Globe, tint = c.mid, containerColor = c.neutralBg) },
+                leading = { RowSymbol(WispIcons.Globe, tint = c.mid) },
                 onClick = { showAbout = true },
             )
         }

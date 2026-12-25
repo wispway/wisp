@@ -217,13 +217,13 @@ fun WispApp(graph: AppGraph) {
                 }
             }
 
-            // Slender floating liquid glass navigation over real scrolling content.
+            // Slim floating liquid glass navigation over real scrolling content.
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+                    .padding(start = 20.dp, end = 20.dp, bottom = 8.dp),
             ) {
                 BottomBar(tab = tab, onSelect = {
                     if (it == 2 && tab != 2) proxySection = 0
@@ -236,7 +236,7 @@ fun WispApp(graph: AppGraph) {
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(start = 20.dp, end = 20.dp, bottom = 96.dp),
+                    .padding(start = 20.dp, end = 20.dp, bottom = 84.dp),
             ) { data ->
                 val c = LocalWispColors.current
                 Box(
@@ -260,34 +260,36 @@ private fun BottomBar(tab: Int, onSelect: (Int) -> Unit) {
     val c = LocalWispColors.current
     val glassState = LocalWispGlassState.current
     val glassStyle = rememberLiquidGlassStyle()
-    val shape = RoundedCornerShape(30.dp)
+    val shape = RoundedCornerShape(26.dp)
     val indexAnim by animateFloatAsState(
         tab.coerceIn(0, tabs.lastIndex).toFloat(),
-        animationSpec = wispSpringSpec(LocalWispAnimationsEnabled.current, stiffness = 580f, dampingRatio = 0.84f),
+        animationSpec = wispSpringSpec(LocalWispAnimationsEnabled.current, stiffness = 580f, dampingRatio = 0.85f),
         label = "navLens",
     )
     val shellModifier = if (glassState != null) {
-        Modifier.liquidGlass(glassState, cornerRadius = 30.dp, style = glassStyle, blurRadius = 20.dp, refraction = 12.dp)
+        Modifier.liquidGlass(glassState, cornerRadius = 26.dp, style = glassStyle, blurRadius = 22.dp, refraction = 10.dp)
     } else {
-        Modifier.background(c.glass, shape).border(0.75.dp, c.lip, shape)
+        Modifier.background(c.glass, shape).border(0.65.dp, c.lip, shape)
     }
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .shadow(12.dp, shape, clip = false, ambientColor = Color.Black.copy(alpha = 0.08f), spotColor = Color.Black.copy(alpha = 0.12f))
+            .shadow(10.dp, shape, clip = false, ambientColor = Color.Black.copy(alpha = 0.06f), spotColor = Color.Black.copy(alpha = 0.10f))
             .then(shellModifier)
-            .border(0.6.dp, if (c.dark) c.lip else c.accent.copy(alpha = 0.07f), shape)
-            .padding(4.dp),
+            .border(0.55.dp, if (c.dark) c.lip else c.accent.copy(alpha = 0.08f), shape)
+            .padding(3.dp),
     ) {
-        BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+        BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
             val cellWidth = maxWidth / tabs.size
-            // Soft floating lens highlight without harsh outer box border.
+            val lensShape = RoundedCornerShape(23.dp)
+            // Subtle floating glass lens catching top light without looking heavy.
             Box(
                 Modifier
                     .width(cellWidth)
-                    .heightIn(min = 52.dp)
+                    .heightIn(min = 48.dp)
                     .graphicsLayer { translationX = indexAnim * size.width }
-                    .background(if (c.dark) c.accent.copy(alpha = 0.16f) else c.accent.copy(alpha = 0.10f), RoundedCornerShape(26.dp)),
+                    .background(if (c.dark) c.accent.copy(alpha = 0.15f) else c.accent.copy(alpha = 0.085f), lensShape)
+                    .border(0.5.dp, if (c.dark) Color.White.copy(alpha = 0.08f) else c.accent.copy(alpha = 0.10f), lensShape),
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -302,25 +304,25 @@ private fun BottomBar(tab: Int, onSelect: (Int) -> Unit) {
                         stateDescription = if (selected) "已选中" else "未选中",
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 52.dp),
+                            .heightIn(min = 48.dp),
                     ) {
                         Column(
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center,
                         ) {
                             Icon(
                                 if (selected) t.solid else t.outline,
                                 contentDescription = null,
-                                tint = if (selected) c.accent else c.ink.copy(alpha = 0.68f),
-                                modifier = Modifier.size(21.dp),
+                                tint = if (selected) c.accent else c.ink.copy(alpha = 0.62f),
+                                modifier = Modifier.size(20.dp),
                             )
-                            Spacer(Modifier.height(2.dp))
+                            Spacer(Modifier.height(1.5.dp))
                             Text(
                                 t.label,
                                 style = WispType.nav,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (selected) c.accent else c.ink.copy(alpha = 0.68f),
+                                color = if (selected) c.accent else c.ink.copy(alpha = 0.62f),
                                 maxLines = 1,
                                 softWrap = false,
                             )

@@ -234,7 +234,7 @@ private fun PageTitleBar(title: String, actions: (@Composable RowScope.() -> Uni
     }
 }
 
-/** Soft two-corner blue glow used only behind the home page. */
+/** Subtle top-header atmospheric wash used only behind the home page. */
 @Composable
 private fun PageTint() {
     val c = LocalWispColors.current
@@ -244,30 +244,29 @@ private fun PageTint() {
         drawRect(
             brush = androidx.compose.ui.graphics.Brush.radialGradient(
                 colors = listOf(c.tintA, Color.Transparent),
-                center = androidx.compose.ui.geometry.Offset(w * 1.08f, h * 0.42f),
-                radius = maxOf(w * 1.1f, h * 0.52f),
+                center = androidx.compose.ui.geometry.Offset(w * 0.88f, h * 0.04f),
+                radius = maxOf(w * 0.95f, h * 0.34f),
             ),
         )
         drawRect(
             brush = androidx.compose.ui.graphics.Brush.radialGradient(
                 colors = listOf(c.tintB, Color.Transparent),
-                center = androidx.compose.ui.geometry.Offset(0f, h * 0.34f),
-                radius = maxOf(w * 0.85f, h * 0.42f),
+                center = androidx.compose.ui.geometry.Offset(w * 0.14f, h * 0.12f),
+                radius = maxOf(w * 0.72f, h * 0.26f),
             ),
         )
     }
 }
 
 /**
- * Solid inset-grouped surface (v0.8.0 precision craft):
- * Light mode relies on crisp contrast against cool-grey paper with a whisper 0.5dp rim;
- * dark mode uses deep charcoal with a subtle 0.5dp edge, never a heavy 1dp wireframe box.
+ * Solid inset-grouped surface (v1.1.0 unified 18dp geometry):
+ * Crisp contrast against cool alabaster / pure OLED black with a whisper 0.5dp perimeter.
  */
 @Composable
 fun Panel(
     modifier: Modifier = Modifier,
     padding: PaddingValues = PaddingValues(horizontal = LocalPageHorizontalPadding.current),
-    shape: RoundedCornerShape = RoundedCornerShape(16.dp),
+    shape: RoundedCornerShape = RoundedCornerShape(18.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = LocalWispColors.current
@@ -338,8 +337,8 @@ fun GroupedCardRow(
 ) {
     val c = LocalWispColors.current
     val fill = LocalPanelColor.current ?: c.panel
-    val topR = if (index == 0) 16.dp else 0.dp
-    val botR = if (index == count - 1) 16.dp else 0.dp
+    val topR = if (index == 0) 18.dp else 0.dp
+    val botR = if (index == count - 1) 18.dp else 0.dp
     val shape = RoundedCornerShape(topStart = topR, topEnd = topR, bottomStart = botR, bottomEnd = botR)
     val borderColor = c.cardBorder
     Column(
@@ -350,7 +349,7 @@ fun GroupedCardRow(
             .drawWithContent {
                 drawContent()
                 val stroke = 0.5.dp.toPx()
-                val r = 16.dp.toPx()
+                val r = 18.dp.toPx()
                 val half = stroke / 2f
                 if (count == 1) {
                     drawRoundRect(
@@ -526,14 +525,29 @@ internal fun Modifier.rowPressFeedback(
     )
 }
 
-/** Monochrome squircle icon anchor used sparingly on top-level control rows for quick visual scanning. */
+/** Clean bare precision symbol aligned on a 24dp optical lane (Shadowrocket / Surge clarity). */
+@Composable
+fun RowSymbol(
+    icon: ImageVector,
+    modifier: Modifier = Modifier,
+    tint: Color = LocalWispColors.current.accent,
+) {
+    Box(
+        modifier = modifier.size(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+    }
+}
+
+/** Monochrome squircle icon anchor reserved for standalone status / alert accents. */
 @Composable
 fun RowIconBadge(
     icon: ImageVector,
     modifier: Modifier = Modifier,
     tint: Color = LocalWispColors.current.accent,
     containerColor: Color = LocalWispColors.current.focus,
-    size: Dp = 28.dp,
+    size: Dp = 26.dp,
 ) {
     Box(
         modifier = modifier
@@ -542,7 +556,7 @@ fun RowIconBadge(
             .background(containerColor),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(15.dp))
     }
 }
 
@@ -564,9 +578,9 @@ fun StatusPill(
     }
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(7.dp))
+            .clip(CircleShape)
             .background(bg)
-            .padding(horizontal = 7.dp, vertical = 2.dp),
+            .padding(horizontal = 8.dp, vertical = 2.5.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(text, style = WispType.badge, color = fg, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
@@ -909,7 +923,12 @@ fun PowerToggle(
 }
 
 @Composable
-fun WispToggle(checked: Boolean, modifier: Modifier = Modifier, enabled: Boolean = true) {
+fun WispToggle(
+    checked: Boolean,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    large: Boolean = false,
+) {
     val c = LocalWispColors.current
     val animated by animateFloatAsState(
         if (checked) 1f else 0f,
@@ -918,20 +937,26 @@ fun WispToggle(checked: Boolean, modifier: Modifier = Modifier, enabled: Boolean
     )
     val progress = animated.coerceIn(0f, 1f)
     val track = lerpColor(c.toggleTrack, c.toggleOn, progress)
+    val trackW = if (large) 54.dp else 46.dp
+    val trackH = if (large) 32.dp else 27.dp
+    val pad = if (large) 3.dp else 2.5.dp
+    val knob = if (large) 26.dp else 22.dp
+    val travel = trackW - knob - pad * 2
     Box(
         modifier = modifier
-            .width(46.dp)
-            .height(27.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .width(trackW)
+            .height(trackH)
+            .clip(CircleShape)
             .background(if (enabled) track else track.copy(alpha = 0.5f))
-            .padding(2.5.dp),
+            .padding(pad),
     ) {
         Box(
             Modifier
-                .offset(x = 19.dp * progress)
-                .size(22.dp)
+                .offset(x = travel * progress)
+                .size(knob)
                 .clip(CircleShape)
-                .background(Color.White),
+                .background(Color.White)
+                .border(0.4.dp, Color.Black.copy(alpha = 0.06f), CircleShape),
         )
     }
 }

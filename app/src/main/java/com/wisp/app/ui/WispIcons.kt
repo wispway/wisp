@@ -9,11 +9,13 @@ import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.unit.dp
 
 /**
- * Original Wisp icon family on one 24dp grid: 1.85dp rounded stroke for outline/list icons and
- * matched optical silhouettes for selected bottom-navigation items. No mixed viewport styles.
+ * Original Wisp icon family on one 24dp optical grid (v1.1.0 SF-grade precision):
+ * Crisp 1.6dp rounded stroke across outline/list symbols with strictly matched silhouettes
+ * between unselected and selected bottom-navigation items.
  */
 object WispIcons {
-    private const val STROKE = 1.85f
+    private const val STROKE = 1.6f
+    private const val STROKE_BOLD = 2.25f
 
     private fun roundedRect(x: Float, y: Float, w: Float, h: Float, r: Float): String {
         val right = x + w
@@ -29,7 +31,7 @@ object WispIcons {
         return "M$l,$cy A$r,$r 0 1 0 $rr,$cy A$r,$r 0 1 0 $l,$cy Z"
     }
 
-    private fun outline(name: String, vararg paths: String, autoMirror: Boolean = false): ImageVector =
+    private fun outline(name: String, vararg paths: String, autoMirror: Boolean = false, stroke: Float = STROKE): ImageVector =
         ImageVector.Builder(
             name = name,
             defaultWidth = 24.dp,
@@ -43,7 +45,7 @@ object WispIcons {
                     pathData = addPathNodes(data),
                     fill = null,
                     stroke = SolidColor(Color.Black),
-                    strokeLineWidth = STROKE,
+                    strokeLineWidth = stroke,
                     strokeLineCap = StrokeCap.Round,
                     strokeLineJoin = StrokeJoin.Round,
                 )
@@ -91,32 +93,22 @@ object WispIcons {
     val NodesOutline: ImageVector by lazy {
         outline(
             "NodesOutline",
-            roundedRect(3.6f, 3.6f, 6.8f, 6.8f, 2.0f),
-            roundedRect(13.6f, 3.6f, 6.8f, 6.8f, 2.0f),
-            roundedRect(3.6f, 13.6f, 6.8f, 6.8f, 2.0f),
-            roundedRect(13.6f, 13.6f, 6.8f, 6.8f, 2.0f),
+            "M3.6 11.15 L20.1 4.15 L14.15 20.1 L11.35 13.05 Z",
+            "M11.35 13.05 L19.8 4.45",
         )
     }
     val Nodes: ImageVector by lazy {
         solid(
             "Nodes",
-            roundedRect(3.4f, 3.4f, 7.2f, 7.2f, 2.3f),
-            roundedRect(13.4f, 3.4f, 7.2f, 7.2f, 2.3f),
-            roundedRect(3.4f, 13.4f, 7.2f, 7.2f, 2.3f),
-            roundedRect(13.4f, 13.4f, 7.2f, 7.2f, 2.3f),
+            "M20.45 3.85 C20.85 3.68 21.24 4.08 21.05 4.48 L14.55 20.25 C14.33 20.78 13.57 20.75 13.39 20.21 L10.85 13.55 L4.15 11.2 C3.6 11.01 3.58 10.24 4.12 10.01 Z",
         )
     }
 
     val PulseOutline: ImageVector by lazy {
-        outline("PulseOutline", "M3.2 12.2 H6.9 L9.6 6.1 L14.1 17.9 L16.8 12.2 H20.8")
+        outline("PulseOutline", "M2.8 12 H6.8 L9.5 5.6 L14.2 18.4 L16.9 12 H21.2")
     }
     val Pulse: ImageVector by lazy {
-        solid(
-            "Pulse",
-            roundedRect(3.6f, 8.8f, 3.3f, 6.4f, 1.65f),
-            roundedRect(10.35f, 3.8f, 3.3f, 16.4f, 1.65f),
-            roundedRect(17.1f, 10.4f, 3.3f, 4.8f, 1.65f),
-        )
+        outline("Pulse", "M2.8 12 H6.8 L9.5 5.6 L14.2 18.4 L16.9 12 H21.2", stroke = STROKE_BOLD)
     }
 
     val SettingsOutline: ImageVector by lazy {
@@ -233,7 +225,13 @@ object WispIcons {
         outline("AppIcon", roundedRect(3.8f, 3.8f, 16.4f, 16.4f, 4.6f), circle(12f, 12f, 3.6f))
     }
     val Route: ImageVector by lazy {
-        outline("Route", "M5 19.5 V6.2 C5 4.98 5.98 4 7.2 4 H16.5 C18.43 4 20 5.57 20 7.5 C20 9.43 18.43 11 16.5 11 H7.5 C5.57 11 4 12.57 4 14.5 C4 16.43 5.57 18 7.5 18 H19")
+        outline(
+            "Route",
+            "M6 19.2 V9.2 C6 7.5 7.35 6.2 9 6.2 H18.2",
+            "M15.4 3.6 L18.4 6.2 L15.4 8.8",
+            "M6 12.6 H13.8 C15.5 12.6 16.8 13.9 16.8 15.6 V19.2",
+            "M14.2 16.8 L16.8 19.6 L19.4 16.8",
+        )
     }
     val Power: ImageVector by lazy {
         outline("Power", "M12 3.2 V11.4", "M7.2 5.5 A8 8 0 1 0 16.8 5.5")

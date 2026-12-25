@@ -28,8 +28,9 @@ import com.wisp.app.data.TrafficHistory
 import com.wisp.app.data.TrafficSnapshot
 
 /**
- * Live network activity dashboard card (PRD §3.3, v0.8.0 Surge-grade polish).
- * Rates, smooth 60-second area chart and precision bottom metrics all come from one session.
+ * Live network activity dashboard (v1.1.0 precision instrument craft).
+ * Embeds cleanly inside the unified Home Hero card when [embedded] is true, or renders standalone.
+ * Rates, smooth 60-second area chart and open three-column metrics all come from one session.
  */
 @Composable
 fun ActivityCard(
@@ -39,6 +40,7 @@ fun ActivityCard(
     latency: SpeedState?,
     showStrip: Boolean,
     modifier: Modifier = Modifier,
+    embedded: Boolean = false,
     onOpenConnections: (() -> Unit)? = null,
     onTestLatency: (() -> Unit)? = null,
     canTestLatency: Boolean = true,
@@ -49,95 +51,111 @@ fun ActivityCard(
         traffic.up.maxOfOrNull { it ?: 0L } ?: 0L,
         traffic.down.maxOfOrNull { it ?: 0L } ?: 0L,
     )
-    Panel(modifier = modifier, padding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
-        if (showStrip && onOpenConnections != null) {
-            Row(
-                modifier = Modifier
+    val body: @Composable () -> Unit = {
+        Column(Modifier.fillMaxWidth()) {
+            if (showStrip && onOpenConnections != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(40.dp)
+                        .rowPressFeedback(onOpenConnections)
+                        .padding(horizontal = pad),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("实时流量", style = WispType.groupLabel, color = c.mid, modifier = Modifier.weight(1f))
+                    if (peak > 0L) {
+                        val (pn, pu) = TrafficHistory.formatRate(peak)
+                        Text("峰值 $pn $pu", style = WispType.caption.copy(fontSize = 11.5.sp), color = c.quiet)
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Chevron()
+                }
+            }
+            Column(
+                Modifier
                     .fillMaxWidth()
-                    .height(44.dp)
-                    .rowPressFeedback(onOpenConnections)
-                    .padding(horizontal = pad),
-                verticalAlignment = Alignment.CenterVertically,
+                    .padding(horizontal = pad)
+                    .padding(top = if (showStrip) 2.dp else 14.dp),
             ) {
-                Text("网络活动", style = WispType.groupLabel, color = c.mid, modifier = Modifier.weight(1f))
-                if (peak > 0L) {
-                    val (pn, pu) = TrafficHistory.formatRate(peak)
-                    Text("峰值 $pn $pu", style = WispType.caption.copy(fontSize = 11.5.sp), color = c.quiet)
-                    Spacer(Modifier.width(6.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    RateColumn(
+                        label = "下载",
+                        dotColor = c.lineDown,
+                        labelColor = c.accent,
+                        bytesPerSec = traffic.latestDown,
+                        modifier = Modifier.weight(1f),
+                    )
+                    RateColumn(
+                        label = "上传",
+                        dotColor = c.lineUp,
+                        labelColor = c.uploadLabel,
+                        bytesPerSec = traffic.latestUp,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
-                Chevron()
-            }
-        }
-        Column(Modifier.fillMaxWidth().padding(horizontal = pad).padding(top = if (showStrip) 2.dp else 14.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                RateColumn(
-                    label = "下载",
-                    dotColor = c.lineDown,
-                    labelColor = c.accent,
-                    bytesPerSec = traffic.latestDown,
-                    modifier = Modifier.weight(1f),
+                Spacer(Modifier.height(10.dp))
+                TrafficGraph(
+                    up = traffic.up,
+                    down = traffic.down,
+                    maxBytesPerSec = peak,
                 )
-                RateColumn(
-                    label = "上传",
-                    dotColor = c.lineUp,
-                    labelColor = c.uploadLabel,
-                    bytesPerSec = traffic.latestUp,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            Spacer(Modifier.height(10.dp))
-            TrafficGraph(
-                up = traffic.up,
-                down = traffic.down,
-                maxBytesPerSec = peak,
-            )
-            Spacer(Modifier.height(5.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("60 秒前", style = WispType.caption.copy(fontSize = 11.sp), color = c.quiet)
-                Text("现在", style = WispType.caption.copy(fontSize = 11.sp), color = c.quiet)
-            }
-            Spacer(Modifier.height(10.dp))
-        }
-        RowDivider()
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = pad, vertical = 12.dp),
-            verticalAlignment = Alignment.Top,
-        ) {
-            Column(Modifier.weight(1.25f)) {
-                StatLabel("运行时间")
-                Spacer(Modifier.height(4.dp))
-                Box(Modifier.height(26.dp), contentAlignment = Alignment.CenterStart) {
-                    Text(formatDurationHms(elapsedMs), style = WispType.duration, color = c.ink)
+                Spacer(Modifier.height(5.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("60 秒前", style = WispType.caption.copy(fontSize = 11.sp), color = c.quiet)
+                    Text("现在", style = WispType.caption.copy(fontSize = 11.sp), color = c.quiet)
                 }
+                Spacer(Modifier.height(10.dp))
             }
-            Box(Modifier.padding(top = 8.dp).width(0.5.dp).height(26.dp).background(c.edge))
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(0.95f)) {
-                StatLabel("连接数")
-                Spacer(Modifier.height(4.dp))
-                Box(Modifier.height(26.dp), contentAlignment = Alignment.CenterStart) {
-                    Text(connections.toString(), style = WispType.stat, color = c.ink)
+            RowDivider(indent = pad)
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = pad, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Column(Modifier.weight(1.25f)) {
+                    StatLabel("运行时间")
+                    Spacer(Modifier.height(3.dp))
+                    Box(Modifier.height(26.dp), contentAlignment = Alignment.CenterStart) {
+                        Text(formatDurationHms(elapsedMs), style = WispType.duration, color = c.ink)
+                    }
                 }
-            }
-            Box(Modifier.padding(top = 8.dp).width(0.5.dp).height(26.dp).background(c.edge))
-            Spacer(Modifier.width(12.dp))
-            val test = onTestLatency
-            val testing = latency is SpeedState.Testing
-            val action = if (test != null) Modifier.pressFeedback(
-                onClick = test, enabled = canTestLatency && !testing,
-            ).semantics { contentDescription = "测试当前节点延迟" } else Modifier
-            Column(Modifier.weight(0.95f).then(action)) {
-                StatLabel("延迟")
-                Spacer(Modifier.height(4.dp))
-                Box(Modifier.heightIn(min = 26.dp), contentAlignment = Alignment.CenterStart) {
-                    if (test == null) Text("—", style = WispType.stat, color = c.mid)
-                    else if (latency == null || latency is SpeedState.Untested || latency is SpeedState.Cancelled) {
-                        Icon(WispIcons.Gauge, contentDescription = null, modifier = Modifier.size(20.dp),
-                            tint = if (canTestLatency) c.accent else c.quiet)
-                    } else LatencyValue(latency, prominent = true)
+                val openConnMod = if (onOpenConnections != null) {
+                    Modifier.pressFeedback(onClick = onOpenConnections)
+                } else Modifier
+                Column(Modifier.weight(0.95f).then(openConnMod)) {
+                    StatLabel("连接数")
+                    Spacer(Modifier.height(3.dp))
+                    Box(Modifier.height(26.dp), contentAlignment = Alignment.CenterStart) {
+                        Text(connections.toString(), style = WispType.stat, color = c.ink)
+                    }
+                }
+                val test = onTestLatency
+                val testing = latency is SpeedState.Testing
+                val action = if (test != null) Modifier.pressFeedback(
+                    onClick = test, enabled = canTestLatency && !testing,
+                ).semantics { contentDescription = "测试当前节点延迟" } else Modifier
+                Column(Modifier.weight(0.95f).then(action)) {
+                    StatLabel("延迟")
+                    Spacer(Modifier.height(3.dp))
+                    Box(Modifier.heightIn(min = 26.dp), contentAlignment = Alignment.CenterStart) {
+                        if (test == null) Text("—", style = WispType.stat, color = c.mid)
+                        else if (latency == null || latency is SpeedState.Untested || latency is SpeedState.Cancelled) {
+                            Icon(
+                                WispIcons.Gauge,
+                                contentDescription = null,
+                                modifier = Modifier.size(19.dp),
+                                tint = if (canTestLatency) c.accent else c.quiet,
+                            )
+                        } else LatencyValue(latency, prominent = true)
+                    }
                 }
             }
         }
+    }
+    if (embedded) {
+        Box(modifier = modifier.fillMaxWidth()) { body() }
+    } else {
+        Panel(modifier = modifier, padding = androidx.compose.foundation.layout.PaddingValues(0.dp)) { body() }
     }
 }
 

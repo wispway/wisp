@@ -61,10 +61,11 @@ fun TrafficGraph(
         )
 
         val count = maxOf(up.size, down.size).coerceAtMost(CAPACITY)
-        if (count > 0) {
+        // Skip stroking a flat zero baseline when idle so the horizon hairline stays calm and clean.
+        if (count > 0 && maxBytesPerSec > 0L) {
             val step = w / (CAPACITY - 1).coerceAtLeast(1).toFloat()
             val scaleMax = maxBytesPerSec.coerceAtLeast(1L).toFloat()
-            val strokeW = 1.65.dp.toPx()
+            val strokeW = 1.6.dp.toPx()
 
             fun drawSeries(values: List<Long?>, upward: Boolean, color: Color) {
                 val segments = mutableListOf<MutableList<Offset>>()
@@ -88,24 +89,23 @@ fun TrafficGraph(
 
                 val fillBrush = if (upward) {
                     Brush.verticalGradient(
-                        colors = listOf(color.copy(alpha = if (c.dark) 0.34f else 0.24f), color.copy(alpha = 0.02f)),
+                        colors = listOf(color.copy(alpha = if (c.dark) 0.32f else 0.22f), color.copy(alpha = 0.01f)),
                         startY = base - areaH,
                         endY = base,
                     )
                 } else {
                     Brush.verticalGradient(
-                        colors = listOf(color.copy(alpha = 0.02f), color.copy(alpha = if (c.dark) 0.30f else 0.20f)),
+                        colors = listOf(color.copy(alpha = 0.01f), color.copy(alpha = if (c.dark) 0.28f else 0.18f)),
                         startY = base,
                         endY = base + areaH,
                     )
                 }
 
                 for (pts in segments) {
+                    if (pts.all { kotlin.math.abs(it.y - base) < 0.5f }) continue
                     if (pts.size == 1) {
                         val p = pts[0]
-                        if (kotlin.math.abs(p.y - base) > 0.5f) {
-                            drawLine(color = color, start = Offset(p.x, base), end = p, strokeWidth = strokeW, cap = StrokeCap.Round)
-                        }
+                        drawLine(color = color, start = Offset(p.x, base), end = p, strokeWidth = strokeW, cap = StrokeCap.Round)
                         continue
                     }
                     val strokePath = Path().apply {

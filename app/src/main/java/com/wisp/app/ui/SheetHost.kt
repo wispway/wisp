@@ -272,6 +272,7 @@ fun SheetRow(
     subtitle: String? = null,
     value: String? = null,
     titleColor: Color = LocalWispColors.current.ink,
+    valueColor: Color = LocalWispColors.current.mid,
     checked: Boolean? = null,
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable RowScope.() -> Unit)? = null,
@@ -312,7 +313,7 @@ fun SheetRow(
             Text(
                 value,
                 style = WispType.value,
-                color = c.mid,
+                color = valueColor,
                 textAlign = androidx.compose.ui.text.style.TextAlign.End,
                 modifier = Modifier.widthIn(max = rowValueWidth()),
             )

@@ -58,56 +58,56 @@ data class WispColors(
 
 val LightWispColors = WispColors(
     dark = false,
-    paper = Color(0xFFF2F3F7),
-    ink = Color(0xFF0E1016),
-    mid = Color(0xFF5D6270),
-    quiet = Color(0xFF838998),
+    paper = Color(0xFFF3F4F8),
+    ink = Color(0xFF0D1017),
+    mid = Color(0xFF646B7A),
+    quiet = Color(0xFF8B92A1),
     accent = Color(0xFF0A6CFF),
     panel = Color(0xFFFFFFFF),
-    edge = Color(0x13101828),
-    cardBorder = Color(0x0A101828),
-    press = Color(0x0A101828),
+    edge = Color(0x120F172A),
+    cardBorder = Color(0x0B0F172A),
+    press = Color(0x0A0F172A),
     sheetBg = Color(0xFFF3F4F8),
     sheetCard = Color(0xFFFFFFFF),
-    fieldBg = Color(0xFFE7E9F0),
-    track = Color(0xFFE8EAF0),
+    fieldBg = Color(0xFFE9ECF2),
+    track = Color(0xFFE7EAF0),
     selected = Color(0xFFFFFFFF),
     lineDown = Color(0xFF0A78FF),
-    lineUp = Color(0xFFF08424),
+    lineUp = Color(0xFFEF8324),
     warn = Color(0xFFB35D07),
     warnBg = Color(0x14E0821B),
-    red = Color(0xFFC53434),
+    red = Color(0xFFC83434),
     redBg = Color(0x14D94343),
-    neutralBg = Color(0x0D101828),
+    neutralBg = Color(0x0C0F172A),
     glass = Color(0xF5FFFFFF),
     lip = Color(0xF0FFFFFF),
-    focus = Color(0x150A6CFF),
-    mark = Color(0xFF151820),
+    focus = Color(0x140A6CFF),
+    mark = Color(0xFF131720),
     uploadLabel = Color(0xFFC0610B),
     onAccent = Color(0xFFFFFFFF),
     scrim = Color(0x42070D21),
-    tintA = Color(0x6EBAD8FF),
-    tintB = Color(0x5CD4D9FA),
-    toggleTrack = Color(0x5CA2A7B5),
+    tintA = Color(0x368CC2FF),
+    tintB = Color(0x1FBBD8FF),
+    toggleTrack = Color(0x529FA5B5),
     toggleOn = Color(0xFF0A6CFF),
 )
 
 val DarkWispColors = WispColors(
     dark = true,
     paper = Color(0xFF000000),
-    ink = Color(0xFFF5F6FA),
-    mid = Color(0xFF9EA3B2),
-    quiet = Color(0xFF7D8291),
+    ink = Color(0xFFF5F7FB),
+    mid = Color(0xFF989EAD),
+    quiet = Color(0xFF787E8F),
     accent = Color(0xFF4DA3FF),
-    panel = Color(0xFF15161C),
+    panel = Color(0xFF14161D),
     edge = Color(0x16FFFFFF),
-    cardBorder = Color(0x11FFFFFF),
+    cardBorder = Color(0x12FFFFFF),
     press = Color(0x12FFFFFF),
-    sheetBg = Color(0xFF0F1015),
-    sheetCard = Color(0xFF1A1C24),
-    fieldBg = Color(0xFF20222C),
-    track = Color(0xFF23252F),
-    selected = Color(0xFF333645),
+    sheetBg = Color(0xFF0E1016),
+    sheetCard = Color(0xFF181B23),
+    fieldBg = Color(0xFF1F222C),
+    track = Color(0xFF21242E),
+    selected = Color(0xFF313544),
     lineDown = Color(0xFF479DFF),
     lineUp = Color(0xFFFB9D4B),
     warn = Color(0xFFFFAD5C),
@@ -115,16 +115,16 @@ val DarkWispColors = WispColors(
     red = Color(0xFFFF7575),
     redBg = Color(0x1FFF6B6B),
     neutralBg = Color(0x14FFFFFF),
-    glass = Color(0xE6181A22),
-    lip = Color(0x1EFFFFFF),
+    glass = Color(0xE6161820),
+    lip = Color(0x1FFFFFFF),
     focus = Color(0x224DA3FF),
-    mark = Color(0xFFF5F6FA),
+    mark = Color(0xFFF5F7FB),
     uploadLabel = Color(0xFFFFAA5C),
     onAccent = Color(0xFFFFFFFF),
-    scrim = Color(0x78000000),
-    tintA = Color(0x520046A8),
-    tintB = Color(0x451D2B58),
-    toggleTrack = Color(0x5C8E93A2),
+    scrim = Color(0x7A000000),
+    tintA = Color(0x3A0B4BB8),
+    tintB = Color(0x1E0D285E),
+    toggleTrack = Color(0x5A8E93A2),
     toggleOn = Color(0xFF2582FF),
 )
 
@@ -136,20 +136,21 @@ val LocalPanelColor = staticCompositionLocalOf<Color?> { null }
 object WispType {
     private val base = TextStyle(fontFamily = FontFamily.SansSerif, color = Color.Unspecified)
 
-    val title = base.copy(fontSize = 30.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.9).sp, lineHeight = 36.sp)
-    val sheetTitle = base.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp, lineHeight = 25.sp)
-    val groupLabel = base.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.1.sp, lineHeight = 18.sp)
+    val title = base.copy(fontSize = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.sp, lineHeight = 34.sp)
+    val heroTitle = base.copy(fontSize = 19.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp, lineHeight = 25.sp)
+    val sheetTitle = base.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp, lineHeight = 24.sp)
+    val groupLabel = base.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.2.sp, lineHeight = 17.sp)
     val body = base.copy(fontSize = 15.5.sp, fontWeight = FontWeight.Normal, lineHeight = 22.sp)
     val bodyStrong = base.copy(fontSize = 15.5.sp, fontWeight = FontWeight.Medium, lineHeight = 22.sp)
     val value = base.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Normal, lineHeight = 20.sp, fontFeatureSettings = "tnum")
     val label = base.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Normal, lineHeight = 19.sp)
     val caption = base.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Normal, lineHeight = 17.sp, fontFeatureSettings = "tnum")
     val badge = base.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium, lineHeight = 15.sp, fontFeatureSettings = "tnum")
-    val nav = base.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium, lineHeight = 14.sp)
-    val rate = base.copy(fontSize = 27.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.9).sp, lineHeight = 33.sp, fontFeatureSettings = "tnum")
-    val unit = base.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp, fontFeatureSettings = "tnum")
-    val stat = base.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.25).sp, lineHeight = 22.sp, fontFeatureSettings = "tnum")
-    val duration = base.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp, lineHeight = 22.sp, fontFeatureSettings = "tnum")
+    val nav = base.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Medium, lineHeight = 13.sp)
+    val rate = base.copy(fontSize = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp, lineHeight = 34.sp, fontFeatureSettings = "tnum")
+    val unit = base.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp, fontFeatureSettings = "tnum")
+    val stat = base.copy(fontSize = 16.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp, lineHeight = 22.sp, fontFeatureSettings = "tnum")
+    val duration = base.copy(fontSize = 16.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp, lineHeight = 22.sp, fontFeatureSettings = "tnum")
     val mono = base.copy(fontSize = 12.5.sp, fontFamily = FontFamily.Monospace, lineHeight = 18.sp)
 }
 

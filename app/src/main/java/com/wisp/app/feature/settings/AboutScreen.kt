@@ -72,7 +72,7 @@ internal fun AboutScreen(onBack: () -> Unit) {
             Spacer(Modifier.height(4.dp))
             Text("版本号：${BuildConfig.VERSION_NAME}", style = WispType.label, color = c.mid)
             Spacer(Modifier.height(20.dp))
-            Text("为不同应用选择直连或代理。", style = WispType.body, color = c.ink, textAlign = TextAlign.Center)
+            Text("为不同应用选择直连或代理", style = WispType.body, color = c.ink, textAlign = TextAlign.Center)
         }
         Panel(padding = PaddingValues(0.dp)) {
             WispRow(title = "开源许可", onClick = { showLicense = true })
