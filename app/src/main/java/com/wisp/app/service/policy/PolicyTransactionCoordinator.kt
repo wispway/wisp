@@ -9,9 +9,14 @@ import com.wisp.core.policy.AdSettings
 import com.wisp.core.policy.PolicyAuditor
 import com.wisp.core.policy.PersonalRule
 import com.wisp.core.policy.PolicyAuditIssue
+import com.wisp.core.policy.PolicyImportDecisions
+import com.wisp.core.policy.PolicyImportPlan
+import com.wisp.core.policy.PolicyImportSummary
 import com.wisp.core.policy.PolicyScope
 import com.wisp.core.policy.PolicyTargets
+import com.wisp.core.policy.PolicyTransfer
 import com.wisp.core.policy.ProfilePolicy
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,6 +54,13 @@ class PolicyTransactionCoordinator(
         val ok: Boolean,
         val appliedLive: Boolean = false,
         val appliedGeneration: Int? = null,
+        val message: String? = null,
+    )
+
+    data class ImportOutcome(
+        val ok: Boolean,
+        val appliedLive: Boolean = false,
+        val summary: PolicyImportSummary? = null,
         val message: String? = null,
     )
 
@@ -299,6 +311,138 @@ class PolicyTransactionCoordinator(
             )
         }
     }
+
+    /**
+     * Atomically applies a reviewed [PolicyImportPlan] with [decisions] in a single transaction (v0.9.0):
+     * - Verifies CAS snapshot [original] and target profile config [shownConfig] so concurrent edits cannot be clobbered.
+     * - Re-validates every resolved node/group target and newly assigned installed app package inside the mutex.
+     * - Performs at most ONE live soft reload in RULE mode; rolls back completely if the kernel rejects.
+     */
+    suspend fun importPolicy(
+        plan: PolicyImportPlan,
+        decisions: PolicyImportDecisions,
+        original: PolicyState,
+        shownConfig: WispConfig? = null,
+    ): ImportOutcome = owner.async {
+        try {
+            mutex.withLock {
+                val old = policyStore.current()
+                if (old != original) {
+                    return@withLock ImportOutcome(false, message = "策略在预览期间已变化，请重新导入确认")
+                }
+                val targetProfileId = plan.targetProfileId
+                val applyProfile = decisions.includeProfileSection && targetProfileId != null && plan.backup.profileSection != null
+                val targetConfig = if (applyProfile) {
+                    val fresh = host.loadConfig(targetProfileId!!)
+                        ?: return@withLock ImportOutcome(false, message = "目标配置已删除或不可读，请重新检查")
+                    if (shownConfig != null && fresh != shownConfig) {
+                        return@withLock ImportOutcome(false, message = "当前配置在预览期间已更新，请重新导入确认")
+                    }
+                    fresh
+                } else null
+
+                val applied = PolicyTransfer.applyPlan(
+                    plan = plan,
+                    currentGlobal = old.global,
+                    currentProfile = targetProfileId?.let { old.policyFor(it) },
+                    currentAdSettings = old.adSettings,
+                    decisions = decisions,
+                    idFactory = { "pr_" + UUID.randomUUID().toString().replace("-", "").take(10) },
+                )
+
+                // Re-validate every global & profile target defensively before committing.
+                for (r in applied.nextGlobal.personalRules) {
+                    if (!PolicyTargets.isGlobalAllowed(r.target)) {
+                        return@withLock ImportOutcome(false, message = "通用规则「${r.value}」目标无效")
+                    }
+                }
+                for ((pkg, tgt) in applied.nextGlobal.appPolicies) {
+                    if (!PolicyTargets.isGlobalAllowed(tgt)) {
+                        return@withLock ImportOutcome(false, message = "通用应用分流「$pkg」目标无效")
+                    }
+                }
+                val nextProf = applied.nextProfile
+                if (nextProf != null && targetConfig != null) {
+                    val prevRulesById = old.policyFor(targetConfig.id).personalRules.associateBy { it.id }
+                    for (r in nextProf.personalRules) {
+                        val prev = prevRulesById[r.id]
+                        if (prev == r) continue
+                        validateTarget(targetConfig, r.target, PolicyScope.PROFILE)?.let {
+                            return@withLock ImportOutcome(false, message = "规则「${r.value}」：$it")
+                        }
+                    }
+                    val prevApps = old.policyFor(targetConfig.id).appPolicies
+                    for ((pkg, tgt) in nextProf.appPolicies) {
+                        if (tgt == APP_FOLLOW || prevApps[pkg] == tgt) continue
+                        validateTarget(targetConfig, tgt, PolicyScope.PROFILE)?.let {
+                            return@withLock ImportOutcome(false, message = "应用分流「$pkg」：$it")
+                        }
+                    }
+                }
+                for (pkg in applied.newlyAssignedInstalledPackages) {
+                    if (!host.canAssignApp(pkg)) {
+                        return@withLock ImportOutcome(false, message = "应用「$pkg」已不可用，请重新导入确认")
+                    }
+                }
+
+                val nextProfiles = if (nextProf != null && targetProfileId != null) {
+                    old.profiles + (targetProfileId to nextProf)
+                } else old.profiles
+                val nextState = PolicyState(
+                    global = applied.nextGlobal,
+                    profiles = nextProfiles,
+                    adSettings = applied.nextAdSettings,
+                )
+                if (nextState == old) {
+                    return@withLock ImportOutcome(true, appliedLive = false, summary = applied.summary)
+                }
+
+                val ctx = host.activeContext()
+                val affectsRunning = ctx != null && ctx.isRuleMode && (
+                    nextState.global != old.global ||
+                        nextState.adSettings != old.adSettings ||
+                        nextState.policyFor(ctx.profileId) != old.policyFor(ctx.profileId)
+                    )
+                if (!affectsRunning) {
+                    if (!policyStore.replaceState(old, nextState)) {
+                        return@withLock ImportOutcome(false, message = "策略保存失败，请重试")
+                    }
+                    host.log("已导入个人策略（${applied.summary.totalApplied} 项，规则模式下生效）", false)
+                    return@withLock ImportOutcome(true, appliedLive = false, summary = applied.summary)
+                }
+
+                val liveCtx = requireNotNull(ctx)
+                val runningConfig = host.loadConfig(liveCtx.profileId)
+                    ?: return@withLock ImportOutcome(false, message = "运行配置不可读")
+                var wrote = false
+                val generation = runCatching {
+                    host.applyCandidate(liveCtx.epoch, liveCtx.profileId, applied.affectedPackages, nextState) {
+                        check(host.activeContext() == liveCtx && host.loadConfig(liveCtx.profileId) == runningConfig)
+                        if (targetProfileId != null && targetConfig != null) {
+                            check(host.loadConfig(targetProfileId) == targetConfig)
+                        }
+                        for (pkg in applied.newlyAssignedInstalledPackages) check(host.canAssignApp(pkg))
+                        check(policyStore.replaceState(old, nextState))
+                        wrote = true
+                    }
+                }.getOrNull()
+                if (generation == null) {
+                    if (wrote && !withContext(NonCancellable) { policyStore.replaceState(nextState, old) }) {
+                        host.log("策略导入回滚失败，请核对当前规则", true)
+                        return@withLock ImportOutcome(false, message = "恢复失败，请核对当前规则")
+                    }
+                    return@withLock ImportOutcome(false, message = "导入未应用到内核，已保留原策略")
+                }
+                host.log("已导入并应用个人策略（${applied.summary.totalApplied} 项）", false)
+                ImportOutcome(true, appliedLive = true, summary = applied.summary)
+            }
+        } catch (e: CancellationException) {
+            if (!isActive) throw e
+            ImportOutcome(false, message = "连接已变化，请重试")
+        } catch (_: Exception) {
+            ImportOutcome(false, message = "策略导入失败，请重试")
+        }
+    }.await()
 
     private suspend fun mutateAndApply(
         profileId: String,
