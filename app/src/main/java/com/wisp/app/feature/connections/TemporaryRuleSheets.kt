@@ -138,7 +138,7 @@ fun TemporaryExceptionSheet(
             }
         }
     }
-    SheetHint(if (liveRule) "仅影响新连接。重新加载时，现有连接可能中断。" else "请使用规则模式连接。")
+    if (!liveRule) SheetHint("请使用规则模式连接。")
     if (error != null) {
         Text(
             error!!,

@@ -46,6 +46,7 @@ import com.wisp.app.ui.SheetRow
 import com.wisp.app.ui.ToggleRow
 import com.wisp.app.ui.WispAlert
 import com.wisp.app.ui.WispType
+import com.wisp.app.ui.pressFeedback
 import com.wisp.core.model.WispConfig
 import com.wisp.core.policy.BundledPolicyData
 import com.wisp.core.policy.PolicyEngine
@@ -152,8 +153,8 @@ private fun appPolicyLabel(config: WispConfig?, raw: String?): String {
 }
 
 /**
- * Per-app policy overrides inside the VPN scope (PRD §3.5 B): list shows app name and current
- * policy only; tap to choose follow/direct/default proxy/node/group; search and exceptions filter.
+ * Per-app policy overrides inside the VPN scope (PRD §3.5 B, §3.9): list shows crisp app icon,
+ * name and current policy; edits share [AppPolicyCoordinator] for transactional validation & apply.
  */
 @Composable
 fun AppPolicySheet(graph: AppGraph, profileId: String, config: WispConfig?, scheme: String, controller: SheetController) {
@@ -161,6 +162,7 @@ fun AppPolicySheet(graph: AppGraph, profileId: String, config: WispConfig?, sche
     val c = LocalWispColors.current
     val scope = rememberCoroutineScope()
     val state by graph.policyStore.state.collectAsStateWithLifecycle()
+    val settings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = com.wisp.app.data.AppSettings())
     val policy: ProfilePolicy = state.profiles[profileId] ?: ProfilePolicy()
     var query by rememberSaveable { mutableStateOf("") }
     var onlyExceptions by rememberSaveable { mutableStateOf(false) }
@@ -168,6 +170,8 @@ fun AppPolicySheet(graph: AppGraph, profileId: String, config: WispConfig?, sche
     var loading by remember { mutableStateOf(true) }
     var pickingPkg by rememberSaveable { mutableStateOf("") }
     var confirmReset by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var opError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         apps = withContext(Dispatchers.IO) { loadInstalledApps(context) }
@@ -188,6 +192,7 @@ fun AppPolicySheet(graph: AppGraph, profileId: String, config: WispConfig?, sche
         }
     }
     val options = remember(config) { policyTargetOptions(config, includeFollow = true, includeReject = false) }
+    val hasScopeRestriction = settings.perAppMode != com.wisp.core.compile.PerAppMode.ALL
 
     fun smartDirect(pkg: String) = scheme == Scheme.SMART && pkg in PolicyEngine.smartDirectApps
     SheetHeader(title = "应用分流", controller = controller)
@@ -198,34 +203,51 @@ fun AppPolicySheet(graph: AppGraph, profileId: String, config: WispConfig?, sche
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            RowAction("返回列表", { pickingPkg = "" })
+            RowAction("返回列表", { if (!busy) { pickingPkg = ""; opError = null } }, enabled = !busy)
         }
-        Text("为「${app?.label ?: pickingPkg}」选择去向", style = WispType.bodyStrong, color = c.ink)
-        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            com.wisp.app.feature.connections.AppIconBadge(icon = app?.icon, size = 32.dp)
+            Spacer(Modifier.width(10.dp))
+            Text(app?.label ?: pickingPkg, style = WispType.bodyStrong, color = c.ink, modifier = Modifier.weight(1f))
+            if (busy) com.wisp.app.ui.SmallSpinner(size = 16.dp)
+        }
         SheetPanel {
             options.forEachIndexed { i, option ->
-                if (i > 0 && (option.raw == PolicyTargets.PROXY || option.raw.startsWith("NODE:"))) {
-                    RowDivider(Modifier.padding(horizontal = 20.dp))
-                }
+                if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
                 SheetRow(
                     title = option.label,
-                    subtitle = if (option.raw == "FOLLOW" && smartDirect(pickingPkg)) "智能分流 · 直连" else option.sub,
+                    subtitle = when {
+                        option.raw == "FOLLOW" && smartDirect(pickingPkg) -> "智能分流 · 直连"
+                        option.raw == "FOLLOW" -> null
+                        else -> option.sub
+                    },
                     checked = current == option.raw,
-                    onClick = {
-                        scope.launch {
-                            val raw = option.raw.takeUnless { it == "FOLLOW" }
-                            if (graph.policyStore.setAppPolicy(profileId, pickingPkg, raw)) {
-                                graph.controller.markPolicyChanged()
-                                pickingPkg = ""
+                    onClick = if (busy) null else ({
+                        val raw = option.raw.takeUnless { it == "FOLLOW" }
+                        if (raw == policy.appPolicies[pickingPkg]) {
+                            pickingPkg = ""
+                        } else {
+                            busy = true
+                            opError = null
+                            scope.launch {
+                                val res = graph.controller.appPolicyCoordinator.setAppPolicy(profileId, pickingPkg, raw)
+                                busy = false
+                                if (res.ok) pickingPkg = "" else opError = res.message ?: "保存失败"
                             }
                         }
-                    },
+                    }),
                 )
             }
         }
-        SheetHint("代理范围外的应用不进入 VPN，始终直连。", top = 8)
+        if (opError != null) {
+            Text(opError!!, style = WispType.label, color = c.red, modifier = Modifier.padding(start = 4.dp, top = 8.dp))
+        }
+        if (hasScopeRestriction) SheetHint("代理范围外的应用不进入 VPN，始终直连。", top = 4)
     } else {
-        Column(Modifier.padding(horizontal = 16.dp)) {
+        Column(Modifier.padding(horizontal = 4.dp)) {
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
@@ -251,11 +273,12 @@ fun AppPolicySheet(graph: AppGraph, profileId: String, config: WispConfig?, sche
                 RowAction(
                     "恢复跟随",
                     { confirmReset = true },
-                    enabled = policy.appPolicies.isNotEmpty(),
+                    enabled = policy.appPolicies.isNotEmpty() && !busy,
+                    busy = busy,
                 )
             }
         }
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(6.dp))
         Panel(padding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
             when {
                 loading -> Text(
@@ -278,31 +301,61 @@ fun AppPolicySheet(graph: AppGraph, profileId: String, config: WispConfig?, sche
                 )
                 else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
                     itemsIndexed(shown, key = { _, app -> app.packageName }) { idx, app ->
-                        if (idx > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
-                        SheetRow(
-                            title = app.label,
-                            value = if (smartDirect(app.packageName) && app.packageName !in policy.appPolicies) {
-                                "智能分流 · 直连"
-                            } else appPolicyLabel(config, policy.appPolicies[app.packageName]),
-                            onClick = { pickingPkg = app.packageName },
-                        )
+                        if (idx > 0) RowDivider(Modifier.padding(start = 64.dp, end = 20.dp))
+                        val valueText = if (smartDirect(app.packageName) && app.packageName !in policy.appPolicies) {
+                            "智能直连"
+                        } else appPolicyLabel(config, policy.appPolicies[app.packageName])
+                        val isCustomized = app.packageName in policy.appPolicies
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = com.wisp.app.ui.WispRowMinHeight)
+                                .pressFeedback(onClick = { pickingPkg = app.packageName; opError = null })
+                                .padding(horizontal = 20.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            com.wisp.app.feature.connections.AppIconBadge(icon = app.icon, size = 32.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                app.label,
+                                style = WispType.bodyStrong,
+                                color = c.ink,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                valueText,
+                                style = WispType.value,
+                                color = if (isCustomized) c.accent else c.mid,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
         }
-        SheetHint("未指定的应用跟随规则；代理范围外的应用始终直连。", top = 8)
+        if (opError != null) {
+            Text(opError!!, style = WispType.label, color = c.red, modifier = Modifier.padding(start = 4.dp, top = 8.dp))
+        }
+        if (hasScopeRestriction) SheetHint("代理范围外的应用不进入 VPN，始终直连。", top = 4)
     }
 
     if (confirmReset) {
         WispAlert(
             title = "恢复全部跟随",
-            message = "将清除 ${policy.appPolicies.size} 个应用的单独策略，之后都按规则与其他策略决定去向。",
+            message = "将清除 ${policy.appPolicies.size} 个应用的单独策略，之后按当前分流方案处理。",
             confirmText = "恢复跟随",
             onConfirm = {
                 confirmReset = false
+                busy = true
+                opError = null
                 scope.launch {
-                    graph.policyStore.resetAppPolicies(profileId)
-                    graph.controller.markPolicyChanged()
+                    val res = graph.controller.appPolicyCoordinator.resetAll(profileId)
+                    busy = false
+                    if (!res.ok) opError = res.message ?: "恢复失败"
                 }
             },
             onDismiss = { confirmReset = false },

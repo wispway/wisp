@@ -143,6 +143,8 @@ object WispIcons {
     // ---- Actions & objects: same stroke weight and optical box ----
     val Back: ImageVector by lazy { outline("Back", "M14.6 5.2 L7.8 12 L14.6 18.8", autoMirror = true) }
     val Right: ImageVector by lazy { outline("Right", "M9.4 5.6 L15.8 12 L9.4 18.4", autoMirror = true) }
+    val ChevronDown: ImageVector by lazy { outline("ChevronDown", "M5.6 9.4 L12 15.8 L18.4 9.4") }
+    val ChevronUp: ImageVector by lazy { outline("ChevronUp", "M5.6 14.6 L12 8.2 L18.4 14.6") }
     val Down: ImageVector by lazy { outline("Down", "M12 4.2 V19.8", "M5.8 13.8 L12 20 L18.2 13.8") }
     val Up: ImageVector by lazy { outline("Up", "M12 19.8 V4.2", "M5.8 10.2 L12 4 L18.2 10.2") }
     val Close: ImageVector by lazy { outline("Close", "M6.4 6.4 L17.6 17.6", "M17.6 6.4 L6.4 17.6") }

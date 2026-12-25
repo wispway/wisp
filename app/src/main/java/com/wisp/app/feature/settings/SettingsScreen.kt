@@ -467,7 +467,7 @@ private fun AboutLine(label: String, value: String) {
 
 /** 代理范围 sheet: mode switch + searchable app list with bounded height. */
 @Composable
-private fun PerAppSheet(graph: com.wisp.app.AppGraph, settings: AppSettings, connected: Boolean, controller: SheetController) {
+internal fun PerAppSheet(graph: com.wisp.app.AppGraph, settings: AppSettings, connected: Boolean, controller: SheetController) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val c = LocalWispColors.current

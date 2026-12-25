@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.drawable.toBitmap
+import kotlin.math.roundToInt
 
 /** One launchable/visible app entry used by per-app scope and per-app policy lists. */
 data class AppEntry(
@@ -19,6 +20,8 @@ data class AppEntry(
 fun loadInstalledApps(context: Context): List<AppEntry> {
     val pm = context.packageManager
     val self = context.packageName
+    val px = (36f * runCatching { context.resources.displayMetrics.density }.getOrDefault(2f))
+        .roundToInt().coerceIn(72, 144)
     val result = mutableListOf<AppEntry>()
     runCatching {
         val installed = pm.getInstalledApplications(0)
@@ -26,7 +29,7 @@ fun loadInstalledApps(context: Context): List<AppEntry> {
             if (info.packageName == self) continue
             if (!info.enabled) continue
             val label = runCatching { pm.getApplicationLabel(info).toString() }.getOrDefault(info.packageName)
-            val icon = runCatching { info.loadIcon(pm).toBitmap(48, 48).asImageBitmap() }.getOrNull()
+            val icon = runCatching { info.loadIcon(pm).toBitmap(px, px).asImageBitmap() }.getOrNull()
             result += AppEntry(info.packageName, label, icon)
         }
     }

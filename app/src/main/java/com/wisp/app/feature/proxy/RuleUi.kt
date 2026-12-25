@@ -232,7 +232,7 @@ fun PersonalRuleSheet(
 
     SheetHeader(
         title = if (editing) "编辑个人规则" else "新建个人规则",
-        subtitle = if (fromConnection && !editing) "已按连接目标预填，保存后对新连接生效" else null,
+        subtitle = if (fromConnection && !editing) "已按连接目标预填" else null,
         controller = controller,
     )
     Panel(padding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
@@ -268,19 +268,21 @@ fun PersonalRuleSheet(
                     modifier = Modifier.weight(1f),
                 )
                 Icon(
-                    if (typePicking) WispIcons.Up else WispIcons.Down,
+                    if (typePicking) WispIcons.ChevronUp else WispIcons.ChevronDown,
                     contentDescription = if (typePicking) "收起匹配类型" else "选择匹配类型",
                     tint = c.mid,
-                    modifier = Modifier.width(22.dp),
+                    modifier = Modifier.width(20.dp),
                 )
             }
             if (typePicking) {
-                Panel(
-                    padding = androidx.compose.foundation.layout.PaddingValues(0.dp),
-                    modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp, bottom = 4.dp)
+                        .clip(RoundedCornerShape(14.dp)),
                 ) {
                     ruleTypes.forEachIndexed { i, (t, label) ->
-                        if (i > 0) RowDivider(Modifier.padding(horizontal = 14.dp))
+                        if (i > 0) RowDivider(Modifier.padding(horizontal = 12.dp))
                         SheetRow(
                             title = label,
                             checked = type == t,
@@ -339,19 +341,21 @@ fun PersonalRuleSheet(
                     modifier = Modifier.weight(1f),
                 )
                 Icon(
-                    if (picking) WispIcons.Up else WispIcons.Down,
+                    if (picking) WispIcons.ChevronUp else WispIcons.ChevronDown,
                     contentDescription = if (picking) "收起去向" else "选择去向",
                     tint = c.mid,
-                    modifier = Modifier.width(22.dp),
+                    modifier = Modifier.width(20.dp),
                 )
             }
             if (picking) {
-                Panel(
-                    padding = androidx.compose.foundation.layout.PaddingValues(0.dp),
-                    modifier = Modifier.padding(top = 4.dp),
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp)
+                        .clip(RoundedCornerShape(14.dp)),
                 ) {
                     options.forEachIndexed { i, option ->
-                        if (i > 0) RowDivider(Modifier.padding(horizontal = 14.dp))
+                        if (i > 0) RowDivider(Modifier.padding(horizontal = 12.dp))
                         val selected = option.raw == target
                         SheetRow(
                             title = option.label,
