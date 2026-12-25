@@ -1,35 +1,34 @@
 # Wisp
 
-Wisp 是一款个人自用的 Android 代理客户端，基于 sing-box。导入自己的节点或订阅后，可一键测试所有来源、切换节点、按应用分流，并从连接页调整策略、核对新请求的实际出口。
+Wisp 是一款基于 sing-box 的 Android 代理客户端，面向日常稳定使用与清晰可控的个人分流。
 
-**v0.9.0 · 构建 16** ｜ Android 8.0+ · ARM64 · 简体中文。已完成本地审计修复，待真机验收。安装包位置、校验值和验证范围见 [交接](docs/HANDOFF.md)。
+**v1.0.0 · 构建 17** ｜ Android 8.0+ · ARM64 · 简体中文 · 正式签名。安装包位置、校验值和验证范围见 [交接](docs/HANDOFF.md)，正式签名与迁移流程见 [发布指南](docs/RELEASE.md)。
 
-- 支持 Clash 订阅、分享链接和 Wisp JSON，更新失败保留可用配置。
-- 全局路由可选规则、全局或直连。个人规则和应用分流可设为通用，也可只对当前配置生效。支持规则自检、临时例外和可选广告过滤。
-- 换机时可在「设置 → 个人策略迁移」单独导出分流与广告拦截设置，在新设备预览后合并或替换。
-- 不提供节点或账号服务，不接入遥测。真实配置、订阅地址和签名文件不入库。
+- **统一导入与分享**：支持扫码、相册识图、订阅地址、剪贴板、本地文件与 Android 系统分享，自动识别配置与个人策略备份，重复导入自动提醒，支持单节点生成二维码与复制分享链接。
+- **连接与日常控制**：支持 5 / 15 / 30 分钟临时暂停并自动恢复，通知栏与快捷磁贴可一键切模式、暂停或断开，并诚实区分 VPN 开启与代理实际可用状态。
+- **个人分流与外部规则集**：支持通用与单配置两层个人规则、按应用查看与就地改分流、广告拦截、个人策略独立备份恢复，以及可按需添加的外部远程规则集（支持 `.srs` 与 Clash 规则，失败保留旧缓存）。
+- **隐私与本机优先**：不内置任何节点或账号，不上传配置、凭据或使用记录。
 
-## 开发入口
+## 文档
 
-从 [交接](docs/HANDOFF.md) 开始。本版个人策略迁移的需求和验收见 [PRD §3.11](docs/PRD.md) 和 [契约 §16](docs/CONTRACT.md)，按需查 [工程约定](docs/ARCH.md) 和 [决策记录](docs/DECISIONS.md)。`app/` 是 Android 应用，`core/` 负责配置、规则和编译。
+- [交接与验收记录](docs/HANDOFF.md)
+- [正式发布与签名指南](docs/RELEASE.md)
+- [需求文档](docs/PRD.md) · [验收契约](docs/CONTRACT.md) · [工程约定](docs/ARCH.md) · [决策记录](docs/DECISIONS.md)
 
 ## 构建与安装
 
-要求：JDK 21、Android SDK（compileSdk/targetSdk 35）、Gradle Wrapper（仓库自带）。验收包仅打包 `arm64-v8a`。
+要求 JDK 21、Android SDK（compileSdk / targetSdk 35）与仓库自带 Gradle Wrapper。
 
 ```bash
-# 1. 获取并校验固定版本的第三方预编译 AAR（sing-box/libbox 1.14.10，来源见 CONTRACT §5）
+# 1. 获取并校验固定版本 libbox.aar（sing-box 1.14.10）
 bash scripts/fetch-libbox.sh
 
-# 2. 测试、检查并打包（release 使用测试签名，尚未正式发布）
-./gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
-
-# 3. 可直接在 ARM64 手机上打开 APK 覆盖安装，或用 ADB 安装
-adb install -r app/build/outputs/apk/release/app-release.apk
+# 2. 单测、静态检查与正式签名打包（需已配置 keystore.properties 或 WISP_* 环境变量）
+./gradlew -PwispRequireReleaseSigning :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
 ```
 
-Windows PowerShell 用 `.\gradlew.bat` 代替 `./gradlew`。CI 执行相同的单测和 lint，打包 `:app:assembleDebug`。x86_64 模拟器用 `./gradlew -PwispEmulator :app:assembleDebug`，该参数不改变 release 的 ABI。候选包为 Android Debug 证书 v2 测试签名；当前候选包与校验值见 [交接](docs/HANDOFF.md)。
+Windows PowerShell 用 `.\gradlew.bat` 代替 `./gradlew`。未配置正式签名时去掉 `-PwispRequireReleaseSigning` 即可使用本地测试签名构建。x86_64 模拟器调试使用 `-PwispEmulator :app:assembleDebug`（不影响 release 仅保留 `arm64-v8a`）。
 
 ## 许可
 
-[GPL-3.0](LICENSE)。分发安装包时提供对应版本的完整源码、依赖版本和构建说明。
+[GPL-3.0](LICENSE)。分发安装包时同步提供对应版本源码、依赖版本与构建说明。

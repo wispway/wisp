@@ -1,0 +1,60 @@
+# Wisp 正式发布与签名指南
+
+本文档记录 Wisp `v1.0.0` 及后续版本的正式发布签名、升级迁移与验收流程。
+
+## 1. 正式签名配置
+
+Release 构建在 `app/build.gradle.kts` 中支持两种正式签名配置来源（优先读取本地 `keystore.properties`，其次读取环境变量）：
+
+1. 项目根目录创建 `keystore.properties`（已加入 `.gitignore`，严禁提交到 Git）：
+
+```properties
+storeFile=.local/signing/wisp-release.jks
+storePassword=<keystore-password>
+keyAlias=wisp-release
+keyPassword=<key-password>
+```
+
+2. 或通过环境变量传入：
+
+- `WISP_STORE_FILE`
+- `WISP_STORE_PASSWORD`
+- `WISP_KEY_ALIAS`
+- `WISP_KEY_PASSWORD`
+
+未配置正式签名时，本地和 CI 默认回退到 Debug 签名以保持可构建；在执行正式发布打包时，请始终携带 `-PwispRequireReleaseSigning`，缺少正式签名将直接中止构建。
+
+## 2. 标准发布命令
+
+需要 JDK 21、Android SDK 35 以及固定版本 `app/libs/libbox.aar`（`sing-box 1.14.10`）：
+
+```powershell
+$env:JAVA_HOME = 'C:\Program Files\Eclipse Adoptium\jdk-21.0.12.101-hotspot'
+$env:Path = "$env:JAVA_HOME\bin;$env:Path"
+
+.\gradlew.bat --offline --no-daemon --max-workers=4 -PwispRequireReleaseSigning `
+  :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleRelease --console=plain
+```
+
+构建后核验发布包（包名、版本号、仅 `arm64-v8a`、正式证书 v2/v3 签名与 SHA-256）：
+
+```powershell
+$apk = 'app\build\outputs\apk\release\app-release.apk'
+apksigner verify --verbose --print-certs $apk
+aapt2 dump badging $apk
+Get-FileHash $apk -Algorithm SHA256
+```
+
+## 3. 从测试版迁移到 v1.0.0 正式签名（仅需一次）
+
+`v0.9.0` 及之前版本使用 Android Debug 测试签名，`v1.0.0` 起启用独立正式签名，Android 不允许不同签名直接覆盖安装。首次升级按以下四步操作，后续所有正式版本均可直接覆盖安装：
+
+1. 在旧版 Wisp 的「配置」页导出需要保留的本地配置（订阅保留好地址即可）。
+2. 在旧版 Wisp 的「设置 → 个人策略迁移」导出个人策略备份（文件或复制文本）。
+3. 卸载旧测试版 Wisp，安装 `v1.0.0` 正式签名 APK。
+4. 导入配置与个人策略备份即可完整恢复。
+
+## 4. 密钥保管提醒
+
+- 正式签名密钥位于本机 `.local/signing/wisp-release.jks`，配合根目录 `keystore.properties` 使用，两者均被 `.gitignore` 忽略且不会进入 Git 历史。
+- 请及时将 `.local/signing/wisp-release.jks` 与对应口令加密备份到离机位置；一旦丢失，后续版本将无法覆盖安装。
