@@ -71,10 +71,10 @@ class WispVpnService : VpnService() {
         }
     }
 
-    fun shutdownService() {
+    fun shutdownService(cancelNotification: Boolean = true) {
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         runCatching { stopSelf() }
-        graph.notifications.cancel()
+        if (cancelNotification) graph.notifications.cancel()
     }
 
     fun stopSelfSafely() {

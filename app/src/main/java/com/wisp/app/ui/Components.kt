@@ -848,10 +848,33 @@ fun PowerToggle(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    tone: StatusTone = if (checked) StatusTone.ACCENT else StatusTone.NEUTRAL,
 ) {
     val c = LocalWispColors.current
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val bg = when (tone) {
+        StatusTone.ACCENT -> c.focus
+        StatusTone.WARN -> c.warnBg
+        StatusTone.DANGER -> c.redBg
+        StatusTone.NEUTRAL -> c.panel
+    }
+    val fg = when (tone) {
+        StatusTone.ACCENT -> c.accent
+        StatusTone.WARN -> c.warn
+        StatusTone.DANGER -> c.red
+        StatusTone.NEUTRAL -> c.ink
+    }
+    val border = when (tone) {
+        StatusTone.ACCENT -> c.accent.copy(alpha = 0.24f)
+        StatusTone.WARN -> c.warn.copy(alpha = 0.28f)
+        StatusTone.DANGER -> c.red.copy(alpha = 0.28f)
+        StatusTone.NEUTRAL -> c.cardBorder
+    }
     Pressable(
-        onClick = onClick,
+        onClick = {
+            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+            onClick()
+        },
         enabled = enabled,
         role = Role.Switch,
         checked = checked,
@@ -865,18 +888,18 @@ fun PowerToggle(
             modifier = Modifier
                 .heightIn(min = 40.dp)
                 .clip(capsuleShape)
-                .background(if (checked) c.focus else c.panel)
-                .border(0.5.dp, if (checked) c.accent.copy(alpha = 0.24f) else c.cardBorder, capsuleShape)
+                .background(bg)
+                .border(0.5.dp, border, capsuleShape)
                 .padding(start = 11.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            StatusDot(tone = if (checked) StatusTone.ACCENT else StatusTone.NEUTRAL, size = 6.dp)
+            StatusDot(tone = tone, size = 6.dp)
             Spacer(Modifier.width(7.dp))
             Text(
                 status,
                 style = WispType.label,
                 fontWeight = FontWeight.SemiBold,
-                color = if (checked) c.accent else c.ink,
+                color = fg,
                 maxLines = 1,
                 modifier = Modifier.padding(end = 9.dp),
             )

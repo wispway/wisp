@@ -186,14 +186,15 @@ class MaintenanceNotification(private val context: Context) {
             context, 2, open,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val title = "${trigger.message} · $profileName"
+        val title = "${trigger.message}  $profileName"
         val text = if (trigger.kind == "expiry") {
-            "在「配置」中更新订阅或检查套餐。当前连接不受影响。"
+            "可在配置页更新订阅或检查套餐，当前连接不受影响"
         } else {
-            "可在「配置」中更新订阅用量。当前连接不受影响。"
+            "可在配置页更新订阅用量，当前连接不受影响"
         }
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
+            .setColor(0xFF0A6CFF.toInt())
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))

@@ -9,11 +9,16 @@ import android.content.Intent
 import androidx.core.app.NotificationCompat
 import com.wisp.app.R
 import com.wisp.app.ui.MainActivity
+import com.wisp.core.compile.ProxyMode
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class ConnectionNotification(private val context: Context) {
     companion object {
         const val CHANNEL_ID = "wisp_connection"
         const val NOTIFICATION_ID = 1001
+        private const val BRAND_COLOR = 0xFF0A6CFF.toInt()
     }
 
     private val manager = context.getSystemService(NotificationManager::class.java)
@@ -39,17 +44,23 @@ class ConnectionNotification(private val context: Context) {
         )
     }
 
-    private fun disconnectIntent(): PendingIntent {
-        val intent = Intent(context, WispVpnService::class.java).setAction(WispVpnService.ACTION_DISCONNECT)
-        return PendingIntent.getService(
-            context, 1, intent,
+    private fun actionIntent(requestCode: Int, action: String): PendingIntent {
+        val intent = Intent(context, NotificationActionReceiver::class.java).setAction(action)
+        return PendingIntent.getBroadcast(
+            context, requestCode, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
     }
 
-    fun build(title: String, text: String): Notification =
-        NotificationCompat.Builder(context, CHANNEL_ID)
+    fun build(
+        title: String,
+        text: String,
+        mode: ProxyMode? = null,
+        connected: Boolean = false,
+    ): Notification {
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
+            .setColor(BRAND_COLOR)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
@@ -59,14 +70,62 @@ class ConnectionNotification(private val context: Context) {
             .setShowWhen(false)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+        if (connected && mode != null && mode != ProxyMode.DIRECT) {
+            val switchLabel = if (mode == ProxyMode.RULE) "切至全局" else "切至规则"
+            builder.addAction(
+                R.drawable.ic_stat_mode,
+                switchLabel,
+                actionIntent(11, NotificationActionReceiver.ACTION_TOGGLE_MODE),
+            )
+            builder.addAction(
+                R.drawable.ic_stat_pause,
+                "暂停 15 分",
+                actionIntent(12, NotificationActionReceiver.ACTION_PAUSE_15M),
+            )
+        }
+        builder.addAction(
+            R.drawable.ic_stat_close,
+            context.getString(R.string.action_disconnect),
+            actionIntent(10, NotificationActionReceiver.ACTION_DISCONNECT),
+        )
+        return builder.build()
+    }
+
+    fun buildConnecting(): Notification = build("正在连接…", "准备内核与代理通道")
+
+    fun buildPaused(untilMs: Long, profileName: String?): Notification {
+        val clock = SimpleDateFormat("HH:mm", Locale.US).format(Date(untilMs))
+        val text = buildString {
+            if (!profileName.isNullOrBlank()) append(profileName).append("  ")
+            append("将于 ").append(clock).append(" 自动恢复")
+        }
+        return NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(BRAND_COLOR)
+            .setContentTitle("已暂停代理")
+            .setContentText(text)
+            .setContentIntent(contentIntent())
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .addAction(
+                R.drawable.ic_stat_play,
+                "立即恢复",
+                actionIntent(13, NotificationActionReceiver.ACTION_RESUME_PAUSE),
+            )
             .addAction(
                 R.drawable.ic_stat_close,
-                context.getString(R.string.action_disconnect),
-                disconnectIntent(),
+                "取消暂停",
+                actionIntent(14, NotificationActionReceiver.ACTION_CANCEL_PAUSE),
             )
             .build()
+    }
 
-    fun buildConnecting(): Notification = build("正在连接…", "正在准备内核与 VPN 隧道")
+    fun showPaused(untilMs: Long, profileName: String?) {
+        runCatching { manager?.notify(NOTIFICATION_ID, buildPaused(untilMs, profileName)) }
+    }
 
     fun cancel() {
         manager?.cancel(NOTIFICATION_ID)

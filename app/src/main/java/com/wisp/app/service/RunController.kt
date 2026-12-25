@@ -105,6 +105,8 @@ class RunController(
     private val networkClock: () -> Long = { System.currentTimeMillis() },
     private val groupStrategyStore: GroupStrategyStore? = null,
     private val temporaryRuleStore: com.wisp.app.data.TemporaryRuleStore? = null,
+    private val pauseScheduler: PauseScheduler? = null,
+    private val customRuleSetService: com.wisp.app.data.CustomRuleSetService? = null,
 ) : CoreEventListener {
     private val _state = MutableStateFlow(RunState())
     val state: StateFlow<RunState> = _state.asStateFlow()
@@ -134,6 +136,7 @@ class RunController(
     private val picks = PickExecutor(scope)
     private var transitionJob: Job? = null
     private var cleanupJob: Job? = null
+    private var pauseJob: Job? = null
     @Volatile private var active: ActiveSession? = null
     private var pendingConnect: PendingConnect? = null
     @Volatile private var sessionEpoch = 0L
@@ -569,6 +572,7 @@ class RunController(
             val activeTemp = temporaryRuleStore?.activeFor(profileId).orEmpty()
             val previous = repository.exposePolicyStore().current()
             val affectsAll = previous.adSettings != candidateState.adSettings ||
+                previous.customRuleSets != candidateState.customRuleSets ||
                 previous.global.personalRules != candidateState.global.personalRules ||
                 previous.policyFor(profileId).personalRules != candidateState.policyFor(profileId).personalRules
             val compiled = try {
@@ -579,6 +583,7 @@ class RunController(
                     adSettings = candidateState.adSettings,
                     temporaryRules = activeTemp,
                     globalPolicy = candidateState.global,
+                    customRuleSets = candidateState.customRuleSets,
                 )
             } catch (ce: CancellationException) {
                 throw ce
@@ -684,7 +689,13 @@ class RunController(
         scope.launch {
             _state.map { s ->
                 if (s.phase != ConnPhase.CONNECTING && s.phase != ConnPhase.CONNECTED) null
-                else NotificationContent(s.phase, s.activeMode ?: s.mode, s.runningProfileName, resolveActualNode(s))
+                else NotificationContent(
+                    s.phase,
+                    s.activeMode ?: s.mode,
+                    s.runningProfileName,
+                    resolveActualNode(s),
+                    s.connectionHealth(),
+                )
             }.distinctUntilChanged().collect { content ->
                 if (content != null) updateNotification(content)
             }
@@ -773,13 +784,96 @@ class RunController(
     // ---------------------------------------------------------------- public UI actions
 
     fun toggleConnection(origin: Origin = Origin.UI) {
-        when (_state.value.phase) {
-            ConnPhase.CONNECTED, ConnPhase.CONNECTING -> disconnect()
-            ConnPhase.DISCONNECTED -> requestConnect(origin)
+        val current = _state.value
+        when {
+            current.isPaused -> resumeFromPause()
+            current.phase == ConnPhase.CONNECTED || current.phase == ConnPhase.CONNECTING -> disconnect()
+            else -> requestConnect(origin)
         }
     }
 
+    /** Temporarily pauses proxy interception and schedules automatic reconnection after [durationMs]. */
+    fun pauseConnection(durationMs: Long) {
+        if (durationMs <= 0L) return
+        val current = _state.value
+        if (current.phase != ConnPhase.CONNECTED && current.phase != ConnPhase.CONNECTING) return
+        clearPauseState(cancelNotification = false)
+        val untilMs = networkClock() + durationMs
+        val profileName = active?.profile?.config?.name ?: current.runningProfileName
+        recoveryCoordinator?.onSessionCancelled()
+        endTemporarySession()
+        val session = active
+        sessionEpoch++
+        pendingConnect = null
+        serviceAwait?.let { it.deferred.cancel() }
+        serviceAwait = null
+        val job = transitionJob
+        transitionJob = null
+        job?.cancel()
+        active = null
+        session?.timeoutJob?.cancel()
+        val svc = session?.service ?: liveService
+        speedTester.endSession()
+        connections.clear()
+        resetToDisconnected(pausedUntilMs = untilMs, pauseProfileName = profileName)
+        logStore.add(LogStore.LEVEL_INFO, "已暂停代理 ${PauseDurations.formatRemaining(durationMs)}")
+        scheduleCleanup(svc, session, keepPauseNotification = true, pauseUntilMs = untilMs, pauseProfileName = profileName)
+        pauseScheduler?.schedule(durationMs)
+        pauseJob = scope.launch {
+            delay(durationMs)
+            onPauseDeadlineReached()
+        }
+    }
+
+    fun resumeFromPause() {
+        if (!_state.value.isPaused) return
+        clearPauseState(cancelNotification = true)
+        logStore.add(LogStore.LEVEL_INFO, "正在恢复代理连接")
+        requestConnect(Origin.UI)
+    }
+
+    fun onPauseDeadlineReached() {
+        val until = _state.value.pausedUntilMs ?: return
+        if (_state.value.phase != ConnPhase.DISCONNECTED) {
+            clearPauseState(cancelNotification = false)
+            return
+        }
+        val remaining = until - networkClock()
+        if (remaining > 1_000L) {
+            pauseJob?.cancel()
+            pauseJob = scope.launch {
+                delay(remaining)
+                onPauseDeadlineReached()
+            }
+            return
+        }
+        clearPauseState(cancelNotification = true)
+        if (VpnService.prepare(app) != null) {
+            logStore.add(LogStore.LEVEL_WARN, "定时恢复需要重新授权 VPN")
+            return
+        }
+        logStore.add(LogStore.LEVEL_INFO, "暂停结束，正在自动恢复连接")
+        requestConnect(Origin.UI)
+    }
+
+    fun cancelPause() {
+        if (!_state.value.isPaused) return
+        clearPauseState(cancelNotification = true)
+        logStore.add(LogStore.LEVEL_INFO, "已取消定时恢复")
+    }
+
+    private fun clearPauseState(cancelNotification: Boolean) {
+        pauseJob?.cancel()
+        pauseJob = null
+        pauseScheduler?.cancel()
+        if (_state.value.pausedUntilMs != null) {
+            _state.update { it.copy(pausedUntilMs = null, pauseProfileName = null) }
+        }
+        if (cancelNotification) notifications.cancel()
+    }
+
     fun requestConnect(origin: Origin = Origin.UI) {
+        if (_state.value.isPaused) clearPauseState(cancelNotification = true)
         if (_state.value.phase != ConnPhase.DISCONNECTED) return
         if (transitionJob?.isActive == true) return
         transitionJob = scope.launch {
@@ -825,6 +919,8 @@ class RunController(
     }
 
     fun disconnect() {
+        val wasPaused = _state.value.isPaused
+        clearPauseState(cancelNotification = wasPaused)
         recoveryCoordinator?.onSessionCancelled()
         endTemporarySession()
         val session = active
@@ -850,7 +946,13 @@ class RunController(
         scheduleCleanup(svc, session)
     }
 
-    private fun scheduleCleanup(service: WispVpnService?, session: ActiveSession?) {
+    private fun scheduleCleanup(
+        service: WispVpnService?,
+        session: ActiveSession?,
+        keepPauseNotification: Boolean = false,
+        pauseUntilMs: Long? = null,
+        pauseProfileName: String? = null,
+    ) {
         val job = scope.launch {
             withContext(NonCancellable) {
                 gate.withLock {
@@ -860,7 +962,10 @@ class RunController(
                     val svc = service ?: liveService
                     if (svc != null) {
                         svc.closeTun()
-                        svc.shutdownService()
+                        svc.shutdownService(cancelNotification = !keepPauseNotification)
+                    }
+                    if (keepPauseNotification && pauseUntilMs != null && _state.value.pausedUntilMs == pauseUntilMs) {
+                        notifications.showPaused(pauseUntilMs, pauseProfileName)
                     }
                     session?.timeoutJob?.cancel()
                 }
@@ -947,6 +1052,61 @@ class RunController(
                 }
             }
         }
+    }
+
+    /** Saves and immediately downloads a new or edited custom remote rule-set (keeps cache on failure). */
+    suspend fun saveAndUpdateCustomRuleSet(
+        profileId: String?,
+        ruleSet: com.wisp.core.policy.CustomRuleSet,
+    ): Pair<Boolean, String?> {
+        val svc = customRuleSetService ?: return false to "规则集服务不可用"
+        val fetched = when (val res = svc.fetchAndCache(ruleSet)) {
+            is com.wisp.app.data.CustomRuleSetService.FetchOutcome.Updated -> res.updated to null
+            is com.wisp.app.data.CustomRuleSetService.FetchOutcome.KeptCache -> res.updated to "更新失败，已沿用缓存（${res.reason}）"
+            is com.wisp.app.data.CustomRuleSetService.FetchOutcome.Failed -> return false to res.reason
+        }
+        val outcome = policyCoordinator.upsertCustomRuleSet(profileId, fetched.first)
+        if (!outcome.ok) return false to (outcome.message ?: "规则集保存失败")
+        return true to fetched.second
+    }
+
+    /** Refreshes one or all custom remote rule-sets; keeps prior cache intact when fetch fails. */
+    suspend fun refreshCustomRuleSets(
+        profileId: String? = null,
+        onlyIds: Set<String>? = null,
+        onlyAuto: Boolean = false,
+    ): Pair<Int, Int> {
+        val svc = customRuleSetService ?: return 0 to 0
+        val current = repository.exposePolicyStore().customRuleSets()
+        val targets = current.filter { rs ->
+            (onlyIds == null || rs.id in onlyIds) &&
+                (!onlyAuto || (rs.enabled && rs.autoUpdate)) &&
+                (profileId == null || rs.profileId == null || rs.profileId == profileId)
+        }
+        var okCount = 0
+        var failCount = 0
+        for (rs in targets) {
+            when (val res = svc.fetchAndCache(rs)) {
+                is com.wisp.app.data.CustomRuleSetService.FetchOutcome.Updated -> {
+                    val saved = policyCoordinator.upsertCustomRuleSet(profileId ?: rs.profileId, res.updated)
+                    if (saved.ok) okCount++ else failCount++
+                }
+                is com.wisp.app.data.CustomRuleSetService.FetchOutcome.KeptCache -> {
+                    policyCoordinator.upsertCustomRuleSet(profileId ?: rs.profileId, res.updated)
+                    failCount++
+                }
+                is com.wisp.app.data.CustomRuleSetService.FetchOutcome.Failed -> {
+                    failCount++
+                }
+            }
+        }
+        return okCount to failCount
+    }
+
+    suspend fun deleteCustomRuleSet(ruleSetId: String): com.wisp.app.service.policy.PolicyTransactionCoordinator.Outcome {
+        val out = policyCoordinator.deleteCustomRuleSet(ruleSetId)
+        if (out.ok) customRuleSetService?.deleteCache(ruleSetId)
+        return out
     }
 
     /** Clears a one-shot banner once it has been shown, so activity recreation does not replay it. */
@@ -1110,6 +1270,7 @@ class RunController(
                 }
             }
         }
+        runCatching { refreshCustomRuleSets(profileId = profileId, onlyAuto = true) }
     }
 
     /** Saves one profile's auto-update plan, replacing its single scheduled job. */
@@ -1554,7 +1715,9 @@ class RunController(
         if (repository.index.value.currentId == id) disconnectAndWait()
         gate.withLock {
             check(active?.profile?.summary?.id != id) { "配置正在使用中" }
+            val removedSets = repository.exposePolicyStore().customRuleSets().filter { it.profileId == id }
             val next = repository.deleteProfile(id)
+            runCatching { removedSets.forEach { customRuleSetService?.deleteCache(it.id) } }
             runCatching { groupStrategyStore?.clearForProfile(id) }
             runCatching { temporaryRuleStore?.clearForProfile(id) }
             val prefs = maintenanceStore.get(id)
@@ -1963,7 +2126,12 @@ class RunController(
         }
     }
 
-    private fun resetToDisconnected(error: UiError? = null, banner: String? = null) {
+    private fun resetToDisconnected(
+        error: UiError? = null,
+        banner: String? = null,
+        pausedUntilMs: Long? = null,
+        pauseProfileName: String? = null,
+    ) {
         val s = _state.value
         settleUsage()
         clearTraffic()
@@ -1983,6 +2151,8 @@ class RunController(
             updates = s.updates,
             appliedEffective = null,
             recovery = recoveryCoordinator?.state?.value ?: s.recovery,
+            pausedUntilMs = pausedUntilMs,
+            pauseProfileName = pauseProfileName,
         )
     }
 
@@ -2441,17 +2611,33 @@ class RunController(
         val mode: ProxyMode,
         val profileName: String?,
         val nodeName: String?,
+        val health: ConnectionHealth,
     )
 
     private fun updateNotification(content: NotificationContent) {
         val svc = active?.service ?: return
         val modeLabel = content.mode.label()
         val profile = content.profileName ?: "未选择配置"
-        val title = if (content.phase == ConnPhase.CONNECTING) "正在连接…（${modeLabel}模式）" else "已连接 · ${modeLabel}模式"
+        val title = when {
+            content.phase == ConnPhase.CONNECTING -> "正在连接…  ${modeLabel}模式"
+            content.health == ConnectionHealth.WAITING_NETWORK -> "无网络  ${modeLabel}模式"
+            content.health == ConnectionHealth.RECOVERING -> "正在恢复连接…"
+            content.health == ConnectionHealth.PROXY_UNREACHABLE -> "代理不可用  ${modeLabel}模式"
+            else -> "已连接  ${modeLabel}模式"
+        }
         val text = buildString {
             append(profile)
-            if (content.nodeName != null) append(" · ").append(content.nodeName)
+            if (content.nodeName != null) append("  ").append(content.nodeName)
         }
-        runCatching { svc.updateNotification(notifications.build(title, text)) }
+        runCatching {
+            svc.updateNotification(
+                notifications.build(
+                    title = title,
+                    text = text,
+                    mode = content.mode,
+                    connected = content.phase == ConnPhase.CONNECTED,
+                ),
+            )
+        }
     }
 }

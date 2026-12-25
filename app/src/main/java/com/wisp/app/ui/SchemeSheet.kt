@@ -1,29 +1,37 @@
 package com.wisp.app.ui
 
-import androidx.compose.ui.Modifier
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wisp.app.AppGraph
 import com.wisp.app.service.ConnPhase
+import com.wisp.app.service.PauseDurations
 import com.wisp.app.service.label
 import com.wisp.core.compile.ProxyMode
 import com.wisp.core.policy.Scheme
 
 @Composable
 fun RoutingSheet(graph: AppGraph, profileId: String, controller: SheetController) {
+    val c = LocalWispColors.current
     val state by graph.controller.state.collectAsStateWithLifecycle()
     val index by graph.repository.index.collectAsStateWithLifecycle()
     val live = state.phase == ConnPhase.CONNECTED
+    var pauseExpanded by remember { mutableStateOf(false) }
+
     SheetHeader(title = "全局路由", controller = controller)
     SheetPanel {
         ProxyMode.entries.forEachIndexed { i, mode ->
-            if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
+            if (i > 0) InsetDivider(16.dp)
             SheetRow(
                 title = mode.label(),
-                subtitle = if (mode == ProxyMode.DIRECT && state.phase != ConnPhase.DISCONNECTED) "将断开 VPN" else null,
+                subtitle = if (mode == ProxyMode.DIRECT && state.phase != ConnPhase.DISCONNECTED) "将断开代理连接" else null,
                 checked = state.mode == mode,
                 onClick = {
                     controller.close()
@@ -35,10 +43,10 @@ fun RoutingSheet(graph: AppGraph, profileId: String, controller: SheetController
             val saved = index.profiles.firstOrNull { it.id == profileId }?.scheme
             val current = Scheme.normalize(state.appliedPolicy?.scheme?.takeIf { live } ?: saved)
             val auto = live && state.recovery.appliedOverrideScheme != null
-            RowDivider(Modifier.padding(horizontal = 20.dp))
+            InsetDivider(16.dp)
             WispRow(
                 title = "分流方案",
-                value = Scheme.label(current) + if (auto) " · 自动" else "",
+                value = Scheme.label(current) + if (auto) "  自动" else "",
                 onClick = {
                     controller.replace(SheetSpec("home-scheme") { ctl ->
                         SchemeSheet(current, reload = live, onSelect = { chosen ->
@@ -50,23 +58,50 @@ fun RoutingSheet(graph: AppGraph, profileId: String, controller: SheetController
             )
         }
     }
+
+    if (live) {
+        Spacer(Modifier.height(12.dp))
+        SheetPanel {
+            WispRow(
+                title = "暂停代理",
+                value = if (pauseExpanded) null else "定时自动恢复",
+                leading = { RowIconBadge(WispIcons.Pause, tint = c.warn, containerColor = c.warnBg) },
+                chevron = !pauseExpanded,
+                onClick = { pauseExpanded = !pauseExpanded },
+            )
+            if (pauseExpanded) {
+                PauseDurations.presets.forEach { (label, durationMs) ->
+                    InsetDivider(56.dp)
+                    SheetRow(
+                        title = "暂停 $label",
+                        subtitle = "$label 后自动恢复连接",
+                        onClick = {
+                            controller.close()
+                            graph.controller.pauseConnection(durationMs)
+                        },
+                    )
+                }
+            }
+        }
+    }
 }
 
 /** Rule-mode scheme chooser shared by home and proxy pages: exactly three schemes. */
 @Composable
 fun SchemeSheet(current: String, reload: Boolean, onSelect: (String) -> Unit, controller: SheetController) {
     SheetHeader(
-        title = "规则分流", controller = controller,
-        subtitle = if (reload) "切换可能中断当前连接" else null,
+        title = "分流方案",
+        controller = controller,
+        subtitle = if (reload) "切换会重新加载连接" else null,
     )
     SheetPanel {
         val entries = listOf(
-            Scheme.SMART to "局域网、国内直连，其余代理",
-            Scheme.ORIGINAL to "沿用配置中的规则和默认去向",
-            Scheme.PROXY_ONLY to "仅代理指定流量，其余直连",
+            Scheme.SMART to "局域网与国内直连，其余代理",
+            Scheme.ORIGINAL to "沿用配置自带规则",
+            Scheme.PROXY_ONLY to "仅指定流量走代理，其余直连",
         )
         entries.forEachIndexed { i, (value, desc) ->
-            if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
+            if (i > 0) InsetDivider(16.dp)
             SheetRow(
                 title = Scheme.label(value),
                 subtitle = desc,

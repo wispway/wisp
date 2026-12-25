@@ -15,7 +15,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
-/** Quick settings tile sharing the same RunController state as home and notifications (FR-11). */
+/** Quick settings tile sharing RunController state, honest reachability and pause status. */
 class WispTileService : TileService() {
     private val graph get() = (application as WispApplication).graph
     private var scope: CoroutineScope? = null
@@ -38,26 +38,40 @@ class WispTileService : TileService() {
 
     private fun updateTile() {
         val tile = qsTile ?: return
-        val phase = graph.controller.state.value.phase
-        tile.state = when (phase) {
-            ConnPhase.CONNECTED -> Tile.STATE_ACTIVE
-            ConnPhase.CONNECTING -> Tile.STATE_UNAVAILABLE
-            ConnPhase.DISCONNECTED -> Tile.STATE_INACTIVE
+        val s = graph.controller.state.value
+        val health = s.connectionHealth()
+        tile.state = when {
+            s.phase == ConnPhase.CONNECTED -> Tile.STATE_ACTIVE
+            s.phase == ConnPhase.CONNECTING -> Tile.STATE_UNAVAILABLE
+            else -> Tile.STATE_INACTIVE
         }
         tile.label = "Wisp"
-        tile.contentDescription = when (phase) {
-            ConnPhase.CONNECTED -> "Wisp 已连接，点击断开"
-            ConnPhase.CONNECTING -> "Wisp 正在连接"
-            ConnPhase.DISCONNECTED -> "Wisp 未连接，点击连接"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            tile.subtitle = when {
+                s.isPaused -> "已暂停"
+                s.phase == ConnPhase.CONNECTING -> "连接中"
+                s.phase == ConnPhase.CONNECTED && health == ConnectionHealth.WAITING_NETWORK -> "无网络"
+                s.phase == ConnPhase.CONNECTED && health == ConnectionHealth.PROXY_UNREACHABLE -> "代理不可用"
+                s.phase == ConnPhase.CONNECTED && health == ConnectionHealth.RECOVERING -> "恢复中"
+                s.phase == ConnPhase.CONNECTED -> s.activeMode?.label() ?: "已连接"
+                else -> "未连接"
+            }
+        }
+        tile.contentDescription = when {
+            s.isPaused -> "Wisp 已暂停，点击恢复"
+            s.phase == ConnPhase.CONNECTED && health == ConnectionHealth.PROXY_UNREACHABLE -> "Wisp 代理不可用，点击断开"
+            s.phase == ConnPhase.CONNECTED && health == ConnectionHealth.WAITING_NETWORK -> "Wisp 无网络，点击断开"
+            s.phase == ConnPhase.CONNECTED -> "Wisp 已连接，点击断开"
+            s.phase == ConnPhase.CONNECTING -> "Wisp 正在连接"
+            else -> "Wisp 未连接，点击连接"
         }
         runCatching { tile.updateTile() }
     }
 
     override fun onClick() {
         super.onClick()
-        val phase = graph.controller.state.value.phase
-        if (phase == ConnPhase.DISCONNECTED) {
-            // Authorization must happen in an interactive screen (CONTRACT §6.1).
+        val s = graph.controller.state.value
+        if (s.phase == ConnPhase.DISCONNECTED) {
             val prepare = runCatching { VpnService.prepare(this) }.getOrNull()
             if (prepare != null) {
                 openApp()
@@ -82,7 +96,6 @@ class WispTileService : TileService() {
             )
             startActivityAndCollapse(pending)
         } else {
-            // API 26-33 only has the Intent overload; the PendingIntent overload exists from 34.
             runCatching {
                 @Suppress("DEPRECATION")
                 startActivityAndCollapse(intent)

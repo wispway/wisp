@@ -26,6 +26,7 @@ import com.wisp.app.data.SpeedTester
 import com.wisp.app.data.UsageStore
 import com.wisp.app.data.WispHttp
 import com.wisp.app.service.AndroidAutoUpdateScheduler
+import com.wisp.app.service.AndroidPauseScheduler
 import com.wisp.app.service.ConnectionNotification
 import com.wisp.app.service.MaintenanceNotification
 import com.wisp.app.service.RunController
@@ -49,6 +50,7 @@ class AppGraph(val app: Application) {
     val nodePrefs = NodePrefsStore(app.filesDir)
     val usageStore = UsageStore(app.filesDir)
     val resources = ResourceService(store, http)
+    val customRuleSetService = com.wisp.app.data.CustomRuleSetService(app.filesDir, http)
     val bridge = CoreBridge(app)
     val logStore = LogStore()
     val connections = ConnectionStore()
@@ -62,6 +64,7 @@ class AppGraph(val app: Application) {
     val notifications = ConnectionNotification(app)
     val maintenanceNotifications = MaintenanceNotification(app)
     val autoUpdateScheduler = AndroidAutoUpdateScheduler(app)
+    val pauseScheduler = AndroidPauseScheduler(app)
     val repository = ProfileRepository(
         store = store,
         resources = resources,
@@ -71,6 +74,7 @@ class AppGraph(val app: Application) {
         nodePrefs = nodePrefs,
         kernelCheck = { json -> bridge.checkConfig(json) },
         temporaryRuleStore = temporaryRuleStore,
+        customRuleSetService = customRuleSetService,
     )
     private val networkEnv = com.wisp.app.service.network.AndroidNetworkEnvironment(app)
     val controller = RunController(
@@ -92,6 +96,8 @@ class AppGraph(val app: Application) {
         nodeProbe = nodeProbe,
         groupStrategyStore = groupStrategyStore,
         temporaryRuleStore = temporaryRuleStore,
+        pauseScheduler = pauseScheduler,
+        customRuleSetService = customRuleSetService,
     )
     /** Cross-profile manual connectivity test over the isolated `:probe` process (PRD §3.7 A). */
     val connectivityTester = ConnectivityTester(

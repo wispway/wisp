@@ -30,27 +30,27 @@ data class UiError(
 object ErrorCatalog {
     fun describe(code: String, raw: String? = null): UiError {
         val mapped = when (code) {
-            Codes.E_APP_001 -> UiError(code, "请选择要代理的应用", "“仅代理所选应用”模式下至少要有 1 个已安装且可用的应用；Wisp 自身不会被代理。")
-            Codes.E_APP_002 -> UiError(code, "需要 VPN 授权", "请在系统弹窗中允许 Wisp 创建 VPN 连接；取消后不会启动服务。")
-            Codes.E_APP_003 -> UiError(code, "配置提交失败", "请重试；若仍失败，可重新导入配置或查看日志详情。")
-            Codes.E_APP_004 -> UiError(code, "旧配置也未能恢复", "已断开连接。请检查配置与权限后重试。")
-            Codes.E_CORE_001 -> UiError(code, "内核启动失败", "请重试；若持续失败，请查看日志或更新配置。")
-            Codes.E_CORE_002 -> UiError(code, "内核拒绝该配置", "请检查或更新配置后重试。")
-            Codes.E_CORE_003 -> UiError(code, "创建 TUN 失败", "可能被系统或其他 VPN 应用阻止，请重试。")
-            Codes.E_CORE_004 -> UiError(code, "测速不可用", "请先连接 VPN，再对节点测速。")
-            Codes.E_CORE_005 -> UiError(code, "连接超时", "15 秒内未完成就绪，请检查网络与授权后重试。")
-            Codes.E_CORE_006 -> UiError(code, "切换失败", "已保留原配置与原运行状态，请稍后重试。")
-            Codes.E_CORE_007 -> UiError(code, "关闭连接失败", "该连接可能已结束，请刷新列表。")
-            Codes.E_SUB_001 -> UiError(code, "订阅更新超时", "请检查网络后重试，原配置保持不变。")
-            Codes.E_SUB_002 -> UiError(code, "订阅服务器返回错误", "请检查订阅地址或稍后重试，原配置保持不变。")
-            Codes.E_SUB_003 -> UiError(code, "订阅内容过大", "订阅超过 10 MB 上限，原配置保持不变。")
-            Codes.E_SUB_004 -> UiError(code, "订阅内容为空", "订阅服务器返回了空内容，原配置保持不变。")
-            Codes.E_SUB_005 -> UiError(code, "订阅网络失败", "无法访问订阅地址，请检查网络后重试，原配置保持不变。")
-            Codes.E_IMPORT_001, Codes.E_IMPORT_002 -> UiError(code, "无法解析配置", "请检查内容与格式。")
+            Codes.E_APP_001 -> UiError(code, "请选择要代理的应用", "仅代理所选应用模式至少需选 1 个可用应用")
+            Codes.E_APP_002 -> UiError(code, "需要 VPN 授权", "请在系统弹窗中允许创建 VPN 连接")
+            Codes.E_APP_003 -> UiError(code, "配置保存失败", "请重试，或检查配置与日志")
+            Codes.E_APP_004 -> UiError(code, "旧配置未能恢复", "已断开连接，请检查配置与权限后重试")
+            Codes.E_CORE_001 -> UiError(code, "内核启动失败", "请重试，若持续失败请查看日志")
+            Codes.E_CORE_002 -> UiError(code, "内核拒绝该配置", "请检查或更新配置后重试")
+            Codes.E_CORE_003 -> UiError(code, "创建 VPN 通道失败", "可能被系统或其他 VPN 阻止，请重试")
+            Codes.E_CORE_004 -> UiError(code, "测速不可用", "请先连接代理后再测速")
+            Codes.E_CORE_005 -> UiError(code, "连接超时", "15 秒内未就绪，请检查网络与权限")
+            Codes.E_CORE_006 -> UiError(code, "切换失败", "已保留原配置与运行状态，请稍后重试")
+            Codes.E_CORE_007 -> UiError(code, "关闭连接失败", "该连接可能已结束")
+            Codes.E_SUB_001 -> UiError(code, "订阅更新超时", "请检查网络后重试，原配置不变")
+            Codes.E_SUB_002 -> UiError(code, "订阅服务器异常", "请检查订阅地址或稍后重试，原配置不变")
+            Codes.E_SUB_003 -> UiError(code, "订阅内容过大", "超过 10 MB 上限，原配置不变")
+            Codes.E_SUB_004 -> UiError(code, "订阅内容为空", "服务器返回空内容，原配置不变")
+            Codes.E_SUB_005 -> UiError(code, "订阅下载失败", "无法访问订阅地址，原配置不变")
+            Codes.E_IMPORT_001, Codes.E_IMPORT_002 -> UiError(code, "无法解析配置", "请检查内容格式")
             else -> if (code.startsWith("E-VALIDATE-")) {
-                UiError(code, "配置校验未通过", "请检查配置内容。")
+                UiError(code, "配置校验未通过", "请检查配置内容")
             } else {
-                UiError(code, "操作失败", "请稍后重试，或查看日志了解详情。")
+                UiError(code, "操作失败", "请稍后重试或查看日志")
             }
         }
         return mapped.copy(detail = raw?.takeIf { it.isNotBlank() }?.let(com.wisp.app.data.Redactor::sanitize))
@@ -109,7 +109,11 @@ data class RunState(
     val appPolicyAppliedGen: Map<String, Int> = emptyMap(),
     /** Personal, temporary and ad rules can affect any package, including unattributed requests. */
     val rulesAppliedGen: Int? = null,
+    /** Epoch millis when a temporary proxy pause auto-resumes; null when not paused. */
+    val pausedUntilMs: Long? = null,
+    val pauseProfileName: String? = null,
 ) {
+    val isPaused: Boolean get() = phase == ConnPhase.DISCONNECTED && pausedUntilMs != null
     fun policyGeneration(pkg: String?): Int? = pkg?.let { appPolicyAppliedGen[it] } ?: rulesAppliedGen
 }
 
