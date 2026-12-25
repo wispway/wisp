@@ -167,9 +167,13 @@ internal fun AppRoutingSheet(
             ?: AppIdentity(packageName, packageName, null)
     }
 
+    val customRuleSetNames = remember(policyState.customRuleSets) {
+        policyState.customRuleSets.associate { it.id to it.name }
+    }
     val appConns = remember(allActive, recentClosed, packageName) {
         (allActive + recentClosed).filter { singleAppPackage(it) == packageName }
     }
+    val activeAppConns = remember(appConns) { appConns.filter { it.isActive } }
     val appliedGen = state.policyGeneration(packageName)
     val labels = remember(identity) { mapOf(packageName to identity.label) }
     val verification = remember(
@@ -397,16 +401,34 @@ internal fun AppRoutingSheet(
         )
     }
 
-    // One-tap promote-to-global (for abstract profile rules) & restore-to-default when customized.
+    // One-tap close active/stale connections + promote-to-global + restore-to-default.
     val canPromote = configuredScope == PolicyScope.PROFILE &&
         configuredRaw != null && PolicyTargets.isGlobalAllowed(configuredRaw) && supported
     val canRestore = (configuredRaw != null || configuredScope == PolicyScope.PROFILE) && supported
-    if (canPromote || canRestore) {
+    val activePreConns = remember(verification.preChangeConnections) { verification.preChangeConnections.filter { it.isActive } }
+    val closeTargetConns = if (activePreConns.isNotEmpty()) activePreConns else activeAppConns
+    val closeActionLabel = when {
+        activePreConns.isNotEmpty() -> "断开旧连接 (${activePreConns.size})"
+        activeAppConns.isNotEmpty() -> "断开连接 (${activeAppConns.size})"
+        else -> null
+    }
+    if (canPromote || canRestore || closeActionLabel != null) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (closeActionLabel != null) {
+                RowAction(
+                    text = closeActionLabel,
+                    color = c.red,
+                    enabled = !busy,
+                    onClick = {
+                        graph.controller.closeConnections(closeTargetConns.map { it.id }, identity.label)
+                    },
+                )
+            }
             if (canPromote) {
+                if (closeActionLabel != null) Spacer(Modifier.width(14.dp))
                 RowAction(
                     text = "设为通用",
                     enabled = !busy,
@@ -457,6 +479,7 @@ internal fun AppRoutingSheet(
                     appliedPolicy = state.appliedPolicy,
                     activeMode = activeMode,
                     labels = labels,
+                    customRuleSetNames = customRuleSetNames,
                     onClick = { onOpenFlow(conn) },
                 )
             }
@@ -488,6 +511,7 @@ internal fun AppRoutingSheet(
                         appliedPolicy = state.appliedPolicy,
                         activeMode = activeMode,
                         labels = labels,
+                        customRuleSetNames = customRuleSetNames,
                         muted = true,
                         onClick = { onOpenFlow(conn) },
                     )
@@ -581,6 +605,10 @@ internal fun BucketConnectionsSheet(
 ) {
     val c = LocalWispColors.current
     val state by graph.controller.state.collectAsStateWithLifecycle()
+    val policyState by graph.policyStore.state.collectAsStateWithLifecycle()
+    val customRuleSetNames = remember(policyState.customRuleSets) {
+        policyState.customRuleSets.associate { it.id to it.name }
+    }
     val currentConfig by graph.repository.currentConfig.collectAsStateWithLifecycle()
     val config = currentConfig?.takeIf { it.id == state.runningProfileId } ?: currentConfig
     val allActive by graph.connections.allActive.collectAsStateWithLifecycle()
@@ -624,6 +652,7 @@ internal fun BucketConnectionsSheet(
                 appliedPolicy = state.appliedPolicy,
                 activeMode = activeMode,
                 labels = emptyMap(),
+                customRuleSetNames = customRuleSetNames,
                 muted = conn.sessionGeneration < (state.rulesAppliedGen ?: 0),
                 onClick = { onOpenFlow(conn) },
             )
@@ -638,13 +667,14 @@ private fun AppFlowItemRow(
     appliedPolicy: com.wisp.core.policy.EffectivePolicy?,
     activeMode: ProxyMode?,
     labels: Map<String, String>,
+    customRuleSetNames: Map<String, String> = emptyMap(),
     muted: Boolean = false,
     onClick: () -> Unit,
 ) {
     val c = LocalWispColors.current
     val exit = remember(config, conn) { recordedExit(config, conn) }
-    val reason = remember(conn, config, appliedPolicy, activeMode, labels, muted) {
-        if (muted) previousRuleReason(conn) else translateRuleReason(conn, config, appliedPolicy, activeMode, labels)
+    val reason = remember(conn, config, appliedPolicy, activeMode, labels, customRuleSetNames, muted) {
+        if (muted) previousRuleReason(conn) else translateRuleReason(conn, config, appliedPolicy, activeMode, labels, customRuleSetNames)
     }
     val totalBytes = conn.upload + conn.download
     val exitTone = when {

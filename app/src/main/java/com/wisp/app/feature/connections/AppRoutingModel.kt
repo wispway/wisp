@@ -65,16 +65,19 @@ internal fun resolveOutboundName(config: WispConfig?, conn: ConnectionUi): Strin
 
 internal fun displayRule(rule: String): String {
     val r = stripRuleAction(rule)
-    val prefix = when {
-        r.startsWith("package_name=") -> "应用 "
-        r.startsWith("process_name=") -> "进程 "
-        r.startsWith("ip_cidr=") -> "IP "
-        r.startsWith("domain_suffix=") -> "域名后缀 "
-        r.startsWith("domain_keyword=") -> "关键词 "
-        r.startsWith("domain=") -> "域名 "
-        else -> return r
+    val lower = r.lowercase()
+    return when {
+        lower == "ip_is_private=true" -> "本地局域网"
+        lower == "protocol=dns" -> "域名解析"
+        r.startsWith("package_name=") -> "应用 " + unwrapBrackets(r.substringAfter('='))
+        r.startsWith("process_name=") -> "进程 " + unwrapBrackets(r.substringAfter('='))
+        r.startsWith("ip_cidr=") -> "IP " + unwrapBrackets(r.substringAfter('='))
+        r.startsWith("domain_suffix=") -> "域名后缀 " + unwrapBrackets(r.substringAfter('='))
+        r.startsWith("domain_keyword=") -> "关键词 " + unwrapBrackets(r.substringAfter('='))
+        r.startsWith("domain=") -> "域名 " + unwrapBrackets(r.substringAfter('='))
+        r.startsWith("rule_set=") -> "规则集 " + unwrapBrackets(r.substringAfter('='))
+        else -> r
     }
-    return prefix + unwrapBrackets(r.substringAfter('='))
 }
 
 internal fun routeLine(config: WispConfig?, conn: ConnectionUi): String {
@@ -113,6 +116,7 @@ fun translateRuleReason(
     appliedPolicy: EffectivePolicy?,
     activeMode: ProxyMode?,
     labels: Map<String, String> = emptyMap(),
+    customRuleSetNames: Map<String, String> = emptyMap(),
 ): RuleReason {
     val raw = conn.rule.trim()
     val cleaned = stripRuleAction(raw)
@@ -130,6 +134,12 @@ fun translateRuleReason(
     }
     if (cleaned.contains(Compiler.POLICY_DOMESTIC_IPS_TAG)) {
         return RuleReason("智能分流 · 国内 IP", HitLayer.SCHEME_OR_ORIGINAL, raw)
+    }
+    if (lower == "ip_is_private=true" || lower.startsWith("ip_is_private=true ")) {
+        return RuleReason("本地局域网", HitLayer.SCHEME_OR_ORIGINAL, raw)
+    }
+    if (lower == "protocol=dns" || lower.startsWith("protocol=dns ")) {
+        return RuleReason("域名解析", HitLayer.SCHEME_OR_ORIGINAL, raw)
     }
 
     if (lower.startsWith("package_name=")) {
@@ -155,10 +165,18 @@ fun translateRuleReason(
             rsTag == Compiler.POLICY_AD_BLOCK_TAG -> RuleReason("广告拦截", HitLayer.AD, raw)
             rsTag == Compiler.POLICY_DOMESTIC_DOMAINS_TAG -> RuleReason("智能分流 · 国内域名", HitLayer.SCHEME_OR_ORIGINAL, raw)
             rsTag == Compiler.POLICY_DOMESTIC_IPS_TAG -> RuleReason("智能分流 · 国内 IP", HitLayer.SCHEME_OR_ORIGINAL, raw)
-            rsTag.startsWith("geosite-") -> RuleReason("GEOSITE ${rsTag.removePrefix("geosite-").uppercase()}", HitLayer.SCHEME_OR_ORIGINAL, raw)
-            rsTag.startsWith("geoip-") -> RuleReason("GEOIP ${rsTag.removePrefix("geoip-").uppercase()}", HitLayer.SCHEME_OR_ORIGINAL, raw)
+            rsTag == "geosite-cn" -> RuleReason("内置规则 · 国内域名", HitLayer.SCHEME_OR_ORIGINAL, raw)
+            rsTag == "geoip-cn" -> RuleReason("内置规则 · 国内 IP", HitLayer.SCHEME_OR_ORIGINAL, raw)
+            rsTag == "geosite-geolocation-!cn" -> RuleReason("内置规则 · 海外域名", HitLayer.SCHEME_OR_ORIGINAL, raw)
+            rsTag == "geosite-category-ads-all" -> RuleReason("内置规则 · 广告拦截", HitLayer.AD, raw)
+            rsTag.startsWith("geosite-") -> RuleReason("内置域名集 · ${rsTag.removePrefix("geosite-").uppercase()}", HitLayer.SCHEME_OR_ORIGINAL, raw)
+            rsTag.startsWith("geoip-") -> RuleReason("内置 IP 集 · ${rsTag.removePrefix("geoip-").uppercase()}", HitLayer.SCHEME_OR_ORIGINAL, raw)
             else -> {
-                val rsName = config?.ruleSets?.firstOrNull { it.id == rsTag }?.name?.takeIf { it.isNotBlank() } ?: rsTag
+                val customName = customRuleSetNames[rsTag]?.takeIf { it.isNotBlank() }
+                    ?: customRuleSetNames[rsTag.removePrefix(Compiler.CUSTOM_RULESET_TAG_PREFIX)]?.takeIf { it.isNotBlank() }
+                val rsName = customName
+                    ?: config?.ruleSets?.firstOrNull { it.id == rsTag }?.name?.takeIf { it.isNotBlank() }
+                    ?: rsTag.removePrefix(Compiler.CUSTOM_RULESET_TAG_PREFIX)
                 RuleReason("规则集 · $rsName", HitLayer.SCHEME_OR_ORIGINAL, raw)
             }
         }

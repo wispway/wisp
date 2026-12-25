@@ -15,6 +15,33 @@ import java.net.InetAddress
 
 enum class CheckStatus { OK, WARN, FAIL, SKIPPED }
 
+enum class DiagnosisKind {
+    HEALTHY,
+    NO_NETWORK,
+    CAPTIVE_PORTAL,
+    DNS_ERROR,
+    SUBSCRIPTION_ISSUE,
+    NODE_UNREACHABLE,
+    SITE_RESTRICTED,
+    DISCONNECTED,
+}
+
+enum class DiagnosisActionKind {
+    NONE,
+    RETRY_CONNECT,
+    SWITCH_NODE,
+    REFRESH_SUBSCRIPTION,
+    OPEN_DNS_SETTINGS,
+    OPEN_PROFILES,
+}
+
+data class DiagnosisContext(
+    val isSubscription: Boolean = false,
+    val subscriptionExpired: Boolean = false,
+    val subscriptionExhausted: Boolean = false,
+    val canSwitchNode: Boolean = false,
+)
+
 data class DiagnosticCheck(
     val id: String,
     val group: String,
@@ -40,9 +67,19 @@ data class DiagnosisReport(
     val exitRegion: String? = null,
     val proxyTested: Boolean = false,
     val proxyReachable: Boolean = false,
+    val kind: DiagnosisKind = DiagnosisKind.HEALTHY,
+    val headline: String = conclusion,
+    val detailLine: String? = null,
+    val actionKind: DiagnosisActionKind = DiagnosisActionKind.NONE,
+    val actionLabel: String? = null,
 )
 
-data class LocalNetworkState(val connected: Boolean, val transport: String)
+data class LocalNetworkState(
+    val connected: Boolean,
+    val transport: String,
+    val captivePortal: Boolean = false,
+    val validated: Boolean = true,
+)
 data class DnsResult(val ok: Boolean, val address: String? = null, val elapsedMs: Long = 0, val error: String? = null)
 
 /** Side-effecting surface used by diagnostics; injectable for tests. */
@@ -66,11 +103,28 @@ class AndroidDiagnosticsIo(
     private val connect = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 
     override suspend fun localNetwork(): LocalNetworkState = withContext(Dispatchers.IO) {
-        val cm = connect ?: return@withContext LocalNetworkState(false, "未知")
-        val network = cm.activeNetwork ?: return@withContext LocalNetworkState(false, "无网络")
-        val caps = cm.getNetworkCapabilities(network) ?: return@withContext LocalNetworkState(false, "无网络")
+        val cm = connect ?: return@withContext LocalNetworkState(false, "未知", validated = false)
+        val active = cm.activeNetwork
+        val activeCaps = active?.let { cm.getNetworkCapabilities(it) }
+        // When VPN is active, prefer inspecting the underlying physical link so Wi-Fi/cellular & portal state stay visible.
+        val physicalCaps = if (activeCaps != null && !activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+            activeCaps
+        } else {
+            @Suppress("DEPRECATION")
+            cm.allNetworks
+                .mapNotNull { cm.getNetworkCapabilities(it) }
+                .filter { !it.hasTransport(NetworkCapabilities.TRANSPORT_VPN) && it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) }
+                .maxByOrNull { caps ->
+                    (if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) 8 else 0) +
+                        (if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) 4 else 0) +
+                        (if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) 3 else 0) +
+                        (if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) 2 else 0)
+                }
+                ?: activeCaps
+        }
+        val caps = physicalCaps ?: return@withContext LocalNetworkState(false, "无网络", validated = false)
         if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-            return@withContext LocalNetworkState(false, "无网络")
+            return@withContext LocalNetworkState(false, "无网络", validated = false)
         }
         val transport = when {
             caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi‑Fi"
@@ -79,7 +133,9 @@ class AndroidDiagnosticsIo(
             caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN"
             else -> "其他网络"
         }
-        LocalNetworkState(true, transport)
+        val captivePortal = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
+        val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        LocalNetworkState(true, transport, captivePortal = captivePortal, validated = validated)
     }
 
     override suspend fun resolve(host: String, timeoutMs: Long): DnsResult = withContext(Dispatchers.IO) {
@@ -121,7 +177,11 @@ class DiagnosticsRunner(
 ) {
     fun probe(): DiagnosticsIo = io
 
-    suspend fun run(proxy: DiagnosticsProxy, onProgress: (String) -> Unit = {}): DiagnosisReport {
+    suspend fun run(
+        proxy: DiagnosticsProxy,
+        contextHint: DiagnosisContext = DiagnosisContext(),
+        onProgress: (String) -> Unit = {},
+    ): DiagnosisReport {
         val checks = mutableListOf<DiagnosticCheck>()
 
         onProgress("检查本机网络")
@@ -129,13 +189,20 @@ class DiagnosticsRunner(
         val primary = if (net.connected) safeDirect(LOCAL_TARGET.url, localTimeoutMs) else null
         // A single blocked overseas endpoint says nothing about local connectivity.
         val primaryOk = primary is ProbeOutcome.Ok && LOCAL_TARGET.accepts(primary.response)
+        val portalHijack = net.captivePortal ||
+            (primary is ProbeOutcome.Ok && (primary.response.status in 300..399 ||
+                (primary.response.status == 200 && primary.response.body.isNotBlank())))
         val direct = if (net.connected && !primaryOk) safeDirect(DOMESTIC_SITE.url, localTimeoutMs) else primary
         val directOk = direct is ProbeOutcome.Ok && (primaryOk || (direct.response.status == 200 &&
             direct.response.body.contains("baidu", ignoreCase = true)))
-        val localOk = net.connected && directOk
+        val localOk = net.connected && directOk && !net.captivePortal
         checks += when {
             !net.connected -> DiagnosticCheck(
                 "local", GROUP_LOCAL, "本机网络", CheckStatus.FAIL, "未检测到可用网络连接",
+            )
+            net.captivePortal || (portalHijack && !directOk) -> DiagnosticCheck(
+                "local", GROUP_LOCAL, "本机网络", CheckStatus.FAIL,
+                "${net.transport} · 需要先完成网络登录认证",
             )
             directOk -> DiagnosticCheck(
                 "local", GROUP_LOCAL, "本机网络", CheckStatus.OK,
@@ -292,6 +359,103 @@ class DiagnosticsRunner(
             }
         }
 
+        val isCaptive = net.connected && (net.captivePortal || (portalHijack && !directOk))
+        val subIssue = contextHint.subscriptionExpired || contextHint.subscriptionExhausted
+        val (kind, headline, detailLine, actionKind, actionLabel) = when {
+            !net.connected -> DiagnosisSummary(
+                kind = DiagnosisKind.NO_NETWORK,
+                headline = "当前设备没有网络",
+                detailLine = "请先检查系统 Wi-Fi 或移动数据开关",
+                actionKind = DiagnosisActionKind.RETRY_CONNECT,
+                actionLabel = "重新检查",
+            )
+            isCaptive -> DiagnosisSummary(
+                kind = DiagnosisKind.CAPTIVE_PORTAL,
+                headline = "当前网络需要登录认证",
+                detailLine = "请先在浏览器完成 ${net.transport} 登录，再恢复代理连接",
+                actionKind = DiagnosisActionKind.RETRY_CONNECT,
+                actionLabel = "认证后重试",
+            )
+            proxy is DiagnosticsProxy.Node && !proxyReachable && subIssue -> DiagnosisSummary(
+                kind = DiagnosisKind.SUBSCRIPTION_ISSUE,
+                headline = if (contextHint.subscriptionExpired) "当前订阅已到期" else "当前订阅流量已用尽",
+                detailLine = "请续费后刷新订阅，或切换到其他可用配置",
+                actionKind = DiagnosisActionKind.REFRESH_SUBSCRIPTION,
+                actionLabel = "刷新订阅",
+            )
+            proxy is DiagnosticsProxy.Node && !proxyReachable && !dns.ok -> DiagnosisSummary(
+                kind = DiagnosisKind.DNS_ERROR,
+                headline = "域名解析异常",
+                detailLine = "本机无法解析服务器域名，可能导致节点无法连接",
+                actionKind = DiagnosisActionKind.OPEN_DNS_SETTINGS,
+                actionLabel = "检查 DNS 设置",
+            )
+            proxy is DiagnosticsProxy.Node && !proxyReachable -> DiagnosisSummary(
+                kind = DiagnosisKind.NODE_UNREACHABLE,
+                headline = "当前节点暂时无法连接",
+                detailLine = if (localOk) "本机网络正常，${proxy.name} 未能响应" else "本机网络与代理路径均未响应",
+                actionKind = when {
+                    !localOk -> DiagnosisActionKind.RETRY_CONNECT
+                    contextHint.canSwitchNode -> DiagnosisActionKind.SWITCH_NODE
+                    contextHint.isSubscription -> DiagnosisActionKind.REFRESH_SUBSCRIPTION
+                    else -> DiagnosisActionKind.RETRY_CONNECT
+                },
+                actionLabel = when {
+                    !localOk -> "重试连接"
+                    contextHint.canSwitchNode -> "切换节点"
+                    contextHint.isSubscription -> "刷新订阅"
+                    else -> "重试连接"
+                },
+            )
+            proxy is DiagnosticsProxy.Unknown -> DiagnosisSummary(
+                kind = DiagnosisKind.SUBSCRIPTION_ISSUE,
+                headline = "当前配置没有可用节点",
+                detailLine = "请检查配置或重新导入有效节点",
+                actionKind = DiagnosisActionKind.OPEN_PROFILES,
+                actionLabel = "查看配置",
+            )
+            proxy !is DiagnosticsProxy.Node && !dns.ok -> DiagnosisSummary(
+                kind = DiagnosisKind.DNS_ERROR,
+                headline = "域名解析异常",
+                detailLine = "网络连接存在，但系统域名解析失败",
+                actionKind = DiagnosisActionKind.OPEN_DNS_SETTINGS,
+                actionLabel = "检查 DNS 设置",
+            )
+            proxy !is DiagnosticsProxy.Node -> DiagnosisSummary(
+                kind = DiagnosisKind.DISCONNECTED,
+                headline = if (directOk) "本机网络正常" else "本机直连受限",
+                detailLine = when (proxy) {
+                    DiagnosticsProxy.Direct -> "当前为直连模式，未经过代理节点"
+                    else -> "尚未开启代理连接"
+                },
+                actionKind = if (directOk) DiagnosisActionKind.NONE else DiagnosisActionKind.RETRY_CONNECT,
+                actionLabel = if (directOk) null else "重新检查",
+            )
+            !dns.ok -> DiagnosisSummary(
+                kind = DiagnosisKind.DNS_ERROR,
+                headline = "代理可用，本机域名解析异常",
+                detailLine = "代理连接正常，但本机系统 DNS 未响应",
+                actionKind = DiagnosisActionKind.OPEN_DNS_SETTINGS,
+                actionLabel = "检查 DNS 设置",
+            )
+            siteFails > 0 -> DiagnosisSummary(
+                kind = DiagnosisKind.SITE_RESTRICTED,
+                headline = "代理已连接，部分站点访问异常",
+                detailLine = if (siteFails == 1) "单个目标未响应，通常属于目标网站波动" else "多个常用站点访问超时，可尝试更换节点",
+                actionKind = if (siteFails > 1 && contextHint.canSwitchNode) DiagnosisActionKind.SWITCH_NODE else DiagnosisActionKind.NONE,
+                actionLabel = if (siteFails > 1 && contextHint.canSwitchNode) "切换节点" else null,
+            )
+            else -> DiagnosisSummary(
+                kind = DiagnosisKind.HEALTHY,
+                headline = "代理连接正常",
+                detailLine = exitIp?.let { ip ->
+                    "当前出口 $ip" + (exitRegion?.let { " · ${regionName(it)}" } ?: "")
+                } ?: "常用站点与代理通道均已通过检查",
+                actionKind = DiagnosisActionKind.NONE,
+                actionLabel = null,
+            )
+        }
+
         return DiagnosisReport(
             conclusion = conclusion,
             actions = actions.distinct(),
@@ -300,8 +464,21 @@ class DiagnosticsRunner(
             exitRegion = exitRegion,
             proxyTested = proxyTested,
             proxyReachable = proxyReachable,
+            kind = kind,
+            headline = headline,
+            detailLine = detailLine,
+            actionKind = actionKind,
+            actionLabel = actionLabel,
         )
     }
+
+    private data class DiagnosisSummary(
+        val kind: DiagnosisKind,
+        val headline: String,
+        val detailLine: String?,
+        val actionKind: DiagnosisActionKind,
+        val actionLabel: String?,
+    )
 
     private suspend fun safeDirect(url: String, timeoutMs: Long): ProbeOutcome = try {
         io.direct(url, timeoutMs)

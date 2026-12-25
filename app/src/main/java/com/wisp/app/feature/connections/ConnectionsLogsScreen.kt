@@ -239,12 +239,40 @@ private fun LiveConnectionsLazyPage(
     }
     val scheme = state.appliedPolicy?.scheme ?: index.profiles.firstOrNull { it.id == profileId }?.scheme
 
-    val displayActive by graph.connections.connections.collectAsStateWithLifecycle()
-    val allActive by graph.connections.allActive.collectAsStateWithLifecycle()
-    val recentClosed by graph.connections.recentClosed.collectAsStateWithLifecycle()
-    val total by graph.connections.total.collectAsStateWithLifecycle()
+    val liveDisplayActive by graph.connections.connections.collectAsStateWithLifecycle()
+    val liveAllActive by graph.connections.allActive.collectAsStateWithLifecycle()
+    val liveRecentClosed by graph.connections.recentClosed.collectAsStateWithLifecycle()
+    val liveTotal by graph.connections.total.collectAsStateWithLifecycle()
     val rawUsage by graph.usageStore.state.collectAsStateWithLifecycle()
     val usage = remember(rawUsage) { graph.usageStore.snapshot() }
+
+    var frozen by rememberSaveable(state.runningProfileId) { mutableStateOf(false) }
+    var frozenDisplay by remember(state.runningProfileId) { mutableStateOf<List<ConnectionUi>>(emptyList()) }
+    var frozenAll by remember(state.runningProfileId) { mutableStateOf<List<ConnectionUi>>(emptyList()) }
+    var frozenRecent by remember(state.runningProfileId) { mutableStateOf<List<ConnectionUi>>(emptyList()) }
+    var frozenTotal by remember(state.runningProfileId) { mutableIntStateOf(0) }
+    var confirmCloseBatch by remember { mutableStateOf<List<ConnectionUi>?>(null) }
+
+    val displayActive = if (frozen) frozenDisplay else liveDisplayActive
+    val allActive = if (frozen) frozenAll else liveAllActive
+    val recentClosed = if (frozen) frozenRecent else liveRecentClosed
+    val total = if (frozen) frozenTotal else liveTotal
+
+    fun toggleFreeze() {
+        if (!frozen) {
+            frozenDisplay = liveDisplayActive
+            frozenAll = liveAllActive
+            frozenRecent = liveRecentClosed
+            frozenTotal = liveTotal
+            frozen = true
+        } else {
+            frozen = false
+        }
+    }
+
+    val customRuleSetNames = remember(policyState.customRuleSets) {
+        policyState.customRuleSets.associate { it.id to it.name }
+    }
 
     var query by rememberSaveable(state.runningProfileId) { mutableStateOf("") }
     var kindFilter by rememberSaveable(state.runningProfileId) { mutableIntStateOf(0) }
@@ -399,6 +427,21 @@ private fun LiveConnectionsLazyPage(
                         filterOpen = false
                     })
                 }
+                if (viewMode == 1 && shownConnections.isNotEmpty()) {
+                    RowAction(
+                        text = if (filterState.isActive) "断开筛选" else "断开全部",
+                        color = c.red,
+                        onClick = { confirmCloseBatch = shownConnections },
+                    )
+                }
+                if (hasAnyContent || frozen) {
+                    IconTool(
+                        if (frozen) WispIcons.Play else WispIcons.Pause,
+                        if (frozen) "恢复实时刷新" else "暂停列表刷新",
+                        onClick = ::toggleFreeze,
+                        tint = if (frozen) c.accent else c.mid,
+                    )
+                }
                 if (hasAnyContent || query.isNotBlank()) {
                     IconTool(
                         WispIcons.Search,
@@ -417,6 +460,16 @@ private fun LiveConnectionsLazyPage(
                         onClick = { filterOpen = !filterOpen },
                         tint = if (filterOpen || kindFilter != 0) c.accent else c.mid,
                     )
+                }
+            }
+            if (frozen) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    StatusPill(text = "已暂停刷新", tone = StatusTone.WARN)
+                    Spacer(Modifier.weight(1f))
+                    RowAction("恢复实时", onClick = { frozen = false })
                 }
             }
             if (viewMode == 1 && onlyPackage != null) {
@@ -562,6 +615,22 @@ private fun LiveConnectionsLazyPage(
                 UsageTab(graph)
             }
         }
+    }
+
+    confirmCloseBatch?.let { targets ->
+        val title = if (filterState.isActive) "断开筛选中的连接" else "断开全部活动连接"
+        WispAlert(
+            title = title,
+            message = "将立即断开 ${targets.size} 条活动连接，应用后续请求会自动重建并按最新规则分流",
+            confirmText = "立即断开",
+            danger = true,
+            onConfirm = {
+                confirmCloseBatch = null
+                frozen = false
+                graph.controller.closeConnections(targets.map { it.id })
+            },
+            onDismiss = { confirmCloseBatch = null },
+        )
     }
 }
 
@@ -805,9 +874,13 @@ private fun FlowSheet(
         identityMap = graph.appLabels.resolveIdentities(current.packageNames)
     }
     val labelMap = remember(identityMap) { identityMap.mapValues { it.value.label } }
+    val customRuleSetNames = remember(policyState.customRuleSets) {
+        policyState.customRuleSets.associate { it.id to it.name }
+    }
     val beforeEdit = current.sessionGeneration < (state.policyGeneration(onePkg) ?: 0)
-    val reason = remember(current, config, state.appliedPolicy, activeMode, labelMap, beforeEdit) {
-        if (beforeEdit) previousRuleReason(current) else translateRuleReason(current, config, state.appliedPolicy, activeMode, labelMap)
+    val reason = remember(current, config, state.appliedPolicy, activeMode, labelMap, customRuleSetNames, beforeEdit) {
+        if (beforeEdit) previousRuleReason(current)
+        else translateRuleReason(current, config, state.appliedPolicy, activeMode, labelMap, customRuleSetNames)
     }
     val (configuredAppRaw, configuredAppScope) = remember(policyState, profileId, onePkg) {
         if (onePkg != null && profileId != null) policyState.effectiveAppPolicy(profileId, onePkg)
@@ -1142,9 +1215,9 @@ private fun LogsScreen(graph: AppGraph, onBack: () -> Unit) {
             ) {
                 val filters = listOf<Pair<String, Int?>>(
                     "全部" to null,
-                    "info+" to LogStore.LEVEL_INFO,
-                    "warn+" to LogStore.LEVEL_WARN,
-                    "error" to LogStore.LEVEL_ERROR,
+                    "常规" to LogStore.LEVEL_INFO,
+                    "警告" to LogStore.LEVEL_WARN,
+                    "错误" to LogStore.LEVEL_ERROR,
                 )
                 filters.forEach { (label, value) ->
                     ChoiceChip(

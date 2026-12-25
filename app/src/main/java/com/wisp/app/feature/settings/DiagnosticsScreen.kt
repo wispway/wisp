@@ -79,7 +79,17 @@ fun DiagnosticsScreen(graph: AppGraph, onBack: () -> Unit) {
                     active == null -> DiagnosticsProxy.Unknown
                     else -> DiagnosticsProxy.Node(active.nodeId, active.name)
                 }
-                report = graph.diagnosticsRunner.run(proxy) { progress = it }
+                val summary = graph.repository.index.value.profiles.firstOrNull { it.id == graph.repository.index.value.currentId }
+                val cfg = graph.repository.currentConfig.value
+                val nowSec = System.currentTimeMillis() / 1000L
+                val info = summary?.userinfo
+                val ctx = com.wisp.app.data.DiagnosisContext(
+                    isSubscription = !summary?.sourceUrl.isNullOrBlank(),
+                    subscriptionExpired = info?.hasExpire == true && (info.expireEpochSec ?: Long.MAX_VALUE) <= nowSec,
+                    subscriptionExhausted = info?.hasQuota == true && info.exhausted,
+                    canSwitchNode = (cfg?.nodes?.size ?: 0) > 1,
+                )
+                report = graph.diagnosticsRunner.run(proxy, ctx) { progress = it }
             } catch (ce: CancellationException) {
                 cancelled = true
             } finally {
@@ -140,16 +150,35 @@ fun DiagnosticsScreen(graph: AppGraph, onBack: () -> Unit) {
 @Composable
 private fun ReportContent(report: DiagnosisReport, onRetry: () -> Unit) {
     val c = LocalWispColors.current
+    val statusTone = when (report.kind) {
+        com.wisp.app.data.DiagnosisKind.HEALTHY -> com.wisp.app.ui.StatusTone.ACCENT
+        com.wisp.app.data.DiagnosisKind.DISCONNECTED,
+        com.wisp.app.data.DiagnosisKind.SITE_RESTRICTED -> com.wisp.app.ui.StatusTone.WARN
+        else -> com.wisp.app.ui.StatusTone.DANGER
+    }
     Panel(padding = PaddingValues(0.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp)) {
-            Text(report.conclusion, style = WispType.bodyStrong.copy(fontSize = 17.sp), color = c.ink, lineHeight = 24.sp)
+        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                com.wisp.app.ui.StatusDot(tone = statusTone, size = 8.dp)
+                Spacer(Modifier.width(9.dp))
+                Text(
+                    report.headline,
+                    style = WispType.bodyStrong.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold),
+                    color = c.ink,
+                    lineHeight = 24.sp,
+                )
+            }
+            if (!report.detailLine.isNullOrBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(report.detailLine, style = WispType.label, color = c.mid, lineHeight = 20.sp)
+            }
             if (report.actions.isNotEmpty()) {
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
                 for (a in report.actions) {
-                    Text("· $a", style = WispType.caption, color = c.warn, lineHeight = 20.sp)
+                    Text(a, style = WispType.caption, color = c.warn, lineHeight = 20.sp)
                 }
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             RowAction("重新诊断", onRetry, enabled = true)
         }
     }

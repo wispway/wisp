@@ -52,6 +52,7 @@ object Compiler {
     const val POLICY_DOMESTIC_IPS_TAG = "policy-domestic-ips"
     const val POLICY_AD_BLOCK_TAG = "policy-ad-block"
     const val POLICY_AD_ALLOW_TAG = "policy-ad-allow"
+    const val CUSTOM_RULESET_TAG_PREFIX = "custom-"
     private const val FAKEIP_RANGE = "198.18.0.0/15"
 
     fun compile(
@@ -225,7 +226,7 @@ object Compiler {
                     }
                     is PolicyCondition.CustomRuleSetRef -> {
                         val id = cond.id
-                        val tag = "custom-$id"
+                        val tag = "$CUSTOM_RULESET_TAG_PREFIX$id"
                         if (cond.format == "srs") {
                             if (id !in resources.customRuleSetBinary) {
                                 warnings += Diagnostic(
