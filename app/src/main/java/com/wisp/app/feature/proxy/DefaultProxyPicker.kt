@@ -285,7 +285,7 @@ fun DefaultProxyPicker(
     // Cross-source favorites first when present, with source labels to tell same-name nodes apart.
     if (crossFavs.isNotEmpty()) {
         val shownFavs = NodeQuickPick.arrangeQuickItems(crossFavs, connectivity.results, sort, filter)
-        GroupTitle("其他来源收藏", Modifier.padding(start = 4.dp))
+        GroupTitle("其他来源收藏", top = 12.dp, bottom = 6.dp)
         SheetPanel {
             if (shownFavs.isEmpty()) SheetRow(title = "没有符合筛选的收藏节点")
             shownFavs.forEachIndexed { i, item ->
@@ -311,7 +311,7 @@ fun DefaultProxyPicker(
 
     GroupTitle(
         if (crossFavs.isNotEmpty()) "本配置 · ${defaultGroup?.name ?: "默认代理"}" else (defaultGroup?.name ?: "候选节点"),
-        Modifier.padding(start = 4.dp),
+        top = 12.dp, bottom = 6.dp,
     )
     SheetPanel {
         if (groupMembers.isEmpty()) SheetRow(title = "默认代理组无可快捷选择成员")

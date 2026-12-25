@@ -64,6 +64,7 @@ import com.wisp.app.ui.SheetRow
 import com.wisp.app.ui.SheetSpec
 import com.wisp.app.ui.WispIcons
 import com.wisp.app.ui.WispPage
+import com.wisp.app.ui.WispRowMinHeight
 import com.wisp.app.ui.WispSegment
 import com.wisp.app.ui.WispType
 import com.wisp.app.ui.kernelTargetName
@@ -147,6 +148,17 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
     }
 }
 
+/** Node section header always reflects the active sort outside the search field (PRD §3.8 A). */
+internal fun nodeSortSummary(count: Int, sortMode: Int, crossSearch: Boolean): String {
+    if (crossSearch) return "全部配置"
+    val suffix = when (sortMode) {
+        1 -> " · 名称"
+        2 -> " · 延迟"
+        else -> ""
+    }
+    return "节点 · $count$suffix"
+}
+
 /** Single-node configs with one trivial default group hide the redundant group tab (PRD §3.7 B). */
 internal fun shouldShowGroupsTab(config: WispConfig): Boolean =
     config.groups.size > 1 || config.groups.any { it.members.size > 1 }
@@ -167,6 +179,7 @@ private fun NodesSection(
     var query by rememberSaveable(config.id) { mutableStateOf("") }
     var searching by rememberSaveable(config.id) { mutableStateOf(false) }
     var sortMode by rememberSaveable(config.id) { mutableIntStateOf(0) } // 0 默认, 1 名称, 2 延迟
+    var sortMenu by rememberSaveable(config.id) { mutableStateOf(false) }
     var allProfiles by rememberSaveable(config.id) { mutableStateOf(false) }
     val index by graph.repository.index.collectAsStateWithLifecycle()
     val crossSearch = searching && allProfiles && index.profiles.size > 1
@@ -195,7 +208,18 @@ private fun NodesSection(
     val choiceIds = remember(view.choices) { view.choices.map { it.id }.toSet() }
 
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        GroupTitle(if (crossSearch) "全部配置" else "节点 · ${config.nodes.size}", Modifier.weight(1f))
+        GroupTitle(
+            nodeSortSummary(config.nodes.size, sortMode, crossSearch),
+            Modifier.weight(1f), top = 4.dp, bottom = 4.dp,
+        )
+        if (config.nodes.size > 1 && !crossSearch) {
+            IconTool(
+                WispIcons.Sort,
+                "节点排序",
+                onClick = { sortMenu = !sortMenu },
+                tint = if (sortMenu || sortMode != 0) c.accent else c.mid,
+            )
+        }
         if (config.nodes.size > 1 || index.profiles.size > 1 || searching) {
             IconTool(
                 WispIcons.Search,
@@ -204,7 +228,7 @@ private fun NodesSection(
                     searching = !searching
                     if (!searching) query = ""
                 },
-                tint = if (searching) c.accent else c.mid,
+                tint = if (searching || query.isNotBlank()) c.accent else c.mid,
             )
         }
         if (config.nodes.size > 1 && !crossSearch) {
@@ -214,6 +238,21 @@ private fun NodesSection(
                 onClick = { graph.connectivityTester.testProfile(config.id) },
                 enabled = !connectivity.running,
                 tint = if (connectivity.running) c.quiet else c.accent,
+            )
+        }
+    }
+    // Lightweight sort menu lives outside search, with short interruptible feedback (PRD §3.8 A/C).
+    val anims = com.wisp.app.ui.LocalWispAnimationsEnabled.current
+    androidx.compose.animation.AnimatedVisibility(
+        visible = sortMenu && !crossSearch && config.nodes.size > 1,
+        enter = if (anims) androidx.compose.animation.expandVertically() + androidx.compose.animation.fadeIn() else androidx.compose.animation.EnterTransition.None,
+        exit = if (anims) androidx.compose.animation.shrinkVertically() + androidx.compose.animation.fadeOut() else androidx.compose.animation.ExitTransition.None,
+    ) {
+        Panel(padding = PaddingValues(horizontal = 12.dp, vertical = 10.dp), modifier = Modifier.padding(bottom = 8.dp)) {
+            WispSegment(
+                options = listOf("默认顺序", "按名称", "按延迟"),
+                selectedIndex = sortMode,
+                onSelect = { sortMode = it; sortMenu = false },
             )
         }
     }
@@ -244,31 +283,6 @@ private fun NodesSection(
                 modifier = Modifier.padding(bottom = 8.dp),
             )
         }
-        if (!crossSearch && config.nodes.size > 1) Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            listOf("默认顺序", "按名称", "按延迟").forEachIndexed { i, label ->
-                val on = sortMode == i
-                Pressable(
-                    onClick = { sortMode = i },
-                    role = Role.Tab,
-                    stateDescription = if (on) "已选中" else "未选中",
-                    modifier = Modifier
-                        .heightIn(min = 34.dp)
-                        .clip(RoundedCornerShape(17.dp))
-                        .background(if (on) c.focus else c.track)
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
-                ) {
-                    Text(
-                        label,
-                        style = WispType.caption,
-                        color = if (on) c.accent else c.mid,
-                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-                    )
-                }
-            }
-        }
     }
 
     if (crossSearch) {
@@ -287,7 +301,7 @@ private fun NodesSection(
             val selectable = node.id in choiceIds
             val np = prefMap[node.id]
             Row(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 57.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = WispRowMinHeight),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // Tap the node name to select it; tapping the latency slot tests only.
@@ -300,7 +314,7 @@ private fun NodesSection(
                     stateDescription = if (manualSelected) "已选中" else "未选中",
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 57.dp).padding(start = 14.dp, end = 2.dp, top = 9.dp, bottom = 9.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = WispRowMinHeight).padding(start = 14.dp, end = 2.dp, top = 9.dp, bottom = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(Modifier.width(25.dp), contentAlignment = Alignment.CenterStart) {
@@ -381,7 +395,7 @@ private fun GroupsSection(graph: AppGraph, config: WispConfig, state: RunState, 
         val showStrategyControls = !isAuto && group.type == GroupType.SELECT && nodeMembers.size >= 2
         GroupTitle(
             group.name + (if (isAuto) " · 自动优选" else "") + if (isDefault) " · 默认代理" else "",
-            Modifier.padding(start = 0.dp, top = 16.dp),
+            top = 16.dp,
         )
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 12.dp)) {
             if (showStrategyControls) {

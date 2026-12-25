@@ -148,7 +148,7 @@ fun WifiSchemeSheet(
         )
     }
 
-    GroupTitle("已指定的 Wi-Fi", Modifier.padding(top = 14.dp, bottom = 8.dp))
+    GroupTitle("已指定的 Wi-Fi", top = 14.dp, bottom = 8.dp)
     if (liveSettings.wifiSchemeMap.isEmpty()) {
         SheetHint("点当前 Wi-Fi 或输入名称来添加。")
     } else {

@@ -53,6 +53,7 @@ import com.wisp.app.ui.SheetController
 import com.wisp.app.ui.SheetHeader
 import com.wisp.app.ui.SheetSpec
 import com.wisp.app.ui.WispIcons
+import com.wisp.app.ui.WispRowMinHeight
 import com.wisp.app.ui.WispType
 import com.wisp.app.ui.connectivityRowDisplay
 import com.wisp.app.ui.pressFeedback
@@ -231,7 +232,7 @@ fun ConnectivityDetailSheet(graph: AppGraph, controller: SheetController) {
                         Row(
                             modifier = Modifier
                                 .weight(1f)
-                                .heightIn(min = 56.dp)
+                                .heightIn(min = WispRowMinHeight)
                                 .pressFeedback(
                                     onClick = {
                                         actionError = null
@@ -282,7 +283,7 @@ fun ConnectivityDetailSheet(graph: AppGraph, controller: SheetController) {
                                 if (checked) {
                                     Icon(
                                         WispIcons.Check, contentDescription = "当前默认选择",
-                                        tint = c.accent, modifier = Modifier.size(19.dp),
+                                        tint = c.accent, modifier = Modifier.size(20.dp),
                                     )
                                 }
                             }

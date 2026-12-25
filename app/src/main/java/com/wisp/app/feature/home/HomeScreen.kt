@@ -114,7 +114,7 @@ fun HomeScreen(
         },
     ) {
         if (config == null) {
-            GroupTitle("导入配置", Modifier.padding(start = 0.dp, top = 4.dp))
+            GroupTitle("导入配置", top = 4.dp)
             Panel(padding = PaddingValues(0.dp)) {
                 ImportOptions(onPick = onImport)
             }

@@ -360,7 +360,7 @@ fun ProfilesScreen(
             }
         }
         if (index.profiles.isEmpty()) {
-            GroupTitle("添加配置", Modifier.padding(top = 0.dp))
+            GroupTitle("添加配置", top = 0.dp)
             Panel(padding = PaddingValues(0.dp)) {
                 ImportOptions { pick ->
                     val kind = when (pick) {
@@ -511,6 +511,18 @@ fun ProfilesScreen(
     }
 }
 
+/** Single auxiliary line per row: failure reason + next step replaces normal metadata (PRD §3.8 C). */
+internal fun profileRowSecondaryText(
+    isSubscription: Boolean,
+    nodesCount: Int,
+    updatedText: String,
+    failureText: String?,
+): String = if (isSubscription && failureText != null) {
+    "$failureText · 点刷新重试"
+} else {
+    "${if (isSubscription) "订阅" else "本地"} · $nodesCount 个节点 · $updatedText"
+}
+
 @Composable
 private fun ProfileCard(
     profile: ProfileSummary,
@@ -531,41 +543,54 @@ private fun ProfileCard(
     val refresh = update?.takeUnless { it.resourceRetry }
     Column(Modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .pressFeedback(role = Role.Button, onClick = onManage)
-                .semantics { contentDescription = "${profile.name}，管理配置" }
-                .padding(start = 20.dp, end = if (isSubscription) 8.dp else 20.dp, top = 12.dp, bottom = 12.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(Modifier.weight(1f)) {
-                Text(profile.name, style = WispType.bodyStrong, color = c.ink, maxLines = 2,
+            // Primary action on the row body: switch profile (current row opens management detail).
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .pressFeedback(role = Role.Button, enabled = !busy || isCurrent, onClick = {
+                        if (!isCurrent) onSelect() else onManage()
+                    })
+                    .semantics { contentDescription = if (isCurrent) "${profile.name}，当前配置，查看详情" else "${profile.name}，切换到此配置" }
+                    .padding(start = 20.dp, top = 12.dp, bottom = 12.dp),
+            ) {
+                Text(profile.name, style = WispType.bodyStrong, color = c.ink, maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 Spacer(Modifier.height(4.dp))
-                val source = if (isSubscription) "订阅" else "本地"
                 val updated = relativeTime(profile.lastSuccessAt ?: profile.updatedAt)
-                Text("$source · ${profile.nodes} 个节点 · $updated", style = WispType.caption, color = c.mid)
-                if (isSubscription && refresh?.ok == false) {
-                    Text(refresh.failureText, style = WispType.caption, color = c.warn)
-                }
+                val secondary = profileRowSecondaryText(isSubscription, profile.nodes, updated, refresh?.takeIf { it.ok == false }?.failureText)
+                Text(
+                    secondary,
+                    style = WispType.caption,
+                    color = if (isSubscription && refresh?.ok == false) c.warn else c.mid,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
             }
-            Spacer(Modifier.width(8.dp))
             if (isCurrent) {
-                androidx.compose.material3.Icon(WispIcons.Check, contentDescription = "使用中",
-                    tint = c.accent, modifier = Modifier.size(21.dp))
-            } else {
-                RowAction("切换", onClick = onSelect, enabled = !busy)
+                androidx.compose.material3.Icon(
+                    WispIcons.Check, contentDescription = "当前配置",
+                    tint = c.accent, modifier = Modifier.size(20.dp),
+                )
             }
             if (isSubscription) {
-                Spacer(Modifier.width(6.dp))
                 if (refresh?.busy == true) {
                     Box(Modifier.size(48.dp).semantics { contentDescription = "正在更新订阅" }, contentAlignment = Alignment.Center) {
                         SmallSpinner(color = c.accent, size = 18.dp)
                     }
                 } else {
-                    IconTool(WispIcons.Refresh, if (refresh?.ok == false) "重试更新" else "更新订阅", onUpdate, enabled = !busy)
+                    IconTool(
+                        WispIcons.Refresh,
+                        if (refresh?.ok == false) "重试更新" else "更新订阅",
+                        onUpdate,
+                        enabled = !busy,
+                        tint = if (refresh?.ok == false) c.warn else c.mid,
+                    )
                 }
             }
+            IconTool(WispIcons.More, "管理配置 ${profile.name}", onClick = onManage, tint = c.mid)
         }
         // quota / expiry block (only when the server provided valid values)
         if (userinfo != null && (userinfo.hasQuota || userinfo.hasExpire)) {

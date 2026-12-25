@@ -62,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wisp.app.AppGraph
@@ -75,6 +76,9 @@ fun rememberGraph(): AppGraph {
 }
 
 val LocalPageHorizontalPadding = staticCompositionLocalOf { 20.dp }
+
+/** Shared list row minimum height so rows, toggles and sheet rows sit on one rhythm. */
+val WispRowMinHeight = 56.dp
 val LocalScrollToTop = staticCompositionLocalOf { {} }
 
 /** A bottom sheet route. [id] is stable for keying; [sheet] draws the content. */
@@ -329,7 +333,7 @@ fun WispRow(
 ) {
     val c = LocalWispColors.current
     val pad = LocalPageHorizontalPadding.current
-    val base = modifier.fillMaxWidth().heightIn(min = 57.dp)
+    val base = modifier.fillMaxWidth().heightIn(min = WispRowMinHeight)
     val rowModifier = if (onClick != null) base.pressFeedback(onClick, enabled) else base
     Row(
         modifier = rowModifier.padding(horizontal = pad, vertical = 12.dp),
@@ -412,7 +416,7 @@ fun IconTool(
             .semantics { contentDescription = label },
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(25.dp))
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
         }
     }
 }
@@ -437,13 +441,10 @@ fun PowerToggle(
             .heightIn(min = 48.dp)
             .semantics { this.role = Role.Switch },
     ) {
-        val glassState = com.wisp.app.ui.glass.LocalWispGlassState.current
-        val glassStyle = com.wisp.app.ui.glass.rememberLiquidGlassStyle()
-        val capsuleMod = if (glassState != null) {
-            Modifier.liquidGlass(glassState, cornerRadius = 25.dp, style = glassStyle, blurRadius = 16.dp, refraction = 9.dp)
-        } else {
-            Modifier.background(c.glass, RoundedCornerShape(25.dp)).border(1.dp, c.lip, RoundedCornerShape(25.dp))
-        }
+        // Solid capsule: glass is reserved for overlays (sheets) and bottom navigation (PRD §3.8 C).
+        val capsuleMod = Modifier
+            .background(if (checked) c.focus else c.panel, RoundedCornerShape(25.dp))
+            .border(1.dp, c.edge, RoundedCornerShape(25.dp))
         Row(
             modifier = Modifier
                 .heightIn(min = 48.dp)
@@ -604,16 +605,23 @@ fun WispSegment(
     }
 }
 
-/** Section label outside panels. */
+/** Section label outside panels; padding parameters compose cleanly instead of stacking with modifiers. */
 @Composable
-fun GroupTitle(text: String, modifier: Modifier = Modifier) {
+fun GroupTitle(
+    text: String,
+    modifier: Modifier = Modifier,
+    horizontal: Dp = LocalPageHorizontalPadding.current,
+    top: Dp = 18.dp,
+    bottom: Dp = 9.dp,
+) {
     val c = LocalWispColors.current
-    val pad = LocalPageHorizontalPadding.current
     Text(
         text,
         style = WispType.groupLabel,
         color = c.mid,
-        modifier = modifier.padding(start = pad, end = pad, top = 18.dp, bottom = 9.dp),
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier.padding(start = horizontal, end = horizontal, top = top, bottom = bottom),
     )
 }
 
@@ -634,10 +642,10 @@ fun ToggleRow(
         role = Role.Switch,
         checked = checked,
         stateDescription = if (checked) "已开启" else "已关闭",
-        modifier = Modifier.fillMaxWidth().heightIn(min = 57.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = WispRowMinHeight),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 57.dp).padding(horizontal = pad, vertical = 12.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = WispRowMinHeight).padding(horizontal = pad, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             GrowText(title = title, subtitle = subtitle, modifier = Modifier.weight(1f), titleStyle = WispType.body)

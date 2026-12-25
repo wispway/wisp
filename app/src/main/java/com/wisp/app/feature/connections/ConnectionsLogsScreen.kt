@@ -79,6 +79,7 @@ import com.wisp.app.ui.SheetSpec
 import com.wisp.app.ui.WispAlert
 import com.wisp.app.ui.WispPage
 import com.wisp.app.ui.WispRow
+import com.wisp.app.ui.WispRowMinHeight
 import com.wisp.app.ui.ChoiceChip
 import com.wisp.app.ui.WispType
 import com.wisp.app.ui.formatDurationHms
@@ -361,7 +362,7 @@ private fun ActiveConnectionsList(graph: AppGraph, state: RunState, sheets: Shee
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 56.dp)
+                    .heightIn(min = WispRowMinHeight)
                     .pressFeedback(
                         role = Role.Button,
                         onClick = {
@@ -553,7 +554,7 @@ private fun FlowSheet(
             } else h.lowercase().removeSuffix(".")
         }
         val isLiveRule = st.phase == ConnPhase.CONNECTED && (st.activeMode ?: st.mode) == ProxyMode.RULE
-        GroupTitle("临时例外", Modifier.padding(start = 0.dp, top = 12.dp, bottom = 6.dp))
+        GroupTitle("临时例外", top = 12.dp, bottom = 6.dp)
         if (domainHost != null && ipHost != null) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 4.dp)) {
                 ChoiceChip(text = "精确域名", selected = hostKind == 0, onClick = { hostKind = 0 })

@@ -226,7 +226,7 @@ fun SheetRow(
 ) {
     val pad = LocalPageHorizontalPadding.current
     val c = LocalWispColors.current
-    val base = Modifier.fillMaxWidth().heightIn(min = 57.dp)
+    val base = Modifier.fillMaxWidth().heightIn(min = WispRowMinHeight)
     val mod = if (onClick != null) {
         base.pressFeedback(onClick, role = if (checked != null) Role.RadioButton else Role.Button)
             .then(if (checked != null) Modifier.semantics { selected = checked } else Modifier)
@@ -248,7 +248,7 @@ fun SheetRow(
                         WispIcons.Check,
                         contentDescription = null,
                         tint = c.accent,
-                        modifier = Modifier.size(21.dp),
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }

@@ -73,7 +73,7 @@ fun CrossProfileSearchContent(
 
     com.wisp.app.ui.GroupTitle(
         "跨订阅结果 · ${hits.size} 个（来自 ${hits.map { it.profileId }.distinct().size} 份配置）",
-        Modifier.padding(start = 4.dp, top = 10.dp, bottom = 4.dp),
+        top = 10.dp, bottom = 4.dp,
     )
     Panel(padding = PaddingValues(0.dp)) {
         when {
