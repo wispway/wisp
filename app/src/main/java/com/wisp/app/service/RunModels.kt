@@ -108,6 +108,8 @@ data class RunState(
     val nodeDirty: Boolean = false,
     /** Live network recovery & per-network scheme state (CONTRACT §11 A). */
     val recovery: RecoveryUiState = RecoveryUiState(),
+    /** In-session generation watermark (`packageName -> generation`) when an app policy applied live. */
+    val appPolicyAppliedGen: Map<String, Int> = emptyMap(),
 )
 
 data class ConnectionUi(
@@ -129,7 +131,13 @@ data class ConnectionUi(
     val destinationAddress: String = "",
     /** Raw event source (ip:port). */
     val source: String = "",
-)
+    /** Non-zero when closed within the current session's in-memory recent window; 0 = active. */
+    val closedAtMs: Long = 0L,
+    /** Monotonic soft-reload generation within the current VPN session (avoids wall-clock skew). */
+    val sessionGeneration: Int = 0,
+) {
+    val isActive: Boolean get() = closedAtMs <= 0L
+}
 
 fun CoreConnection.toUi(): ConnectionUi = ConnectionUi(
     id = id,
@@ -146,6 +154,7 @@ fun CoreConnection.toUi(): ConnectionUi = ConnectionUi(
     domain = domain,
     destinationAddress = destination,
     source = source,
+    closedAtMs = closedAtMs,
 )
 
 fun formatBytes(bytes: Long): String {

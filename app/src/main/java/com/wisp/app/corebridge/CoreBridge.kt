@@ -48,6 +48,10 @@ class CoreBridge(private val context: Context) {
     @Volatile
     var listener: CoreEventListener? = null
 
+    private companion object {
+        const val RECENT_CLOSED_CUTOFF_MS = 300_000L
+    }
+
     suspend fun ensureSetup() {
         if (setupDone) return
         setupMutex.withLock {
@@ -296,12 +300,16 @@ class CoreBridge(private val context: Context) {
             val connections = synchronized(clientLock) { if (active()) clientConnections else null } ?: return
             runCatching {
                 connections.applyEvents(events)
-                connections.filterState(Libbox.ConnectionStateActive.toInt())
+                connections.filterState(Libbox.ConnectionStateAll.toInt())
+                val nowMs = System.currentTimeMillis()
                 val list = mutableListOf<CoreConnection>()
                 val iterator = connections.iterator()
                 while (iterator.hasNext()) {
                     val c = iterator.next() ?: continue
                     if (ProbeSpec.isInternalTag(c.getInbound() ?: "")) continue
+                    val closed = c.getClosedAt().let { if (it in 1..9_999_999_999L) it * 1000 else it }
+                    // Keep active connections and recently closed connections from this session only.
+                    if (closed > 0L && nowMs - closed > RECENT_CLOSED_CUTOFF_MS) continue
                     val chain = mutableListOf<String>()
                     val chainIterator = c.chain()
                     if (chainIterator != null) {
@@ -335,6 +343,7 @@ class CoreBridge(private val context: Context) {
                         download = c.getDownlinkTotal(),
                         createdAtMs = created,
                         packageNames = packages,
+                        closedAtMs = closed,
                     )
                 }
                 if (active()) listener?.onConnections(list)

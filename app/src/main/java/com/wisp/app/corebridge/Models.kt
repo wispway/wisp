@@ -52,6 +52,7 @@ data class CoreConnection(
     val download: Long,
     val createdAtMs: Long,
     val packageNames: List<String> = emptyList(),
+    val closedAtMs: Long = 0L,
 )
 
 interface CoreEventListener {

@@ -365,7 +365,7 @@ class RunController(
                 logStore.add(LogStore.LEVEL_WARN, "临时规则编译失败：${Redactor.sanitize(t.message ?: "")}")
                 return@withLock false
             }
-            when (val ro = applyReload(session, compiled) {
+            when (val ro = applyReload(session, compiled, preserveSessionMemory = true) {
                 commit()
                 check(isEpochCurrent(epoch)) { "连接已结束" }
             }) {
@@ -397,6 +397,111 @@ class RunController(
         override fun log(message: String, isWarning: Boolean) {
             logStore.add(if (isWarning) LogStore.LEVEL_WARN else LogStore.LEVEL_INFO, message)
         }
+    }
+
+    val appPolicyCoordinator: com.wisp.app.service.policy.AppPolicyCoordinator =
+        com.wisp.app.service.policy.AppPolicyCoordinator(
+            policyStore = repository.exposePolicyStore(),
+            host = AppPolicyHost(),
+        )
+
+    private inner class AppPolicyHost : com.wisp.app.service.policy.AppPolicyCoordinator.Host {
+        override fun activeContext(): com.wisp.app.service.policy.AppPolicyCoordinator.ActiveContext? {
+            val s = _state.value
+            val session = active ?: return null
+            if (s.phase != ConnPhase.CONNECTED || sessionEpoch != session.epoch) return null
+            return com.wisp.app.service.policy.AppPolicyCoordinator.ActiveContext(
+                epoch = session.epoch,
+                profileId = session.profile.summary.id,
+                isRuleMode = session.mode == ProxyMode.RULE && (s.activeMode ?: session.mode) == ProxyMode.RULE,
+            )
+        }
+
+        override suspend fun loadConfig(profileId: String): com.wisp.core.model.WispConfig? =
+            repository.loadProfile(profileId)?.config
+
+        override suspend fun applyCandidate(
+            epoch: Long,
+            profileId: String,
+            affectedPackages: Set<String>,
+            candidatePolicy: com.wisp.core.policy.ProfilePolicy,
+            commit: suspend () -> Unit,
+        ): Int? = gate.withLock {
+            val session = active ?: return@withLock null
+            if (sessionEpoch != epoch || session.epoch != epoch || _state.value.phase != ConnPhase.CONNECTED ||
+                session.mode != ProxyMode.RULE || session.profile.summary.id != profileId || transitionJob?.isActive == true
+            ) return@withLock null
+            val appliedScheme = session.compiled.appliedPolicy?.scheme ?: _state.value.appliedPolicy?.scheme
+            val activeTemp = temporaryRuleStore?.activeFor(profileId).orEmpty()
+            val compiled = try {
+                repository.compileRuntime(
+                    session.profile.config, session.profile.manifest, session.mode, session.effective,
+                    session.selections, session.compiled.slot.alternate(), scheme = appliedScheme,
+                    policy = candidatePolicy, temporaryRules = activeTemp,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                logStore.add(LogStore.LEVEL_WARN, "应用分流编译失败：${Redactor.sanitize(t.message ?: "")}")
+                return@withLock null
+            }
+            when (val ro = applyReload(session, compiled, preserveSessionMemory = true) {
+                commit()
+                check(isEpochCurrent(epoch)) { "连接已结束" }
+            }) {
+                is ReloadOutcome.Success -> {
+                    if (!isEpochCurrent(epoch)) return@withLock null
+                    val gen = connections.generation
+                    active = session.copy(compiled = compiled, warnings = compiled.warnings)
+                    _state.update {
+                        it.copy(
+                            appliedPolicy = compiled.appliedPolicy,
+                            runtimeWarnings = compiled.warnings,
+                            policyDirty = false,
+                            nodeDirty = false,
+                            error = null,
+                            appPolicyAppliedGen = it.appPolicyAppliedGen + affectedPackages.associateWith { gen },
+                        )
+                    }
+                    gen
+                }
+                is ReloadOutcome.FailedRestored -> {
+                    _state.update { it.copy(banner = "应用分流未能生效，已保留原策略") }
+                    logStore.add(LogStore.LEVEL_WARN, "应用分流应用失败，已恢复原配置：${Redactor.sanitize(ro.reason)}")
+                    null
+                }
+                is ReloadOutcome.FailedUnrecoverable -> {
+                    fullStopUnrecoverable(ro.newReason, ro.restoreReason)
+                    null
+                }
+            }
+        }
+
+        override fun log(message: String, isWarning: Boolean) {
+            logStore.add(if (isWarning) LogStore.LEVEL_WARN else LogStore.LEVEL_INFO, message)
+        }
+    }
+
+    /**
+     * Explicit user-confirmed VPN scope exclusion (escape hatch when an app needs native DNS / zero Fake-IP).
+     * Never silently widens allowlist mode or leaves an empty allowlist.
+     */
+    suspend fun excludeAppFromVpn(packageName: String): Boolean {
+        val pkg = packageName.trim()
+        if (pkg.isEmpty() || pkg == app.packageName) return false
+        val current = settingsStore.current()
+        when (current.perAppMode) {
+            PerAppMode.ALL -> settingsStore.setPerApp(PerAppMode.DISALLOW, current.allowPackages, current.disallowPackages + pkg)
+            PerAppMode.DISALLOW -> settingsStore.setPerApp(PerAppMode.DISALLOW, current.allowPackages, current.disallowPackages + pkg)
+            PerAppMode.ALLOW -> {
+                val next = current.allowPackages - pkg
+                if (next.isEmpty()) return false
+                settingsStore.setPerApp(PerAppMode.ALLOW, next, current.disallowPackages)
+            }
+        }
+        if (_state.value.phase == ConnPhase.CONNECTED) reapplySettings()
+        logStore.add(LogStore.LEVEL_INFO, "已从代理范围排除：$pkg")
+        return true
     }
 
     private fun endTemporarySession() {
@@ -980,6 +1085,7 @@ class RunController(
                         policyDirty = false,
                         nodeDirty = false,
                         banner = null,
+                        appPolicyAppliedGen = emptyMap(),
                     )
                 }
                 groupSelectionCoordinator?.notifySessionChanged()
@@ -1134,6 +1240,7 @@ class RunController(
                         policyDirty = false,
                         nodeDirty = false,
                         banner = null,
+                        appPolicyAppliedGen = emptyMap(),
                     )
                 }
                 logStore.add(LogStore.LEVEL_INFO, "已应用新设置并重载内核")
@@ -1274,6 +1381,7 @@ class RunController(
                     appliedEffective = eff, startedAtMs = System.currentTimeMillis(), error = null,
                     policyDirty = false, nodeDirty = false,
                     banner = null,
+                    appPolicyAppliedGen = emptyMap(),
                 ) }
                 groupSelectionCoordinator?.notifySessionChanged()
                 recoveryCoordinator?.notifySettingsChanged()
@@ -1522,6 +1630,7 @@ class RunController(
                 banner = null,
                 appliedPolicy = compiled.appliedPolicy,
                 appliedEffective = eff,
+                appPolicyAppliedGen = emptyMap(),
             )
         }
         logStore.add(LogStore.LEVEL_INFO, "开始连接：${profile.config.name}（${mode.label()}模式）")
@@ -1799,6 +1908,7 @@ class RunController(
                                 runtimeWarnings = compiled.warnings,
                                 error = null,
                                 banner = null,
+                                appPolicyAppliedGen = emptyMap(),
                             )
                         }
                         logStore.add(LogStore.LEVEL_INFO, "已切换模式：${newMode.label()}")
@@ -1929,6 +2039,7 @@ class RunController(
                             startedAtMs = System.currentTimeMillis(),
                             error = null,
                             banner = null,
+                            appPolicyAppliedGen = emptyMap(),
                         )
                     }
                     logStore.add(LogStore.LEVEL_INFO, "已切换配置：${cand.config.name}")
@@ -2017,6 +2128,7 @@ class RunController(
     private suspend fun applyReload(
         session: ActiveSession,
         candidate: CompiledRuntime,
+        preserveSessionMemory: Boolean = false,
         commit: suspend () -> Unit = {},
     ): ReloadOutcome = withContext(NonCancellable) {
         fun current() = isEpochCurrent(session.epoch)
@@ -2025,7 +2137,7 @@ class RunController(
             settleUsage()
             bridge.stopClient()
             speedTester.beginSession()
-            connections.clear()
+            if (preserveSessionMemory) connections.demoteActiveForSoftReload() else connections.clear()
             clearTraffic()
             _state.update { it.copy(groups = emptyList(), outbounds = emptyList(), status = null, statusAtMs = null) }
             bridge.startOrReloadService(runtime.configJson)
