@@ -1,23 +1,29 @@
 # Wisp · 交接
 
-**v0.6.0 · 构建 10**｜代码 `c61de9e`，本地 `main`，`v0.6.0` 是审计基线，待用户真机验收，未正式发布。
+**v0.7.0 · 构建 11**｜代码 `7fd086d`，本地 `main`，待用户真机动态验收与审计，未打标签、未推送、未正式发布。
 
 ## 安装与验收
 
-- 本机候选包：`.local/candidates/Wisp-0.6.0-c61de9e-arm64-v8a.apk`（38,238,800 字节，不入库）。`com.wisp.app`，Android 8.0+，仅 `arm64-v8a`。
-- APK SHA-256：`2c1cbd75f9e42b6290ce9d0a3fd94c2c43e6cbb68576192ff07a9f3df4e5feab`。
-- v2 测试签名，证书 SHA-256：`2661cd01fa0b0e794c776f682b5d271d995a117a6edc7a0932d9f4bd078d5c26`，与构建 9 一致。保留签名和数据，直接覆盖安装。
-- 真机只需已有的 VLESS + Reality 和含同一节点的订阅：切换两份来源、更新订阅、按日常习惯用规则模式。出口相同正常，不要求额外节点或 ADB。
+- 本机候选包：`.local/candidates/Wisp-0.7.0-7fd086d-arm64-v8a.apk`（38,315,400 字节，不入库）。`com.wisp.app`，Android 8.0+，仅 `arm64-v8a`。
+- APK SHA-256：`d939af3969e81442722b58dc975ce4a280472811a97ad4d5508816d8222d7619`。
+- v2 测试签名，证书 SHA-256：`2661cd01fa0b0e794c776f682b5d271d995a117a6edc7a0932d9f4bd078d5c26`，与 v0.6.0（构建 10）完全一致，可直接覆盖安装并保留本地配置与偏好。
+- 真机验收重点：连接规则模式后打开「连接」页（默认「按应用」），核对应用图标、活动/最近条数与出口摘要（单出口及混合）；点进具体应用（如浏览器、聊天应用或 UU 远程）查看人话命中原因，就地修改应用分流（直连 / 默认代理 / 指定节点或组 / 恢复跟随），切回目标应用发起新请求后回到 Wisp 验证「新连接出口」；切全局模式验证异常提示与「切到规则」一键恢复；检查精简后的单条连接详情及「技术详情」按需展开。
 
 ## 本轮已验证
 
-- 修复跨来源单节点不可选、快速返回中断提交或遗留旧选择页、确认期间目标改变、保存失败回退、重测时列表跳动、共享连接归属和旧详情误用。
-- JDK 21、SDK 35，`./gradlew --offline --no-daemon --max-workers=4 -PwispEmulator :core:clean :app:clean :core:test :app:testDebugUnitTest :app:assembleDebug :app:lintDebug :app:assembleRelease`。首次构建先按 [README](../README.md) 准备依赖，未缓存时去掉 `--offline`。
-- 单测 core 65 + app 232，全部通过，无跳过。Lint 无错误，2 条警告：`OldTargetApi`、`ChromeOsAbiSupport`。已核对 release 包名、版本、架构及签名。
-- Android 14 x86_64 模拟器用 debug 包从构建 9 覆盖到 10。离线选点不自动连接，同源、跨源切换后立即返回，用两个本地出口核对新请求；复验首页无旧弹层，实测连接详情与「只看此应用」。未实测 ARM64 真机、真实订阅、厂商后台保活或长时负载。
+- **核心改动**：
+  - `ConnectionStore` 与 `CoreBridge` 接入当前会话纯内存最近已结束连接窗口（上限 200 条 / 3 分钟，断开或换源清空，不落盘），在 200 条展示截断前聚合全量连接，并引入软重载代数（`sessionGeneration`）严格隔离修改前连接与修改后新连接。
+  - 新增 `AppRoutingModel`（按唯一包名聚合、同名消歧、共享/未知分组隔离、稳定行序、可读出口摘要、sing-box 命中规则人话翻译、分流验证状态机）与 `AppPolicyCoordinator`（重验目标、规则模式原子软重载保留运行时长与网络方案、失败回滚、离线/全局不隐式启停 VPN）。
+  - 连接页新增 `按应用 / 按连接` 切换、高清按需缓存应用图标、`AppRoutingSheet` 原位调策略与分流验证（含直连应用可选二次确认「从代理范围排除」入口），并精简 `FlowSheet` 默认四项与折叠「技术详情」；同步精修 `AppPolicySheet`、`PersonalRuleSheet`（去嵌套卡片与冗余说明）及展开/收起图标。
+- **构建与静态检查**：JDK 21、SDK 35，`./gradlew --offline --no-daemon --max-workers=4 -PwispEmulator :core:clean :app:clean :core:test :app:testDebugUnitTest :app:assembleDebug :app:lintDebug :app:assembleRelease`。
+- **单测与 Lint**：单测 core 65 + app 240（含新增 `AppRoutingTest` 8 组全链路用例），共 305 项全部通过，无跳过。Lint 0 错误，仅基线 2 条警告（`OldTargetApi`、`ChromeOsAbiSupport`）。已用 `apksigner` 与 `aapt2` 核对 release 包名、版本（`0.7.0` / `11`）、仅 `arm64-v8a` 架构及签名一致性。
+- **模拟器双出口端到端实测**：在 Android 14 x86_64 模拟器（`WispAudit34`）从 v0.6.0（构建 10）覆盖安装到 v0.7.0（构建 11），挂载本地双出口夹具（`exitA` / `exitB` + 直连）：
+  - 实测同一应用（`com.android.shell`）直连 + 代理混合请求在「按应用」视图显示 `混合 · 同名同ID / 直连`（短连接可稳定捕获），`系统与共享进程` 独立归入「其他来源」。
+  - 实测点进 `AppRoutingSheet` 展示人话命中原因（`智能分流 · 兜底` / `智能分流 · 本地网络`），就地改为指定节点 `乙源专属`（`exitB`）与 `直连`，确认软重载不断开详情页、列表与详情均按修改后新连接刷新且服务端双出口日志计数精确匹配，再一键「恢复跟随规则」恢复至默认代理（`exitA`）。
+  - 实测全局模式异常提示与「切到规则」一键恢复、精简 `FlowSheet` 及浅色/深色主题排版；全程 `logcat` 无崩溃或错误。
+- **未测范围**：未实测 ARM64 真机、真实外部订阅、Android 8–9 低版本降级路径、厂商后台保活或长时负载。
 
-## 下次开发 · v0.7.0
+## 后续审计与交接
 
-1. 先看 `git status`、[PRD §3.9](PRD.md) 和 [CONTRACT §14](CONTRACT.md)。从连接查看应用的实际出口，直接编辑当前配置的应用分流，再用新请求确认。复用现有策略，不新增首页开关或历史记录。
-2. 开发中按改动跑定向测试；合版按契约 §12.5 跑全量、双出口联测和签名核对。本机复用 `D:\Code\Wisp-tools` 下的 `avd`（`WispAudit34`）、`fixtures` 和 `singbox-cli`，不依赖用户设备。
-3. 按路径提交，更新本页和候选包。保留已有工具数据、签名和依赖，临时资料不入库；未明确要求不打标签或推送。
+1. 候选包位于 `.local/candidates/Wisp-0.7.0-7fd086d-arm64-v8a.apk`，待用户真机动态验收与代码审计；未打标签、未推送。
+2. 若审计发现问题，按改动范围修复后复跑对应单测及模拟器回归，重签并更新本页与候选包。
