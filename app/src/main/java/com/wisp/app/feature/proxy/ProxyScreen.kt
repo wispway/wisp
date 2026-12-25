@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -47,9 +49,12 @@ import com.wisp.app.data.SpeedState
 import com.wisp.app.service.ConnPhase
 import com.wisp.app.service.RunState
 import com.wisp.app.ui.Chevron
+import com.wisp.app.ui.GroupedCardRow
 import com.wisp.app.ui.IconTool
 import com.wisp.app.ui.InsetDivider
 import com.wisp.app.ui.LatencySlot
+import com.wisp.app.ui.WispEmptyRow
+import com.wisp.app.ui.WispLazyPage
 import com.wisp.app.ui.WispRow
 import com.wisp.app.ui.GroupTitle
 import com.wisp.app.ui.LocalWispColors
@@ -103,48 +108,184 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
     val view: DefaultProxyView = remember(config, state.groups, settings.savedSelections) {
         DefaultProxyResolver.view(config, state.groups, settings.savedSelections[config.id].orEmpty())
     }
-
-    WispPage(title = "代理") {
-        val showGroupsTab = remember(config.groups, config.nodes.size) { shouldShowGroupsTab(config) }
-        val tabs = remember(showGroupsTab) {
-            buildList {
-                add(0 to "节点")
-                if (showGroupsTab) add(1 to "策略组")
-                add(2 to "规则")
-            }
+    val connectivity by graph.connectivityTester.ui.collectAsStateWithLifecycle()
+    val speed = remember(connectivity, config.nodes) { connectivity.statesByNodeId(config.id, config.nodes) }
+    val ranking = remember(config.id) { com.wisp.app.data.ProbeRanking() }.results(connectivity)
+    val nodePrefs by graph.nodePrefs.state.collectAsStateWithLifecycle()
+    val prefMap = nodePrefs.profiles[config.id].orEmpty()
+    var query by rememberSaveable(config.id) { mutableStateOf("") }
+    var searching by rememberSaveable(config.id) { mutableStateOf(false) }
+    var sortMode by rememberSaveable(config.id) { mutableIntStateOf(0) } // 0 默认, 1 名称, 2 延迟
+    var sortMenu by rememberSaveable(config.id) { mutableStateOf(false) }
+    var allProfiles by rememberSaveable(config.id) { mutableStateOf(false) }
+    val crossSearch = searching && allProfiles && index.profiles.size > 1
+    val shownNodes = remember(config, query, sortMode, ranking, connectivity.catalog, prefMap) {
+        val q = query.trim()
+        val filtered = if (q.isEmpty()) config.nodes else config.nodes.filter {
+            it.name.contains(q, ignoreCase = true) || it.server.contains(q, ignoreCase = true) ||
+                it.type.contains(q, ignoreCase = true)
         }
-        val selectedTabIdx = tabs.indexOfFirst { it.first == segment }.coerceAtLeast(0)
-        WispSegment(
-            options = tabs.map { it.second },
-            selectedIndex = selectedTabIdx,
-            onSelect = { segment = tabs[it].first },
-            modifier = Modifier.padding(bottom = 10.dp),
+        val ordered = when (sortMode) {
+            1 -> filtered.sortedBy { it.name.lowercase() }
+            2 -> filtered.sortedBy { node ->
+                val key = connectivity.catalog.keyFor(config.id, node)
+                (ranking[key] as? SpeedState.Success)?.delayMs ?: Int.MAX_VALUE
+            }
+            else -> filtered
+        }
+        ordered.sortedWith(
+            compareBy<Node> { if (prefMap[it.id]?.pinned == true) 0 else 1 }
+                .thenBy { if (sortMode == 0 && prefMap[it.id]?.favorite == true) 0 else 1 },
         )
+    }
+    val choiceIds = remember(view.choices) { view.choices.map { it.id }.toSet() }
+    val openDetail: (Node) -> Unit = { node ->
+        sheets.open(SheetSpec("node-${node.id}") { ctl ->
+            NodeDetailSheet(graph, config.id, node.id, ctl)
+        })
+    }
 
-        if (tabs[selectedTabIdx].first == 0 && view.singleNodeId == null) {
-            Panel(padding = PaddingValues(0.dp)) {
-                WispRow(title = "默认代理", value = view.label, onClick = {
-                    if (view.canQuickPick || com.wisp.app.data.NodeQuickPick.defaultSelectGroup(config) != null) {
-                        sheets.open(SheetSpec("default-proxy") { ctl ->
-                            DefaultProxyPicker(graph, config.id, ctl)
-                        })
-                    } else segment = 1
-                })
+    val showGroupsTab = remember(config.groups, config.nodes.size) { shouldShowGroupsTab(config) }
+    val tabs = remember(showGroupsTab) {
+        buildList {
+            add(0 to "节点")
+            if (showGroupsTab) add(1 to "策略组")
+            add(2 to "规则")
+        }
+    }
+    val selectedTabIdx = tabs.indexOfFirst { it.first == segment }.coerceAtLeast(0)
+    val activeSection = tabs[selectedTabIdx].first
+
+    WispLazyPage(title = "代理") {
+        item(key = "proxy-tabs") {
+            WispSegment(
+                options = tabs.map { it.second },
+                selectedIndex = selectedTabIdx,
+                onSelect = { segment = tabs[it].first },
+                modifier = Modifier.padding(bottom = 10.dp),
+            )
+            if (activeSection == 0 && view.singleNodeId == null) {
+                Panel(padding = PaddingValues(0.dp)) {
+                    WispRow(title = "默认代理", value = view.label, onClick = {
+                        if (view.canQuickPick || com.wisp.app.data.NodeQuickPick.defaultSelectGroup(config) != null) {
+                            sheets.open(SheetSpec("default-proxy") { ctl ->
+                                DefaultProxyPicker(graph, config.id, ctl)
+                            })
+                        } else segment = 1
+                    })
+                }
             }
         }
-        when (segment) {
-            1 -> if (showGroupsTab) GroupsSection(graph, config, state, sheets) else NodesSection(graph, config, state, view, sheets)
-            2 -> RulesSection(
-                graph = graph,
-                config = config,
-                profileId = profileId,
-                state = state,
-                settings = settings,
-                sheets = sheets,
-            )
-            else -> NodesSection(graph, config, state, view, sheets)
+        when (activeSection) {
+            1 -> item(key = "groups-section") {
+                GroupsSection(graph, config, state, sheets)
+            }
+            2 -> item(key = "rules-section") {
+                RulesSection(
+                    graph = graph,
+                    config = config,
+                    profileId = profileId,
+                    state = state,
+                    settings = settings,
+                    sheets = sheets,
+                )
+            }
+            else -> {
+                item(key = "nodes-header") {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        GroupTitle(
+                            nodeSortSummary(config.nodes.size, sortMode, crossSearch),
+                            Modifier.weight(1f), top = 4.dp, bottom = 4.dp,
+                        )
+                        if (config.nodes.size > 1 && !crossSearch) {
+                            IconTool(
+                                WispIcons.Sort,
+                                "节点排序",
+                                onClick = { sortMenu = !sortMenu },
+                                tint = if (sortMenu || sortMode != 0) c.accent else c.mid,
+                            )
+                        }
+                        if (config.nodes.size > 1 || index.profiles.size > 1 || searching) {
+                            IconTool(
+                                WispIcons.Search,
+                                if (searching) "收起搜索" else "搜索节点",
+                                onClick = {
+                                    searching = !searching
+                                    if (!searching) query = ""
+                                },
+                                tint = if (searching || query.isNotBlank()) c.accent else c.mid,
+                            )
+                        }
+                        if (config.nodes.size > 1 && !crossSearch) {
+                            IconTool(
+                                WispIcons.Gauge,
+                                if (connectivity.running) "连通性测试进行中" else "测试当前配置的节点",
+                                onClick = { graph.connectivityTester.testProfile(config.id) },
+                                enabled = !connectivity.running,
+                                tint = if (connectivity.running) c.quiet else c.accent,
+                            )
+                        }
+                    }
+                    val anims = com.wisp.app.ui.LocalWispAnimationsEnabled.current
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = sortMenu && !crossSearch && config.nodes.size > 1,
+                        enter = if (anims) androidx.compose.animation.expandVertically() + androidx.compose.animation.fadeIn() else androidx.compose.animation.EnterTransition.None,
+                        exit = if (anims) androidx.compose.animation.shrinkVertically() + androidx.compose.animation.fadeOut() else androidx.compose.animation.ExitTransition.None,
+                    ) {
+                        Panel(padding = PaddingValues(horizontal = 12.dp, vertical = 10.dp), modifier = Modifier.padding(bottom = 8.dp)) {
+                            WispSegment(
+                                options = listOf("默认顺序", "按名称", "按延迟"),
+                                selectedIndex = sortMode,
+                                onSelect = { sortMode = it; sortMenu = false },
+                            )
+                        }
+                    }
+                    if (searching) {
+                        WispSearchField(
+                            value = query,
+                            onValueChange = { query = it },
+                            placeholder = "名称、协议或服务器",
+                            modifier = Modifier.padding(bottom = 8.dp),
+                        )
+                        if (index.profiles.size > 1) {
+                            WispSegment(
+                                options = listOf("当前配置", "全部配置"),
+                                selectedIndex = if (allProfiles) 1 else 0,
+                                onSelect = { allProfiles = it == 1 },
+                                modifier = Modifier.padding(bottom = 8.dp),
+                            )
+                        }
+                    }
+                }
+                if (crossSearch) {
+                    item(key = "cross-search") {
+                        CrossProfileSearchContent(graph, config, query, sheets)
+                    }
+                } else if (shownNodes.isEmpty()) {
+                    item(key = "nodes-empty") {
+                        Panel(padding = PaddingValues(0.dp)) {
+                            WispEmptyRow("没有匹配的节点")
+                        }
+                    }
+                } else {
+                    virtualizedNodeItems(
+                        shown = shownNodes,
+                        config = config,
+                        view = view,
+                        choiceIds = choiceIds,
+                        prefMap = prefMap,
+                        speed = speed,
+                        testingRunning = connectivity.running,
+                        onSelectNode = { node ->
+                            graph.controller.selectGroupMember(config.id, view.groupId, node.id, node, requireDefault = true)
+                        },
+                        onOpenDetail = openDetail,
+                        onTestNode = { nodeId -> graph.connectivityTester.testNode(config.id, nodeId) },
+                    )
+                }
+            }
         }
-        Spacer(Modifier.height(12.dp))
+        item(key = "proxy-bottom-spacer") { Spacer(Modifier.height(12.dp)) }
     }
 }
 
@@ -163,148 +304,37 @@ internal fun nodeSortSummary(count: Int, sortMode: Int, crossSearch: Boolean): S
 internal fun shouldShowGroupsTab(config: WispConfig): Boolean =
     config.groups.size > 1 || config.groups.any { it.members.size > 1 }
 
-@Composable
-private fun NodesSection(
-    graph: AppGraph,
+private fun LazyListScope.virtualizedNodeItems(
+    shown: List<Node>,
     config: WispConfig,
-    state: RunState,
     view: DefaultProxyView,
-    sheets: SheetController,
+    choiceIds: Set<String>,
+    prefMap: Map<String, com.wisp.app.data.NodePref>,
+    speed: Map<String, SpeedState>,
+    testingRunning: Boolean,
+    onSelectNode: (Node) -> Unit,
+    onOpenDetail: (Node) -> Unit,
+    onTestNode: (String) -> Unit,
 ) {
-    val c = LocalWispColors.current
-    val connectivity by graph.connectivityTester.ui.collectAsStateWithLifecycle()
-    val speed = remember(connectivity, config.nodes) { connectivity.statesByNodeId(config.id, config.nodes) }
-    val ranking = remember(config.id) { com.wisp.app.data.ProbeRanking() }.results(connectivity)
-    val nodePrefs by graph.nodePrefs.state.collectAsStateWithLifecycle()
-    val prefMap = nodePrefs.profiles[config.id].orEmpty()
-    var query by rememberSaveable(config.id) { mutableStateOf("") }
-    var searching by rememberSaveable(config.id) { mutableStateOf(false) }
-    var sortMode by rememberSaveable(config.id) { mutableIntStateOf(0) } // 0 默认, 1 名称, 2 延迟
-    var sortMenu by rememberSaveable(config.id) { mutableStateOf(false) }
-    var allProfiles by rememberSaveable(config.id) { mutableStateOf(false) }
-    val index by graph.repository.index.collectAsStateWithLifecycle()
-    val crossSearch = searching && allProfiles && index.profiles.size > 1
-    val shown = remember(config, query, sortMode, ranking, connectivity.catalog, prefMap) {
-        val q = query.trim()
-        val filtered = if (q.isEmpty()) config.nodes else config.nodes.filter {
-            it.name.contains(q, ignoreCase = true) || it.server.contains(q, ignoreCase = true) ||
-                it.type.contains(q, ignoreCase = true)
-        }
-        val ordered = when (sortMode) {
-            1 -> filtered.sortedBy { it.name.lowercase() }
-            2 -> filtered.sortedBy { node ->
-                val key = connectivity.catalog.keyFor(config.id, node)
-                (ranking[key] as? SpeedState.Success)?.delayMs ?: Int.MAX_VALUE
-            }
-            else -> filtered
-        }
-        // Pinned nodes always stay on top; favorites float first within the default order.
-        ordered.sortedWith(
-            compareBy<Node> { if (prefMap[it.id]?.pinned == true) 0 else 1 }
-                .thenBy { if (sortMode == 0 && prefMap[it.id]?.favorite == true) 0 else 1 },
-        )
-    }
-    val openDetail: (Node) -> Unit = { node ->
-        sheets.open(SheetSpec("node-${node.id}") { ctl ->
-            NodeDetailSheet(graph, config.id, node.id, ctl)
-        })
-    }
-    val choiceIds = remember(view.choices) { view.choices.map { it.id }.toSet() }
-
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        GroupTitle(
-            nodeSortSummary(config.nodes.size, sortMode, crossSearch),
-            Modifier.weight(1f), top = 4.dp, bottom = 4.dp,
-        )
-        if (config.nodes.size > 1 && !crossSearch) {
-            IconTool(
-                WispIcons.Sort,
-                "节点排序",
-                onClick = { sortMenu = !sortMenu },
-                tint = if (sortMenu || sortMode != 0) c.accent else c.mid,
-            )
-        }
-        if (config.nodes.size > 1 || index.profiles.size > 1 || searching) {
-            IconTool(
-                WispIcons.Search,
-                if (searching) "收起搜索" else "搜索节点",
-                onClick = {
-                    searching = !searching
-                    if (!searching) query = ""
-                },
-                tint = if (searching || query.isNotBlank()) c.accent else c.mid,
-            )
-        }
-        if (config.nodes.size > 1 && !crossSearch) {
-            IconTool(
-                WispIcons.Gauge,
-                if (connectivity.running) "连通性测试进行中" else "测试当前配置的节点",
-                onClick = { graph.connectivityTester.testProfile(config.id) },
-                enabled = !connectivity.running,
-                tint = if (connectivity.running) c.quiet else c.accent,
-            )
-        }
-    }
-    // Lightweight sort menu lives outside search, with short interruptible feedback (PRD §3.8 A/C).
-    val anims = com.wisp.app.ui.LocalWispAnimationsEnabled.current
-    androidx.compose.animation.AnimatedVisibility(
-        visible = sortMenu && !crossSearch && config.nodes.size > 1,
-        enter = if (anims) androidx.compose.animation.expandVertically() + androidx.compose.animation.fadeIn() else androidx.compose.animation.EnterTransition.None,
-        exit = if (anims) androidx.compose.animation.shrinkVertically() + androidx.compose.animation.fadeOut() else androidx.compose.animation.ExitTransition.None,
-    ) {
-        Panel(padding = PaddingValues(horizontal = 12.dp, vertical = 10.dp), modifier = Modifier.padding(bottom = 8.dp)) {
-            WispSegment(
-                options = listOf("默认顺序", "按名称", "按延迟"),
-                selectedIndex = sortMode,
-                onSelect = { sortMode = it; sortMenu = false },
-            )
-        }
-    }
-    if (searching) {
-        WispSearchField(
-            value = query,
-            onValueChange = { query = it },
-            placeholder = "名称、协议或服务器",
-            modifier = Modifier.padding(bottom = 8.dp),
-        )
-        if (index.profiles.size > 1) {
-            WispSegment(
-                options = listOf("当前配置", "全部配置"),
-                selectedIndex = if (allProfiles) 1 else 0,
-                onSelect = { allProfiles = it == 1 },
-                modifier = Modifier.padding(bottom = 8.dp),
-            )
-        }
-    }
-
-    if (crossSearch) {
-        CrossProfileSearchContent(graph, config, query, sheets)
-        return
-    }
-
-    Panel(padding = PaddingValues(0.dp)) {
-        if (shown.isEmpty()) {
-            Text("没有匹配的节点", style = WispType.label, color = c.mid, modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp))
-        }
-        shown.forEachIndexed { i, node ->
-            if (i > 0) InsetDivider(38.dp)
-            val st = speed[node.id]
-            val manualSelected = !view.isAuto && view.selectedId == node.id
-            val selectable = node.id in choiceIds
-            val np = prefMap[node.id]
+    itemsIndexed(shown, key = { _, node -> "node-${config.id}-${node.id}" }) { i, node ->
+        val c = LocalWispColors.current
+        val st = speed[node.id]
+        val manualSelected = !view.isAuto && view.selectedId == node.id
+        val selectable = node.id in choiceIds
+        val np = prefMap[node.id]
+        GroupedCardRow(index = i, count = shown.size, dividerStart = 38.dp) {
             Row(
                 modifier = Modifier.fillMaxWidth().heightIn(min = WispRowMinHeight),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Tap the node name to select it; tapping the latency slot tests only.
                 Row(
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = WispRowMinHeight)
                         .rowPressFeedback(
                             onClick = {
-                                if (selectable && !manualSelected) graph.controller.selectGroupMember(config.id, view.groupId, node.id, node, requireDefault = true)
-                                else openDetail(node)
+                                if (selectable && !manualSelected) onSelectNode(node)
+                                else onOpenDetail(node)
                             },
                             stateDescription = if (manualSelected) "已选中" else "未选中",
                         )
@@ -340,15 +370,15 @@ private fun NodesSection(
                     }
                 }
                 LatencySlot(
-                    enabled = !connectivity.running,
+                    enabled = !testingRunning,
                     state = st,
-                    onTest = { graph.connectivityTester.testNode(config.id, node.id) },
+                    onTest = { onTestNode(node.id) },
                     modifier = Modifier.padding(end = 0.dp),
                 )
                 IconTool(
                     WispIcons.More,
                     "节点操作",
-                    onClick = { openDetail(node) },
+                    onClick = { onOpenDetail(node) },
                     tint = c.mid,
                 )
             }

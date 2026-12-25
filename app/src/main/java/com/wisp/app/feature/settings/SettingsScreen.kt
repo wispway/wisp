@@ -25,8 +25,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -34,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,11 +67,15 @@ import com.wisp.app.ui.SheetSpec
 import com.wisp.app.ui.SheetRow
 import com.wisp.app.ui.SmallSpinner
 import com.wisp.app.ui.ToggleRow
+import com.wisp.app.ui.WispEmptyRow
 import com.wisp.app.ui.WispIcons
+import com.wisp.app.ui.WispLoadingRow
 import com.wisp.app.ui.WispPage
 import com.wisp.app.ui.WispRow
 import com.wisp.app.ui.WispSearchField
+import com.wisp.app.ui.WispTextField
 import com.wisp.app.ui.WispType
+import com.wisp.app.ui.rowPressFeedback
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -85,9 +88,10 @@ fun SettingsScreen(
     sheets: SheetController,
 ) {
     val scope = rememberCoroutineScope()
-    var showAbout by remember { mutableStateOf(false) }
-    var showDiagnostics by remember { mutableStateOf(false) }
-    var showRuntime by remember { mutableStateOf(false) }
+    var showAbout by rememberSaveable { mutableStateOf(false) }
+    var showDiagnostics by rememberSaveable { mutableStateOf(false) }
+    var showRuntime by rememberSaveable { mutableStateOf(false) }
+    var showPolicyTransfer by rememberSaveable { mutableStateOf(false) }
     if (showDiagnostics) {
         DiagnosticsScreen(graph = graph, onBack = { showDiagnostics = false })
         return
@@ -99,6 +103,14 @@ fun SettingsScreen(
             state = state,
             sheets = sheets,
             onBack = { showRuntime = false },
+        )
+        return
+    }
+    if (showPolicyTransfer) {
+        PolicyTransferScreen(
+            graph = graph,
+            sheets = sheets,
+            onBack = { showPolicyTransfer = false },
         )
         return
     }
@@ -188,6 +200,12 @@ fun SettingsScreen(
             )
             InsetDivider(start = 56.dp)
             WispRow(
+                title = "个人策略迁移",
+                leading = { RowIconBadge(WispIcons.Transfer, tint = c.mid, containerColor = c.neutralBg) },
+                onClick = { showPolicyTransfer = true },
+            )
+            InsetDivider(start = 56.dp)
+            WispRow(
                 title = "网络诊断",
                 leading = { RowIconBadge(WispIcons.Shield, tint = c.mid, containerColor = c.neutralBg) },
                 onClick = { showDiagnostics = true },
@@ -224,7 +242,7 @@ private fun NetworkRuntimeScreen(
         title = "网络与运行",
         actions = { IconTool(WispIcons.Back, "返回设置", onBack) },
     ) {
-        Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 16.dp)) {
+        Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
             ToggleRow(
                 title = "离开直连时自动连接",
                 checked = settings.autoReconnect,
@@ -232,7 +250,7 @@ private fun NetworkRuntimeScreen(
                     scope.launch { graph.settingsStore.setAutoReconnect(on) }
                 },
             )
-            RowDivider(Modifier.padding(horizontal = 20.dp))
+            InsetDivider(16.dp)
             ToggleRow(
                 title = "开机自动连接",
                 checked = settings.bootConnect,
@@ -244,7 +262,7 @@ private fun NetworkRuntimeScreen(
             )
         }
 
-        Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 16.dp)) {
+        Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
             WispRow(
                 title = "DNS 解析",
                 value = dnsLabel,
@@ -254,7 +272,7 @@ private fun NetworkRuntimeScreen(
                     })
                 },
             )
-            RowDivider(Modifier.padding(horizontal = 20.dp))
+            InsetDivider(16.dp)
             WispRow(
                 title = "切网恢复",
                 value = if (state.phase == com.wisp.app.service.ConnPhase.CONNECTED) state.recovery.settingsSummary else "自动",
@@ -262,14 +280,14 @@ private fun NetworkRuntimeScreen(
                     sheets.open(SheetSpec("settings-recovery") { ctl -> RecoveryStatusSheet(graph, ctl) })
                 },
             )
-            RowDivider(Modifier.padding(horizontal = 20.dp))
+            InsetDivider(16.dp)
             WispRow(
                 title = "后台运行",
                 onClick = {
                     sheets.open(SheetSpec("settings-background") { ctl -> BackgroundSheet(controller = ctl) })
                 },
             )
-            RowDivider(Modifier.padding(horizontal = 20.dp))
+            InsetDivider(16.dp)
             WispRow(
                 title = "日志级别",
                 value = settings.logLevel,
@@ -317,23 +335,19 @@ private fun DnsSheet(
             Text("国内域名列表不可用，已改用默认解析", style = WispType.caption, color = c.warn,
                 modifier = Modifier.padding(top = 10.dp))
         }
-        Spacer(Modifier.height(14.dp))
-        OutlinedTextField(
+        Spacer(Modifier.height(12.dp))
+        WispTextField(
             value = dnsDirect,
             onValueChange = { dnsDirect = it; fieldError = null },
-            label = { Text("直连 DNS") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-            colors = settingsFieldColors(),
+            label = "直连 DNS",
+            placeholder = "留空跟随配置，如 223.5.5.5",
         )
         Spacer(Modifier.height(10.dp))
-        OutlinedTextField(
+        WispTextField(
             value = dnsRemote,
             onValueChange = { dnsRemote = it; fieldError = null },
-            label = { Text("远程 DoH") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-            colors = settingsFieldColors(),
+            label = "远程 DoH",
+            placeholder = "留空跟随配置，如 https://dns.google/dns-query",
         )
         fieldError?.let { msg ->
             Row(
@@ -398,7 +412,7 @@ private fun BackgroundSheet(controller: SheetController) {
             runCatching { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
                 .onFailure { toast("无法打开电池优化设置") }
         })
-        RowDivider(Modifier.padding(horizontal = 20.dp))
+        InsetDivider(16.dp)
         WispRow(title = "应用详情", subtitle = if (colorOs) "允许自启动和完全后台行为" else null, onClick = {
             runCatching {
                 context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
@@ -413,7 +427,7 @@ private fun LogLevelSheet(graph: com.wisp.app.AppGraph, settings: AppSettings, c
     SheetHeader(title = "日志级别", controller = controller)
     SheetPanel {
         AppSettings.LOG_LEVELS.forEachIndexed { index, lvl ->
-            if (index > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
+            if (index > 0) InsetDivider(16.dp)
             SheetRow(
                 title = when (lvl) {
                     "trace" -> "全部记录"
@@ -451,15 +465,15 @@ private fun AboutScreen(
         title = "关于",
         actions = { IconTool(WispIcons.Back, "返回设置", onBack) },
     ) {
-        Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 16.dp)) {
+        Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
             AboutLine("应用版本", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
-            RowDivider(Modifier.padding(horizontal = 20.dp))
+            InsetDivider(16.dp)
             AboutLine("内核版本", kernelVersion.ifBlank { "未知" })
-            RowDivider(Modifier.padding(horizontal = 20.dp))
+            InsetDivider(16.dp)
             AboutLine("许可", "GPL-3.0")
-            RowDivider(Modifier.padding(horizontal = 20.dp))
+            InsetDivider(16.dp)
             AboutLine("源码", "随分发提供对应版本源码")
-            RowDivider(Modifier.padding(horizontal = 20.dp))
+            InsetDivider(16.dp)
             AboutLine("隐私", "数据仅存本机，不上传使用记录或崩溃报告。")
         }
     }
@@ -468,7 +482,7 @@ private fun AboutScreen(
 @Composable
 private fun AboutLine(label: String, value: String) {
     val c = LocalWispColors.current
-    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 13.dp)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
         Text(label, style = WispType.caption, color = c.mid)
         Spacer(Modifier.height(4.dp))
         Text(value, style = WispType.body, color = c.ink, lineHeight = 22.sp)
@@ -508,7 +522,7 @@ internal fun PerAppSheet(graph: com.wisp.app.AppGraph, settings: AppSettings, co
             PerAppMode.ALLOW to "仅代理所选",
             PerAppMode.DISALLOW to "排除所选",
         ).forEachIndexed { i, (item, title) ->
-            if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
+            if (i > 0) InsetDivider(16.dp)
             SheetRow(
                 title = title, checked = mode == item,
                 value = if (needsApps && mode == item) "已选 ${selectedSet.size}" else null,
@@ -517,21 +531,18 @@ internal fun PerAppSheet(graph: com.wisp.app.AppGraph, settings: AppSettings, co
         }
     }
     if (needsApps) SheetPanel(modifier = Modifier.padding(top = 12.dp)) {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Column(Modifier.padding(top = 12.dp)) {
             WispSearchField(
                 value = query,
                 onValueChange = { query = it },
                 placeholder = "搜索应用名或包名",
+                modifier = Modifier.padding(horizontal = 16.dp),
             )
             Spacer(Modifier.height(6.dp))
             if (loading) {
-                Row(Modifier.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    SmallSpinner()
-                    Spacer(Modifier.width(8.dp))
-                    Text("加载中…", style = WispType.label, color = c.mid)
-                }
+                WispLoadingRow("加载已安装应用…")
             } else if (shown.isEmpty()) {
-                Text("没有匹配的应用。", style = WispType.label, color = c.mid, modifier = Modifier.padding(vertical = 12.dp))
+                WispEmptyRow("没有匹配的应用")
             } else {
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 340.dp)) {
                     items(shown, key = { it.packageName }) { app ->
@@ -539,35 +550,35 @@ internal fun PerAppSheet(graph: com.wisp.app.AppGraph, settings: AppSettings, co
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 56.dp)
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
+                                .heightIn(min = 54.dp)
+                                .rowPressFeedback(
                                     role = Role.Checkbox,
-                                ) {
-                                    if (mode == PerAppMode.ALLOW) {
-                                        allow = if (checked) allow - app.packageName else allow + app.packageName
-                                    } else if (mode == PerAppMode.DISALLOW) {
-                                        disallow = if (checked) disallow - app.packageName else disallow + app.packageName
-                                    }
-                                }
-                                .padding(vertical = 8.dp),
+                                    checked = checked,
+                                    onClick = {
+                                        if (mode == PerAppMode.ALLOW) {
+                                            allow = if (checked) allow - app.packageName else allow + app.packageName
+                                        } else if (mode == PerAppMode.DISALLOW) {
+                                            disallow = if (checked) disallow - app.packageName else disallow + app.packageName
+                                        }
+                                    },
+                                )
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Box(
                                 Modifier
-                                    .size(22.dp)
+                                    .size(20.dp)
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(if (checked) c.accent else Color.Transparent)
                                     .border(
-                                        1.5.dp,
+                                        1.25.dp,
                                         if (checked) c.accent else c.quiet,
                                         RoundedCornerShape(6.dp),
                                     ),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 if (checked) {
-                                    Icon(WispIcons.Check, contentDescription = "已选择", tint = c.onAccent, modifier = Modifier.size(15.dp))
+                                    Icon(WispIcons.Check, contentDescription = "已选择", tint = c.onAccent, modifier = Modifier.size(13.dp))
                                 }
                             }
                             Spacer(Modifier.width(12.dp))
@@ -581,7 +592,7 @@ internal fun PerAppSheet(graph: com.wisp.app.AppGraph, settings: AppSettings, co
                                 Text(app.packageName, style = WispType.caption, color = c.quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
-                        RowDivider()
+                        InsetDivider(48.dp)
                     }
                 }
             }
@@ -604,16 +615,3 @@ internal fun PerAppSheet(graph: com.wisp.app.AppGraph, settings: AppSettings, co
         )
     }
 }
-
-@Composable
-private fun settingsFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedTextColor = LocalWispColors.current.ink,
-    unfocusedTextColor = LocalWispColors.current.ink,
-    focusedContainerColor = LocalWispColors.current.panel,
-    unfocusedContainerColor = LocalWispColors.current.panel,
-    focusedBorderColor = LocalWispColors.current.accent,
-    unfocusedBorderColor = LocalWispColors.current.edge,
-    focusedLabelColor = LocalWispColors.current.accent,
-    unfocusedLabelColor = LocalWispColors.current.mid,
-    cursorColor = LocalWispColors.current.accent,
-)

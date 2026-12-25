@@ -244,4 +244,7 @@ object WispIcons {
     val Sort: ImageVector by lazy {
         outline("Sort", "M7.2 4.8 V19.2", "M4.2 7.8 L7.2 4.8 L10.2 7.8", "M16.8 19.2 V4.8", "M13.8 16.2 L16.8 19.2 L19.8 16.2")
     }
+    val Transfer: ImageVector by lazy {
+        outline("Transfer", "M4.4 8.2 H19.6", "M15.6 4.6 L19.6 8.2 L15.6 11.8", "M19.6 15.8 H4.4", "M8.4 12.2 L4.4 15.8 L8.4 19.4")
+    }
 }

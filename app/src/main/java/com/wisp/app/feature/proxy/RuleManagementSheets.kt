@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -45,7 +47,9 @@ import com.wisp.app.ui.SheetHint
 import com.wisp.app.ui.SheetPanel
 import com.wisp.app.ui.StatusPill
 import com.wisp.app.ui.StatusTone
+import com.wisp.app.ui.WispEmptyRow
 import com.wisp.app.ui.WispIcons
+import com.wisp.app.ui.WispInlineError
 import com.wisp.app.ui.WispRowMinHeight
 import com.wisp.app.ui.WispSearchField
 import com.wisp.app.ui.WispSegment
@@ -100,12 +104,7 @@ fun PolicyAuditSheet(
 
     if (issues.isEmpty()) {
         SheetPanel {
-            Text(
-                "当前个人规则与应用分流没有失效、重复或被遮蔽项。",
-                style = WispType.label,
-                color = c.mid,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
-            )
+            WispEmptyRow("当前个人规则与应用分流没有失效、重复或被遮蔽项。")
         }
         return
     }
@@ -166,8 +165,8 @@ fun PolicyAuditSheet(
         }
     }
 
-    if (opError != null) {
-        Text(opError!!, style = WispType.label, color = c.red, modifier = Modifier.padding(start = 4.dp, top = 8.dp))
+    opError?.let {
+        WispInlineError(text = it, modifier = Modifier.padding(top = 10.dp))
     }
 
     val fixableCount = issues.count { it.fixAction != null }
@@ -331,91 +330,90 @@ fun RuleManageSheet(
 
     SheetPanel {
         if (filtered.isEmpty()) {
-            Text(
+            WispEmptyRow(
                 if (activeList.isEmpty()) {
                     if (tab == 0) "暂无通用个人规则" else "暂无仅当前配置的规则"
                 } else "没有匹配的规则",
-                style = WispType.label,
-                color = c.mid,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
             )
         } else {
             val allowReorder = query.isBlank() && activeList.size > 1
-            filtered.forEachIndexed { idx, rule ->
-                if (idx > 0) InsetDivider(48.dp)
-                val checked = rule.id in selectedIds
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = WispRowMinHeight)
-                        .rowPressFeedback(
-                            role = Role.Checkbox,
-                            checked = checked,
-                            onClick = {
-                                selectedIds = if (checked) selectedIds - rule.id else selectedIds + rule.id
-                            },
-                        )
-                        .padding(start = 14.dp, end = if (allowReorder) 4.dp else 16.dp, top = 8.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+                itemsIndexed(filtered, key = { _, r -> r.id }) { idx, rule ->
+                    if (idx > 0) InsetDivider(48.dp)
+                    val checked = rule.id in selectedIds
+                    Row(
                         modifier = Modifier
-                            .size(20.dp)
-                            .clip(CircleShape)
-                            .background(if (checked) c.accent else c.fieldBg)
-                            .then(if (!checked) Modifier.border(1.dp, c.edge, CircleShape) else Modifier),
-                        contentAlignment = Alignment.Center,
+                            .fillMaxWidth()
+                            .heightIn(min = WispRowMinHeight)
+                            .rowPressFeedback(
+                                role = Role.Checkbox,
+                                checked = checked,
+                                onClick = {
+                                    selectedIds = if (checked) selectedIds - rule.id else selectedIds + rule.id
+                                },
+                            )
+                            .padding(start = 14.dp, end = if (allowReorder) 4.dp else 16.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (checked) {
-                            Icon(WispIcons.Check, contentDescription = null, tint = c.onAccent, modifier = Modifier.size(12.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .background(if (checked) c.accent else c.fieldBg)
+                                .then(if (!checked) Modifier.border(1.dp, c.edge, CircleShape) else Modifier),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (checked) {
+                                Icon(WispIcons.Check, contentDescription = null, tint = c.onAccent, modifier = Modifier.size(12.dp))
+                            }
                         }
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            rule.value,
-                            style = WispType.body,
-                            color = if (rule.enabled) c.ink else c.mid,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            buildString {
-                                append(personalTypeLabel(rule.type))
-                                append(" · ")
-                                append(policyTargetLabel(config, rule.target))
-                                if (!rule.enabled) append(" · 已停用")
-                            },
-                            style = WispType.caption,
-                            color = if (rule.enabled) c.mid else c.quiet,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (allowReorder) {
-                        IconTool(
-                            icon = WispIcons.ChevronUp,
-                            label = "上移 ${rule.value}",
-                            enabled = !busy && idx > 0,
-                            tint = if (idx > 0) c.mid else c.quiet.copy(alpha = 0.3f),
-                            onClick = { moveRule(rule.id, -1) },
-                        )
-                        IconTool(
-                            icon = WispIcons.ChevronDown,
-                            label = "下移 ${rule.value}",
-                            enabled = !busy && idx < activeList.lastIndex,
-                            tint = if (idx < activeList.lastIndex) c.mid else c.quiet.copy(alpha = 0.3f),
-                            onClick = { moveRule(rule.id, 1) },
-                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                rule.value,
+                                style = WispType.body,
+                                color = if (rule.enabled) c.ink else c.mid,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                buildString {
+                                    append(personalTypeLabel(rule.type))
+                                    append(" · ")
+                                    append(policyTargetLabel(config, rule.target))
+                                    if (!rule.enabled) append(" · 已停用")
+                                },
+                                style = WispType.caption,
+                                color = if (rule.enabled) c.mid else c.quiet,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (allowReorder) {
+                            IconTool(
+                                icon = WispIcons.ChevronUp,
+                                label = "上移 ${rule.value}",
+                                enabled = !busy && idx > 0,
+                                tint = if (idx > 0) c.mid else c.quiet.copy(alpha = 0.3f),
+                                onClick = { moveRule(rule.id, -1) },
+                            )
+                            IconTool(
+                                icon = WispIcons.ChevronDown,
+                                label = "下移 ${rule.value}",
+                                enabled = !busy && idx < activeList.lastIndex,
+                                tint = if (idx < activeList.lastIndex) c.mid else c.quiet.copy(alpha = 0.3f),
+                                onClick = { moveRule(rule.id, 1) },
+                            )
+                        }
                     }
                 }
             }
         }
     }
 
-    if (opError != null) {
-        Text(opError!!, style = WispType.label, color = c.red, modifier = Modifier.padding(start = 4.dp, top = 8.dp))
+    opError?.let {
+        WispInlineError(text = it, modifier = Modifier.padding(top = 10.dp))
     }
 
     PrimaryButton(

@@ -46,6 +46,9 @@ import com.wisp.app.ui.StatusPill
 import com.wisp.app.ui.StatusTone
 import com.wisp.app.ui.ToggleRow
 import com.wisp.app.ui.WispAlert
+import com.wisp.app.ui.WispEmptyRow
+import com.wisp.app.ui.WispInlineError
+import com.wisp.app.ui.WispLoadingRow
 import com.wisp.app.ui.WispRowMinHeight
 import com.wisp.app.ui.WispSearchField
 import com.wisp.app.ui.WispSegment
@@ -287,8 +290,8 @@ fun AppPolicySheet(
                 )
             }
         }
-        if (opError != null) {
-            Text(opError!!, style = WispType.label, color = c.red, modifier = Modifier.padding(start = 4.dp, top = 8.dp))
+        opError?.let {
+            WispInlineError(text = it, modifier = Modifier.padding(top = 8.dp))
         }
         if (hasScopeRestriction) SheetHint("代理范围外的应用不进入 VPN，始终直连。", top = 4)
     } else {
@@ -322,24 +325,9 @@ fun AppPolicySheet(
         Spacer(Modifier.height(6.dp))
         SheetPanel {
             when {
-                loading -> Text(
-                    "正在加载已安装应用…",
-                    style = WispType.label,
-                    color = c.mid,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
-                )
-                all.isEmpty() -> Text(
-                    "无法读取已安装应用列表",
-                    style = WispType.label,
-                    color = c.mid,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
-                )
-                shown.isEmpty() -> Text(
-                    if (onlyExceptions) "还没有单独指定策略的应用" else "没有匹配的应用",
-                    style = WispType.label,
-                    color = c.mid,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
-                )
+                loading -> WispLoadingRow("正在加载已安装应用…")
+                all.isEmpty() -> WispEmptyRow("无法读取已安装应用列表")
+                shown.isEmpty() -> WispEmptyRow(if (onlyExceptions) "还没有单独指定策略的应用" else "没有匹配的应用")
                 else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
                     itemsIndexed(shown, key = { _, app -> app.packageName }) { idx, app ->
                         if (idx > 0) InsetDivider(60.dp)
@@ -389,8 +377,8 @@ fun AppPolicySheet(
                 }
             }
         }
-        if (opError != null) {
-            Text(opError!!, style = WispType.label, color = c.red, modifier = Modifier.padding(start = 4.dp, top = 8.dp))
+        opError?.let {
+            WispInlineError(text = it, modifier = Modifier.padding(top = 8.dp))
         }
         if (hasScopeRestriction) SheetHint("代理范围外的应用不进入 VPN，始终直连。", top = 4)
     }
@@ -452,8 +440,8 @@ fun AppPickerSheet(graph: AppGraph, controller: SheetController, onPick: (AppEnt
         )
         InsetDivider(16.dp)
         when {
-            loading -> Text("正在加载…", style = WispType.label, color = c.mid, modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp))
-            shown.isEmpty() -> Text("没有匹配的应用", style = WispType.label, color = c.mid, modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp))
+            loading -> WispLoadingRow("正在加载…")
+            shown.isEmpty() -> WispEmptyRow("没有匹配的应用")
             else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
                 items(shown, key = { it.packageName }) { app ->
                     InsetDivider(16.dp)

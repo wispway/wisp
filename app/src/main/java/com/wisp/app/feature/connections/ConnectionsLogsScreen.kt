@@ -42,12 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -69,6 +64,7 @@ import com.wisp.app.service.formatBytes
 import com.wisp.app.ui.Chevron
 import com.wisp.app.ui.ChoiceChip
 import com.wisp.app.ui.GroupTitle
+import com.wisp.app.ui.GroupedCardRow
 import com.wisp.app.ui.IconTool
 import com.wisp.app.ui.InsetDivider
 import com.wisp.app.ui.IssueRow
@@ -141,63 +137,6 @@ fun ConnectionsLogsScreen(
         sheets = sheets,
         onShowLogs = { showLogs = true },
     )
-}
-
-/**
- * Virtualized inset-grouped row helper: draws exact 16dp outer corners on first/last items and a
- * continuous 0.5dp perimeter with zero double-border seam between adjacent LazyColumn items.
- */
-@Composable
-private fun GroupedCardRow(
-    index: Int,
-    count: Int,
-    dividerStart: Dp = 16.dp,
-    content: @Composable () -> Unit,
-) {
-    val c = LocalWispColors.current
-    val topR = if (index == 0) 16.dp else 0.dp
-    val botR = if (index == count - 1) 16.dp else 0.dp
-    val shape = RoundedCornerShape(topStart = topR, topEnd = topR, bottomStart = botR, bottomEnd = botR)
-    val borderColor = c.cardBorder
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(c.panel)
-            .drawWithContent {
-                drawContent()
-                val stroke = 0.5.dp.toPx()
-                val r = 16.dp.toPx()
-                val half = stroke / 2f
-                if (count == 1) {
-                    drawRoundRect(
-                        color = borderColor,
-                        topLeft = Offset(half, half),
-                        size = Size(size.width - stroke, size.height - stroke),
-                        cornerRadius = CornerRadius(r, r),
-                        style = Stroke(width = stroke),
-                    )
-                } else {
-                    val topY = if (index == 0) r else 0f
-                    val botY = if (index == count - 1) size.height - r else size.height
-                    drawLine(borderColor, Offset(half, topY), Offset(half, botY), strokeWidth = stroke)
-                    drawLine(borderColor, Offset(size.width - half, topY), Offset(size.width - half, botY), strokeWidth = stroke)
-                    if (index == 0) {
-                        drawLine(borderColor, Offset(r, half), Offset(size.width - r, half), strokeWidth = stroke)
-                        drawArc(borderColor, 180f, 90f, false, Offset(half, half), Size(r * 2f, r * 2f), style = Stroke(stroke))
-                        drawArc(borderColor, 270f, 90f, false, Offset(size.width - r * 2f - half, half), Size(r * 2f, r * 2f), style = Stroke(stroke))
-                    }
-                    if (index == count - 1) {
-                        drawLine(borderColor, Offset(r, size.height - half), Offset(size.width - r, size.height - half), strokeWidth = stroke)
-                        drawArc(borderColor, 90f, 90f, false, Offset(half, size.height - r * 2f - half), Size(r * 2f, r * 2f), style = Stroke(stroke))
-                        drawArc(borderColor, 0f, 90f, false, Offset(size.width - r * 2f - half, size.height - r * 2f - half), Size(r * 2f, r * 2f), style = Stroke(stroke))
-                    }
-                }
-            },
-    ) {
-        if (index > 0) InsetDivider(dividerStart)
-        content()
-    }
 }
 
 @Composable

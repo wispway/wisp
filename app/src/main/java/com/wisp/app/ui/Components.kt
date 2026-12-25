@@ -54,8 +54,13 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -317,6 +322,125 @@ fun InsetDivider(start: Dp = 16.dp) {
             .height(0.5.dp)
             .background(c.edge),
     )
+}
+
+/**
+ * Virtualized inset-grouped row helper (v0.8.0 / v0.9.0): draws exact 16dp outer corners on
+ * first/last LazyColumn items with a continuous 0.5dp perimeter and zero seam between neighbors.
+ */
+@Composable
+fun GroupedCardRow(
+    index: Int,
+    count: Int,
+    modifier: Modifier = Modifier,
+    dividerStart: Dp = 16.dp,
+    content: @Composable () -> Unit,
+) {
+    val c = LocalWispColors.current
+    val fill = LocalPanelColor.current ?: c.panel
+    val topR = if (index == 0) 16.dp else 0.dp
+    val botR = if (index == count - 1) 16.dp else 0.dp
+    val shape = RoundedCornerShape(topStart = topR, topEnd = topR, bottomStart = botR, bottomEnd = botR)
+    val borderColor = c.cardBorder
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(fill)
+            .drawWithContent {
+                drawContent()
+                val stroke = 0.5.dp.toPx()
+                val r = 16.dp.toPx()
+                val half = stroke / 2f
+                if (count == 1) {
+                    drawRoundRect(
+                        color = borderColor,
+                        topLeft = Offset(half, half),
+                        size = Size(size.width - stroke, size.height - stroke),
+                        cornerRadius = CornerRadius(r, r),
+                        style = Stroke(width = stroke),
+                    )
+                } else {
+                    val topY = if (index == 0) r else 0f
+                    val botY = if (index == count - 1) size.height - r else size.height
+                    drawLine(borderColor, Offset(half, topY), Offset(half, botY), strokeWidth = stroke)
+                    drawLine(borderColor, Offset(size.width - half, topY), Offset(size.width - half, botY), strokeWidth = stroke)
+                    if (index == 0) {
+                        drawLine(borderColor, Offset(r, half), Offset(size.width - r, half), strokeWidth = stroke)
+                        drawArc(borderColor, 180f, 90f, false, Offset(half, half), Size(r * 2f, r * 2f), style = Stroke(stroke))
+                        drawArc(borderColor, 270f, 90f, false, Offset(size.width - r * 2f - half, half), Size(r * 2f, r * 2f), style = Stroke(stroke))
+                    }
+                    if (index == count - 1) {
+                        drawLine(borderColor, Offset(r, size.height - half), Offset(size.width - r, size.height - half), strokeWidth = stroke)
+                        drawArc(borderColor, 90f, 90f, false, Offset(half, size.height - r * 2f - half), Size(r * 2f, r * 2f), style = Stroke(stroke))
+                        drawArc(borderColor, 0f, 90f, false, Offset(size.width - r * 2f - half, size.height - r * 2f - half), Size(r * 2f, r * 2f), style = Stroke(stroke))
+                    }
+                }
+            },
+    ) {
+        if (index > 0) InsetDivider(dividerStart)
+        content()
+    }
+}
+
+/** Unified restrained empty-state row inside panels and sheets (v0.9.0). */
+@Composable
+fun WispEmptyRow(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalWispColors.current
+    Text(
+        text = text,
+        style = WispType.label,
+        color = c.mid,
+        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
+    )
+}
+
+/** Unified restrained loading row inside panels and sheets (v0.9.0). */
+@Composable
+fun WispLoadingRow(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalWispColors.current
+    Row(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 15.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SmallSpinner(size = 16.dp)
+        Spacer(Modifier.width(10.dp))
+        Text(text, style = WispType.label, color = c.mid)
+    }
+}
+
+/** Unified inline error strip with optional action (v0.9.0). */
+@Composable
+fun WispInlineError(
+    text: String,
+    modifier: Modifier = Modifier,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    val c = LocalWispColors.current
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(c.redBg)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        StatusDot(tone = StatusTone.DANGER, size = 6.dp)
+        Spacer(Modifier.width(9.dp))
+        Text(text, style = WispType.label, color = c.red, modifier = Modifier.weight(1f))
+        if (actionLabel != null && onAction != null) {
+            Spacer(Modifier.width(8.dp))
+            RowAction(actionLabel, onAction, color = c.red)
+        }
+    }
 }
 
 /**

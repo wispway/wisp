@@ -1,0 +1,862 @@
+package com.wisp.app.feature.settings
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.wisp.app.AppGraph
+import com.wisp.app.BuildConfig
+import com.wisp.app.data.loadInstalledApps
+import com.wisp.app.feature.proxy.personalTypeLabel
+import com.wisp.app.feature.proxy.policyTargetLabel
+import com.wisp.app.feature.proxy.policyTargetOptions
+import com.wisp.app.ui.GroupTitle
+import com.wisp.app.ui.IconTool
+import com.wisp.app.ui.InsetDivider
+import com.wisp.app.ui.IssueRow
+import com.wisp.app.ui.LocalWispColors
+import com.wisp.app.ui.Panel
+import com.wisp.app.ui.PrimaryButton
+import com.wisp.app.ui.RowAction
+import com.wisp.app.ui.RowIconBadge
+import com.wisp.app.ui.SheetController
+import com.wisp.app.ui.SheetHeader
+import com.wisp.app.ui.SheetHint
+import com.wisp.app.ui.SheetPanel
+import com.wisp.app.ui.SheetRow
+import com.wisp.app.ui.SheetSpec
+import com.wisp.app.ui.StatusDot
+import com.wisp.app.ui.StatusPill
+import com.wisp.app.ui.StatusTone
+import com.wisp.app.ui.ToggleRow
+import com.wisp.app.ui.WispEmptyRow
+import com.wisp.app.ui.WispIcons
+import com.wisp.app.ui.WispInlineError
+import com.wisp.app.ui.WispLoadingRow
+import com.wisp.app.ui.WispPage
+import com.wisp.app.ui.WispRow
+import com.wisp.app.ui.WispRowMinHeight
+import com.wisp.app.ui.WispSegment
+import com.wisp.app.ui.WispType
+import com.wisp.app.ui.readTextFromUri
+import com.wisp.app.ui.rowPressFeedback
+import com.wisp.app.ui.shareTextFile
+import com.wisp.app.ui.writeTextToUri
+import com.wisp.core.model.WispConfig
+import com.wisp.core.policy.ConflictResolution
+import com.wisp.core.policy.MissingTargetResolution
+import com.wisp.core.policy.PolicyAuditor
+import com.wisp.core.policy.PolicyBackup
+import com.wisp.core.policy.PolicyImportDecisions
+import com.wisp.core.policy.PolicyImportMode
+import com.wisp.core.policy.PolicyImportSummary
+import com.wisp.core.policy.PolicyParseResult
+import com.wisp.core.policy.PolicyScope
+import com.wisp.core.policy.PolicyTargets
+import com.wisp.core.policy.PolicyTransfer
+import com.wisp.core.policy.ProfilePolicy
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Secondary Settings screen for credential-free personal policy backup & smart restore (v0.9.0).
+ * Keeps node passwords, subscription URLs and VPN per-app scope strictly out of policy backups.
+ */
+@Composable
+fun PolicyTransferScreen(
+    graph: AppGraph,
+    sheets: SheetController,
+    onBack: () -> Unit,
+) {
+    BackHandler(onBack = onBack)
+    val c = LocalWispColors.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val policyState by graph.policyStore.state.collectAsStateWithLifecycle()
+    val currentConfig by graph.repository.currentConfig.collectAsStateWithLifecycle()
+    val index by graph.repository.index.collectAsStateWithLifecycle()
+
+    val activeProfileId = index.currentId
+    val activeConfig = currentConfig?.takeIf { it.id == activeProfileId }
+    val activeProfilePolicy = activeProfileId?.let { policyState.profiles[it] } ?: ProfilePolicy()
+    val profileItemCount = activeProfilePolicy.personalRules.size + activeProfilePolicy.appPolicies.size
+
+    var includeProfile by rememberSaveable(activeProfileId) { mutableStateOf(false) }
+    var copiedFeedback by remember { mutableStateOf(false) }
+    var pendingSaveJson by remember { mutableStateOf<String?>(null) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var statusNotice by remember { mutableStateOf<Pair<String, String?>?>(null) }
+
+    LaunchedEffect(copiedFeedback) {
+        if (copiedFeedback) {
+            delay(3_000)
+            copiedFeedback = false
+        }
+    }
+
+    suspend fun buildExportJson(): String {
+        val pkgs = buildList {
+            addAll(policyState.global.appPolicies.keys)
+            if (includeProfile && profileItemCount > 0) addAll(activeProfilePolicy.appPolicies.keys)
+        }.distinct()
+        val labels = if (pkgs.isNotEmpty()) {
+            graph.appLabels.resolveIdentities(pkgs).mapValues { it.value.label }
+        } else emptyMap()
+        val backup = PolicyTransfer.exportBackup(
+            globalPolicy = policyState.global,
+            adSettings = policyState.adSettings,
+            profilePolicy = if (includeProfile && profileItemCount > 0) activeProfilePolicy else null,
+            profileConfig = if (includeProfile && profileItemCount > 0) activeConfig else null,
+            appLabels = labels,
+            includeProfile = includeProfile && profileItemCount > 0,
+            exportedAtMs = System.currentTimeMillis(),
+            appVersion = BuildConfig.VERSION_NAME,
+        )
+        return PolicyTransfer.encode(backup)
+    }
+
+    fun suggestedPolicyFileName(): String {
+        val stamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+        return "wisp-policy-$stamp.json"
+    }
+
+    fun openImportPreview(rawText: String) {
+        errorMsg = null
+        statusNotice = null
+        when (val parsed = PolicyTransfer.parse(rawText)) {
+            is PolicyParseResult.Error -> errorMsg = parsed.message
+            is PolicyParseResult.Ok -> {
+                val backup = parsed.backup
+                sheets.open(
+                    SheetSpec("policy-import-preview-${System.nanoTime()}") { ctl ->
+                        PolicyImportPreviewSheet(
+                            graph = graph,
+                            backup = backup,
+                            controller = ctl,
+                            onDone = { summary, auditCount ->
+                                val parts = buildList {
+                                    if (summary.appliedRules > 0) add("${summary.appliedRules} 条规则")
+                                    if (summary.appliedApps > 0) add("${summary.appliedApps} 项应用分流")
+                                    if (summary.appliedAdSettings) add("广告拦截设置")
+                                }
+                                val mainLine = if (parts.isEmpty()) {
+                                    "已完成检查，无新增变更"
+                                } else {
+                                    "已恢复 ${parts.joinToString(" · ")}"
+                                }
+                                val sub = buildList {
+                                    if (summary.skippedDuplicates > 0) add("跳过 ${summary.skippedDuplicates} 项重复")
+                                    if (summary.keptUninstalledApps > 0) add("预留 ${summary.keptUninstalledApps} 个未安装应用")
+                                    if (auditCount > 0) add("规则页有 $auditCount 项优先级提示")
+                                }.joinToString(" · ").takeIf { it.isNotEmpty() }
+                                statusNotice = mainLine to sub
+                            },
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        val json = pendingSaveJson
+        pendingSaveJson = null
+        if (uri != null && json != null) {
+            scope.launch {
+                if (writeTextToUri(context, uri, json)) {
+                    statusNotice = "已导出个人策略备份" to null
+                } else {
+                    errorMsg = "写入备份文件失败"
+                }
+            }
+        }
+    }
+
+    val importFileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val text = readTextFromUri(context, uri)
+                if (text == null) {
+                    errorMsg = "无法读取所选文件，或文件超过 10 MB 上限"
+                } else {
+                    openImportPreview(text)
+                }
+            }
+        }
+    }
+
+    WispPage(
+        title = "个人策略迁移",
+        actions = { IconTool(WispIcons.Back, "返回设置", onBack) },
+    ) {
+        statusNotice?.let { (title, sub) ->
+            Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    StatusDot(tone = StatusTone.ACCENT, size = 7.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(title, style = WispType.bodyStrong, color = c.ink)
+                        if (sub != null) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(sub, style = WispType.caption, color = c.mid)
+                        }
+                    }
+                    RowAction("知道了", onClick = { statusNotice = null })
+                }
+            }
+        }
+
+        errorMsg?.let { msg ->
+            WispInlineError(
+                text = msg,
+                actionLabel = "清除",
+                onAction = { errorMsg = null },
+                modifier = Modifier.padding(bottom = 12.dp),
+            )
+        }
+
+        // ---- Export panel ----
+        GroupTitle("导出备份", top = 2.dp)
+        val globalRulesCount = policyState.global.personalRules.size
+        val globalAppsCount = policyState.global.appPolicies.size
+        val adCustomCount = policyState.adSettings.blockDomains.size + policyState.adSettings.allowDomains.size
+        val summaryText = buildList {
+            add("通用规则 $globalRulesCount")
+            add("应用 $globalAppsCount")
+            add(if (policyState.adSettings.enabled) "广告拦截开" else "广告拦截关")
+            if (adCustomCount > 0) add("名单 $adCustomCount")
+        }.joinToString(" · ")
+
+        Panel(padding = PaddingValues(0.dp)) {
+            WispRow(
+                title = "备份范围",
+                subtitle = summaryText,
+                chevron = false,
+            )
+            if (activeConfig != null && profileItemCount > 0) {
+                InsetDivider(16.dp)
+                ToggleRow(
+                    title = "附带当前配置专属策略",
+                    subtitle = "${activeConfig.name} · $profileItemCount 项",
+                    checked = includeProfile,
+                    onChange = { includeProfile = it },
+                )
+            }
+            InsetDivider(16.dp)
+            WispRow(
+                title = "保存为文件",
+                leading = { RowIconBadge(WispIcons.FolderOutline, tint = c.accent, containerColor = c.focus) },
+                onClick = {
+                    errorMsg = null
+                    scope.launch {
+                        pendingSaveJson = buildExportJson()
+                        runCatching { saveLauncher.launch(suggestedPolicyFileName()) }.onFailure {
+                            pendingSaveJson = null
+                            errorMsg = "无法打开系统文件保存器"
+                        }
+                    }
+                },
+            )
+            InsetDivider(56.dp)
+            WispRow(
+                title = "分享备份文件",
+                leading = { RowIconBadge(WispIcons.Transfer, tint = c.mid, containerColor = c.neutralBg) },
+                onClick = {
+                    errorMsg = null
+                    scope.launch {
+                        val json = buildExportJson()
+                        val ok = shareTextFile(
+                            context,
+                            graph.repository.exportsDir(),
+                            suggestedPolicyFileName(),
+                            json,
+                            "application/json",
+                        )
+                        if (!ok) errorMsg = "无法调起系统分享，请改用「保存为文件」"
+                    }
+                },
+            )
+            InsetDivider(56.dp)
+            WispRow(
+                title = "复制策略文本",
+                value = if (copiedFeedback) "已复制" else null,
+                valueColor = c.accent,
+                leading = { RowIconBadge(WispIcons.Copy, tint = c.mid, containerColor = c.neutralBg) },
+                chevron = false,
+                onClick = {
+                    errorMsg = null
+                    scope.launch {
+                        val json = buildExportJson()
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        val ok = runCatching {
+                            cm?.setPrimaryClip(ClipData.newPlainText("Wisp Policy Backup", json))
+                        }.isSuccess
+                        if (ok) copiedFeedback = true else errorMsg = "写入剪贴板失败"
+                    }
+                },
+            )
+        }
+        Text(
+            "不含节点密码、订阅地址与连接记录，仅保存自定义规则、应用分流和广告名单。",
+            style = WispType.caption,
+            color = c.mid,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+        )
+
+        // ---- Import panel ----
+        GroupTitle("导入与恢复", top = 16.dp)
+        Panel(padding = PaddingValues(0.dp)) {
+            WispRow(
+                title = "从文件导入",
+                leading = { RowIconBadge(WispIcons.Down, tint = c.accent, containerColor = c.focus) },
+                onClick = {
+                    errorMsg = null
+                    runCatching {
+                        importFileLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                    }.onFailure {
+                        errorMsg = "无法打开系统文件选择器"
+                    }
+                },
+            )
+            InsetDivider(56.dp)
+            WispRow(
+                title = "从剪贴板导入",
+                leading = { RowIconBadge(WispIcons.Copy, tint = c.mid, containerColor = c.neutralBg) },
+                onClick = {
+                    errorMsg = null
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    val clip = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
+                    if (clip.isNullOrBlank()) {
+                        errorMsg = "剪贴板为空，请先复制策略备份文本"
+                    } else {
+                        openImportPreview(clip)
+                    }
+                },
+            )
+        }
+    }
+}
+
+/**
+ * Smart Restore pre-flight preview sheet (v0.9.0):
+ * - Automatically classifies ready items, duplicates (auto-skipped), conflicts, missing targets, and uninstalled apps.
+ * - Group-level 1-tap defaults with optional per-item drill-down; zero name-based node guessing.
+ * - Commits everything in a single atomic transaction via [PolicyTransactionCoordinator.importPolicy].
+ */
+@Composable
+internal fun PolicyImportPreviewSheet(
+    graph: AppGraph,
+    backup: PolicyBackup,
+    controller: SheetController,
+    onDone: (PolicyImportSummary, Int) -> Unit,
+) {
+    val c = LocalWispColors.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val livePolicyState by graph.policyStore.state.collectAsStateWithLifecycle()
+    val liveConfig by graph.repository.currentConfig.collectAsStateWithLifecycle()
+    val index by graph.repository.index.collectAsStateWithLifecycle()
+
+    // Snapshot original state & active config on sheet open for CAS verification on commit.
+    val originalState = remember { livePolicyState }
+    val targetProfileId = remember { index.currentId }
+    val shownConfig: WispConfig? = remember { liveConfig?.takeIf { it.id == targetProfileId } }
+    val appRoutingSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+
+    var loadingApps by remember { mutableStateOf(true) }
+    var installedPackages by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var localAppLabels by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+
+    LaunchedEffect(Unit) {
+        val apps = withContext(Dispatchers.IO) { loadInstalledApps(context) }
+        installedPackages = apps.map { it.packageName }.toSet()
+        localAppLabels = apps.associate { it.packageName to it.label }
+        loadingApps = false
+    }
+
+    var mode by rememberSaveable { mutableStateOf(PolicyImportMode.MERGE) }
+    var defaultConflict by rememberSaveable { mutableStateOf(ConflictResolution.KEEP_LOCAL) }
+    var conflictOverrides by remember { mutableStateOf<Map<String, ConflictResolution>>(emptyMap()) }
+    var defaultMissing by remember { mutableStateOf<MissingTargetResolution>(MissingTargetResolution.Skip) }
+    var missingOverrides by remember { mutableStateOf<Map<String, MissingTargetResolution>>(emptyMap()) }
+    var keepUninstalled by rememberSaveable { mutableStateOf(false) }
+    var includeProfile by rememberSaveable { mutableStateOf(shownConfig != null) }
+
+    var readyExpanded by rememberSaveable { mutableStateOf(false) }
+    var conflictsExpanded by rememberSaveable { mutableStateOf(false) }
+    var uninstalledExpanded by rememberSaveable { mutableStateOf(false) }
+    var pickingMissingId by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var opError by remember { mutableStateOf<String?>(null) }
+
+    SheetHeader(
+        title = "恢复个人策略",
+        subtitle = backup.appVersion?.let { "来自 Wisp $it 备份" } ?: "导入前自动检查",
+        controller = controller,
+    )
+
+    if (loadingApps) {
+        SheetPanel { WispLoadingRow("正在检查本机策略与已安装应用…") }
+        return
+    }
+
+    val plan = remember(
+        backup, originalState, shownConfig, installedPackages, localAppLabels, mode, appRoutingSupported,
+    ) {
+        PolicyTransfer.planImport(
+            backup = backup,
+            currentGlobal = originalState.global,
+            currentProfile = targetProfileId?.let { originalState.policyFor(it) },
+            currentAdSettings = originalState.adSettings,
+            targetConfig = shownConfig,
+            installedPackages = installedPackages,
+            appRoutingSupported = appRoutingSupported,
+            mode = mode,
+            localAppLabels = localAppLabels,
+        )
+    }
+
+    val decisions = remember(
+        defaultConflict, conflictOverrides, defaultMissing, missingOverrides, keepUninstalled, includeProfile,
+    ) {
+        PolicyImportDecisions(
+            defaultConflict = defaultConflict,
+            conflictOverrides = conflictOverrides,
+            defaultMissingTarget = defaultMissing,
+            missingTargetOverrides = missingOverrides,
+            keepUninstalledApps = keepUninstalled,
+            includeProfileSection = includeProfile && shownConfig != null,
+            includeAdSettings = true,
+        )
+    }
+
+    val previewApplication = remember(plan, decisions) {
+        var idx = 0
+        PolicyTransfer.applyPlan(
+            plan = plan,
+            currentGlobal = originalState.global,
+            currentProfile = targetProfileId?.let { originalState.policyFor(it) },
+            currentAdSettings = originalState.adSettings,
+            decisions = decisions,
+            idFactory = { "preview_${++idx}" },
+        )
+    }
+
+    WispSegment(
+        options = listOf("合并导入", "替换导入"),
+        selectedIndex = if (mode == PolicyImportMode.MERGE) 0 else 1,
+        onSelect = { idx ->
+            val next = if (idx == 0) PolicyImportMode.MERGE else PolicyImportMode.REPLACE
+            if (next != mode) {
+                mode = next
+                conflictOverrides = emptyMap()
+                opError = null
+            }
+        },
+        modifier = Modifier.padding(bottom = 10.dp),
+    )
+
+    // ---- 1. Overview card ----
+    val visibleReadyRules = remember(plan.readyRules, includeProfile, shownConfig) {
+        plan.readyRules.filter { it.scope == PolicyScope.GLOBAL || (includeProfile && shownConfig != null) }
+    }
+    val visibleReadyApps = remember(plan.readyApps, includeProfile, shownConfig) {
+        plan.readyApps.filter { it.scope == PolicyScope.GLOBAL || (includeProfile && shownConfig != null) }
+    }
+    val readyTotal = visibleReadyRules.size + visibleReadyApps.size
+
+    SheetPanel {
+        SheetRow(
+            title = "可直接恢复",
+            value = if (readyTotal > 0) "$readyTotal 项" else "无新增",
+            trailing = if (readyTotal > 0) {
+                {
+                    Icon(
+                        if (readyExpanded) WispIcons.ChevronUp else WispIcons.ChevronDown,
+                        contentDescription = if (readyExpanded) "收起明细" else "展开明细",
+                        tint = c.mid,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            } else null,
+            onClick = if (readyTotal > 0) ({ readyExpanded = !readyExpanded }) else null,
+        )
+        if (readyExpanded && readyTotal > 0) {
+            visibleReadyRules.take(20).forEach { r ->
+                InsetDivider(16.dp)
+                SheetRow(
+                    title = r.value,
+                    subtitle = "${personalTypeLabel(r.type)} · ${policyTargetLabel(shownConfig, r.target)}" +
+                        if (!r.enabled) " · 已停用" else "",
+                    trailing = {
+                        StatusPill(
+                            text = if (r.scope == PolicyScope.GLOBAL) "通用" else "当前",
+                            tone = if (r.scope == PolicyScope.GLOBAL) StatusTone.ACCENT else StatusTone.NEUTRAL,
+                        )
+                    },
+                )
+            }
+            visibleReadyApps.take(20).forEach { a ->
+                InsetDivider(16.dp)
+                SheetRow(
+                    title = a.appLabelHint ?: a.packageName,
+                    subtitle = "应用分流 · ${policyTargetLabel(shownConfig, a.target)}",
+                    trailing = {
+                        StatusPill(
+                            text = if (a.scope == PolicyScope.GLOBAL) "通用" else "当前",
+                            tone = if (a.scope == PolicyScope.GLOBAL) StatusTone.ACCENT else StatusTone.NEUTRAL,
+                        )
+                    },
+                )
+            }
+            if (readyTotal > 40) {
+                InsetDivider(16.dp)
+                WispEmptyRow("其余 ${readyTotal - 40} 项将在确认后一并恢复")
+            }
+        }
+
+        plan.adSummary?.let { ad ->
+            InsetDivider(16.dp)
+            val adValue = when {
+                mode == PolicyImportMode.REPLACE -> if (ad.backup.enabled) "替换为开启" else "替换为关闭"
+                ad.newBlockDomains.isNotEmpty() || ad.newAllowDomains.isNotEmpty() ->
+                    "新增 ${ad.newBlockDomains.size + ad.newAllowDomains.size} 条域名"
+                ad.enabledDiffers -> "开关有冲突"
+                else -> "与本机一致"
+            }
+            SheetRow(title = "广告拦截", value = adValue)
+        }
+
+        if (plan.duplicateCount > 0) {
+            InsetDivider(16.dp)
+            SheetRow(title = "自动跳过重复", value = "${plan.duplicateCount} 项")
+        }
+
+        val profSec = backup.profileSection
+        if (profSec != null) {
+            InsetDivider(16.dp)
+            if (shownConfig != null) {
+                ToggleRow(
+                    title = "恢复专属策略到「${shownConfig.name}」",
+                    subtitle = profSec.profileNameHint?.takeIf { it != shownConfig.name }
+                        ?.let { "原配置：$it" },
+                    checked = includeProfile,
+                    onChange = { includeProfile = it },
+                )
+            } else {
+                IssueRow(text = "尚未导入配置，备份中的专属策略将跳过")
+            }
+        }
+    }
+
+    // ---- 2. Conflicts section (only when non-empty) ----
+    val visibleConflicts = remember(plan.conflicts, includeProfile, shownConfig) {
+        plan.conflicts.filter { it.scope == PolicyScope.GLOBAL || (includeProfile && shownConfig != null) }
+    }
+    if (visibleConflicts.isNotEmpty()) {
+        GroupTitle("冲突项 · ${visibleConflicts.size}", horizontal = 4.dp, top = 14.dp, bottom = 6.dp)
+        WispSegment(
+            options = listOf("全部保留本机", "全部使用备份"),
+            selectedIndex = if (defaultConflict == ConflictResolution.KEEP_LOCAL) 0 else 1,
+            onSelect = { idx ->
+                defaultConflict = if (idx == 0) ConflictResolution.KEEP_LOCAL else ConflictResolution.USE_BACKUP
+                conflictOverrides = emptyMap()
+            },
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+        SheetPanel {
+            SheetRow(
+                title = "查看冲突明细",
+                value = if (defaultConflict == ConflictResolution.KEEP_LOCAL) "默认保留本机" else "默认使用备份",
+                trailing = {
+                    Icon(
+                        if (conflictsExpanded) WispIcons.ChevronUp else WispIcons.ChevronDown,
+                        contentDescription = null,
+                        tint = c.mid,
+                        modifier = Modifier.size(16.dp),
+                    )
+                },
+                onClick = { conflictsExpanded = !conflictsExpanded },
+            )
+            if (conflictsExpanded) {
+                visibleConflicts.forEach { item ->
+                    InsetDivider(16.dp)
+                    val chosen = decisions.conflictFor(item.id)
+                    val useBackup = chosen == ConflictResolution.USE_BACKUP
+                    SheetRow(
+                        title = item.title,
+                        subtitle = "本机 ${item.localSummary} → 备份 ${item.backupSummary}",
+                        trailing = {
+                            StatusPill(
+                                text = if (useBackup) "用备份" else "留本机",
+                                tone = if (useBackup) StatusTone.ACCENT else StatusTone.NEUTRAL,
+                            )
+                        },
+                        onClick = {
+                            conflictOverrides = conflictOverrides + (
+                                item.id to if (useBackup) ConflictResolution.KEEP_LOCAL else ConflictResolution.USE_BACKUP
+                                )
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    // ---- 3. Missing node/group targets (never auto-guessed by display name!) ----
+    val visibleMissing = remember(plan.missingTargets, includeProfile, shownConfig, keepUninstalled) {
+        plan.missingTargets.filter {
+            val missingApp = it.app
+            (it.scope == PolicyScope.GLOBAL || (includeProfile && shownConfig != null)) &&
+                (missingApp == null || missingApp.installed || keepUninstalled)
+        }
+    }
+    if (visibleMissing.isNotEmpty()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            GroupTitle("找不到节点或策略组 · ${visibleMissing.size}", Modifier.weight(1f), horizontal = 4.dp, top = 0.dp, bottom = 0.dp)
+            RowAction("全部跳过", onClick = {
+                defaultMissing = MissingTargetResolution.Skip
+                missingOverrides = emptyMap()
+            })
+            Spacer(Modifier.width(10.dp))
+            RowAction("改默认代理", onClick = {
+                defaultMissing = MissingTargetResolution.UseDefaultProxy
+                missingOverrides = emptyMap()
+            })
+        }
+        val repickOptions = remember(shownConfig) {
+            shownConfig?.let { cfg ->
+                policyTargetOptions(cfg, includeFollow = false, includeReject = false)
+                    .filter { it.raw.startsWith("NODE:") || it.raw.startsWith("GROUP:") }
+            }.orEmpty()
+        }
+        SheetPanel {
+            visibleMissing.forEachIndexed { idx, item ->
+                if (idx > 0) InsetDivider(16.dp)
+                val chosen = decisions.missingTargetFor(item.id)
+                val resLabel = when (chosen) {
+                    MissingTargetResolution.Skip -> "跳过"
+                    MissingTargetResolution.UseDefaultProxy -> "默认代理"
+                    is MissingTargetResolution.Repick -> policyTargetLabel(shownConfig, chosen.target)
+                }
+                val resTone = when (chosen) {
+                    MissingTargetResolution.Skip -> StatusTone.WARN
+                    else -> StatusTone.ACCENT
+                }
+                val expanded = pickingMissingId == item.id
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = WispRowMinHeight)
+                        .rowPressFeedback(onClick = { pickingMissingId = if (expanded) null else item.id })
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            item.title,
+                            style = WispType.bodyStrong.copy(fontWeight = FontWeight.Medium),
+                            color = c.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "原目标：${item.targetHint ?: item.originalTarget}",
+                            style = WispType.caption,
+                            color = c.mid,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    StatusPill(resLabel, resTone)
+                    Spacer(Modifier.width(4.dp))
+                    Icon(
+                        if (expanded) WispIcons.ChevronUp else WispIcons.ChevronDown,
+                        contentDescription = null,
+                        tint = c.mid,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                if (expanded) {
+                    InsetDivider(16.dp)
+                    SheetRow(
+                        title = "跳过此项",
+                        checked = chosen == MissingTargetResolution.Skip,
+                        onClick = {
+                            missingOverrides = missingOverrides + (item.id to MissingTargetResolution.Skip)
+                            pickingMissingId = null
+                        },
+                    )
+                    InsetDivider(16.dp)
+                    SheetRow(
+                        title = "改为默认代理",
+                        checked = chosen == MissingTargetResolution.UseDefaultProxy,
+                        onClick = {
+                            missingOverrides = missingOverrides + (item.id to MissingTargetResolution.UseDefaultProxy)
+                            pickingMissingId = null
+                        },
+                    )
+                    if (item.allowProfileRepick && repickOptions.isNotEmpty()) {
+                        repickOptions.forEach { opt ->
+                            InsetDivider(16.dp)
+                            SheetRow(
+                                title = opt.label,
+                                subtitle = opt.sub,
+                                checked = (chosen as? MissingTargetResolution.Repick)?.target == opt.raw,
+                                onClick = {
+                                    missingOverrides = missingOverrides + (item.id to MissingTargetResolution.Repick(opt.raw))
+                                    pickingMissingId = null
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- 4. Uninstalled apps section (new-phone friendly 1-tap toggle) ----
+    val visibleUninstalled = remember(plan.uninstalledApps, includeProfile, shownConfig) {
+        plan.uninstalledApps.filter { it.scope == PolicyScope.GLOBAL || (includeProfile && shownConfig != null) }
+    }
+    if (visibleUninstalled.isNotEmpty()) {
+        GroupTitle("本机尚未安装的应用 · ${visibleUninstalled.size}", horizontal = 4.dp, top = 14.dp, bottom = 6.dp)
+        SheetPanel {
+            ToggleRow(
+                title = "预先保留未安装应用",
+                subtitle = "开启后装回应用即自动生效；关闭则跳过",
+                checked = keepUninstalled,
+                onChange = { keepUninstalled = it },
+            )
+            InsetDivider(16.dp)
+            SheetRow(
+                title = "查看未安装清单",
+                value = "${visibleUninstalled.size} 个",
+                trailing = {
+                    Icon(
+                        if (uninstalledExpanded) WispIcons.ChevronUp else WispIcons.ChevronDown,
+                        contentDescription = null,
+                        tint = c.mid,
+                        modifier = Modifier.size(16.dp),
+                    )
+                },
+                onClick = { uninstalledExpanded = !uninstalledExpanded },
+            )
+            if (uninstalledExpanded) {
+                visibleUninstalled.forEach { app ->
+                    InsetDivider(16.dp)
+                    SheetRow(
+                        title = app.appLabelHint ?: app.packageName,
+                        subtitle = if (app.appLabelHint != null && app.appLabelHint != app.packageName) app.packageName else null,
+                        value = policyTargetLabel(shownConfig, app.target),
+                    )
+                }
+            }
+        }
+    }
+
+    if (plan.skippedInvalidCount > 0 || plan.skippedAppsBecauseUnsupported > 0) {
+        val notes = buildList {
+            if (plan.skippedInvalidCount > 0) add("已忽略 ${plan.skippedInvalidCount} 条格式无效的条目")
+            if (plan.skippedAppsBecauseUnsupported > 0) add("当前系统低于 Android 10，已忽略 ${plan.skippedAppsBecauseUnsupported} 项应用分流")
+        }.joinToString("；")
+        SheetHint(notes, top = 2)
+    }
+
+    opError?.let { msg ->
+        WispInlineError(text = msg, modifier = Modifier.padding(top = 10.dp))
+    }
+
+    val appliedCount = previewApplication.summary.totalApplied
+    val willModify = previewApplication.nextGlobal != originalState.global ||
+        previewApplication.nextAdSettings != originalState.adSettings ||
+        (previewApplication.nextProfile != null && targetProfileId != null &&
+            previewApplication.nextProfile != originalState.policyFor(targetProfileId))
+
+    PrimaryButton(
+        text = when {
+            !willModify -> "无变更，关闭"
+            mode == PolicyImportMode.REPLACE -> "确认替换并应用"
+            else -> "确认恢复（$appliedCount 项）"
+        },
+        busy = busy,
+        modifier = Modifier.padding(top = 14.dp),
+        onClick = {
+            if (!willModify) {
+                controller.close()
+                return@PrimaryButton
+            }
+            busy = true
+            opError = null
+            scope.launch {
+                val res = graph.controller.policyCoordinator.importPolicy(
+                    plan = plan,
+                    decisions = decisions,
+                    original = originalState,
+                    shownConfig = shownConfig,
+                )
+                busy = false
+                if (res.ok) {
+                    val after = graph.policyStore.current()
+                    val auditCount = shownConfig?.let {
+                        PolicyAuditor.audit(it, after.policyFor(it.id), after.global).size
+                    } ?: 0
+                    controller.close()
+                    res.summary?.let { onDone(it, auditCount) }
+                } else {
+                    opError = res.message ?: "导入失败，原策略未改动"
+                }
+            }
+        },
+    )
+    if (mode == PolicyImportMode.REPLACE) {
+        SheetHint("替换模式会覆盖所选层级的现有规则，未包含的层级保持不变。", top = 2)
+    }
+}

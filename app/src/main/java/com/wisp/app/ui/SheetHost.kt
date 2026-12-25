@@ -1,13 +1,19 @@
 package com.wisp.app.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -37,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -56,22 +63,34 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * Draws the topmost sheet from [stack] as a clean, single-layer bottom-anchored surface (v0.8.0):
- * eliminates triple concentric frames while keeping a crisp specular top edge and smooth spring motion.
+ * Draws the topmost sheet from [stack] as a clean, single-layer bottom-anchored surface (v0.8.0 / v0.9.0):
+ * - Vertical spring rise/dismiss for the first open and final close.
+ * - Crisp directional horizontal transition + smooth height adaptation when pushing/popping stacked sheets.
+ * - Fully respects [LocalWispAnimationsEnabled] (instant swap when animations are disabled).
  */
 @Composable
 fun SheetHost(stack: List<SheetSpec>, controller: SheetController) {
     val target = stack.lastOrNull()
+    val depth = stack.size
     var renderedSpec by remember { mutableStateOf<SheetSpec?>(null) }
+    var lastDepth by remember { mutableIntStateOf(0) }
+    var navDirection by remember { mutableIntStateOf(1) } // 1 = push/replace, -1 = pop/back
     val progress = remember { Animatable(0f) }
     val anims = LocalWispAnimationsEnabled.current
 
-    LaunchedEffect(target, anims) {
+    LaunchedEffect(target?.id, depth, anims) {
         if (target != null) {
+            if (renderedSpec != null && renderedSpec?.id != target.id) {
+                navDirection = if (depth < lastDepth) -1 else 1
+            } else {
+                navDirection = 1
+            }
+            lastDepth = depth
             renderedSpec = target
             if (!anims) progress.snapTo(1f)
             else progress.animateTo(1f, androidx.compose.animation.core.spring(stiffness = 500f, dampingRatio = 0.9f))
         } else {
+            lastDepth = 0
             if (renderedSpec == null) return@LaunchedEffect
             if (!anims) progress.snapTo(0f)
             else progress.animateTo(0f, androidx.compose.animation.core.spring(stiffness = 560f, dampingRatio = 0.94f))
@@ -139,17 +158,37 @@ fun SheetHost(stack: List<SheetSpec>, controller: SheetController) {
                             .clip(CircleShape)
                             .background(c.quiet.copy(alpha = 0.36f)),
                     )
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .navigationBarsPadding()
-                            .then(
-                                if (current.scrollsOwnContent) Modifier
-                                else Modifier.verticalScroll(remember(current.id) { ScrollState(0) }),
-                            )
-                            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
-                    ) {
-                        androidx.compose.runtime.key(current.id) { current.sheet(controller) }
+                    AnimatedContent(
+                        targetState = current,
+                        contentKey = { it.id },
+                        transitionSpec = {
+                            if (!anims) {
+                                (EnterTransition.None togetherWith ExitTransition.None)
+                                    .using(SizeTransform(clip = false))
+                            } else if (navDirection >= 0) {
+                                (slideInHorizontally(tween(190)) { it / 8 } + fadeIn(tween(170)))
+                                    .togetherWith(slideOutHorizontally(tween(140)) { -it / 12 } + fadeOut(tween(110)))
+                                    .using(SizeTransform(clip = false))
+                            } else {
+                                (slideInHorizontally(tween(190)) { -it / 10 } + fadeIn(tween(170)))
+                                    .togetherWith(slideOutHorizontally(tween(140)) { it / 8 } + fadeOut(tween(110)))
+                                    .using(SizeTransform(clip = false))
+                            }
+                        },
+                        label = "sheetStackTransition",
+                    ) { spec ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .navigationBarsPadding()
+                                .then(
+                                    if (spec.scrollsOwnContent) Modifier
+                                    else Modifier.verticalScroll(remember(spec.id) { ScrollState(0) }),
+                                )
+                                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
+                        ) {
+                            spec.sheet(controller)
+                        }
                     }
                 }
             }
