@@ -48,6 +48,9 @@ import com.wisp.app.ui.rowPressFeedback
 import com.wisp.core.model.RuleTypes
 import com.wisp.core.model.WispConfig
 import com.wisp.core.policy.APP_FOLLOW
+import com.wisp.core.policy.AttachedNodeRef
+import com.wisp.core.policy.AttachedNodeResolution
+import com.wisp.core.policy.AttachedNodeResolver
 import com.wisp.core.policy.IpPrefix
 import com.wisp.core.policy.PersonalRule
 import com.wisp.core.policy.PolicyEngine
@@ -142,16 +145,32 @@ fun normalizeRuleValue(type: String, raw: String): String? {
     }
 }
 
+/** null means still loading, not that every attached target is broken. */
+@Composable
+internal fun rememberAttachedResolution(
+    graph: AppGraph,
+    profileId: String,
+    refs: List<AttachedNodeRef>,
+): AttachedNodeResolution? {
+    if (refs.isEmpty()) return AttachedNodeResolution()
+    val index by graph.repository.index.collectAsStateWithLifecycle()
+    var resolution by remember(profileId, refs, index) { mutableStateOf<AttachedNodeResolution?>(null) }
+    LaunchedEffect(profileId, refs, index) {
+        resolution = graph.repository.resolveAttachedNodes(profileId, refs)
+    }
+    return resolution
+}
+
 fun policyTargetLabel(
     config: WispConfig?,
     raw: String,
-    attachedNodes: List<com.wisp.core.policy.AttachedNodeRef> = emptyList(),
+    attachedNodes: List<AttachedNodeRef> = emptyList(),
 ): String {
     if (raw == APP_FOLLOW) return "跟随规则"
-    if (raw.startsWith("NODE:${com.wisp.core.policy.AttachedNodeResolver.OUTBOUND_PREFIX}")) {
+    if (raw.startsWith("NODE:${AttachedNodeResolver.OUTBOUND_PREFIX}")) {
         val tag = raw.removePrefix("NODE:")
         config?.nodes?.firstOrNull { it.id == tag }?.let { return it.name }
-        val refId = com.wisp.core.policy.AttachedNodeResolver.refIdOfOutboundTag(tag)
+        val refId = AttachedNodeResolver.refIdOfOutboundTag(tag)
         val ref = attachedNodes.firstOrNull { it.id == refId }
         if (ref != null) {
             val base = ref.cachedNodeName.ifBlank { ref.sourceNodeId }
@@ -177,7 +196,7 @@ fun policyTargetOptions(
     config: WispConfig?,
     includeFollow: Boolean,
     includeReject: Boolean,
-    attachedNodes: com.wisp.core.policy.AttachedNodeResolution = com.wisp.core.policy.AttachedNodeResolution(),
+    attachedNodes: AttachedNodeResolution = AttachedNodeResolution(),
 ): List<TargetOption> {
     val out = mutableListOf<TargetOption>()
     if (includeFollow) out += TargetOption("FOLLOW", "跟随规则", "按方案与其他规则决定")
@@ -194,7 +213,10 @@ fun policyTargetOptions(
         )
     }
     config?.nodes?.forEach { node ->
-        out += TargetOption(PolicyTargets.node(node.id), node.name, nodeProtocolLabel(node))
+        // A connection detail may already carry the injected display view.
+        if (!AttachedNodeResolver.isAttachedOutboundTag(node.id)) {
+            out += TargetOption(PolicyTargets.node(node.id), node.name, nodeProtocolLabel(node))
+        }
     }
     config?.groups?.forEach { group ->
         out += TargetOption(PolicyTargets.group(group.id), group.name, "策略组")
@@ -256,10 +278,7 @@ fun PersonalRuleSheet(
     var confirmDelete by remember { mutableStateOf(false) }
 
     val attachedRefs = policyState.policyFor(profileId).attachedNodes
-    var attachedRes by remember(profileId) { mutableStateOf(com.wisp.core.policy.AttachedNodeResolution()) }
-    LaunchedEffect(profileId, attachedRefs) {
-        attachedRes = graph.repository.resolveAttachedNodes(profileId, attachedRefs)
-    }
+    val attachedRes = rememberAttachedResolution(graph, profileId, attachedRefs) ?: AttachedNodeResolution()
     val options = remember(config, attachedRes) {
         policyTargetOptions(config, includeFollow = false, includeReject = true, attachedNodes = attachedRes)
     }

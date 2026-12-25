@@ -4,8 +4,10 @@ import com.wisp.app.corebridge.CoreConnection
 import com.wisp.app.corebridge.CoreGroup
 import com.wisp.app.corebridge.CoreGroupItem
 import com.wisp.app.corebridge.CoreStatus
+import com.wisp.app.data.CompiledRuntime
 import com.wisp.app.service.network.RecoveryUiState
 import com.wisp.core.compile.EffectiveSettings
+import com.wisp.core.policy.AttachedNodeResolution
 import com.wisp.core.policy.EffectivePolicy
 import com.wisp.core.compile.ProxyMode
 import com.wisp.core.model.ChangeSummary
@@ -125,11 +127,37 @@ data class RunState(
     /** Non-intrusive fallback notice when a scene's bound node disappeared. */
     val activeSceneNotice: String? = null,
     /** v1.6.0: attached cross-profile nodes resolved for the active session, plus any missing-node warnings. */
-    val activeAttachedNodes: com.wisp.core.policy.AttachedNodeResolution = com.wisp.core.policy.AttachedNodeResolution(),
+    val activeAttachedNodes: AttachedNodeResolution = AttachedNodeResolution(),
     val missingAttachedNotice: String? = null,
 ) {
     val isPaused: Boolean get() = phase == ConnPhase.DISCONNECTED && pausedUntilMs != null
     fun policyGeneration(pkg: String?): Int? = pkg?.let { appPolicyAppliedGen[it] } ?: rulesAppliedGen
+}
+
+/** Publish the exact snapshot accepted by the kernel, never a candidate or the previous profile. */
+internal fun RunState.withAppliedRuntime(runtime: CompiledRuntime): RunState = copy(
+    appliedPolicy = runtime.appliedPolicy,
+    runtimeWarnings = runtime.warnings,
+    activeAttachedNodes = runtime.attachedNodes,
+    missingAttachedNotice = when {
+        activeMode != ProxyMode.RULE -> null
+        // Keep “知道了” dismissed across unrelated edits, not across profiles or newly missing nodes.
+        appliedPolicy != null && runningProfileId == runtime.appliedConfig.id &&
+            activeAttachedNodes.missing == runtime.attachedNodes.missing -> missingAttachedNotice
+        else -> formatMissingAttachedNotice(runtime.attachedNodes)
+    },
+    policyDirty = false,
+    nodeDirty = false,
+)
+
+private fun formatMissingAttachedNotice(res: AttachedNodeResolution): String? {
+    if (res.missing.isEmpty()) return null
+    val first = res.missing.first()
+    return if (res.missing.size == 1) {
+        "附加节点「${first.label}」已失效（${first.reason}），相关规则已安全回退默认代理"
+    } else {
+        "${res.missing.size} 个附加节点已失效，相关规则已安全回退默认代理"
+    }
 }
 
 data class ConnectionUi(

@@ -537,8 +537,8 @@ internal class ProfileMaintenanceCoordinator(
             val prefs = maintenanceStore.get(id)
             if (prefs.jobId != 0) runCatching { autoUpdateScheduler.cancel(prefs.jobId) }
             runCatching { maintenanceStore.removeProfile(id) }
-            host.onProfileDeleted(id)
             host.state.update { it.copy(banner = "配置已删除", updates = it.updates - id) }
+            host.onProfileDeleted(id)
             logStore.add(LogStore.LEVEL_INFO, "已删除配置")
             next
         }

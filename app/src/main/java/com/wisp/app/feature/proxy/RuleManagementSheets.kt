@@ -50,6 +50,7 @@ import com.wisp.app.ui.StatusTone
 import com.wisp.app.ui.WispEmptyRow
 import com.wisp.app.ui.WispIcons
 import com.wisp.app.ui.WispInlineError
+import com.wisp.app.ui.WispLoadingRow
 import com.wisp.app.ui.WispRowMinHeight
 import com.wisp.app.ui.WispSearchField
 import com.wisp.app.ui.WispSegment
@@ -80,8 +81,14 @@ fun PolicyAuditSheet(
     val policyState by graph.policyStore.state.collectAsStateWithLifecycle()
     val profilePolicy = policyState.profiles[profileId] ?: ProfilePolicy()
     val globalPolicy = policyState.global
-    val issues = remember(config, profilePolicy, globalPolicy) {
-        PolicyAuditor.audit(config, profilePolicy, globalPolicy)
+    val attached = rememberAttachedResolution(graph, profileId, profilePolicy.attachedNodes)
+    if (attached == null) {
+        SheetHeader(title = "规则检查", controller = controller)
+        SheetPanel { WispLoadingRow("正在核对附加节点…") }
+        return
+    }
+    val issues = remember(config, profilePolicy, globalPolicy, attached) {
+        PolicyAuditor.audit(config, profilePolicy, globalPolicy, attached)
     }
 
     val pkgs = remember(issues) { issues.mapNotNull { it.packageName }.distinct() }
@@ -207,6 +214,7 @@ fun RuleManageSheet(
     val original = remember(profileId) { policyState }
     val origGlobal = original.global.personalRules
     val origProfile = original.policyFor(profileId).personalRules
+    val attachedRefs = policyState.policyFor(profileId).attachedNodes
 
     var draftGlobal by remember(profileId) { mutableStateOf(origGlobal) }
     var draftProfile by remember(profileId) { mutableStateOf(origProfile) }
@@ -219,13 +227,13 @@ fun RuleManageSheet(
     val activeList = if (tab == 0) draftGlobal else draftProfile
     val dirty = draftGlobal != origGlobal || draftProfile != origProfile
 
-    val filtered = remember(activeList, query, config) {
+    val filtered = remember(activeList, query, config, attachedRefs) {
         val q = query.trim()
         if (q.isEmpty()) activeList
         else activeList.filter { r ->
             r.value.contains(q, ignoreCase = true) ||
                 personalTypeLabel(r.type).contains(q, ignoreCase = true) ||
-                policyTargetLabel(config, r.target).contains(q, ignoreCase = true)
+                policyTargetLabel(config, r.target, attachedRefs).contains(q, ignoreCase = true)
         }
     }
 
@@ -381,7 +389,7 @@ fun RuleManageSheet(
                                 buildString {
                                     append(personalTypeLabel(rule.type))
                                     append(" · ")
-                                    append(policyTargetLabel(config, rule.target))
+                                    append(policyTargetLabel(config, rule.target, attachedRefs))
                                     if (!rule.enabled) append(" · 已停用")
                                 },
                                 style = WispType.caption,

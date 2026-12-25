@@ -2,7 +2,9 @@ package com.wisp.app
 
 import com.wisp.app.corebridge.CoreGroup
 import com.wisp.app.data.AppUpdateLogic
+import com.wisp.app.data.CompiledRuntime
 import com.wisp.app.data.GitHubAsset
+import com.wisp.app.data.RuntimeSlot
 import com.wisp.app.data.PolicyStore
 import com.wisp.app.data.ProbeHttpResponse
 import com.wisp.app.data.ProbeOutcome
@@ -11,7 +13,10 @@ import com.wisp.app.data.SiteDiagnostics
 import com.wisp.app.data.SiteStepStatus
 import com.wisp.app.feature.connections.ConnectionFilterState
 import com.wisp.app.feature.connections.filterConnections
+import com.wisp.app.feature.proxy.policyTargetOptions
 import com.wisp.app.service.ConnectionUi
+import com.wisp.app.service.RunState
+import com.wisp.app.service.withAppliedRuntime
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.ProxyMode
 import com.wisp.core.model.Group
@@ -23,8 +28,11 @@ import com.wisp.core.model.RuleTypes
 import com.wisp.core.model.WispConfig
 import com.wisp.core.policy.AdSettings
 import com.wisp.core.policy.AttachedNodeRef
+import com.wisp.core.policy.AttachedNodeResolution
 import com.wisp.core.policy.AttachedNodeResolver
+import com.wisp.core.policy.sameRoutesAs
 import com.wisp.core.policy.PersonalRule
+import com.wisp.core.policy.PolicyEngine
 import com.wisp.core.policy.ProfilePolicy
 import com.wisp.core.policy.Scheme
 import kotlinx.coroutines.runBlocking
@@ -187,5 +195,60 @@ class V160AttachedNodesAndConnectionsTest {
 
         assertTrue(reloaded.clearProfile("p_main"))
         assertTrue(reloaded.attachedNodesFor("p_main").isEmpty())
+    }
+
+    @Test
+    fun updaterDoesNotMistake64BitIntelOrV7ForOlderAbis() {
+        fun asset(tag: String) = GitHubAsset("Wisp-$tag.apk", "https://example.org/$tag.apk", 30000000)
+        val apk = asset("x86-64")
+        assertEquals(null, AppUpdateLogic.selectApkForAbis(listOf(apk), listOf("x86")))
+        assertEquals(apk, AppUpdateLogic.selectApkForAbis(listOf(apk), listOf("x86_64")))
+        assertEquals(null, AppUpdateLogic.selectApkForAbis(listOf(asset("armeabi-v7a")), listOf("armeabi")))
+        assertEquals(null, AppUpdateLogic.selectApkForAbis(listOf(asset("x86_64")), listOf("")))
+        assertEquals(null, AppUpdateLogic.selectApkForAbis(listOf(asset("arm64-v8a")), emptyList()))
+    }
+
+    @Test
+    fun acknowledgedWarningStaysDismissedOnlyForTheSameMissingNodesAndProfile() {
+        val host = WispConfig(id = "host")
+        val ref = AttachedNodeRef("local", "source", "n", cachedNodeName = "独享")
+        val missing = AttachedNodeResolver.resolve(host.id, listOf(ref), emptyMap())
+        val runtime = CompiledRuntime(host, RuntimeSlot.FIRST, "{}", emptyMap(), emptyList(),
+            PolicyEngine.build(host, Scheme.SMART), missing)
+        val state = RunState(activeMode = ProxyMode.RULE, runningProfileId = host.id).withAppliedRuntime(runtime)
+        assertTrue(state.missingAttachedNotice != null)
+        val dismissed = state.copy(missingAttachedNotice = null)
+        assertEquals(null, dismissed.withAppliedRuntime(runtime).missingAttachedNotice)
+        val other = runtime.copy(appliedConfig = host.copy(id = "other"))
+        assertTrue(dismissed.withAppliedRuntime(other).missingAttachedNotice != null)
+        val changed = AttachedNodeResolver.resolve(host.id, listOf(ref.copy(id = "new")), emptyMap())
+        assertTrue(dismissed.withAppliedRuntime(runtime.copy(attachedNodes = changed)).missingAttachedNotice != null)
+    }
+
+    @Test
+    fun successfulSwapsReplaceAttachedLabelsAndClearOldWarnings() {
+        val host = WispConfig(id = "host")
+        val ref = AttachedNodeRef("local", "source", "n", cachedNodeName = "独享")
+        val missing = AttachedNodeResolver.resolve(host.id, listOf(ref), emptyMap())
+        val runtime = CompiledRuntime(host, RuntimeSlot.FIRST, "{}", emptyMap(), emptyList(), null, missing)
+        val state = RunState(activeMode = ProxyMode.RULE).withAppliedRuntime(runtime)
+        assertTrue(state.missingAttachedNotice.orEmpty().contains("独享"))
+        assertEquals(null, state.copy(activeMode = ProxyMode.GLOBAL).withAppliedRuntime(runtime).missingAttachedNotice)
+        val node = ssNode("n", "独享", "gateway.example.org")
+        fun resolve(n: Node) = AttachedNodeResolver.resolve(host.id, listOf(ref),
+            mapOf("source" to WispConfig(id = "source", name = "家宽", nodes = listOf(n))))
+        val found = resolve(node)
+        assertFalse(missing.sameRoutesAs(found))
+        assertTrue(found.sameRoutesAs(resolve(node.copy(name = "新名称"))))
+        assertFalse(found.sameRoutesAs(resolve(node.copy(port = 8443))))
+        val restored = state.withAppliedRuntime(runtime.copy(attachedNodes = found))
+        assertEquals(null, restored.missingAttachedNotice)
+        assertEquals("独享 · 家宽", restored.activeAttachedNodes.labelForOutboundTag(ref.outboundTag))
+        val switched = restored.withAppliedRuntime(runtime.copy(appliedConfig = WispConfig(id = "other"),
+            attachedNodes = AttachedNodeResolution()))
+        assertTrue(switched.activeAttachedNodes.isEmpty)
+        val displayView = AttachedNodeResolver.injectOutbounds(host, found)
+        val options = policyTargetOptions(displayView, false, true, found)
+        assertEquals(1, options.count { it.raw == ref.policyTarget })
     }
 }

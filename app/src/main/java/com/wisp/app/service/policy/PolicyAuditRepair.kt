@@ -2,6 +2,7 @@ package com.wisp.app.service.policy
 
 import com.wisp.app.data.PolicyState
 import com.wisp.core.model.WispConfig
+import com.wisp.core.policy.AttachedNodeResolution
 import com.wisp.core.policy.AuditFixAction
 import com.wisp.core.policy.PolicyAuditIssue
 import com.wisp.core.policy.PolicyAuditor
@@ -9,7 +10,11 @@ import com.wisp.core.policy.PolicyScope
 import com.wisp.core.policy.PolicyTargets
 
 /** Re-check after each order change, but never persist or reload an intermediate draft. */
-internal fun PolicyState.repairAll(config: WispConfig, initial: List<PolicyAuditIssue>): PolicyState {
+internal fun PolicyState.repairAll(
+    config: WispConfig,
+    initial: List<PolicyAuditIssue>,
+    attached: AttachedNodeResolution,
+): PolicyState {
     var draft = this
     var issues = initial
     while (true) {
@@ -17,7 +22,7 @@ internal fun PolicyState.repairAll(config: WispConfig, initial: List<PolicyAudit
         val next = draft.repairOne(config.id, issue)
         check(next != draft)
         draft = next
-        issues = PolicyAuditor.audit(config, draft.policyFor(config.id), draft.global)
+        issues = PolicyAuditor.audit(config, draft.policyFor(config.id), draft.global, attached)
     }
 }
 

@@ -316,7 +316,7 @@ private fun LiveConnectionsLazyPage(
     var usageExpanded by rememberSaveable { mutableStateOf(false) }
 
     val hasSessionPolicyEdit = state.rulesAppliedGen != null || state.appPolicyAppliedGen.isNotEmpty()
-    val effectiveOnlyAfterEdit = onlyAfterEdit && hasSessionPolicyEdit
+    val effectiveOnlyAfterEdit = viewMode == 1 && onlyAfterEdit && hasSessionPolicyEdit
     val filterState = remember(query, kindFilter, onlyPackage, effectiveOnlyAfterEdit) {
         ConnectionFilterState(query, kindFilter, onlyPackage, effectiveOnlyAfterEdit)
     }
@@ -345,6 +345,7 @@ private fun LiveConnectionsLazyPage(
                 controller = ctl,
                 onFilterApp = { pkg ->
                     onlyPackage = pkg
+                    onlyAfterEdit = false
                     viewMode = 1
                     query = ""
                     kindFilter = 0
@@ -772,9 +773,8 @@ private fun LazyListScope.flatConnectionsItems(
             }
         }
         if (showRecentList) {
-            val recentSlice = filteredRecent.take(40)
-            itemsIndexed(recentSlice, key = { _, conn -> "r-${conn.id}-${conn.createdAtMs}" }) { i, conn ->
-                GroupedCardRow(index = i, count = recentSlice.size, dividerStart = 16.dp) {
+            itemsIndexed(filteredRecent, key = { _, conn -> "r-${conn.id}-${conn.createdAtMs}" }) { i, conn ->
+                GroupedCardRow(index = i, count = filteredRecent.size, dividerStart = 16.dp) {
                     FlatConnectionRow(conn, labels, config, muted = true, editGen = editGenFor(conn), onClick = { onOpenFlow(conn) })
                 }
             }

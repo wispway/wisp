@@ -66,6 +66,7 @@ import com.wisp.core.model.Reserved
 import com.wisp.core.model.Targets
 import com.wisp.core.model.WispConfig
 import com.wisp.core.policy.Scheme
+import com.wisp.core.policy.sameRoutesAs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -409,12 +410,8 @@ class RunController(
                 if (!isEpochCurrent(session.epoch)) return@withLock false
                 active = session.copy(compiled = compiled, warnings = compiled.warnings)
                 _state.update {
-                    it.copy(
-                        appliedPolicy = compiled.appliedPolicy,
+                    it.withAppliedRuntime(compiled).copy(
                         appliedEffective = session.routing.effectiveSettingsFor(session.effective),
-                        runtimeWarnings = compiled.warnings,
-                        policyDirty = false,
-                        nodeDirty = false,
                     )
                 }
                 true
@@ -492,10 +489,7 @@ class RunController(
                     if (!isEpochCurrent(epoch)) return@withLock false
                     active = session.copy(compiled = compiled, warnings = compiled.warnings)
                     _state.update {
-                        it.copy(
-                            appliedPolicy = compiled.appliedPolicy,
-                            runtimeWarnings = compiled.warnings,
-                            policyDirty = false, nodeDirty = false,
+                        it.withAppliedRuntime(compiled).copy(
                             appPolicyAppliedGen = emptyMap(), rulesAppliedGen = connections.generation,
                             error = null,
                         )
@@ -581,11 +575,7 @@ class RunController(
                     val gen = connections.generation
                     active = session.copy(compiled = compiled, warnings = compiled.warnings)
                     _state.update {
-                        it.copy(
-                            appliedPolicy = compiled.appliedPolicy,
-                            runtimeWarnings = compiled.warnings,
-                            policyDirty = false,
-                            nodeDirty = false,
+                        it.withAppliedRuntime(compiled).copy(
                             error = null,
                             appPolicyAppliedGen = it.appPolicyAppliedGen + affectedPackages.associateWith { gen },
                         )
@@ -710,13 +700,7 @@ class RunController(
                     val gen = connections.generation
                     active = session.copy(compiled = compiled, warnings = compiled.warnings)
                     _state.update {
-                        it.copy(
-                            appliedPolicy = compiled.appliedPolicy,
-                            activeAttachedNodes = compiled.attachedNodes,
-                            missingAttachedNotice = formatMissingAttachedNotice(compiled.attachedNodes),
-                            runtimeWarnings = compiled.warnings,
-                            policyDirty = false,
-                            nodeDirty = false,
+                        it.withAppliedRuntime(compiled).copy(
                             error = null,
                             rulesAppliedGen = if (affectsAll) gen else it.rulesAppliedGen,
                             appPolicyAppliedGen = if (affectsAll) emptyMap()
@@ -984,16 +968,6 @@ class RunController(
         _state.update { it.copy(missingAttachedNotice = null) }
     }
 
-    private fun formatMissingAttachedNotice(res: com.wisp.core.policy.AttachedNodeResolution): String? {
-        if (res.missing.isEmpty()) return null
-        val first = res.missing.first()
-        return if (res.missing.size == 1) {
-            "附加节点「${first.label}」已失效（${first.reason}），相关规则已安全回退默认代理"
-        } else {
-            "${res.missing.size} 个附加节点已失效，相关规则已安全回退默认代理"
-        }
-    }
-
     fun restoreActiveScene() {
         scope.launch { evaluateNetworkSceneLocked("恢复网络场景", restore = true) }
     }
@@ -1124,7 +1098,9 @@ class RunController(
                 if (!isEpochCurrent(session.epoch)) return@withLock
                 active = session.copy(routing = route, compiled = compiled, warnings = compiled.warnings)
                 _state.update {
-                    it.withRouting(route, session.effective).copy(appliedPolicy = compiled.appliedPolicy, runtimeWarnings = compiled.warnings)
+                    it.withRouting(route, session.effective).withAppliedRuntime(compiled).copy(
+                        appPolicyAppliedGen = emptyMap(), rulesAppliedGen = connections.generation,
+                    )
                 }
                 recoveryCoordinator?.notifySettingsChanged()
                 logStore.add(LogStore.LEVEL_INFO, route.plan.sceneName?.let { "已切换网络场景：$it" } ?: "已恢复默认网络策略")
@@ -1629,15 +1605,9 @@ class RunController(
                     warnings = compiled.warnings,
                 )
                 _state.update {
-                    it.withRouting(route, effective).copy(
+                    it.withRouting(route, effective).withAppliedRuntime(compiled).copy(
                         runningProfileName = updated.config.name,
-                        runtimeWarnings = compiled.warnings,
-                        appliedPolicy = compiled.appliedPolicy,
-                        activeAttachedNodes = compiled.attachedNodes,
-                        missingAttachedNotice = formatMissingAttachedNotice(compiled.attachedNodes),
                         error = null,
-                        policyDirty = false,
-                        nodeDirty = false,
                         banner = null,
                         missingNodeNotice = selection.missingNodeNotice,
                         appPolicyAppliedGen = emptyMap(),
@@ -1656,14 +1626,15 @@ class RunController(
                 active = session.copy(profile = session.profile.copy(config = session.profile.config.copy(name = name)))
                 _state.update { it.copy(runningProfileName = name) }
             }
+            onAttachedSourceProfileChanged(profileId)
         }
 
         override suspend fun onSourceProfileUpdated(profileId: String) {
-            onAttachedSourceProfileChanged(profileId, deleted = false)
+            onAttachedSourceProfileChanged(profileId)
         }
 
         override suspend fun onProfileDeleted(profileId: String) {
-            onAttachedSourceProfileChanged(profileId, deleted = true)
+            onAttachedSourceProfileChanged(profileId)
         }
 
         override suspend fun disconnectAndWait() = this@RunController.disconnectAndWait()
@@ -1679,53 +1650,62 @@ class RunController(
      * Follows renamed parameter-identical nodes automatically; if the active session references this source,
      * hot-reloads atomically so updated endpoints apply immediately or removed nodes fall back safely to defaultProxy.
      */
-    private suspend fun onAttachedSourceProfileChanged(sourceProfileId: String, deleted: Boolean) {
+    private suspend fun onAttachedSourceProfileChanged(sourceProfileId: String) {
         val policyStore = repository.exposePolicyStore()
-        val referencingHosts = policyStore.current().profiles.entries
-            .filter { (hostId, p) -> hostId != sourceProfileId && p.attachedNodes.any { it.sourceProfileId == sourceProfileId } }
-            .map { it.key }
-        for (hostId in referencingHosts) {
-            val res = repository.resolveAttachedNodes(hostId)
-            if (res.updatedRefs.isNotEmpty()) {
-                runCatching { policyStore.syncUpdatedAttachedRefs(hostId, res.updatedRefs) }
+        for ((hostId, policy) in policyStore.current().profiles) {
+            if (hostId == sourceProfileId || policy.attachedNodes.none { it.sourceProfileId == sourceProfileId }) continue
+            val resolution = repository.resolveAttachedNodes(hostId, policy.attachedNodes)
+            if (resolution.updatedRefs.isNotEmpty()) {
+                runCatching { policyStore.syncUpdatedAttachedRefs(hostId, resolution.updatedRefs) }
             }
-        }
-        val session = active
-        if (session != null && _state.value.phase == ConnPhase.CONNECTED &&
-            session.profile.summary.id in referencingHosts && session.mode == ProxyMode.RULE
-        ) {
-            val compiled = runCatching {
+            val session = active ?: continue
+            if (session.profile.summary.id != hostId || session.mode != ProxyMode.RULE ||
+                _state.value.phase != ConnPhase.CONNECTED || !isEpochCurrent(session.epoch)
+            ) continue
+
+            // Subscription refreshes and display-name edits must not tear down unrelated connections.
+            val previous = session.compiled.attachedNodes
+            if (previous.sameRoutesAs(resolution)) {
+                if (previous != resolution) {
+                    active = session.copy(compiled = session.compiled.copy(attachedNodes = resolution))
+                    _state.update { it.copy(activeAttachedNodes = resolution) }
+                }
+                continue
+            }
+            fun syncFailed(reason: String) {
+                if (!isEpochCurrent(session.epoch)) return
+                _state.update { it.copy(policyDirty = true, banner = "附加节点未能同步，仍使用原配置，请重新加载") }
+                logStore.add(LogStore.LEVEL_WARN, "附加节点同步失败，保留原运行配置：${Redactor.sanitize(reason)}")
+            }
+            val compiled = try {
                 session.routing.compile(
                     repository, session.profile.config, session.profile.manifest,
                     session.effective, session.compiled.slot.alternate(),
+                    appliedScheme = session.compiled.appliedPolicy?.scheme ?: session.routing.scheme,
                 )
-            }.getOrNull()
-            if (compiled != null) {
-                when (val ro = applyReload(session, compiled, preserveSessionMemory = true)) {
-                    ReloadOutcome.Success -> {
-                        active = session.copy(compiled = compiled, warnings = compiled.warnings)
-                        val notice = formatMissingAttachedNotice(compiled.attachedNodes)
-                        _state.update {
-                            it.copy(
-                                appliedPolicy = compiled.appliedPolicy,
-                                activeAttachedNodes = compiled.attachedNodes,
-                                missingAttachedNotice = notice,
-                                runtimeWarnings = compiled.warnings,
-                            )
-                        }
-                        logStore.add(
-                            if (notice != null) LogStore.LEVEL_WARN else LogStore.LEVEL_INFO,
-                            notice ?: if (deleted) "已同步移除失效的附加节点引用" else "已同步更新附加节点配置",
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                syncFailed(e.message.orEmpty())
+                continue
+            }
+            when (val ro = applyReload(session, compiled, preserveSessionMemory = true)) {
+                ReloadOutcome.Success -> {
+                    if (!isEpochCurrent(session.epoch)) continue
+                    active = session.copy(compiled = compiled, warnings = compiled.warnings)
+                    _state.update {
+                        it.withAppliedRuntime(compiled).copy(
+                            appPolicyAppliedGen = emptyMap(), rulesAppliedGen = connections.generation,
                         )
                     }
-                    is ReloadOutcome.FailedRestored -> {
-                        logStore.add(LogStore.LEVEL_WARN, "附加节点同步重载失败，保留原运行配置：${Redactor.sanitize(ro.reason)}")
-                    }
-                    is ReloadOutcome.FailedUnrecoverable -> fullStopUnrecoverable(ro.newReason, ro.restoreReason)
+                    val notice = _state.value.missingAttachedNotice
+                    logStore.add(if (notice != null) LogStore.LEVEL_WARN else LogStore.LEVEL_INFO,
+                        notice ?: "已同步更新附加节点配置")
                 }
+                is ReloadOutcome.FailedRestored -> syncFailed(ro.reason)
+                is ReloadOutcome.FailedUnrecoverable -> fullStopUnrecoverable(ro.newReason, ro.restoreReason)
             }
         }
-        scheduleNextLaunchPreview()
     }
 
     suspend fun evaluateAllReminders() = profileMaintenance.evaluateAllReminders()
@@ -1746,6 +1726,7 @@ class RunController(
         if (!nodePrefs.setPref(profileId, nodeId, change(old))) return@withLock false
         repository.refreshEffective()
         val applied = nodePrefs.pref(profileId, nodeId)
+        if (old.alias != applied.alias || old.edit != applied.edit) onAttachedSourceProfileChanged(profileId)
         val session = active
         val effective = repository.currentConfig.value
         if (session != null && session.profile.summary.id == profileId && effective != null) {
@@ -1888,12 +1869,8 @@ class RunController(
             is ReloadOutcome.Success -> {
                 active = session.copy(routing = route, effective = eff, compiled = compiled, warnings = compiled.warnings)
                 _state.update {
-                    it.withRouting(route, eff).copy(
-                        appliedPolicy = compiled.appliedPolicy,
-                        runtimeWarnings = compiled.warnings,
+                    it.withRouting(route, eff).withAppliedRuntime(compiled).copy(
                         error = null,
-                        policyDirty = false,
-                        nodeDirty = false,
                         banner = null,
                         appPolicyAppliedGen = emptyMap(), rulesAppliedGen = null,
                     )
@@ -2228,6 +2205,7 @@ class RunController(
                         if (ok) {
                             migrateRemappedIds(id, selection)
                             if (selection.changed) runCatching { settingsStore.replaceSelections(id, selections) }
+                            onAttachedSourceProfileChanged(id)
                         }
                     }
                 }
@@ -2244,7 +2222,7 @@ class RunController(
             runCatching { settingsStore.setStartNotice(null) }
             ensureEpoch(epoch)
             _state.update {
-                it.withRouting(route, eff).copy(
+                it.withRouting(route, eff).withAppliedRuntime(compiled).copy(
                     phase = ConnPhase.CONNECTED,
                     mode = baseMode,
                     recovery = if (recoveryCoordinator == null) it.recovery else it.recovery.copy(phase = RecoveryPhase.CONFIRMING),
@@ -2252,11 +2230,6 @@ class RunController(
                     missingNodeNotice = if (pendingRevision != null) selection.missingNodeNotice else it.missingNodeNotice,
                     startedAtMs = System.currentTimeMillis(),
                     error = null,
-                    policyDirty = false,
-                    nodeDirty = false,
-                    appliedPolicy = compiled.appliedPolicy,
-                    activeAttachedNodes = compiled.attachedNodes,
-                    missingAttachedNotice = formatMissingAttachedNotice(compiled.attachedNodes),
                 )
             }
             if (compiled.attachedNodes.updatedRefs.isNotEmpty()) {
@@ -2370,6 +2343,8 @@ class RunController(
                 startedAtMs = null,
                 appliedEffective = null,
                 appliedPolicy = null,
+                activeAttachedNodes = com.wisp.core.policy.AttachedNodeResolution(),
+                missingAttachedNotice = null,
                 error = error,
             )
         }
@@ -2452,11 +2427,8 @@ class RunController(
                     is ReloadOutcome.Success -> {
                         active = session.copy(routing = route, compiled = compiled, warnings = compiled.warnings)
                         _state.update {
-                            it.withRouting(route).copy(
+                            it.withRouting(route).withAppliedRuntime(compiled).copy(
                                 mode = if (route.plan.hasScene) it.mode else newMode,
-                                appliedPolicy = compiled.appliedPolicy,
-                                policyDirty = false, nodeDirty = false,
-                                runtimeWarnings = compiled.warnings,
                                 error = null,
                                 banner = null,
                                 appPolicyAppliedGen = emptyMap(), rulesAppliedGen = null,
@@ -2582,12 +2554,9 @@ class RunController(
                         warnings = compiled.warnings,
                     )
                     _state.update {
-                        it.withRouting(route, eff).copy(
+                        it.withRouting(route, eff).withAppliedRuntime(compiled).copy(
                             runningProfileId = id,
                             runningProfileName = cand.config.name,
-                            runtimeWarnings = compiled.warnings,
-                            appliedPolicy = compiled.appliedPolicy,
-                            policyDirty = false, nodeDirty = false,
                             startedAtMs = System.currentTimeMillis(),
                             error = null,
                             banner = null,

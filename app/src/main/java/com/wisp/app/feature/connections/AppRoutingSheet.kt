@@ -46,6 +46,7 @@ import com.wisp.app.AppGraph
 import com.wisp.app.data.AppIdentity
 import com.wisp.app.data.AppSettings
 import com.wisp.app.feature.proxy.policyTargetOptions
+import com.wisp.app.feature.proxy.rememberAttachedResolution
 import com.wisp.app.feature.settings.PerAppSheet
 import com.wisp.app.service.ConnPhase
 import com.wisp.app.service.ConnectionUi
@@ -154,12 +155,12 @@ internal fun AppRoutingSheet(
     }
     val config = currentConfig?.takeIf { it.id == targetProfileId } ?: return
     val attachedRefs = policyState.policyFor(targetProfileId).attachedNodes
-    var attachedRes by remember(targetProfileId) { mutableStateOf(com.wisp.core.policy.AttachedNodeResolution()) }
-    LaunchedEffect(targetProfileId, attachedRefs, index) {
-        attachedRes = graph.repository.resolveAttachedNodes(targetProfileId, attachedRefs)
-    }
-    val displayConfig = remember(config, attachedRes) {
-        com.wisp.core.policy.AttachedNodeResolver.injectOutbounds(config, attachedRes)
+    val attachedRes = rememberAttachedResolution(graph, targetProfileId, attachedRefs) ?: com.wisp.core.policy.AttachedNodeResolution()
+    val displayNodes = if (state.phase == ConnPhase.CONNECTED && state.activeMode == ProxyMode.RULE) {
+        state.activeAttachedNodes
+    } else attachedRes
+    val displayConfig = remember(config, displayNodes) {
+        com.wisp.core.policy.AttachedNodeResolver.injectOutbounds(config, displayNodes)
     }
     val scheme = state.appliedPolicy?.scheme
         ?: index.profiles.firstOrNull { it.id == targetProfileId }?.scheme
@@ -603,7 +604,7 @@ internal fun AppRoutingSheet(
                 if (i > 0) InsetDivider(16.dp)
                 AppFlowItemRow(
                     conn = conn,
-                    config = config,
+                    config = displayConfig,
                     appliedPolicy = state.appliedPolicy,
                     activeMode = activeMode,
                     labels = labels,
@@ -635,7 +636,7 @@ internal fun AppRoutingSheet(
                     InsetDivider(16.dp)
                     AppFlowItemRow(
                         conn = conn,
-                        config = config,
+                        config = displayConfig,
                         appliedPolicy = state.appliedPolicy,
                         activeMode = activeMode,
                         labels = labels,
@@ -738,7 +739,11 @@ internal fun BucketConnectionsSheet(
         policyState.customRuleSets.associate { it.id to it.name }
     }
     val currentConfig by graph.repository.currentConfig.collectAsStateWithLifecycle()
-    val config = currentConfig?.takeIf { it.id == state.runningProfileId } ?: currentConfig
+    val config = remember(currentConfig, state.runningProfileId, state.activeAttachedNodes) {
+        currentConfig?.takeIf { it.id == state.runningProfileId }?.let {
+            com.wisp.core.policy.AttachedNodeResolver.injectOutbounds(it, state.activeAttachedNodes)
+        }
+    }
     val allActive by graph.connections.allActive.collectAsStateWithLifecycle()
     val recentClosed by graph.connections.recentClosed.collectAsStateWithLifecycle()
 

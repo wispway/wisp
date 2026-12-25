@@ -7,6 +7,8 @@ import com.wisp.core.model.Targets
 import com.wisp.core.model.WispConfig
 import com.wisp.core.policy.APP_FOLLOW
 import com.wisp.core.policy.AdSettings
+import com.wisp.core.policy.AttachedNodeRef
+import com.wisp.core.policy.AttachedNodeResolution
 import com.wisp.core.policy.CustomRuleSet
 import com.wisp.core.policy.PolicyAuditor
 import com.wisp.core.policy.PersonalRule
@@ -74,8 +76,8 @@ class PolicyTransactionCoordinator(
         suspend fun loadConfig(profileId: String): WispConfig?
         suspend fun resolveAttached(
             profileId: String,
-            refs: List<com.wisp.core.policy.AttachedNodeRef>,
-        ): com.wisp.core.policy.AttachedNodeResolution = com.wisp.core.policy.AttachedNodeResolution()
+            refs: List<AttachedNodeRef>,
+        ): AttachedNodeResolution = AttachedNodeResolution()
         suspend fun applyCandidate(
             epoch: Long,
             profileId: String,
@@ -253,11 +255,12 @@ class PolicyTransactionCoordinator(
             validateTarget(config, r.target, PolicyScope.GLOBAL)?.let { return@submit Outcome(false, message = it) }
         }
         // A subscription refresh may have removed a target. It must not block unrelated edits or disabling it.
+        val attached = host.resolveAttached(profileId, old.policyFor(profileId).attachedNodes)
         val byId = previous.associateBy { it.id }
         for (r in nextProfileRules) {
             val prev = byId[r.id]
             if (prev == r || (prev?.target == r.target && !r.enabled)) continue
-            validateTarget(config, r.target, PolicyScope.PROFILE)?.let { return@submit Outcome(false, message = it) }
+            validateTarget(config, r.target, PolicyScope.PROFILE, attached)?.let { return@submit Outcome(false, message = it) }
         }
         mutateAndApply(profileId, config, false, emptySet(), "已应用批量规则修改", old) { st ->
             val prof = st.policyFor(profileId)
@@ -277,31 +280,46 @@ class PolicyTransactionCoordinator(
     private suspend fun repair(profileId: String, displayed: List<PolicyAuditIssue>, all: Boolean): Outcome = submit {
         val config = host.loadConfig(profileId) ?: return@submit Outcome(false, message = "配置已删除或不可读")
         val old = policyStore.current()
+        val profile = old.policyFor(profileId)
+        val attached = host.resolveAttached(profileId, profile.attachedNodes)
         val next = withContext(Dispatchers.Default) {
-            val current = PolicyAuditor.audit(config, old.policyFor(profileId), old.global)
+            val current = PolicyAuditor.audit(config, profile, old.global, attached)
             if (all && current != displayed) return@withContext null
-            if (all) old.repairAll(config, current)
+            if (all) old.repairAll(config, current, attached)
             else displayed.single().takeIf { it in current && it.fixAction != null }?.let { old.repairOne(profileId, it) }
         } ?: return@submit Outcome(false, message = "规则已变化，请重新检查")
         val affected = displayed.mapNotNull { it.packageName }.toSet()
         mutateAndApply(profileId, config, false, affected, "已修复规则异常", old) { next }
     }
 
-    /** Atomically updates ad-blocking toggle or custom lists (soft-reloads in live RULE mode). */
-    /** Transactionally updates cross-profile attached node references and hot-reloads the running session. */
+    /** Check the displayed snapshot under the same gate as subscription refreshes and deletes. */
     suspend fun setAttachedNodes(
         profileId: String,
-        refs: List<com.wisp.core.policy.AttachedNodeRef>,
+        refs: List<AttachedNodeRef>,
+        original: List<AttachedNodeRef> = policyStore.attachedNodesFor(profileId),
     ): Outcome = submit {
         val config = host.loadConfig(profileId) ?: return@submit Outcome(false, message = "配置已删除或不可读")
-        val cleaned = refs.filter { it.id.isNotBlank() && it.sourceProfileId.isNotBlank() && it.sourceProfileId != profileId }
-            .distinctBy { it.sourceProfileId to it.sourceNodeId }
         val old = policyStore.current()
-        mutateAndApply(profileId, config, false, emptySet(), "已更新附加节点（${cleaned.size} 个）", old) { st ->
-            st.copy(profiles = st.profiles + (profileId to st.policyFor(profileId).copy(attachedNodes = cleaned)))
+        if (old.policyFor(profileId).attachedNodes != original) {
+            return@submit Outcome(false, message = "附加节点已变化，请重新选择")
+        }
+        val added = refs - original.toSet()
+        val resolved = host.resolveAttached(profileId, added)
+        if (resolved.resolved.size != added.size || resolved.resolved.any { item ->
+                val shown = added.first { it.id == item.ref.id }
+                shown.paramHash.isNotBlank() && shown.paramHash != item.ref.paramHash
+            }
+        ) return@submit Outcome(false, message = "来源节点已变化，请重新选择")
+        val next = refs.map { resolved.updatedRefs[it.id] ?: it }
+        if (next.distinctBy { it.id }.size != next.size || next.distinctBy { it.sourceProfileId to it.sourceNodeId }.size != next.size) {
+            return@submit Outcome(false, message = "该节点已附加")
+        }
+        mutateAndApply(profileId, config, false, emptySet(), "已更新附加节点（${next.size} 个）", old) { st ->
+            st.copy(profiles = st.profiles + (profileId to st.policyFor(profileId).copy(attachedNodes = next)))
         }
     }
 
+    /** Atomically updates ad-blocking toggle or custom lists (soft-reloads in live RULE mode). */
     suspend fun updateAdSettings(profileId: String?, change: (AdSettings) -> AdSettings): Outcome = submit {
         val old = policyStore.current()
         val next = old.copy(adSettings = change(old.adSettings))
@@ -464,18 +482,19 @@ class PolicyTransactionCoordinator(
                 }
                 val nextProf = applied.nextProfile
                 if (nextProf != null && targetConfig != null) {
+                    val attached = host.resolveAttached(targetConfig.id, nextProf.attachedNodes)
                     val prevRulesById = old.policyFor(targetConfig.id).personalRules.associateBy { it.id }
                     for (r in nextProf.personalRules) {
                         val prev = prevRulesById[r.id]
                         if (prev == r) continue
-                        validateTarget(targetConfig, r.target, PolicyScope.PROFILE)?.let {
+                        validateTarget(targetConfig, r.target, PolicyScope.PROFILE, attached)?.let {
                             return@withLock ImportOutcome(false, message = "规则「${r.value}」：$it")
                         }
                     }
                     val prevApps = old.policyFor(targetConfig.id).appPolicies
                     for ((pkg, tgt) in nextProf.appPolicies) {
                         if (tgt == APP_FOLLOW || prevApps[pkg] == tgt) continue
-                        validateTarget(targetConfig, tgt, PolicyScope.PROFILE)?.let {
+                        validateTarget(targetConfig, tgt, PolicyScope.PROFILE, attached)?.let {
                             return@withLock ImportOutcome(false, message = "应用分流「$pkg」：$it")
                         }
                     }
@@ -618,7 +637,7 @@ class PolicyTransactionCoordinator(
         config: WispConfig,
         target: String,
         scope: PolicyScope,
-        attached: com.wisp.core.policy.AttachedNodeResolution = com.wisp.core.policy.AttachedNodeResolution(),
+        attached: AttachedNodeResolution = AttachedNodeResolution(),
     ): String? {
         if (!PolicyTargets.isValid(target)) return "分流目标无效"
         if (scope == PolicyScope.GLOBAL && !PolicyTargets.isGlobalAllowed(target)) {

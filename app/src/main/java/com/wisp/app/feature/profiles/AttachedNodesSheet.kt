@@ -82,7 +82,7 @@ fun AttachedNodesSheet(
         if (busy) return
         busy = true
         scope.launch {
-            val outcome = graph.controller.policyCoordinator.setAttachedNodes(hostProfileId, next)
+            val outcome = graph.controller.policyCoordinator.setAttachedNodes(hostProfileId, next, original = refs)
             busy = false
             if (outcome.ok) {
                 Toast.makeText(context, toast, Toast.LENGTH_SHORT).show()
@@ -92,11 +92,12 @@ fun AttachedNodesSheet(
         }
     }
 
+    val attachedBySource = remember(resolution) {
+        resolution.resolved.associate { (it.ref.sourceProfileId to it.ref.sourceNodeId) to it.ref }
+    }
+
     fun toggleNode(source: AttachableSource, node: Node) {
-        val hash = AttachedNodeResolver.nodeParamHash(node)
-        val existing = refs.firstOrNull {
-            it.sourceProfileId == source.profileId && (it.sourceNodeId == node.id || (it.paramHash.isNotBlank() && it.paramHash == hash))
-        }
+        val existing = attachedBySource[source.profileId to node.id]
         if (existing != null) {
             saveRefs(refs.filterNot { it.id == existing.id }, "已移除附加节点")
         } else {
@@ -104,7 +105,7 @@ fun AttachedNodesSheet(
                 id = UUID.randomUUID().toString().replace("-", "").take(10),
                 sourceProfileId = source.profileId,
                 sourceNodeId = node.id,
-                paramHash = hash,
+                paramHash = AttachedNodeResolver.nodeParamHash(node),
                 cachedNodeName = node.name,
                 cachedSourceName = source.profileName,
             )
@@ -186,11 +187,7 @@ fun AttachedNodesSheet(
             SheetPanel {
                 src.nodes.forEachIndexed { idx, node ->
                     if (idx > 0) InsetDivider(16.dp)
-                    val hash = remember(node) { AttachedNodeResolver.nodeParamHash(node) }
-                    val attached = refs.any {
-                        it.sourceProfileId == src.profileId &&
-                            (it.sourceNodeId == node.id || (it.paramHash.isNotBlank() && it.paramHash == hash))
-                    }
+                    val attached = (src.profileId to node.id) in attachedBySource
                     SheetRow(
                         title = node.name,
                         subtitle = nodeProtocolLabel(node),
@@ -202,7 +199,7 @@ fun AttachedNodesSheet(
                                 modifier = Modifier.size(18.dp),
                             )
                         },
-                        onClick = { if (!busy) toggleNode(src, node) },
+                        onClick = { if (!busy && !loading) toggleNode(src, node) },
                     )
                 }
             }

@@ -210,10 +210,7 @@ fun AppPolicySheet(
         }
     }
     val attachedRefs = state.policyFor(profileId).attachedNodes
-    var attachedRes by remember(profileId) { mutableStateOf(com.wisp.core.policy.AttachedNodeResolution()) }
-    LaunchedEffect(profileId, attachedRefs) {
-        attachedRes = graph.repository.resolveAttachedNodes(profileId, attachedRefs)
-    }
+    val attachedRes = rememberAttachedResolution(graph, profileId, attachedRefs) ?: com.wisp.core.policy.AttachedNodeResolution()
     val effectiveConfig = remember(config, attachedRes) {
         config?.let { com.wisp.core.policy.AttachedNodeResolver.injectOutbounds(it, attachedRes) }
     }

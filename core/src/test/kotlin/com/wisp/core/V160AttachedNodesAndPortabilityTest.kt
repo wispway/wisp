@@ -20,6 +20,8 @@ import com.wisp.core.policy.AuditFixAction
 import com.wisp.core.policy.AuditIssueKind
 import com.wisp.core.policy.PersonalRule
 import com.wisp.core.policy.PolicyAuditor
+import com.wisp.core.policy.PolicyImportDecisions
+import com.wisp.core.policy.PolicyImportMode
 import com.wisp.core.policy.PolicyParseResult
 import com.wisp.core.policy.PolicyQuery
 import com.wisp.core.policy.PolicyQueryInput
@@ -255,5 +257,51 @@ class V160AttachedNodesAndPortabilityTest {
             }
         }
         assertTrue(violations.isEmpty(), ":core must stay 100% pure JVM without Android imports, found: $violations")
+    }
+
+    @Test
+    fun restoringProfileRulesNeverUnhooksLocalAttachedNodes() {
+        val ref = AttachedNodeRef("ref1", "p_solo", "n1")
+        val current = ProfilePolicy(attachedNodes = listOf(ref), appPolicies = mapOf("com.local" to ref.policyTarget))
+        val json = """{"format":"wisp-policy","version":2,"profileSection":{"personalRules":[
+            {"type":"DOMAIN","value":"sample.org","target":"PROXY","enabled":true}]}}"""
+        val backup = assertIs<PolicyParseResult.Ok>(PolicyTransfer.parse(json)).backup
+        for (mode in PolicyImportMode.entries) {
+            val plan = PolicyTransfer.planImport(backup, ProfilePolicy(), current, AdSettings(), hostConfig(), emptySet(), true, mode)
+            val result = PolicyTransfer.applyPlan(plan, ProfilePolicy(), current, AdSettings(), PolicyImportDecisions()) { "r1" }
+            val restored = assertNotNull(result.nextProfile)
+            assertEquals(current.attachedNodes, restored.attachedNodes)
+            assertEquals(current.appPolicies, restored.appPolicies)
+            assertEquals("sample.org", restored.personalRules.single().value)
+        }
+    }
+
+    @Test
+    fun desktopReplacementDoesNotClearAndroidAppsFromEmptyLegacyMirrors() {
+        val json = """{"format":"wisp-policy","version":2,"platform":"windows","globalApps":[],
+            "profileSection":{"appPolicies":[],"personalRules":[]},"portable":{"globalRules":[]},
+            "platformApps":{"windowsGlobal":[{"processName":"Code.exe","target":"PROXY"}]}}"""
+        val backup = assertIs<PolicyParseResult.Ok>(PolicyTransfer.parse(json)).backup
+        val current = ProfilePolicy(appPolicies = mapOf("com.local" to Targets.DIRECT))
+        val plan = PolicyTransfer.planImport(backup, current, current, AdSettings(), hostConfig(), emptySet(), true, PolicyImportMode.REPLACE)
+        val restored = PolicyTransfer.applyPlan(plan, current, current, AdSettings(), PolicyImportDecisions()) { "r1" }
+        assertEquals(current.appPolicies, restored.nextGlobal.appPolicies)
+        assertEquals(current.appPolicies, restored.nextProfile?.appPolicies)
+    }
+
+    @Test
+    fun androidProfileAppsCanBeTheOnlyV2Section() {
+        val json = """{"format":"wisp-policy","version":2,"platformApps":{"androidProfile":[
+            {"packageName":"com.local","target":"PROXY"}]}}"""
+        val backup = assertIs<PolicyParseResult.Ok>(PolicyTransfer.parse(json)).backup
+        assertEquals("com.local", backup.profileSection?.appPolicies?.single()?.packageName)
+        assertEquals(null, backup.profileSection?.personalRules)
+    }
+
+    @Test
+    fun inconsistentV2MirrorsCannotEraseRulesDuringReplacement() {
+        val json = """{"format":"wisp-policy","version":2,"globalRules":[],"portable":{"globalRules":[
+            {"type":"DOMAIN","value":"sample.org","target":"PROXY","enabled":true}]}}"""
+        assertIs<PolicyParseResult.Error>(PolicyTransfer.parse(json))
     }
 }

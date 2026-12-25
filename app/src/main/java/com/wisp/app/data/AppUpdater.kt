@@ -108,9 +108,10 @@ object AppUpdateLogic {
 
     private val abiTagRegexes = mapOf(
         "arm64-v8a" to Regex("""(^|[^a-z0-9])(arm64-v8a|arm64|aarch64)([^a-z0-9]|$)""", RegexOption.IGNORE_CASE),
-        "armeabi-v7a" to Regex("""(^|[^a-z0-9])(armeabi-v7a|armeabi|armv7|arm32)([^a-z0-9]|$)""", RegexOption.IGNORE_CASE),
-        "x86_64" to Regex("""(^|[^a-z0-9])(x86_64|amd64)([^a-z0-9]|$)""", RegexOption.IGNORE_CASE),
-        "x86" to Regex("""(^|[^a-z0-9])(x86|i[3-6]86)([^a-z0-9]|$)""", RegexOption.IGNORE_CASE),
+        "armeabi-v7a" to Regex("""(^|[^a-z0-9])(armeabi-v7a|armv7|arm32)([^a-z0-9]|$)""", RegexOption.IGNORE_CASE),
+        "armeabi" to Regex("""(^|[^a-z0-9])armeabi(?![-_]v7a)([^a-z0-9]|$)""", RegexOption.IGNORE_CASE),
+        "x86_64" to Regex("""(^|[^a-z0-9])(x86[-_]64|amd64)([^a-z0-9]|$)""", RegexOption.IGNORE_CASE),
+        "x86" to Regex("""(^|[^a-z0-9])(x86(?![-_]64)|i[3-6]86)([^a-z0-9]|$)""", RegexOption.IGNORE_CASE),
     )
     private val anyKnownAbi = Regex("""arm64|aarch64|armeabi|armv7|arm32|x86_64|amd64|x86|i[3-6]86|riscv|mips""", RegexOption.IGNORE_CASE)
 
@@ -122,14 +123,8 @@ object AppUpdateLogic {
         }
         if (apks.isEmpty()) return null
         for (abi in supportedAbis) {
-            val key = abi.trim().lowercase()
-            val rx = abiTagRegexes[key]
-            val exact = if (rx != null) {
-                apks.firstOrNull { rx.containsMatchIn(it.name) && (key != "x86" || !it.name.contains("x86_64", true)) }
-            } else {
-                apks.firstOrNull { it.name.contains(key, true) }
-            }
-            if (exact != null) return exact
+            val rx = abiTagRegexes[abi.trim().lowercase()] ?: continue
+            apks.firstOrNull { rx.containsMatchIn(it.name) }?.let { return it }
         }
         val neutral = apks.filterNot { anyKnownAbi.containsMatchIn(it.name) }
         return neutral.firstOrNull { it.name.contains("universal", true) }
@@ -214,7 +209,7 @@ object AppUpdateLogic {
 /**
  * In-app GitHub Releases updater (v1.4.0):
  * - Manual/on-demand check against github.com/wispway/wisp/releases/latest
- * - Streams arm64-v8a APK to cache/updates/, requires SHA-256 verification and checks
+ * - Streams the selected ABI APK to cache/updates/, requires SHA-256 verification and checks
  *   packageId + matching release signing certificate before invoking Android's system package installer.
  */
 class AppUpdater(private val context: Context) {
@@ -239,7 +234,7 @@ class AppUpdater(private val context: Context) {
                     return@withContext UpdateCheckResult.Error("检查更新失败（HTTP ${resp.code}）")
                 }
                 val body = resp.body?.string().orEmpty()
-                val deviceAbis = Build.SUPPORTED_ABIS?.toList().orEmpty().ifEmpty { listOf("arm64-v8a") }
+                val deviceAbis = Build.SUPPORTED_ABIS?.toList().orEmpty()
                 val info = AppUpdateLogic.parseRelease(body, deviceAbis)
                     ?: return@withContext UpdateCheckResult.Error("无法读取正式版本信息，请稍后重试")
                 if (AppUpdateLogic.isNewerVersion(info.versionName, currentVersion)) {

@@ -16,8 +16,14 @@ import com.wisp.core.model.Targets
 import com.wisp.core.model.WispConfig
 import com.wisp.core.policy.APP_FOLLOW
 import com.wisp.core.policy.AdSettings
+import com.wisp.core.policy.AttachedNodeRef
+import com.wisp.core.policy.AttachedNodeResolver
 import com.wisp.core.policy.CustomRuleSet
+import com.wisp.core.policy.MissingTargetResolution
 import com.wisp.core.policy.PersonalRule
+import com.wisp.core.policy.PolicyImportDecisions
+import com.wisp.core.policy.PolicyImportMode
+import com.wisp.core.policy.PolicyTransfer
 import com.wisp.core.policy.PolicyAuditor
 import com.wisp.core.policy.PolicyEngine
 import com.wisp.core.policy.PolicyScope
@@ -68,6 +74,8 @@ class PolicyTransactionTest {
         override fun canAssignApp(packageName: String): Boolean = appAvailable
         override fun isCurrent(profileId: String): Boolean = ctx?.profileId == profileId
         override suspend fun loadConfig(profileId: String): WispConfig? = configs[profileId]
+        override suspend fun resolveAttached(profileId: String, refs: List<AttachedNodeRef>) =
+            AttachedNodeResolver.resolve(profileId, refs, configs)
         override suspend fun applyCandidate(
             epoch: Long,
             profileId: String,
@@ -419,5 +427,88 @@ class PolicyTransactionTest {
         assertEquals(mapOf("chat" to APP_FOLLOW), state.managedAppPolicies("p_a"))
         assertTrue(state.effectiveAppPolicies("p_a").isEmpty())
         assertEquals(mapOf("chat" to Targets.DIRECT), state.managedAppPolicies("p_b"))
+    }
+
+    @Test
+    fun batchRepairPreservesHealthyAttachedTargetsThroughEveryRecheck() = checkEdit { store, host, coord ->
+        val ref = AttachedNodeRef("ref1", "p_b", "n_hk")
+        val rule = PersonalRule("one", RuleTypes.DOMAIN, "sample.org", ref.policyTarget)
+        store.setAttachedNodes("p_a", listOf(ref))
+        store.setPersonalRules("p_a", listOf(rule, rule.copy(id = "dup")))
+        store.setAppPolicy("p_a", "chat", ref.policyTarget)
+        val resolved = host.resolveAttached("p_a", listOf(ref))
+        val issues = PolicyAuditor.audit(configA, store.policyFor("p_a"), store.globalPolicy(), resolved)
+        assertEquals(1, issues.size)
+        assertTrue(coord.applyAllAuditFixes("p_a", issues).ok)
+        assertEquals(listOf(rule), store.policyFor("p_a").personalRules)
+        assertEquals(ref.policyTarget, store.policyFor("p_a").appPolicies["chat"])
+        assertEquals(1, host.applyCount)
+    }
+
+    @Test
+    fun staleAuditCannotRepointARestoredAttachedNode() = checkEdit { store, host, coord ->
+        val ref = AttachedNodeRef("ref1", "p_b", "n_hk")
+        store.setAttachedNodes("p_a", listOf(ref))
+        store.setAppPolicy("p_a", "chat", ref.policyTarget)
+        val issue = PolicyAuditor.audit(configA, store.policyFor("p_a"), store.globalPolicy()).single()
+        assertFalse(coord.applyAuditFix("p_a", issue).ok)
+        assertEquals(ref.policyTarget, store.policyFor("p_a").appPolicies["chat"])
+        assertEquals(0, host.applyCount)
+    }
+
+    @Test
+    fun batchEnableAcceptsOnlyLiveAttachedNodes() = checkEdit { store, host, coord ->
+        val ref = AttachedNodeRef("ref1", "p_b", "n_hk")
+        val rule = PersonalRule("one", RuleTypes.DOMAIN, "sample.org", ref.policyTarget)
+        store.setAttachedNodes("p_a", listOf(ref))
+        store.setPersonalRules("p_a", listOf(rule.copy(enabled = false)))
+        assertTrue(coord.commitRuleLists("p_a", emptyList(), listOf(rule)).ok)
+        host.configs.remove("p_b")
+        assertTrue(coord.commitRuleLists("p_a", emptyList(), listOf(rule.copy(enabled = false))).ok)
+        assertFalse(coord.commitRuleLists("p_a", emptyList(), listOf(rule)).ok)
+    }
+
+    @Test
+    fun attachmentChangesRejectStaleSheetsAndOnlyCommitAfterLiveApply() = checkEdit { store, host, coord ->
+        val ref = AttachedNodeRef("ref1", "p_b", "n_hk")
+        assertFalse(coord.setAttachedNodes("p_a", listOf(ref.copy(sourceNodeId = "gone"))).ok)
+        assertFalse(coord.setAttachedNodes("p_a", listOf(ref.copy(paramHash = "old"))).ok)
+        assertTrue(coord.setAttachedNodes("p_a", listOf(ref)).appliedLive)
+        val saved = store.attachedNodesFor("p_a")
+        assertEquals("香港 01", saved.single().cachedNodeName)
+        assertFalse(coord.setAttachedNodes("p_a", emptyList(), original = emptyList()).ok)
+        assertEquals(1, host.applyCount)
+        host.configs.remove("p_b")
+        host.mode = "fail_after"
+        assertFalse(coord.setAttachedNodes("p_a", emptyList(), original = saved).ok)
+        assertEquals(saved, store.attachedNodesFor("p_a"))
+        host.mode = "ok"
+        assertTrue(coord.setAttachedNodes("p_a", emptyList(), original = saved).ok)
+        assertTrue(store.attachedNodesFor("p_a").isEmpty())
+    }
+
+    @Test
+    fun importedBindingsRequireExplicitRepickAndRevalidateBeforeApply() = checkEdit { store, host, coord ->
+        val ref = AttachedNodeRef("ref1", "p_b", "n_hk")
+        store.setAttachedNodes("p_a", listOf(ref))
+        val source = ProfilePolicy(
+            personalRules = listOf(PersonalRule("one", RuleTypes.DOMAIN, "sample.org", ref.policyTarget)),
+            appPolicies = mapOf("test.chat" to ref.policyTarget), attachedNodes = listOf(ref),
+        )
+        val backup = PolicyTransfer.exportBackup(ProfilePolicy(), AdSettings(), source, configA, includeProfile = true)
+        assertFalse(PolicyTransfer.encode(backup).contains("ref1"))
+        val old = store.current()
+        val plan = PolicyTransfer.planImport(backup, old.global, old.policyFor("p_a"), old.adSettings,
+            configA, setOf("test.chat"), true, PolicyImportMode.MERGE)
+        assertEquals(2, plan.missingTargets.size)
+        val choices = PolicyImportDecisions(defaultMissingTarget = MissingTargetResolution.Repick(ref.policyTarget))
+        host.configs.remove("p_b")
+        assertFalse(coord.importPolicy(plan, choices, old, configA).ok)
+        assertEquals(old, store.current())
+        host.configs["p_b"] = configB
+        assertTrue(coord.importPolicy(plan, choices, old, configA).appliedLive)
+        assertEquals(ref.policyTarget, store.policyFor("p_a").personalRules.single().target)
+        assertEquals(ref.policyTarget, store.policyFor("p_a").appPolicies["test.chat"])
+        assertEquals(listOf(ref), store.attachedNodesFor("p_a"))
     }
 }

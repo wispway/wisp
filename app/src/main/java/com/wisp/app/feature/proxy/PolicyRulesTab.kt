@@ -131,12 +131,9 @@ fun RulesSection(
     val supported = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q
 
     val attachedRefs = policy.attachedNodes
-    var attachedRes by remember(profileId) { mutableStateOf(com.wisp.core.policy.AttachedNodeResolution()) }
-    LaunchedEffect(profileId, attachedRefs, index) {
-        attachedRes = graph.repository.resolveAttachedNodes(profileId, attachedRefs)
-    }
+    val attachedRes = rememberAttachedResolution(graph, profileId, attachedRefs)
     val auditIssues = remember(config, policy, globalPolicy, attachedRes) {
-        PolicyAuditor.audit(config, policy, globalPolicy, attachedRes)
+        if (attachedRes == null) emptyList() else PolicyAuditor.audit(config, policy, globalPolicy, attachedRes)
     }
     val auditSummary = remember(auditIssues) { PolicyAuditor.summaryText(auditIssues) }
 
@@ -230,7 +227,7 @@ fun RulesSection(
                 state = state,
                 settings = settings,
                 sheets = sheets,
-                attachedResolution = attachedRes,
+                attachedResolution = attachedRes ?: com.wisp.core.policy.AttachedNodeResolution(),
             )
         }
     }

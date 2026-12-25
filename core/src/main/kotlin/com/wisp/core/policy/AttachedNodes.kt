@@ -67,6 +67,14 @@ data class AttachedNodeResolution(
             ?: missing.firstOrNull { it.outboundTag == tag }?.label
 }
 
+/** Names and cached source IDs are not part of the compiled outbound. */
+fun AttachedNodeResolution.sameRoutesAs(other: AttachedNodeResolution): Boolean =
+    missing == other.missing && resolved.size == other.resolved.size && resolved.indices.all { i ->
+        val a = resolved[i]
+        val b = other.resolved[i]
+        a.outboundTag == b.outboundTag && a.node.copy(name = b.node.name) == b.node
+    }
+
 object AttachedNodeResolver {
     const val OUTBOUND_PREFIX = "ext:"
 

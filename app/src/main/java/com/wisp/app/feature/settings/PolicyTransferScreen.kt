@@ -43,6 +43,7 @@ import com.wisp.app.BuildConfig
 import com.wisp.app.feature.proxy.personalTypeLabel
 import com.wisp.app.feature.proxy.policyTargetLabel
 import com.wisp.app.feature.proxy.policyTargetOptions
+import com.wisp.app.feature.proxy.rememberAttachedResolution
 import com.wisp.app.ui.GroupTitle
 import com.wisp.app.ui.IconTool
 import com.wisp.app.ui.InsetDivider
@@ -413,6 +414,8 @@ internal fun PolicyImportPreviewSheet(
     val originalState = remember { livePolicyState }
     val targetProfileId = remember { index.currentId }
     val shownConfig: WispConfig? = remember { liveConfig?.takeIf { it.id == targetProfileId } }
+    val attachedRefs = targetProfileId?.let { originalState.policyFor(it).attachedNodes }.orEmpty()
+    val attached = shownConfig?.let { rememberAttachedResolution(graph, it.id, attachedRefs) }
     val appRoutingSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
 
     var loadingApps by remember { mutableStateOf(true) }
@@ -465,7 +468,7 @@ internal fun PolicyImportPreviewSheet(
         WispInlineError(text = "无法核对已安装应用，请稍后重新导入")
         return
     }
-    if (loadingApps) {
+    if (loadingApps || (shownConfig != null && attached == null)) {
         SheetPanel { WispLoadingRow("正在检查本机策略与已安装应用…") }
         return
     }
@@ -638,9 +641,9 @@ internal fun PolicyImportPreviewSheet(
                 missingOverrides = emptyMap()
             })
         }
-        val repickOptions = remember(shownConfig) {
+        val repickOptions = remember(shownConfig, attached) {
             shownConfig?.let { cfg ->
-                policyTargetOptions(cfg, includeFollow = false, includeReject = false)
+                policyTargetOptions(cfg, includeFollow = false, includeReject = false, attachedNodes = requireNotNull(attached))
                     .filter { it.raw.startsWith("NODE:") || it.raw.startsWith("GROUP:") }
             }.orEmpty()
         }
@@ -651,7 +654,7 @@ internal fun PolicyImportPreviewSheet(
                 val resLabel = when (chosen) {
                     MissingTargetResolution.Skip -> "跳过"
                     MissingTargetResolution.UseDefaultProxy -> "默认代理"
-                    is MissingTargetResolution.Repick -> policyTargetLabel(shownConfig, chosen.target)
+                    is MissingTargetResolution.Repick -> policyTargetLabel(shownConfig, chosen.target, attachedRefs)
                 }
                 val resTone = when (chosen) {
                     MissingTargetResolution.Skip -> StatusTone.WARN
@@ -805,7 +808,7 @@ internal fun PolicyImportPreviewSheet(
                     val useBackup = chosen == ConflictResolution.USE_BACKUP
                     val replacement = if (item.id !in missingIds) item.backupSummary else {
                         when (val picked = decisions.missingTargetFor(item.id)) {
-                            is MissingTargetResolution.Repick -> policyTargetLabel(shownConfig, picked.target)
+                            is MissingTargetResolution.Repick -> policyTargetLabel(shownConfig, picked.target, attachedRefs)
                             else -> "默认代理"
                         }
                     }
@@ -880,7 +883,11 @@ internal fun PolicyImportPreviewSheet(
                 if (res.ok) {
                     val after = graph.policyStore.current()
                     val auditCount = withContext(Dispatchers.Default) {
-                        shownConfig?.let { PolicyAuditor.audit(it, after.policyFor(it.id), after.global).size } ?: 0
+                        shownConfig?.let {
+                            val policy = after.policyFor(it.id)
+                            val resolved = graph.repository.resolveAttachedNodes(it.id, policy.attachedNodes)
+                            PolicyAuditor.audit(it, policy, after.global, resolved).size
+                        } ?: 0
                     }
                     controller.close()
                     res.summary?.let { onDone(it, auditCount) }

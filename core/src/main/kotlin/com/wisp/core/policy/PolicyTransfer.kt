@@ -412,18 +412,24 @@ object PolicyTransfer {
         // Normalize v2 cross-platform sections (e.g., backups exported from future Windows client
         // carrying only `portable` + `platformApps` without legacy top-level mirrors).
         val backup = if (version >= 2) {
-            val effGlobalRules = rawBackup.globalRules ?: rawBackup.portable?.globalRules
-            val effAdSettings = rawBackup.adSettings ?: rawBackup.portable?.adSettings
-            val effGlobalApps = rawBackup.globalApps ?: rawBackup.platformApps?.androidGlobal
-            val effProfile = rawBackup.profileSection?.let { ps ->
-                if (ps.appPolicies != null) ps
-                else rawBackup.platformApps?.androidProfile?.let { ps.copy(appPolicies = it) } ?: ps
-            }
+            val portable = rawBackup.portable
+            val apps = rawBackup.platformApps
+            val profile = rawBackup.profileSection
+            // Only Android legacy fields refer to packages. In REPLACE, [] explicitly clears a tier.
+            val android = rawBackup.platform.equals(PLATFORM_ANDROID, ignoreCase = true)
+            val legacyGlobal = rawBackup.globalApps.takeIf { android }
+            val legacyProfile = profile?.appPolicies?.takeIf { android }
+            fun <T> conflict(a: T?, b: T?) = a != null && b != null && a != b
+            if (conflict(rawBackup.globalRules, portable?.globalRules) || conflict(rawBackup.adSettings, portable?.adSettings) ||
+                conflict(legacyGlobal, apps?.androidGlobal) || conflict(legacyProfile, apps?.androidProfile)
+            ) return PolicyParseResult.Error("备份中的重复策略内容不一致，请检查文件后重试")
+            val profileApps = apps?.androidProfile ?: legacyProfile
             rawBackup.copy(
-                globalRules = effGlobalRules,
-                globalApps = effGlobalApps,
-                adSettings = effAdSettings,
-                profileSection = effProfile,
+                globalRules = portable?.globalRules ?: rawBackup.globalRules,
+                globalApps = apps?.androidGlobal ?: legacyGlobal,
+                adSettings = portable?.adSettings ?: rawBackup.adSettings,
+                profileSection = profile?.copy(appPolicies = profileApps)
+                    ?: profileApps?.let { PolicyBackupProfileSection(appPolicies = it) },
             )
         } else rawBackup
 
@@ -810,7 +816,8 @@ object PolicyTransfer {
         return PolicyImportApplication(
             nextGlobal = ProfilePolicy(personalRules = nextGlobalRules, appPolicies = nextGlobalApps),
             nextProfile = if (includeProfile) {
-                ProfilePolicy(personalRules = nextProfileRules, appPolicies = nextProfileApps)
+                // Node attachments belong to this device, not the imported rules/apps.
+                baseProfile.copy(personalRules = nextProfileRules, appPolicies = nextProfileApps)
             } else null,
             nextAdSettings = nextAd,
             affectedPackages = affectedPackages,
