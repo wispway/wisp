@@ -1,15 +1,15 @@
 package com.wisp.app.data
 
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import com.wisp.core.compile.LocalNetworkOptions
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.OkHttpClient
-import okhttp3.Request
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import java.net.Inet4Address
 import java.net.NetworkInterface
-import java.util.concurrent.TimeUnit
 
 data class EgressInfo(
     val ip: String,
@@ -38,62 +38,38 @@ sealed interface EgressLookupResult {
  */
 object EgressChecker {
     private val json = Json { ignoreUnknownKeys = true }
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(6, TimeUnit.SECONDS)
-        .build()
-
-    suspend fun lookup(): EgressLookupResult = withContext(Dispatchers.IO) {
+    // Wisp is excluded from its own VPN. Only the running kernel's selected-node probe
+    // can report the proxy exit; neither provider may fall back to the device connection.
+    internal suspend fun lookup(
+        nodeId: String,
+        fetch: suspend (String, String) -> ProbeOutcome,
+    ): EgressLookupResult {
         val endpoints = listOf(
             "https://api.ip.sb/geoip" to ::parseIpSb,
             "https://ipinfo.io/json" to ::parseIpInfo,
         )
-        var lastError = "查询超时，请确认网络或代理可用"
         for ((url, parser) in endpoints) {
-            val start = System.currentTimeMillis()
-            val parsed = runCatching {
-                val req = Request.Builder()
-                    .url(url)
-                    .header("Accept", "application/json")
-                    .header("User-Agent", "Wisp")
-                    .build()
-                client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        lastError = "出口查询服务返回异常（${resp.code}）"
-                        return@use null
-                    }
-                    val body = resp.body?.string().orEmpty()
-                    val latency = (System.currentTimeMillis() - start).toInt().coerceAtLeast(1)
-                    parser(body, latency)
-                }
-            }.getOrNull()
-            if (parsed != null) return@withContext EgressLookupResult.Ok(parsed)
+            currentCoroutineContext().ensureActive()
+            val response = (fetch(nodeId, url) as? ProbeOutcome.Ok)?.response ?: continue
+            if (response.status !in 200..299) continue
+            val info = parser(response.body, response.elapsedMs.toInt().coerceAtLeast(1)) ?: continue
+            return EgressLookupResult.Ok(info)
         }
-        EgressLookupResult.Error(lastError)
+        return EgressLookupResult.Error("未能通过当前节点查询出口，请稍后重试")
     }
 
-    internal fun parseIpSb(raw: String, latencyMs: Int): EgressInfo? {
-        val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return null
-        val ip = obj["ip"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val country = obj["country"]?.jsonPrimitive?.content?.trim().orEmpty()
-        val city = obj["city"]?.jsonPrimitive?.content?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?: obj["region"]?.jsonPrimitive?.content?.trim().orEmpty()
-        val isp = obj["isp"]?.jsonPrimitive?.content?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?: obj["organization"]?.jsonPrimitive?.content?.trim().orEmpty()
-        return EgressInfo(ip = ip, country = country, regionOrCity = city, isp = isp, latencyMs = latencyMs)
-    }
+    private fun JsonObject.text(key: String) = (get(key) as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
 
-    internal fun parseIpInfo(raw: String, latencyMs: Int): EgressInfo? {
+    internal fun parseIpSb(raw: String, latencyMs: Int) = parse(raw, latencyMs, "isp")
+    internal fun parseIpInfo(raw: String, latencyMs: Int) = parse(raw, latencyMs, "org")
+
+    private fun parse(raw: String, latencyMs: Int, providerKey: String): EgressInfo? {
         val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return null
-        val ip = obj["ip"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val country = obj["country"]?.jsonPrimitive?.content?.trim().orEmpty()
-        val city = obj["city"]?.jsonPrimitive?.content?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?: obj["region"]?.jsonPrimitive?.content?.trim().orEmpty()
-        val org = obj["org"]?.jsonPrimitive?.content?.trim().orEmpty()
-        return EgressInfo(ip = ip, country = country, regionOrCity = city, isp = org, latencyMs = latencyMs)
+        val ip = LocalNetworkOptions.address(obj.text("ip")) ?: return null
+        return EgressInfo(
+            ip, obj.text("country"), obj.text("city").ifBlank { obj.text("region") },
+            obj.text(providerKey).ifBlank { obj.text("organization") }, latencyMs,
+        )
     }
 }
 
@@ -106,7 +82,8 @@ object LanAddressResolver {
             val iface = ifaces.nextElement() ?: continue
             val name = iface.name.orEmpty().lowercase()
             if (!iface.isUp || iface.isLoopback) continue
-            if (name.startsWith("tun") || name.startsWith("dummy") || name.startsWith("lo")) continue
+            if (name.startsWith("tun") || name.startsWith("dummy") || name.startsWith("lo") ||
+                name.startsWith("rmnet") || name.startsWith("ccmni") || name.startsWith("pdp")) continue
             val addrs = iface.inetAddresses
             while (addrs.hasMoreElements()) {
                 val addr = addrs.nextElement()

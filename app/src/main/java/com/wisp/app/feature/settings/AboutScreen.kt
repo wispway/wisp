@@ -4,6 +4,8 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -239,7 +241,8 @@ private fun AppUpdateSheet(
     var downloadedBytes by remember { mutableLongStateOf(0L) }
     var totalBytes by remember { mutableLongStateOf(release.apkSizeBytes) }
     var readyFile by remember { mutableStateOf<File?>(null) }
-    var checksumVerified by remember { mutableStateOf(false) }
+    var canInstall by remember { mutableStateOf(graph.updater.canRequestInstall()) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { canInstall = graph.updater.canRequestInstall() }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     SheetHeader(
@@ -294,8 +297,7 @@ private fun AppUpdateSheet(
                 StatusDot(tone = StatusTone.SUCCESS, size = 7.dp)
                 Spacer(Modifier.width(9.dp))
                 Text(
-                    if (checksumVerified) "已完成 SHA-256 与同证书签名校验，可直接覆盖安装"
-                    else "已完成包名与同证书签名校验，可直接覆盖安装",
+                    "已校验 SHA-256、包名、版本与签名，可覆盖安装",
                     style = WispType.caption,
                     color = c.success,
                     modifier = Modifier.weight(1f),
@@ -304,7 +306,7 @@ private fun AppUpdateSheet(
         }
         Spacer(Modifier.height(12.dp))
         PrimaryButton(
-            text = if (graph.updater.canRequestInstall()) "立即安装更新" else "允许安装应用",
+            text = if (canInstall) "立即安装更新" else "允许安装应用",
             onClick = {
                 val file = readyFile ?: return@PrimaryButton
                 if (!graph.updater.canRequestInstall()) {
@@ -343,6 +345,7 @@ private fun AppUpdateSheet(
                 downloading = true
                 errorMsg = null
                 progress = 0f
+                downloadedBytes = 0L
                 scope.launch {
                     val res = graph.updater.downloadAndVerify(release) { dl, total ->
                         downloadedBytes = dl
@@ -355,9 +358,9 @@ private fun AppUpdateSheet(
                     when (res) {
                         is UpdateDownloadResult.Ready -> {
                             readyFile = res.apkFile
-                            checksumVerified = res.checksumVerified
-                            if (graph.updater.canRequestInstall()) {
-                                graph.updater.launchInstall(res.apkFile)
+                            canInstall = graph.updater.canRequestInstall()
+                            if (canInstall && !graph.updater.launchInstall(res.apkFile)) {
+                                Toast.makeText(context, "无法拉起系统安装器，请重试", Toast.LENGTH_SHORT).show()
                             }
                         }
                         is UpdateDownloadResult.Error -> {

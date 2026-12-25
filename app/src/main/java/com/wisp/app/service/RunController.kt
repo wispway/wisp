@@ -222,6 +222,7 @@ class RunController(
         val epoch: Long,
         val routing: SessionRouting,
         val profile: CurrentProfile,
+        // Keep the unmodified base for leaving a scene; publish only the settings used by the kernel.
         val effective: EffectiveSettings,
         val compiled: CompiledRuntime,
         val warnings: List<Diagnostic>,
@@ -377,14 +378,11 @@ class RunController(
         if (sessionEpoch != epoch || _state.value.phase != ConnPhase.CONNECTED || session.mode == ProxyMode.DIRECT) {
             return@withLock false
         }
-        val eff = session.effective
         val compiled = try {
-            repository.compileRuntime(
-                session.profile.config, session.profile.manifest, session.mode, eff,
-                session.selections, session.compiled.slot.alternate(),
-                scheme = if (networkSceneStore != null) session.routing.scheme else targetScheme,
-                sceneAppOverrides = session.routing.plan.appOverrides,
-                sceneName = session.routing.plan.sceneName,
+            session.routing.compile(
+                repository, session.profile.config, session.profile.manifest, session.effective,
+                session.compiled.slot.alternate(),
+                appliedScheme = if (networkSceneStore != null) session.routing.scheme else targetScheme,
             )
         } catch (ce: CancellationException) {
             throw ce
@@ -399,7 +397,7 @@ class RunController(
                 _state.update {
                     it.copy(
                         appliedPolicy = compiled.appliedPolicy,
-                        appliedEffective = eff,
+                        appliedEffective = session.routing.effectiveSettingsFor(session.effective),
                         runtimeWarnings = compiled.warnings,
                         policyDirty = false,
                         nodeDirty = false,
@@ -461,12 +459,10 @@ class RunController(
             // Preserve the runtime applied scheme (including per-network auto override) and uptime.
             val appliedScheme = session.compiled.appliedPolicy?.scheme ?: _state.value.appliedPolicy?.scheme
             val compiled = try {
-                repository.compileRuntime(
-                    session.profile.config, session.profile.manifest, session.mode, session.effective,
-                    session.selections, session.compiled.slot.alternate(), scheme = appliedScheme,
+                session.routing.compile(
+                    repository, session.profile.config, session.profile.manifest, session.effective,
+                    session.compiled.slot.alternate(), appliedScheme = appliedScheme,
                     policy = candidatePolicy, temporaryRules = candidateTemp,
-                    sceneAppOverrides = session.routing.plan.appOverrides,
-                    sceneName = session.routing.plan.sceneName,
                 )
             } catch (ce: CancellationException) {
                 throw ce
@@ -551,12 +547,10 @@ class RunController(
             val appliedScheme = session.compiled.appliedPolicy?.scheme ?: _state.value.appliedPolicy?.scheme
             val activeTemp = temporaryRuleStore?.activeFor(profileId).orEmpty()
             val compiled = try {
-                repository.compileRuntime(
-                    session.profile.config, session.profile.manifest, session.mode, session.effective,
-                    session.selections, session.compiled.slot.alternate(), scheme = appliedScheme,
+                session.routing.compile(
+                    repository, session.profile.config, session.profile.manifest, session.effective,
+                    session.compiled.slot.alternate(), appliedScheme = appliedScheme,
                     policy = candidatePolicy, temporaryRules = activeTemp,
-                    sceneAppOverrides = session.routing.plan.appOverrides,
-                    sceneName = session.routing.plan.sceneName,
                 )
             } catch (ce: CancellationException) {
                 throw ce
@@ -672,16 +666,14 @@ class RunController(
                 previous.global.personalRules != candidateState.global.personalRules ||
                 previous.policyFor(profileId).personalRules != candidateState.policyFor(profileId).personalRules
             val compiled = try {
-                repository.compileRuntime(
-                    session.profile.config, session.profile.manifest, session.mode, session.effective,
-                    session.selections, session.compiled.slot.alternate(), scheme = appliedScheme,
+                session.routing.compile(
+                    repository, session.profile.config, session.profile.manifest, session.effective,
+                    session.compiled.slot.alternate(), appliedScheme = appliedScheme,
                     policy = candidateState.policyFor(profileId),
                     adSettings = candidateState.adSettings,
                     temporaryRules = activeTemp,
                     globalPolicy = candidateState.global,
                     customRuleSets = candidateState.customRuleSets,
-                    sceneAppOverrides = session.routing.plan.appOverrides,
-                    sceneName = session.routing.plan.sceneName,
                 )
             } catch (ce: CancellationException) {
                 throw ce
@@ -1015,7 +1007,7 @@ class RunController(
                 if (!isEpochCurrent(session.epoch)) return@withLock
                 active = session.copy(routing = route, compiled = compiled, warnings = compiled.warnings)
                 _state.update {
-                    it.withRouting(route).copy(appliedPolicy = compiled.appliedPolicy, runtimeWarnings = compiled.warnings)
+                    it.withRouting(route, session.effective).copy(appliedPolicy = compiled.appliedPolicy, runtimeWarnings = compiled.warnings)
                 }
                 recoveryCoordinator?.notifySettingsChanged()
                 logStore.add(LogStore.LEVEL_INFO, route.plan.sceneName?.let { "已切换网络场景：$it" } ?: "已恢复默认网络策略")
@@ -1678,11 +1670,10 @@ class RunController(
                     warnings = compiled.warnings,
                 )
                 _state.update {
-                    it.withRouting(route).copy(
+                    it.withRouting(route, eff).copy(
                         runningProfileName = updated.config.name,
                         runtimeWarnings = compiled.warnings,
                         appliedPolicy = compiled.appliedPolicy,
-                        appliedEffective = eff,
                         error = null,
                         policyDirty = false,
                         nodeDirty = false,
@@ -1817,6 +1808,33 @@ class RunController(
         }
     }
 
+    /** Serialize local network edits with scene switches. Persist only after a successful reload. */
+    internal suspend fun saveNetworkSettings(edit: (AppSettings) -> AppSettings): String? = scope.async {
+        try {
+            gate.withLock {
+                val current = settingsStore.current()
+                val next = edit(current)
+                if (next == current) return@withLock null
+                val session = active
+                when {
+                    transitionJob?.isActive == true -> "连接正在切换，请稍后重试"
+                    session == null && _state.value.phase == ConnPhase.DISCONNECTED -> {
+                        settingsStore.commitNetwork(next)
+                        null
+                    }
+                    session == null || !isEpochCurrent(session.epoch) || _state.value.phase != ConnPhase.CONNECTED ->
+                        "连接正在切换，请稍后重试"
+                    reloadSettingsLocked(session, settings = next) { settingsStore.commitNetwork(next) } -> null
+                    else -> "应用失败，未保存本次修改"
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            "无法保存网络设置，请重试"
+        }
+    }.await()
+
     fun reapplySettings() {
         if (_state.value.phase != ConnPhase.CONNECTED) return
         if (transitionJob?.isActive == true) return
@@ -1858,9 +1876,8 @@ class RunController(
             is ReloadOutcome.Success -> {
                 active = session.copy(routing = route, effective = eff, compiled = compiled, warnings = compiled.warnings)
                 _state.update {
-                    it.withRouting(route).copy(
+                    it.withRouting(route, eff).copy(
                         appliedPolicy = compiled.appliedPolicy,
-                        appliedEffective = eff,
                         runtimeWarnings = compiled.warnings,
                         error = null,
                         policyDirty = false,
@@ -2024,10 +2041,10 @@ class RunController(
                     profile = CurrentProfile(summaryFor(prepared), prepared.config.withNodePrefs(nodePrefs.prefsFor(id)), prepared.manifest),
                     effective = eff, routing = route, compiled = compiled, warnings = compiled.warnings,
                 )
-                _state.update { it.withRouting(route).copy(
+                _state.update { it.withRouting(route, eff).copy(
                     runningProfileName = prepared.config.name, runtimeWarnings = compiled.warnings,
                     appliedPolicy = compiled.appliedPolicy,
-                    appliedEffective = eff, error = null,
+                    error = null,
                     policyDirty = false, nodeDirty = false,
                     banner = null,
                     missingNodeNotice = sel.missingNodeNotice,
@@ -2274,6 +2291,7 @@ class RunController(
             it.copy(
                 phase = ConnPhase.CONNECTING,
                 activeMode = mode,
+                appliedEffective = route.effectiveSettingsFor(eff),
                 runningProfileId = profile.summary.id,
                 runningProfileName = profile.config.name,
                 groups = emptyList(),
@@ -2283,7 +2301,6 @@ class RunController(
                 error = null,
                 banner = null,
                 appliedPolicy = compiled.appliedPolicy,
-                appliedEffective = eff,
                 appPolicyAppliedGen = emptyMap(), rulesAppliedGen = null,
             )
         }
@@ -2360,7 +2377,7 @@ class RunController(
             runCatching { settingsStore.setStartNotice(null) }
             ensureEpoch(epoch)
             _state.update {
-                it.withRouting(route).copy(
+                it.withRouting(route, eff).copy(
                     phase = ConnPhase.CONNECTED,
                     mode = baseMode,
                     recovery = if (recoveryCoordinator == null) it.recovery else it.recovery.copy(phase = RecoveryPhase.CONFIRMING),
@@ -2371,7 +2388,6 @@ class RunController(
                     policyDirty = false,
                     nodeDirty = false,
                     appliedPolicy = compiled.appliedPolicy,
-                    appliedEffective = eff,
                 )
             }
             logStore.add(LogStore.LEVEL_INFO, "已连接：${appliedProfile.config.name}（${mode.label()}模式）")
@@ -2694,12 +2710,11 @@ class RunController(
                         warnings = compiled.warnings,
                     )
                     _state.update {
-                        it.withRouting(route).copy(
+                        it.withRouting(route, eff).copy(
                             runningProfileId = id,
                             runningProfileName = cand.config.name,
                             runtimeWarnings = compiled.warnings,
                             appliedPolicy = compiled.appliedPolicy,
-                            appliedEffective = eff,
                             policyDirty = false, nodeDirty = false,
                             startedAtMs = System.currentTimeMillis(),
                             error = null,

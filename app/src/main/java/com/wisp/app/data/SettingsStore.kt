@@ -211,10 +211,14 @@ class SettingsStore(context: Context) : SettingsPort {
 
 
 
-    suspend fun setDns(direct: String, remote: String, fakeIp: Boolean?) = appContext.wispDataStore.edit {
-        if (direct.isBlank()) it.remove(Keys.dnsDirect) else it[Keys.dnsDirect] = direct
-        if (remote.isBlank()) it.remove(Keys.dnsRemote) else it[Keys.dnsRemote] = remote
-        if (fakeIp == null) it.remove(Keys.fakeIpOverride) else it[Keys.fakeIpOverride] = if (fakeIp) 1 else 0
+    internal suspend fun commitNetwork(next: AppSettings) = appContext.wispDataStore.edit { prefs ->
+        if (next.dnsDirect == null) prefs.remove(Keys.dnsDirect) else prefs[Keys.dnsDirect] = next.dnsDirect
+        if (next.dnsRemote == null) prefs.remove(Keys.dnsRemote) else prefs[Keys.dnsRemote] = next.dnsRemote
+        if (next.fakeIpOverride == null) prefs.remove(Keys.fakeIpOverride)
+        else prefs[Keys.fakeIpOverride] = if (next.fakeIpOverride) 1 else 0
+        prefs[Keys.allowLan] = next.allowLan
+        prefs[Keys.mixedPort] = next.mixedPort
+        prefs[Keys.customHosts] = json.encodeToString(next.customHosts)
     }
 
     suspend fun setBootConnect(enabled: Boolean) = appContext.wispDataStore.edit { it[Keys.bootConnect] = enabled }
@@ -264,38 +268,5 @@ class SettingsStore(context: Context) : SettingsPort {
 
     suspend fun setStartNotice(text: String?) = appContext.wispDataStore.edit {
         if (text.isNullOrBlank()) it.remove(Keys.startNotice) else it[Keys.startNotice] = text
-    }
-
-    suspend fun setAllowLan(enabled: Boolean) = appContext.wispDataStore.edit {
-        it[Keys.allowLan] = enabled
-    }
-
-    suspend fun setMixedPort(port: Int) {
-        if (port !in 1024..65535) return
-        appContext.wispDataStore.edit { it[Keys.mixedPort] = port }
-    }
-
-    suspend fun upsertCustomHost(domain: String, ip: String) {
-        val cleanDomain = domain.trim().lowercase().trimEnd('.')
-        val cleanIp = ip.trim()
-        if (cleanDomain.isEmpty() || cleanIp.isEmpty()) return
-        appContext.wispDataStore.edit { p ->
-            val current = runCatching {
-                json.decodeFromString<Map<String, String>>(p[Keys.customHosts] ?: "{}")
-            }.getOrDefault(emptyMap()).toMutableMap()
-            current[cleanDomain] = cleanIp
-            p[Keys.customHosts] = json.encodeToString(current)
-        }
-    }
-
-    suspend fun removeCustomHost(domain: String) {
-        val cleanDomain = domain.trim().lowercase().trimEnd('.')
-        appContext.wispDataStore.edit { p ->
-            val current = runCatching {
-                json.decodeFromString<Map<String, String>>(p[Keys.customHosts] ?: "{}")
-            }.getOrDefault(emptyMap()).toMutableMap()
-            current.remove(cleanDomain)
-            p[Keys.customHosts] = json.encodeToString(current)
-        }
     }
 }

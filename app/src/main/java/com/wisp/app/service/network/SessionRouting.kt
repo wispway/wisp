@@ -11,6 +11,10 @@ import com.wisp.app.service.RunState
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.ProxyMode
 import com.wisp.core.model.WispConfig
+import com.wisp.core.policy.AdSettings
+import com.wisp.core.policy.CustomRuleSet
+import com.wisp.core.policy.ProfilePolicy
+import com.wisp.core.policy.TemporaryException
 
 /** A candidate becomes visible only after the corresponding kernel transaction succeeds. */
 internal data class SessionRouting(
@@ -55,8 +59,13 @@ internal data class SessionRouting(
     suspend fun compile(
         repository: ProfileRepository, config: WispConfig, manifest: List<CachedResource>,
         settings: EffectiveSettings, slot: RuntimeSlot = RuntimeSlot.FIRST,
+        appliedScheme: String? = scheme, policy: ProfilePolicy? = null,
+        temporaryRules: List<TemporaryException>? = null, adSettings: AdSettings? = null,
+        globalPolicy: ProfilePolicy? = null, customRuleSets: List<CustomRuleSet>? = null,
     ) = repository.compileRuntime(
-        config, manifest, mode, effectiveSettingsFor(settings), selections, slot, scheme = scheme,
+        config, manifest, mode, effectiveSettingsFor(settings), selections, slot, scheme = appliedScheme ?: scheme,
+        policy = policy, temporaryRules = temporaryRules, adSettings = adSettings,
+        globalPolicy = globalPolicy, customRuleSets = customRuleSets,
         sceneAppOverrides = plan.appOverrides, sceneName = plan.sceneName,
     )
 
@@ -81,7 +90,9 @@ internal data class SessionRouting(
     }
 }
 
-internal fun RunState.withRouting(route: SessionRouting) = copy(
+internal fun RunState.withRouting(route: SessionRouting, base: EffectiveSettings? = null) = copy(
+    appliedEffective = base?.let(route::effectiveSettingsFor) ?: appliedEffective,
+    activeSceneLanOverride = route.plan.allowLan,
     activeMode = route.mode,
     activeScheme = route.scheme,
     activeSceneId = route.plan.sceneId,

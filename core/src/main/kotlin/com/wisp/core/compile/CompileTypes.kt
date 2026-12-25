@@ -2,6 +2,7 @@ package com.wisp.core.compile
 
 import com.wisp.core.model.Diagnostic
 import com.wisp.core.policy.EffectivePolicy
+import com.wisp.core.util.NetUtil
 
 enum class ProxyMode { RULE, GLOBAL, DIRECT }
 
@@ -10,6 +11,21 @@ enum class PerAppMode(val key: String) {
 
     companion object {
         fun fromKey(key: String?): PerAppMode = entries.firstOrNull { it.key == key } ?: ALL
+    }
+}
+
+/** Shared by the editor and compiler so a saved local override can't silently disappear. */
+object LocalNetworkOptions {
+    fun validPort(port: Int) = port in 1024..65535 && port !in ProbeSpec.BASE_PORT until ProbeSpec.BASE_PORT + ProbeSpec.SLOT_COUNT
+
+    private val label = Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+    fun host(value: String): String? {
+        val name = value.trim().lowercase().removeSuffix(".")
+        return name.takeIf { it.length in 1..253 && !NetUtil.isIpv4(it) && it.split('.').all(label::matches) }
+    }
+
+    fun address(value: String): String? = value.trim().removeSurrounding("[", "]").takeIf {
+        NetUtil.isIpv4(it) || ('%' !in it && NetUtil.isIpv6(it))
     }
 }
 

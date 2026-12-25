@@ -2,7 +2,10 @@ package com.wisp.app
 
 import com.wisp.app.data.AppUpdateLogic
 import com.wisp.app.data.EgressChecker
+import com.wisp.app.data.EgressLookupResult
 import com.wisp.app.data.GitHubAsset
+import com.wisp.app.data.ProbeHttpResponse
+import com.wisp.app.data.ProbeOutcome
 import com.wisp.app.data.NetworkScene
 import com.wisp.app.data.NetworkSceneResolver
 import com.wisp.app.data.NetworkSceneState
@@ -15,6 +18,8 @@ import com.wisp.app.service.network.NetworkTransport
 import com.wisp.app.service.network.SessionRouting
 import com.wisp.core.compile.Compiler
 import com.wisp.core.compile.EffectiveSettings
+import com.wisp.core.compile.LocalNetworkOptions
+import com.wisp.core.compile.ProbeSpec
 import com.wisp.core.compile.ProxyMode
 import com.wisp.core.model.Group
 import com.wisp.core.model.GroupType
@@ -23,6 +28,7 @@ import com.wisp.core.model.NodeParams
 import com.wisp.core.model.NodeTypes
 import com.wisp.core.model.WispConfig
 import com.wisp.core.policy.Scheme
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -225,5 +231,106 @@ class V140ProFeaturesTest {
 
         val activeOnly = NodeRegionClassifier.filterAndSort(nodes, NodeRegionClassifier.FILTER_ALL, prefs, speeds, sortByLatency = false, hideUnreachable = true)
         assertFalse(activeOnly.any { it.id == "n2" })
+    }
+
+    @Test fun hideUnmeasuredKeepsOnlySuccessfulResults() {
+        val nodes = (1..6).map { ssNode("n$it", "HK $it") }
+        val states = mapOf("n1" to SpeedState.Untested, "n2" to SpeedState.Failed,
+            "n3" to SpeedState.Cancelled, "n4" to SpeedState.Testing, "n5" to SpeedState.Success(23, 1L))
+        assertEquals(listOf("n5"), NodeRegionClassifier.filterAndSort(
+            nodes, "香港", emptyMap(), states, sortByLatency = false, hideUnreachable = true,
+        ).map { it.id })
+    }
+
+    @Test fun egressRejectsInvalidAddressesAndSkipsNullLabels() {
+        assertNull(EgressChecker.parseIpInfo("""{"ip":"unavailable"}""", 4))
+        assertNull(EgressChecker.parseIpSb("""{"ip":null}""", 4))
+        assertNull(EgressChecker.parseIpSb("""{"ip":"192.0.002.3"}""", 4))
+        assertNull(EgressChecker.parseIpInfo("""{"ip":"fe80::1%eth0"}""", 4))
+        val ipv6 = EgressChecker.parseIpSb("""{"ip":"2001:db8::2","city":null,"region":"Tokyo","isp":null}""", 10)
+        assertEquals("Tokyo", ipv6?.locationLabel)
+        assertEquals("", ipv6?.isp)
+    }
+
+    @Test fun releaseAcceptsNullableFieldsAndUsesSelectedAssetDigest() {
+        val hash = "ab".repeat(32)
+        val release = AppUpdateLogic.parseRelease("""{"tag_name":"v1.5.1","name":null,"body":null,
+            "assets":[{"name":"Wisp-arm64-v8a.apk","digest":"sha256:$hash","browser_download_url":"https://example.com/a.apk"}]}""")
+        assertEquals(hash, release?.inlineSha256)
+        assertEquals("v1.5.1", release?.title)
+    }
+
+    @Test fun updateCannotUseOtherArchitectureOrItsChecksum() {
+        assertNull(AppUpdateLogic.selectArm64Apk(listOf(GitHubAsset("Wisp-x86_64.apk", "https://example.com/a.apk"))))
+        val other = "ab".repeat(32)
+        assertNull(AppUpdateLogic.parseSha256("$other  Wisp-x86.apk", "Wisp-arm64.apk"))
+        assertNull(AppUpdateLogic.parseSha256("$other  old-Wisp-arm64.apk", "Wisp-arm64.apk"))
+        val r = AppUpdateLogic.parseRelease("""{"tag_name":"v1.5.1","assets":[
+            {"name":"Wisp-arm64.apk","browser_download_url":"https://example.com/app"},
+            {"name":"Wisp-x86.apk.sha256","browser_download_url":"https://example.com/x86"},
+            {"name":"Wisp-arm64.apk.sha256","browser_download_url":"https://example.com/arm64"}]}""")
+        assertEquals("https://example.com/arm64", r?.checksumUrl)
+    }
+
+    @Test fun egressFallbackUsesTheSameNodeAndNeverAcceptsAnHttpError() = runBlocking {
+        val requests = mutableListOf<String>()
+        val result = EgressChecker.lookup("n2") { id, url ->
+            assertEquals("n2", id)
+            requests += url
+            val first = requests.size == 1
+            val ip = if (first) "192.0.2.1" else "192.0.2.2"
+            ProbeOutcome.Ok(ProbeHttpResponse(if (first) 503 else 200, emptyMap(), """{"ip":"$ip"}""", 45))
+        }
+        assertEquals(2, requests.distinct().size)
+        assertEquals("192.0.2.2", (result as EgressLookupResult.Ok).info.ip)
+        assertTrue(EgressChecker.lookup("n2") { _, _ -> ProbeOutcome.Failed("offline") } is EgressLookupResult.Error)
+    }
+
+    @Test fun updatesRequireCurrentSignerSetAndExpectedNewerBuild() {
+        fun verify(signers: Set<String>, installed: Set<String> = setOf("a"), version: String? = "1.5.0", code: Long = 27) =
+            AppUpdateLogic.archiveError("1.5.0", version, code, 26, signers, installed)
+        assertNull(verify(setOf("a")))
+        assertNotNull(verify(emptySet()))
+        assertNotNull(verify(setOf("a"), installed = emptySet()))
+        assertNotNull(verify(setOf("a", "b")))
+        assertNotNull(verify(setOf("b")))
+        assertNotNull(verify(setOf("a"), version = "1.4.0"))
+        assertNotNull(verify(setOf("a"), code = 26))
+    }
+
+    @Test fun checksumMustBeUnambiguousAndMatchTheSelectedFile() {
+        val sha = "a1".repeat(32)
+        val other = "b2".repeat(32)
+        assertNull(AppUpdateLogic.parseSha256("$sha *app.apk\n$other *app.apk", "app.apk"))
+        assertNull(AppUpdateLogic.parseSha256("$sha *app.apk.sha256", "app.apk"))
+        assertEquals(sha, AppUpdateLogic.parseSha256("SHA256 (app.apk) = $sha", "app.apk"))
+        assertEquals(sha, AppUpdateLogic.parseSha256(sha, "app.apk"))
+        assertNull(AppUpdateLogic.parseRelease("""{"tag_name":"latest"}"""))
+        assertNull(AppUpdateLogic.parseRelease("""{"tag_name":"v2.0","prerelease":true}"""))
+    }
+
+    @Test fun releaseFingerprintIsNotAnApkChecksum() {
+        val fingerprint = "01".repeat(32)
+        val apkHash = "cd".repeat(32)
+        val signer = "证书 SHA-256: $fingerprint"
+        assertNull(AppUpdateLogic.parseSha256(signer, "app.apk"))
+        assertEquals(apkHash, AppUpdateLogic.parseSha256("$signer\n- **APK SHA-256**：`$apkHash`", "app.apk"))
+    }
+
+    @Test fun localNetworkValidationRejectsCollisionsAndNormalizesHostLiterals() {
+        val cfg = sampleConfig(listOf(ssNode("n1", "SG")))
+        for (slot in 0 until ProbeSpec.SLOT_COUNT) {
+            val port = ProbeSpec.port(slot)
+            assertFalse(LocalNetworkOptions.validPort(port))
+            val bad = EffectiveSettings(allowLan = true, mixedPort = port)
+            assertTrue(runCatching { Compiler.compile(cfg, ProxyMode.RULE, bad) }.exceptionOrNull() is IllegalArgumentException)
+        }
+        assertTrue(LocalNetworkOptions.validPort(7890))
+        assertEquals("nas.home", LocalNetworkOptions.host(" NAS.Home. "))
+        assertNull(LocalNetworkOptions.host("a".repeat(64) + ".home"))
+        assertNull(LocalNetworkOptions.host("192.168.1.5"))
+        assertNull(LocalNetworkOptions.address("192.168.001.2"))
+        assertNull(LocalNetworkOptions.address("fe80::1%eth0"))
+        assertEquals("fd00::1", LocalNetworkOptions.address("[fd00::1]"))
     }
 }

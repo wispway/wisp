@@ -6,6 +6,8 @@ import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -43,14 +45,18 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.wisp.app.BuildConfig
 import com.wisp.app.data.AppEntry
 import com.wisp.app.data.AppSettings
 import com.wisp.core.compile.PerAppMode
 import com.wisp.core.util.NetUtil
 import com.wisp.app.service.RunState
+import com.wisp.core.compile.LocalNetworkOptions
 import com.wisp.app.ui.WispSegment
 import com.wisp.app.ui.IconTool
 import com.wisp.app.ui.InsetDivider
@@ -78,6 +84,8 @@ import com.wisp.app.ui.WispTextField
 import com.wisp.app.ui.WispType
 import com.wisp.app.ui.rowPressFeedback
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -305,14 +313,19 @@ private fun NetworkRuntimeScreen(
         }
 
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
-            val lanActive = state.appliedEffective?.allowLan ?: settings.allowLan
+            val liveLan = state.appliedEffective.takeIf { state.phase == com.wisp.app.service.ConnPhase.CONNECTED }
+            val lanActive = liveLan?.allowLan ?: settings.allowLan
             WispRow(
                 title = "局域网共享",
-                subtitle = if (lanActive) "HTTP / SOCKS5 · 端口 ${settings.mixedPort}" else null,
-                value = if (lanActive) "已开启" else "已关闭",
+                subtitle = if (lanActive) "HTTP / SOCKS5 · 端口 ${liveLan?.mixedPort ?: settings.mixedPort}" else null,
+                value = when {
+                    !lanActive -> "已关闭"
+                    liveLan == null -> "连接后开启"
+                    else -> "已开启"
+                },
                 onClick = {
                     sheets.open(SheetSpec("settings-lan") { ctl ->
-                        LanShareSheet(graph = graph, settings = settings, state = state, controller = ctl)
+                        LanShareSheet(graph = graph, settings = settings, controller = ctl)
                     })
                 },
             )
@@ -322,7 +335,7 @@ private fun NetworkRuntimeScreen(
                 value = dnsLabel,
                 onClick = {
                     sheets.open(SheetSpec("settings-dns") { ctl ->
-                        DnsSheet(graph = graph, settings = settings, state = state, controller = ctl)
+                        DnsSheet(graph = graph, settings = settings, controller = ctl)
                     })
                 },
             )
@@ -332,7 +345,7 @@ private fun NetworkRuntimeScreen(
                 value = if (settings.customHosts.isEmpty()) "未配置" else "${settings.customHosts.size} 条",
                 onClick = {
                     sheets.open(SheetSpec("settings-hosts") { ctl ->
-                        LocalHostsSheet(graph = graph, settings = settings, state = state, controller = ctl)
+                        LocalHostsSheet(graph = graph, settings = settings, controller = ctl)
                     })
                 },
             )
@@ -370,16 +383,17 @@ private fun NetworkRuntimeScreen(
 private fun DnsSheet(
     graph: com.wisp.app.AppGraph,
     settings: AppSettings,
-    state: RunState,
     controller: SheetController,
 ) {
     val scope = rememberCoroutineScope()
+    val state by graph.controller.state.collectAsStateWithLifecycle()
+    var saving by remember { mutableStateOf(false) }
     val c = LocalWispColors.current
     var fakeIp by remember(settings.fakeIpOverride) { mutableStateOf(settings.fakeIpOverride) }
     var dnsDirect by remember(settings.dnsDirect) { mutableStateOf(settings.dnsDirect ?: "") }
     var dnsRemote by remember(settings.dnsRemote) { mutableStateOf(settings.dnsRemote ?: "") }
     var fieldError by remember { mutableStateOf<String?>(null) }
-    var errorIsDirect by remember { mutableStateOf(true) }
+    var errorIsDirect by remember { mutableStateOf<Boolean?>(null) }
     val applied = state.appliedEffective
     val connected = state.phase == com.wisp.app.service.ConnPhase.CONNECTED
     val missingCn = remember(state.runtimeWarnings) {
@@ -408,7 +422,7 @@ private fun DnsSheet(
         )
         Spacer(Modifier.height(6.dp))
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
         ) {
             AppSettings.DIRECT_DNS_PRESETS.forEach { (label, ip) ->
@@ -428,10 +442,10 @@ private fun DnsSheet(
         )
         Spacer(Modifier.height(6.dp))
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
         ) {
-            AppSettings.REMOTE_DOH_PRESETS.take(3).forEach { (label, url) ->
+            AppSettings.REMOTE_DOH_PRESETS.forEach { (label, url) ->
                 com.wisp.app.ui.ChoiceChip(
                     text = label,
                     selected = dnsRemote.trim() == url,
@@ -445,10 +459,12 @@ private fun DnsSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(msg, style = WispType.label, color = c.warn, modifier = Modifier.weight(1f))
-                RowAction("清除", onClick = {
-                    if (errorIsDirect) dnsDirect = "" else dnsRemote = ""
-                    fieldError = null
-                })
+                errorIsDirect?.let { direct ->
+                    RowAction("清除", onClick = {
+                        if (direct) dnsDirect = "" else dnsRemote = ""
+                        fieldError = null
+                    })
+                }
             }
         }
         if (applied != null && connected) {
@@ -464,6 +480,7 @@ private fun DnsSheet(
         dnsRemote.trim() != settings.dnsRemote.orEmpty() || fakeIp != settings.fakeIpOverride
     if (changed) PrimaryButton(
         text = if (connected) "保存并重载" else "保存",
+        busy = saving,
         onClick = {
             val direct = dnsDirect.trim()
             val remote = dnsRemote.trim()
@@ -477,10 +494,16 @@ private fun DnsSheet(
                 errorIsDirect = false
                 return@PrimaryButton
             }
+            fieldError = null
+            errorIsDirect = null
+            saving = true
+            val override = fakeIp
             scope.launch {
-                graph.settingsStore.setDns(direct, remote, fakeIp)
-                graph.controller.reapplySettings()
-                controller.close()
+                val failure = graph.controller.saveNetworkSettings {
+                    it.copy(dnsDirect = direct.ifBlank { null }, dnsRemote = remote.ifBlank { null }, fakeIpOverride = override)
+                }
+                saving = false
+                if (failure == null) controller.close() else fieldError = failure
             }
         },
         modifier = Modifier.padding(top = 16.dp),
@@ -492,17 +515,32 @@ private fun DnsSheet(
 private fun LanShareSheet(
     graph: com.wisp.app.AppGraph,
     settings: AppSettings,
-    state: RunState,
     controller: SheetController,
 ) {
     val c = LocalWispColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val state by graph.controller.state.collectAsStateWithLifecycle()
+    var saving by remember { mutableStateOf(false) }
     val connected = state.phase == com.wisp.app.service.ConnPhase.CONNECTED
     var enabled by remember(settings.allowLan) { mutableStateOf(settings.allowLan) }
     var portText by remember(settings.mixedPort) { mutableStateOf(settings.mixedPort.toString()) }
     var portError by remember { mutableStateOf<String?>(null) }
-    val lanIps = remember(state.recovery.networkLabel) { com.wisp.app.data.LanAddressResolver.localIpv4Addresses() }
+    val applied = state.appliedEffective.takeIf { connected }
+    val sharing = applied?.allowLan == true
+    var lanIps by remember { mutableStateOf(emptyList<String>()) }
+    // The sheet can stay open through DHCP renewals and Wi-Fi/hotspot changes.
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(owner, sharing, state.recovery.networkLabel) {
+        lanIps = emptyList()
+        if (!sharing) return@LaunchedEffect
+        owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                lanIps = withContext(Dispatchers.IO) { com.wisp.app.data.LanAddressResolver.localIpv4Addresses() }
+                delay(5_000)
+            }
+        }
+    }
 
     SheetHeader(
         title = "局域网共享",
@@ -512,7 +550,11 @@ private fun LanShareSheet(
     SheetPanel {
         ToggleRow(
             title = "允许局域网接入",
+            subtitle = if (connected && state.activeSceneLanOverride != null) {
+                "全局默认值 · 当前场景${if (sharing) "已开启" else "已关闭"}共享"
+            } else null,
             checked = enabled,
+            enabled = !saving,
             onChange = { enabled = it },
         )
     }
@@ -527,10 +569,10 @@ private fun LanShareSheet(
         Text(msg, style = WispType.caption, color = c.warn, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
     }
 
-    if (enabled) {
+    if (applied != null && sharing) {
         Spacer(Modifier.height(12.dp))
         SheetPanel {
-            val portNum = portText.toIntOrNull()?.takeIf { it in 1024..65535 } ?: settings.mixedPort
+            val portNum = applied.mixedPort
             if (lanIps.isEmpty()) {
                 WispEmptyRow("当前未检测到 Wi-Fi 或热点局域网地址")
             } else {
@@ -557,34 +599,41 @@ private fun LanShareSheet(
     if (changed) {
         PrimaryButton(
             text = if (connected) "保存并重载" else "保存",
+            busy = saving,
             onClick = {
                 val p = portText.toIntOrNull()
                 if (p == null || p !in 1024..65535) {
                     portError = "端口号需在 1024 到 65535 之间"
                     return@PrimaryButton
                 }
+                if (!LocalNetworkOptions.validPort(p)) {
+                    portError = "该端口由内核测速占用，请更换端口"
+                    return@PrimaryButton
+                }
+                saving = true
+                val allow = enabled
                 scope.launch {
-                    graph.settingsStore.setAllowLan(enabled)
-                    graph.settingsStore.setMixedPort(p)
-                    graph.controller.reapplySettings()
-                    controller.close()
+                    portError = graph.controller.saveNetworkSettings { it.copy(allowLan = allow, mixedPort = p) }
+                    saving = false
+                    if (portError == null) controller.close()
                 }
             },
             modifier = Modifier.padding(top = 14.dp),
         )
     }
-    SheetHint("也可在「网络场景」中为家庭 Wi-Fi 自动开启、出门自动关闭")
+    SheetHint("仅在可信网络开启。可在「网络场景」中为家庭 Wi-Fi 单独开启共享。")
 }
 
 @Composable
 private fun LocalHostsSheet(
     graph: com.wisp.app.AppGraph,
     settings: AppSettings,
-    state: RunState,
     controller: SheetController,
 ) {
     val c = LocalWispColors.current
     val scope = rememberCoroutineScope()
+    val state by graph.controller.state.collectAsStateWithLifecycle()
+    var saving by remember { mutableStateOf(false) }
     val connected = state.phase == com.wisp.app.service.ConnPhase.CONNECTED
     val liveSettings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = settings)
     val hosts = liveSettings.customHosts
@@ -615,23 +664,27 @@ private fun LocalHostsSheet(
     }
     PrimaryButton(
         text = if (connected) "添加并重载" else "添加映射",
-        enabled = domain.trim().isNotEmpty() && ip.trim().isNotEmpty(),
+        enabled = domain.isNotBlank() && ip.isNotBlank(),
+        busy = saving,
         onClick = {
-            val d = domain.trim().lowercase().trimEnd('.')
-            val targetIp = ip.trim()
-            if (!d.matches(Regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$"))) {
+            val d = LocalNetworkOptions.host(domain)
+            val targetIp = LocalNetworkOptions.address(ip)
+            if (d == null) {
                 error = "请输入有效域名"
                 return@PrimaryButton
             }
-            if (com.wisp.core.policy.parseIpAddress(targetIp) == null) {
+            if (targetIp == null) {
                 error = "请输入有效的 IPv4 或 IPv6 地址"
                 return@PrimaryButton
             }
+            saving = true
             scope.launch {
-                graph.settingsStore.upsertCustomHost(d, targetIp)
-                domain = ""
-                ip = ""
-                graph.controller.reapplySettings()
+                error = graph.controller.saveNetworkSettings { it.copy(customHosts = it.customHosts + (d to targetIp)) }
+                saving = false
+                if (error == null) {
+                    domain = ""
+                    ip = ""
+                }
             }
         },
         modifier = Modifier.padding(top = 12.dp),
@@ -650,9 +703,12 @@ private fun LocalHostsSheet(
                     value = "删除",
                     valueColor = c.red,
                     onClick = {
-                        scope.launch {
-                            graph.settingsStore.removeCustomHost(h)
-                            graph.controller.reapplySettings()
+                        if (!saving) {
+                            saving = true
+                            scope.launch {
+                                error = graph.controller.saveNetworkSettings { it.copy(customHosts = it.customHosts - h) }
+                                saving = false
+                            }
                         }
                     },
                 )

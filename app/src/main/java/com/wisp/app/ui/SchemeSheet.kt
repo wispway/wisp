@@ -76,21 +76,19 @@ fun RoutingSheet(graph: AppGraph, profileId: String, controller: SheetController
     if (live) {
         Spacer(Modifier.height(12.dp))
         SheetPanel {
-            WispRow(
-                title = "查看实际出口",
-                value = "IP 与地区",
-                leading = { RowIconBadge(WispIcons.Globe, tint = c.accent, containerColor = c.focus) },
-                onClick = {
-                    val activeLabel = state.groups.firstOrNull()?.selected?.takeIf { it.isNotBlank() }
-                    controller.replace(SheetSpec("egress-lookup") { ctl ->
-                        com.wisp.app.feature.home.EgressLookupSheet(
-                            activeNodeLabel = state.runningProfileName ?: activeLabel,
-                            controller = ctl,
-                        )
-                    })
-                },
-            )
-            InsetDivider(56.dp)
+            if (currentMode != ProxyMode.DIRECT) {
+                WispRow(
+                    title = "查看实际出口",
+                    value = "IP 与地区",
+                    leading = { RowIconBadge(WispIcons.Globe, tint = c.accent, containerColor = c.focus) },
+                    onClick = {
+                        controller.replace(SheetSpec("egress-lookup") { ctl ->
+                            com.wisp.app.feature.home.EgressLookupSheet(graph, ctl)
+                        })
+                    },
+                )
+                InsetDivider(56.dp)
+            }
             WispRow(
                 title = "暂停代理",
                 value = if (pauseExpanded) null else "定时自动恢复",

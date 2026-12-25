@@ -15,6 +15,14 @@ import com.wisp.app.data.SettingsPort
 import com.wisp.app.data.SettingsResolver
 import com.wisp.app.data.SubscriptionUserinfo
 import com.wisp.app.data.WispHttp
+import com.wisp.app.data.ResolvedScenePlan
+import com.wisp.app.service.RunState
+import com.wisp.app.service.network.SessionRouting
+import com.wisp.app.service.network.withRouting
+import com.wisp.core.compile.Compiler
+import com.wisp.core.compile.EffectiveSettings
+import com.wisp.core.compile.ProxyMode
+import com.wisp.core.policy.ProfilePolicy
 import com.wisp.core.policy.Scheme
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -504,6 +512,29 @@ class ProfileRepositoryMaintenanceTest {
         assertEquals(Scheme.SMART, scheme(yaml().substringBefore("rules:")))
         assertEquals(Scheme.ORIGINAL, scheme(yaml())) // valid domain rule, no explicit MATCH
         assertEquals(Scheme.ORIGINAL, scheme(yaml(rule = "MATCH,DIRECT")))
+    }
+
+    @Test fun lanOverrideSurvivesPolicyReloadAndRestoresTheUnmodifiedDefault() = runBlocking {
+        val repo = Env(dir.root).init().repo
+        val first = (repo.prepareNew(yaml(), "测试", null) as PrepareOutcome.Ready).prepared
+        repo.promote(first, noSelection(first.config))
+        val profile = requireNotNull(repo.loadCurrent())
+        val plan = ResolvedScenePlan(null, null, Scheme.SMART, ProxyMode.RULE)
+        val normal = SessionRouting(emptyMap(), plan, "cellular")
+        for (override in listOf(true, false)) {
+            val base = EffectiveSettings(allowLan = !override, mixedPort = 8070)
+            val home = normal.copy(plan = plan.copy(sceneId = "s1", sceneName = "家庭", allowLan = override))
+            val state = RunState().withRouting(home, base)
+            assertEquals(override, state.appliedEffective?.allowLan)
+            assertEquals(override, state.activeSceneLanOverride)
+            val edited = home.compile(repo, profile.config, profile.manifest, base,
+                policy = ProfilePolicy(), temporaryRules = emptyList(), globalPolicy = ProfilePolicy())
+            assertEquals(override, edited.configJson.contains(Compiler.MIXED_TAG))
+            assertEquals(!override, normal.compile(repo, profile.config, profile.manifest, base).configJson.contains(Compiler.MIXED_TAG))
+            val restored = state.withRouting(normal, base)
+            assertNull(restored.activeSceneLanOverride)
+            assertEquals(base, restored.appliedEffective)
+        }
     }
 
     @Test fun switchingSchemeCompilesACandidateWithoutReplacingSavedRules() = runBlocking {

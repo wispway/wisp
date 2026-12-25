@@ -24,19 +24,17 @@ object NodeRegionClassifier {
         RegionRule("德国", listOf("德国", "法兰克福", "🇩🇪", "germany", "frankfurt", "de")),
     )
 
+    private val shortCodes = rules.flatMap { it.tokens }
+        .filter { token -> token.length <= 3 && token.all { it in 'a'..'z' } }
+        .associateWith { Regex("(^|[^a-z])$it([^a-z]|$)") }
+
     fun classify(nodeName: String): String {
         val raw = nodeName.trim()
         if (raw.isEmpty()) return REGION_OTHER
         val lower = raw.lowercase()
         for (rule in rules) {
             for (tok in rule.tokens) {
-                if (tok.length <= 3 && tok.all { it in 'a'..'z' }) {
-                    // Word-boundary match for short ASCII region codes (HK, JP, SG, US, TW, KR, UK, DE)
-                    val regex = Regex("(^|[^a-z])$tok([^a-z]|$)")
-                    if (regex.containsMatchIn(lower)) return rule.label
-                } else {
-                    if (lower.contains(tok)) return rule.label
-                }
+                if (shortCodes[tok]?.containsMatchIn(lower) ?: lower.contains(tok)) return rule.label
             }
         }
         return REGION_OTHER
@@ -74,11 +72,7 @@ object NodeRegionClassifier {
                 else -> classify(node.name) == filterKey
             }
             if (!passFilter) return@filter false
-            if (hideUnreachable) {
-                val sp = speedById[node.id]
-                if (sp is SpeedState.Failed) return@filter false
-            }
-            true
+            !hideUnreachable || speedById[node.id] is SpeedState.Success
         }
         if (!sortByLatency) return filtered
         return filtered.sortedWith(

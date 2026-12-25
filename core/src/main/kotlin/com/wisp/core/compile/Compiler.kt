@@ -400,7 +400,8 @@ object Compiler {
             put("dns", dns)
             put("inbounds", buildJsonArray {
                 add(tun)
-                if (settings.allowLan && settings.mixedPort in 1024..65535) {
+                if (settings.allowLan) {
+                    require(LocalNetworkOptions.validPort(settings.mixedPort)) { "局域网端口无效或与内核测速端口冲突" }
                     add(buildJsonObject {
                         put("type", "mixed")
                         put("tag", MIXED_TAG)
@@ -637,13 +638,9 @@ object Compiler {
         val parsedDoh = requireNotNull(NetUtil.parseHttps(dnsSettings.remoteDoh)) { "远程 DoH 地址无效" }
         val validHosts = LinkedHashMap<String, String>()
         settings.customHosts.entries.sortedBy { it.key.lowercase() }.forEach { (rawHost, rawIp) ->
-            val host = rawHost.trim().lowercase().trimEnd('.')
-            val ip = rawIp.trim()
-            if (host.isNotEmpty() && com.wisp.core.policy.parseIpAddress(ip) != null &&
-                host.matches(Regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$"))
-            ) {
-                validHosts[host] = ip
-            }
+            val host = LocalNetworkOptions.host(rawHost) ?: return@forEach
+            val ip = LocalNetworkOptions.address(rawIp) ?: return@forEach
+            validHosts[host] = ip
         }
         val servers = mutableListOf<JsonObject>()
         if (validHosts.isNotEmpty()) {

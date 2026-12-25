@@ -4,7 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -49,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -129,6 +130,7 @@ import com.wisp.app.ui.relativeTime
 import com.wisp.app.ui.rowPressFeedback
 import com.wisp.core.compile.ProxyMode
 import com.wisp.core.model.WispConfig
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -307,10 +309,7 @@ fun HomeScreen(
                 SlideToStartCard(
                     profileName = summary?.name ?: config.name,
                     nodeLabel = if (direct) "直连模式" else view.label,
-                    onStart = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        graph.controller.toggleConnection()
-                    },
+                    onStart = { graph.controller.requestConnect() },
                 )
             }
 
@@ -494,15 +493,7 @@ fun HomeScreen(
     }
 }
 
-/**
- * 4-Stage Charging Energy Slider (v1.4.0, NO purple):
- * Inspired by high-craft desktop reasoning-effort sliders — continuous energy escalation:
- *   0% -> 25%: soft Ice Blue awakening
- *  25% -> 62%: Electric Brand Blue (#007AFF) with expanding ambient glow & illuminated card rim
- *  62% -> 82%: Luminous Aurora Cyan (#00C7FF) with kinetic shimmer sweep racing toward the thumb
- *  >= threshold: Surge Emerald full-charge lock + dual-stage haptic + feathered spatial text wipe
- * Compact 4-char headline ("滑动启动"); tapping still fires an instant 210ms full charge burst.
- */
+/** The drag threshold stays at 62%; a tap uses the same launch path. */
 @Composable
 private fun SlideToStartCard(
     profileName: String,
@@ -513,22 +504,13 @@ private fun SlideToStartCard(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
-    val dragX = remember { Animatable(0f) }
+    val anims = LocalWispAnimationsEnabled.current
+    var dragX by remember { mutableFloatStateOf(0f) }
+    var rebound by remember { mutableStateOf<Job?>(null) }
     var launching by remember { mutableStateOf(false) }
     var midPulseDone by remember { mutableStateOf(false) }
     var crossedThreshold by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(22.dp)
-
-    val chargeTransition = rememberInfiniteTransition(label = "chargeWave")
-    val shimmerPhase by chargeTransition.animateFloat(
-        initialValue = -0.35f,
-        targetValue = 1.35f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1050, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "shimmerPhase",
-    )
 
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val totalOuterW = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
@@ -539,7 +521,7 @@ private fun SlideToStartCard(
         val insetPx = with(density) { insetDp.toPx() }
         val trackW = (totalOuterW - innerPadPx * 2f).coerceAtLeast(1f)
         val maxDragPx = (trackW - handlePx - insetPx * 2f).coerceAtLeast(1f)
-        val progress = (dragX.value / maxDragPx).coerceIn(0f, 1f)
+        val progress = (dragX / maxDragPx).coerceIn(0f, 1f)
         val threshold = 0.62f
         val charged = launching || progress >= threshold
 
@@ -561,15 +543,15 @@ private fun SlideToStartCard(
             else -> lerp(electricBlue, auroraCyan, ((progress - 0.30f) / (threshold - 0.30f)).coerceIn(0f, 1f))
         }
 
-        val animatedHead by animateColorAsState(stageHeadColor, tween(110), label = "chargeHead")
-        val animatedTail by animateColorAsState(stageTailColor, tween(110), label = "chargeTail")
+        val animatedHead by animateColorAsState(stageHeadColor, tween(if (anims) 110 else 0), label = "chargeHead")
+        val animatedTail by animateColorAsState(stageTailColor, tween(if (anims) 110 else 0), label = "chargeTail")
         val handleScale by animateFloatAsState(
             targetValue = when {
                 charged -> 1.07f
                 progress > 0.05f -> 1f + progress * 0.06f
                 else -> 1f
             },
-            animationSpec = spring(dampingRatio = 0.68f, stiffness = 520f),
+            animationSpec = if (anims) spring(dampingRatio = 0.68f, stiffness = 520f) else tween(0),
             label = "handleScale",
         )
         val rimGlowAlpha = (progress * 1.15f).coerceIn(0f, 0.92f)
@@ -585,18 +567,33 @@ private fun SlideToStartCard(
             Brush.horizontalGradient(listOf(c.cardBorder, c.cardBorder))
         }
 
-        fun triggerTapLaunch() {
+        fun resetDrag() {
             if (launching) return
+            rebound?.cancel()
+            if (!anims) dragX = 0f else rebound = scope.launch {
+                animate(dragX, 0f, animationSpec = spring(dampingRatio = 0.80f, stiffness = 460f)) { x, _ ->
+                    dragX = x.coerceAtLeast(0f)
+                }
+            }
+        }
+
+        fun launchConnection(tap: Boolean) {
+            if (launching) return
+            rebound?.cancel()
             launching = true
+            if (tap) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             scope.launch {
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                dragX.animateTo(maxDragPx, tween(210, easing = FastOutSlowInEasing))
-                onStart()
-                kotlinx.coroutines.delay(140L)
-                dragX.snapTo(0f)
-                launching = false
-                midPulseDone = false
-                crossedThreshold = false
+                try {
+                    if (anims) {
+                        animate(dragX, maxDragPx, animationSpec = if (tap) tween(210, easing = FastOutSlowInEasing)
+                            else spring(dampingRatio = 0.85f, stiffness = 620f)) { x, _ -> dragX = x.coerceIn(0f, maxDragPx) }
+                    }
+                    onStart()
+                    delay(140L)
+                } finally {
+                    dragX = 0f
+                    launching = false
+                }
             }
         }
 
@@ -609,7 +606,7 @@ private fun SlideToStartCard(
                 .drawBehind {
                     // Ambient outward energy diffusion glow inside card shell as charge builds
                     if (progress > 0.03f || launching) {
-                        val glowX = innerPadPx + insetPx + dragX.value + handlePx * 0.5f
+                        val glowX = innerPadPx + insetPx + dragX + handlePx * 0.5f
                         val glowRadius = size.height * (1.25f + progress * 1.15f)
                         val glowAlpha = (0.14f + progress * 0.34f).coerceIn(0f, if (c.dark) 0.48f else 0.30f)
                         drawCircle(
@@ -631,42 +628,21 @@ private fun SlideToStartCard(
                     .height(56.dp)
                     .clip(RoundedCornerShape(28.dp))
                     .background(if (c.dark) c.tile.copy(alpha = 0.68f) else c.fieldBg.copy(alpha = 0.76f))
-                    .rowPressFeedback(onClick = ::triggerTapLaunch, role = Role.Button, stateDescription = "滑动启动")
-                    .pointerInput(maxDragPx) {
+                    .rowPressFeedback(onClick = { launchConnection(tap = true) }, role = Role.Button, stateDescription = "滑动或轻触启动")
+                    .pointerInput(maxDragPx, anims) {
                         detectHorizontalDragGestures(
                             onDragStart = {
+                                rebound?.cancel()
                                 midPulseDone = false
                                 crossedThreshold = false
                             },
                             onDragEnd = {
-                                if (launching) return@detectHorizontalDragGestures
-                                val reached = dragX.value >= maxDragPx * threshold
-                                if (reached) {
-                                    launching = true
-                                    scope.launch {
-                                        dragX.animateTo(maxDragPx, spring(dampingRatio = 0.85f, stiffness = 620f))
-                                        onStart()
-                                        kotlinx.coroutines.delay(140L)
-                                        dragX.snapTo(0f)
-                                        launching = false
-                                        midPulseDone = false
-                                        crossedThreshold = false
-                                    }
-                                } else {
-                                    midPulseDone = false
-                                    crossedThreshold = false
-                                    scope.launch { dragX.animateTo(0f, spring(dampingRatio = 0.80f, stiffness = 460f)) }
-                                }
+                                if (dragX >= maxDragPx * threshold) launchConnection(tap = false) else resetDrag()
                             },
-                            onDragCancel = {
-                                if (launching) return@detectHorizontalDragGestures
-                                midPulseDone = false
-                                crossedThreshold = false
-                                scope.launch { dragX.animateTo(0f, spring(dampingRatio = 0.80f, stiffness = 460f)) }
-                            },
+                            onDragCancel = ::resetDrag,
                             onHorizontalDrag = { _, delta ->
                                 if (launching) return@detectHorizontalDragGestures
-                                val next = (dragX.value + delta).coerceIn(0f, maxDragPx)
+                                val next = (dragX + delta).coerceIn(0f, maxDragPx)
                                 val nextRatio = next / maxDragPx
                                 if (nextRatio >= 0.30f && !midPulseDone) {
                                     midPulseDone = true
@@ -681,15 +657,22 @@ private fun SlideToStartCard(
                                 } else if (!nowCrossed && crossedThreshold) {
                                     crossedThreshold = false
                                 }
-                                scope.launch { dragX.snapTo(next) }
+                                dragX = next
                             },
                         )
                     },
                 contentAlignment = Alignment.CenterStart,
             ) {
                 // 1. Multi-stage Luminous Charging Track + Kinetic Energy Shimmer Wave
-                val fillWidthPx = (insetPx + dragX.value + handlePx).coerceIn(handlePx + insetPx, trackW)
+                val fillWidthPx = (insetPx + dragX + handlePx).coerceAtMost(trackW)
                 if (progress > 0.005f || launching) {
+                    val shimmer = if (anims && progress > 0.08f) {
+                        rememberInfiniteTransition(label = "chargeWave").animateFloat(
+                            initialValue = -0.35f, targetValue = 1.35f,
+                            animationSpec = infiniteRepeatable(tween(1050, easing = LinearEasing), RepeatMode.Restart),
+                            label = "shimmerPhase",
+                        )
+                    } else null
                     val fillWidthDp = with(density) { fillWidthPx.toDp() }
                     val fillAlphaStart = if (c.dark) 0.26f + progress * 0.24f else 0.18f + progress * 0.18f
                     val fillAlphaEnd = if (c.dark) 0.62f + progress * 0.30f else 0.44f + progress * 0.32f
@@ -709,9 +692,9 @@ private fun SlideToStartCard(
                                     cornerRadius = CornerRadius(size.height / 2f, size.height / 2f),
                                 )
                                 // Kinetic energy wave racing toward the leading thumb edge
-                                if (progress > 0.08f) {
+                                if (shimmer != null) {
                                     val bandW = size.width * 0.42f
-                                    val cx = size.width * shimmerPhase
+                                    val cx = size.width * shimmer.value
                                     drawRect(
                                         brush = Brush.horizontalGradient(
                                             colors = listOf(
@@ -730,7 +713,7 @@ private fun SlideToStartCard(
 
                 // 2. Feathered Spatial Wipe Mask on compact 4-char headline ("滑动启动")
                 val featherPx = with(density) { 32.dp.toPx() }
-                val wipeEdgePx = insetPx + dragX.value + handlePx * 0.88f
+                val wipeEdgePx = insetPx + dragX + handlePx * 0.88f
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -784,7 +767,7 @@ private fun SlideToStartCard(
                 // 3. Charged Luminous Circular Handle with dynamic diffusion halo
                 Box(
                     modifier = Modifier
-                        .offset { IntOffset((insetPx + dragX.value).roundToInt(), 0) }
+                        .offset { IntOffset((insetPx + dragX).roundToInt(), 0) }
                         .graphicsLayer {
                             scaleX = handleScale
                             scaleY = handleScale
@@ -824,7 +807,7 @@ private fun SlideToStartCard(
                 ) {
                     Icon(
                         if (charged) WispIcons.Check else WispIcons.ArrowRight,
-                        contentDescription = "滑动启动",
+                        contentDescription = null,
                         tint = Color.White,
                         modifier = Modifier.size(21.dp),
                     )

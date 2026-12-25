@@ -7,7 +7,9 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import androidx.core.content.pm.PackageInfoCompat
 import com.wisp.app.BuildConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -29,15 +31,16 @@ data class GitHubAsset(
     val name: String = "",
     @SerialName("browser_download_url") val downloadUrl: String = "",
     val size: Long = 0L,
+    val digest: String? = null,
 )
 
 @Serializable
 data class GitHubRelease(
     @SerialName("tag_name") val tagName: String = "",
-    val name: String = "",
-    val body: String = "",
+    val name: String? = null,
+    val body: String? = null,
     @SerialName("html_url") val htmlUrl: String = "",
-    @SerialName("published_at") val publishedAt: String = "",
+    @SerialName("published_at") val publishedAt: String? = null,
     val draft: Boolean = false,
     val prerelease: Boolean = false,
     val assets: List<GitHubAsset> = emptyList(),
@@ -64,7 +67,7 @@ sealed interface UpdateCheckResult {
 }
 
 sealed interface UpdateDownloadResult {
-    data class Ready(val apkFile: File, val sha256: String, val checksumVerified: Boolean) : UpdateDownloadResult
+    data class Ready(val apkFile: File, val sha256: String) : UpdateDownloadResult
     data class Error(val message: String) : UpdateDownloadResult
 }
 
@@ -72,6 +75,8 @@ sealed interface UpdateDownloadResult {
 object AppUpdateLogic {
     private val json = Json { ignoreUnknownKeys = true }
     private val sha256Regex = Regex("""\b([0-9a-fA-F]{64})\b""")
+
+    private val labelledSha = Regex("""(?:APK\s+)?SHA-?256\s*[:：=]\s*[0-9a-f]{64}""", RegexOption.IGNORE_CASE)
 
     fun normalizeVersion(raw: String): String = raw.trim().removePrefix("v").removePrefix("V")
 
@@ -101,57 +106,84 @@ object AppUpdateLogic {
         return out
     }
 
+    private val otherAbi = Regex("x86|i[3-6]86|armeabi|arm32|armv7|riscv|mips", RegexOption.IGNORE_CASE)
+
     fun selectArm64Apk(assets: List<GitHubAsset>): GitHubAsset? {
-        val apks = assets.filter { it.name.endsWith(".apk", ignoreCase = true) && it.downloadUrl.isNotBlank() }
-        return apks.firstOrNull { it.name.contains("arm64-v8a", ignoreCase = true) }
-            ?: apks.firstOrNull { it.name.contains("arm64", ignoreCase = true) }
+        val apks = assets.filter {
+            it.name.endsWith(".apk", true) && it.downloadUrl.startsWith("https://") &&
+                !it.name.contains("debug", true) && !otherAbi.containsMatchIn(it.name)
+        }
+        return apks.firstOrNull { it.name.contains("arm64-v8a", true) }
+            ?: apks.firstOrNull { it.name.contains("arm64", true) || it.name.contains("aarch64", true) }
+            ?: apks.firstOrNull { it.name.contains("universal", true) }
             ?: apks.singleOrNull()
     }
 
-    fun selectChecksumAsset(assets: List<GitHubAsset>): GitHubAsset? =
-        assets.firstOrNull { asset ->
-            val n = asset.name.lowercase()
-            asset.downloadUrl.isNotBlank() && (n.contains("sha256") || n.endsWith(".sha256") || n == "checksums.txt")
+    private fun selectChecksumAsset(assets: List<GitHubAsset>, apk: GitHubAsset): GitHubAsset? {
+        val name = apk.name.lowercase()
+        val names = listOf(name, name.removeSuffix(".apk")).flatMap { listOf("$it.sha256", "$it.sha256.txt") } +
+            listOf("sha256sums", "sha256sums.txt", "sha256.txt", "checksums.txt", "checksums.sha256")
+        return names.firstNotNullOfOrNull { expected ->
+            assets.firstOrNull { it.name.equals(expected, true) && it.downloadUrl.startsWith("https://") }
         }
+    }
 
-    /** Extracts expected SHA-256 for [apkName] from a standard SHA256SUMS file or release notes body. */
+    /** Only use a filename-free hash if it's unambiguous and no other APK was named. */
     fun parseSha256(text: String, apkName: String?): String? {
-        if (text.isBlank()) return null
-        val lines = text.lines()
-        if (!apkName.isNullOrBlank()) {
-            for (line in lines) {
-                if (line.contains(apkName, ignoreCase = true)) {
-                    sha256Regex.find(line)?.groupValues?.get(1)?.let { return it.lowercase() }
-                }
+        val exact = apkName?.takeIf { it.isNotBlank() }?.let {
+            Regex("""(?<![\w.-])${Regex.escape(it)}(?![\w.-])""", RegexOption.IGNORE_CASE)
+        }
+        val named = mutableSetOf<String>()
+        val unnamed = mutableSetOf<String>()
+        var hasFile = false
+        for (line in text.lineSequence()) {
+            val digests = sha256Regex.findAll(line).map { it.value.lowercase() }.toList()
+            if (digests.isEmpty()) continue
+            if (line.contains(".apk", true)) {
+                hasFile = true
+                if (exact?.containsMatchIn(line) == true) named.addAll(digests)
+            } else {
+                // Release notes may also contain a signing certificate fingerprint or a source archive hash.
+                val value = line.replace("`", "").replace("*", "").trim().removePrefix("- ").trim()
+                if (sha256Regex.matches(value) || labelledSha.matches(value)) unnamed.addAll(digests)
             }
         }
-        // Fallback: if body explicitly tags APK SHA-256 or there is a single 64-hex digest.
-        val explicit = lines.firstOrNull { it.contains("sha256", ignoreCase = true) || it.contains("sha-256", ignoreCase = true) }
-        if (explicit != null) {
-            sha256Regex.find(explicit)?.groupValues?.get(1)?.let { return it.lowercase() }
-        }
-        val all = sha256Regex.findAll(text).map { it.groupValues[1].lowercase() }.distinct().toList()
-        return all.singleOrNull()
+        return (if (hasFile) named else unnamed).singleOrNull()
+    }
+
+    internal fun archiveError(
+        expectedVersion: String, version: String?, versionCode: Long, installedCode: Long,
+        signers: Set<String>, installedSigners: Set<String>,
+    ): String? = when {
+        signers.isEmpty() || installedSigners.isEmpty() -> "无法读取安装包签名，请重新下载"
+        signers != installedSigners -> "安装包签名与当前版本不一致，无法直接覆盖更新"
+        normalizeVersion(version.orEmpty()) != expectedVersion -> "安装包版本与发布版本不一致"
+        versionCode <= installedCode -> "安装包构建号不高于当前版本"
+        else -> null
     }
 
     fun parseRelease(rawJson: String): UpdateReleaseInfo? {
         val rel = runCatching { json.decodeFromString(GitHubRelease.serializer(), rawJson) }.getOrNull() ?: return null
         if (rel.draft || rel.prerelease || rel.tagName.isBlank()) return null
         val apk = selectArm64Apk(rel.assets)
-        val checksum = selectChecksumAsset(rel.assets)
+        val checksum = apk?.let { selectChecksumAsset(rel.assets, it) }
         val ver = normalizeVersion(rel.tagName)
+        if (parseVersionParts(ver).isEmpty()) return null
+        val notes = rel.body.orEmpty().trim()
+        val digest = apk?.digest?.takeIf { it.startsWith("sha256:", true) }?.substringAfter(':')
+        if (digest != null && !sha256Regex.matches(digest)) return null
         return UpdateReleaseInfo(
             tag = rel.tagName.trim(),
             versionName = ver,
-            title = rel.name.trim().ifBlank { rel.tagName.trim() },
-            notes = rel.body.trim(),
+            title = rel.name.orEmpty().trim().ifBlank { rel.tagName.trim() },
+            notes = notes,
             htmlUrl = rel.htmlUrl.ifBlank { "https://github.com/$WISP_GITHUB_REPO/releases" },
-            publishedAt = rel.publishedAt,
+            publishedAt = rel.publishedAt.orEmpty(),
             apkName = apk?.name,
             apkUrl = apk?.downloadUrl,
             apkSizeBytes = apk?.size ?: 0L,
             checksumUrl = checksum?.downloadUrl,
-            inlineSha256 = parseSha256(rel.body, apk?.name),
+            inlineSha256 = digest?.lowercase() ?: parseSha256(notes, apk?.name),
         )
     }
 }
@@ -159,7 +191,7 @@ object AppUpdateLogic {
 /**
  * In-app GitHub Releases updater (v1.4.0):
  * - Manual/on-demand check against github.com/wispway/wisp/releases/latest
- * - Streams arm64-v8a APK to cache/updates/, verifies SHA-256 (when published) AND strictly verifies
+ * - Streams arm64-v8a APK to cache/updates/, requires SHA-256 verification and checks
  *   packageId + matching release signing certificate before invoking Android's system package installer.
  */
 class AppUpdater(private val context: Context) {
@@ -178,21 +210,23 @@ class AppUpdater(private val context: Context) {
                 .build()
             client.newCall(req).execute().use { resp ->
                 if (resp.code == 404) {
-                    return@withContext UpdateCheckResult.UpToDate(currentVersion)
+                    return@withContext UpdateCheckResult.Error("暂未找到公开的正式版本")
                 }
                 if (!resp.isSuccessful) {
                     return@withContext UpdateCheckResult.Error("检查更新失败（HTTP ${resp.code}）")
                 }
                 val body = resp.body?.string().orEmpty()
                 val info = AppUpdateLogic.parseRelease(body)
-                    ?: return@withContext UpdateCheckResult.UpToDate(currentVersion)
+                    ?: return@withContext UpdateCheckResult.Error("无法读取正式版本信息，请稍后重试")
                 if (AppUpdateLogic.isNewerVersion(info.versionName, currentVersion)) {
                     UpdateCheckResult.Available(info)
                 } else {
                     UpdateCheckResult.UpToDate(currentVersion)
                 }
             }
-        } catch (t: Throwable) {
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
             UpdateCheckResult.Error("无法连接 GitHub，请检查网络或代理后重试")
         }
     }
@@ -204,14 +238,17 @@ class AppUpdater(private val context: Context) {
         val url = release.apkUrl?.takeIf { it.startsWith("https://") }
             ?: return@withContext UpdateDownloadResult.Error("该版本未附带 ARM64 安装包，请前往仓库查看")
 
-        val expectedSha = fetchExpectedSha256(release)
-        val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-        // Clean older cached update apks before writing the new one.
-        updatesDir.listFiles()?.forEach { if (it.isFile) runCatching { it.delete() } }
-        val safeName = (release.apkName ?: "Wisp-${release.versionName}.apk").replace(Regex("[^a-zA-Z0-9._-]"), "_")
-        val partFile = File(updatesDir, "$safeName.part")
-        val targetFile = File(updatesDir, safeName)
-
+        val expectedSha = release.inlineSha256 ?: fetchExpectedSha256(release)
+            ?: return@withContext UpdateDownloadResult.Error("无法获取对应安装包的 SHA-256，请重试或查看发布页")
+        ensureActive()
+        val updatesDir = File(context.cacheDir, "updates")
+        val partFile = try {
+            updatesDir.mkdirs()
+            File.createTempFile("Wisp-", ".apk", updatesDir)
+        } catch (_: java.io.IOException) {
+            return@withContext UpdateDownloadResult.Error("无法创建下载文件，请检查存储空间")
+        }
+        var ready = false
         try {
             val req = Request.Builder()
                 .url(url)
@@ -237,58 +274,48 @@ class AppUpdater(private val context: Context) {
                             downloaded += n
                             onProgress(downloaded, total)
                         }
+                        if (release.apkSizeBytes > 0 && downloaded != release.apkSizeBytes) {
+                            return@withContext UpdateDownloadResult.Error("安装包大小不符，请重新下载")
+                        }
                         output.flush()
                     }
                 }
                 digest.digest().joinToString("") { "%02x".format(it) }
             }
 
-            if (expectedSha != null && !expectedSha.equals(computedSha, ignoreCase = true)) {
-                runCatching { partFile.delete() }
+            ensureActive()
+            if (!expectedSha.equals(computedSha, ignoreCase = true)) {
                 return@withContext UpdateDownloadResult.Error("安装包校验未通过（SHA-256 不匹配），已自动清理")
             }
-
-            if (!partFile.renameTo(targetFile)) {
-                partFile.copyTo(targetFile, overwrite = true)
-                partFile.delete()
-            }
-
-            val sigError = verifyArchiveMatchesInstalledApp(targetFile)
-            if (sigError != null) {
-                runCatching { targetFile.delete() }
-                return@withContext UpdateDownloadResult.Error(sigError)
-            }
-
-            UpdateDownloadResult.Ready(
-                apkFile = targetFile,
-                sha256 = computedSha,
-                checksumVerified = expectedSha != null,
-            )
-        } catch (ce: kotlinx.coroutines.CancellationException) {
-            runCatching { partFile.delete() }
+            val sigError = verifyArchiveMatchesInstalledApp(partFile, release.versionName)
+            if (sigError != null) return@withContext UpdateDownloadResult.Error(sigError)
+            ensureActive()
+            // Each attempt owns its file; a cancelled sheet cannot remove the next download.
+            val cutoff = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(1)
+            updatesDir.listFiles()?.filter { it != partFile && it.isFile && it.lastModified() < cutoff }?.forEach { it.delete() }
+            ready = true
+            UpdateDownloadResult.Ready(partFile, computedSha)
+        } catch (ce: CancellationException) {
             throw ce
-        } catch (_: Throwable) {
-            runCatching { partFile.delete() }
+        } catch (_: Exception) {
             UpdateDownloadResult.Error("下载中断，请检查网络后重试")
+        } finally {
+            if (!ready) partFile.delete()
         }
     }
 
     private fun fetchExpectedSha256(release: UpdateReleaseInfo): String? {
-        val url = release.checksumUrl
-        if (!url.isNullOrBlank() && url.startsWith("https://")) {
-            val remote = runCatching {
-                val req = Request.Builder().url(url).header("User-Agent", "Wisp/${BuildConfig.VERSION_NAME}").build()
-                client.newCall(req).execute().use { r ->
-                    if (r.isSuccessful) r.body?.string()?.let { AppUpdateLogic.parseSha256(it, release.apkName) } else null
-                }
-            }.getOrNull()
-            if (remote != null) return remote
-        }
-        return release.inlineSha256
+        val url = release.checksumUrl?.takeIf { it.startsWith("https://") } ?: return null
+        return runCatching {
+            val req = Request.Builder().url(url).header("User-Agent", "Wisp/${BuildConfig.VERSION_NAME}").build()
+            client.newCall(req).execute().use { r ->
+                if (r.isSuccessful) r.body?.string()?.let { AppUpdateLogic.parseSha256(it, release.apkName) } else null
+            }
+        }.getOrNull()
     }
 
     /** Verifies downloaded APK has identical applicationId and signing certificate before installing. */
-    private fun verifyArchiveMatchesInstalledApp(apkFile: File): String? {
+    private fun verifyArchiveMatchesInstalledApp(apkFile: File, expectedVersion: String): String? {
         val pm = context.packageManager
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             PackageManager.GET_SIGNING_CERTIFICATES
@@ -302,17 +329,16 @@ class AppUpdater(private val context: Context) {
             return "安装包包名不匹配，已拒绝安装"
         }
         val installed = runCatching { pm.getPackageInfo(context.packageName, flags) }.getOrNull()
-        val archiveSigs = signingDigests(archive)
-        val installedSigs = installed?.let(::signingDigests).orEmpty()
-        if (installedSigs.isNotEmpty() && archiveSigs.isNotEmpty() && archiveSigs.none { it in installedSigs }) {
-            return "安装包签名与当前版本不一致，无法直接覆盖更新"
-        }
-        return null
+            ?: return "无法读取当前版本信息"
+        return AppUpdateLogic.archiveError(
+            expectedVersion, archive.versionName, PackageInfoCompat.getLongVersionCode(archive),
+            PackageInfoCompat.getLongVersionCode(installed), signingDigests(archive), signingDigests(installed),
+        )
     }
 
     private fun signingDigests(info: android.content.pm.PackageInfo): Set<String> {
         val sigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            info.signingInfo?.apkContentsSigners ?: info.signingInfo?.signingCertificateHistory
+            info.signingInfo?.apkContentsSigners
         } else {
             @Suppress("DEPRECATION")
             info.signatures
@@ -324,18 +350,15 @@ class AppUpdater(private val context: Context) {
         }.toSet()
     }
 
-    fun canRequestInstall(): Boolean =
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls()
+    fun canRequestInstall(): Boolean = context.packageManager.canRequestPackageInstalls()
 
     fun openInstallPermissionSettings(): Boolean = runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val intent = Intent(
-                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                Uri.parse("package:${context.packageName}"),
-            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(intent)
-            true
-        } else false
+        val intent = Intent(
+            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:${context.packageName}"),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+        true
     }.getOrDefault(false)
 
     fun launchInstall(apkFile: File): Boolean = runCatching {

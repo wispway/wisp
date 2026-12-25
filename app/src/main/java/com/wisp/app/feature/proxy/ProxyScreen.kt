@@ -140,7 +140,8 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
             else -> com.wisp.app.data.NodeRegionClassifier.FILTER_ALL
         }
     }
-    val shownNodes = remember(config, query, sortMode, hideUnreachable, effectiveRegionFilter, ranking, speed, connectivity.catalog, prefMap) {
+    val hideUnmeasured = hideUnreachable && config.nodes.size > 1
+    val shownNodes = remember(config, query, sortMode, hideUnmeasured, effectiveRegionFilter, ranking, connectivity.catalog, prefMap) {
         val q = query.trim()
         val textFiltered = if (q.isEmpty()) config.nodes else config.nodes.filter {
             it.name.contains(q, ignoreCase = true) || it.server.contains(q, ignoreCase = true) ||
@@ -150,9 +151,11 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
             nodes = textFiltered,
             filterKey = effectiveRegionFilter,
             prefsById = prefMap,
-            speedById = speed,
+            speedById = if (!hideUnmeasured) emptyMap() else textFiltered.associate { node ->
+                node.id to (ranking[connectivity.catalog.keyFor(config.id, node)] ?: SpeedState.Untested)
+            },
             sortByLatency = false,
-            hideUnreachable = hideUnreachable,
+            hideUnreachable = hideUnmeasured,
         )
         val ordered = when (sortMode) {
             1 -> regionFiltered.sortedBy { it.name.lowercase() }
@@ -231,7 +234,7 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
                                 WispIcons.Sort,
                                 "节点排序",
                                 onClick = { sortMenu = !sortMenu },
-                                tint = if (sortMenu || sortMode != 0) c.accent else c.mid,
+                                tint = if (sortMenu || sortMode != 0 || hideUnmeasured) c.accent else c.mid,
                             )
                         }
                         if (config.nodes.size > 1 || index.profiles.size > 1 || searching) {
@@ -330,7 +333,10 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
                 } else if (shownNodes.isEmpty()) {
                     item(key = "nodes-empty") {
                         Panel(padding = PaddingValues(0.dp)) {
-                            WispEmptyRow("没有匹配的节点")
+                            if (hideUnmeasured) {
+                                WispRow(title = "没有符合条件的节点", value = "显示未测得节点",
+                                    onClick = { hideUnreachable = false })
+                            } else WispEmptyRow("没有匹配的节点")
                         }
                     }
                 } else if (shownNodes.size == 1 && config.nodes.size == 1) {

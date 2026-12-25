@@ -1,26 +1,16 @@
 # Wisp｜当前交接
 
-Android 个人代理客户端，Kotlin + Compose + sing-box（libbox 1.14.10）。先看 `git status -sb` 和 `git log -3 --oneline`；下文是交接时的快照，以工作区和用户最新反馈为准。
+Android 个人代理客户端，Kotlin + Compose + sing-box（libbox 1.14.10）。接手先看 `git status -sb`、`git log -3 --oneline` 和相关代码，其余文档按需读取。本页滚动替换。
 
 ## 当前落点
-- 1.4.0（25），`feat/v1.4.0`，基线 `main@f86348a`（已合入并推送 v1.3.0 审计修复），功能 `bad9dac`。分支已推送至 `origin/feat/v1.4.0`，未合入 `main`、未打标签，待用户真机验收与审计。
-- 本版功能：
-  1. 首页四段充能滑块（`滑动启动`，冰蓝→电光蓝→极光青→翠绿，无紫色；能量轨道、外扩光晕、卡片光边、双段触感、羽化消隐与轻触充能爆发）。
-  2. 关于页去除开源仓库外链箭头（保留整行跳转 `https://github.com/wispway/wisp`），新增 GitHub Releases 应用内云更新（`检查更新`、`arm64-v8a` APK 进度下载、SHA-256 + 包名 + 签名证书比对校验与系统安装器拉起）。
-  3. 局域网代理共享（sing-box `mixed-in` HTTP/SOCKS5 混合入站、可改端口、实时局域网 IPv4 展示与复制）并接入网络场景（每个场景可独立设沿用全局 / 开启 / 关闭）。
-  4. 高级 DNS 预设（阿里 / 腾讯 / 114 直连与 Cloudflare / Google / Quad9 DoH 一键填入）与原生本地 Host 映射（sing-box 1.14 `hosts` DNS 服务器 + 最高优先级规则）。
-  5. 大订阅地区/收藏自动筛选栏、`隐藏未测得 / 超时` 过滤，以及路由弹层手动按需 `查看实际出口`（零后台探测，保留全量连通性测试与当前节点延迟两处手动测速入口）。
-  6. 按成熟开源项目标准重写 [README](../README.md) 并附 4 张深浅色实机预览图（`docs/assets/`）。
-- 正式包（本机，不入库）：`.local/candidates/Wisp-1.4.0-bad9dac-arm64-v8a.apk`（38,945,903 字节），Android 8+ / ARM64，v2 + v3 正式签名，证书指纹 `3ceafd53...88c65e6` 与 v1.0.0–v1.3.0 一致，可直接覆盖安装。
-- APK SHA-256：`6e2087b9deddad4597c82f78eafc7af6de3a3870c3f9b3ccae53e3acb933640b`。
+- `feat/v1.4.0`，HEAD `da126bd`（功能 `bad9dac`）。1.4.0（26）审计修复在本地工作树，未提交、未推送或发布。正式包仅 ARM64 / Android 8+，构建与签名见 [RELEASE](RELEASE.md)。
+- 本地候选：`.local/candidates/Wisp-1.4.0-build26-arm64-v8a.apk`，v2/v3 签名验证通过，证书 `3ceafd53…88c65e6`。APK SHA-256：`3507ba2f5edf82434bb825f34407b6b1128f87521a5cb5cbef1f3551447655b8`。
+- 出口查询走运行内核的默认代理节点，不回退本机直连；切换连接或节点后需手动重查。修复滑动启动、隐藏未测得节点和 DNS 预设展示。
+- `SessionRouting` 统一场景共享与重载，保留全局默认；LAN / DNS / Host 连接中重载成功才保存。端口与 Host 编辑、编译共用校验。GitHub 更新校验所选 APK 的 SHA-256、包名、版本、递增构建号和签名。
 
-## 证据与缺口
-- 90 core + 323 app（共 413 项）全通过，零失败零跳过；`-PwispRequireReleaseSigning` 正式构建、`lintDebug`（0 错误）与 `lintVitalRelease` 全通过。
-- Android 14 模拟器（`WispAudit34`）完成 12 组深浅色界面视觉核验，并在真实 `libbox 1.14.10` VPN 内核下实测同时开启局域网共享（`mixed-in`）与本地 Host 映射（`nas.home -> 192.168.1.10`）正常启动无报错。
-- 待真机实测项：真机 60/120Hz 滑动充能手感与双段震动反馈；仓库发布正式 Release 资产后的云更新下载与系统安装器覆盖；局域网内其他设备实连手机混合代理端口；公网环境手动 `查看实际出口` 以及 ARM64 覆盖 build 24 安装。
-
-## 按需定位
-- `app`：`feature/home/HomeScreen.kt`（四段充能滑块）、`feature/home/EgressLookupSheet.kt` + `data/EgressChecker.kt`（按需出口查询与局域网 IP 解析）、`data/AppUpdater.kt` + `feature/settings/AboutScreen.kt`（GitHub Releases 云更新）、`data/NodeRegionClassifier.kt` + `feature/proxy/ProxyScreen.kt`（地区筛选与隐藏未测得）、`feature/settings/SettingsScreen.kt` & `NetworkScenesScreen.kt`（局域网共享、本地 Host、DNS 预设）、`service/network/SessionRouting.kt`（场景叠加与重载判定）。
-- `core`：`compile/CompileTypes.kt` & `compile/Compiler.kt`（`mixed` 入站与 sing-box 1.14 `hosts` DNS 服务器编译）。回归入口：`V140ProFeaturesTest`。
-- 构建看 [README](../README.md)，签名看 [RELEASE](RELEASE.md)。本页滚动替换，不追加迭代流水账。
-- 偏好：高度对齐 Surge 质感且保持原创克制、无紫色、少解释少开关、先沟通再开发，严格区分自动化、模拟器和真机结论。
+## 验证与下一步
+- 90 core + 333 app 测试全通过，无跳过；Debug / 正式签名 Release 构建、`lintDebug`（0 错误、22 警告）、`lintVitalRelease` 通过。回归入口：`V140ProFeaturesTest`、`ProfileRepositoryMaintenanceTest`。
+- Android 14 x86_64 模拟器：短滑不启动、长滑与轻触启动；不可达节点查询失败；拒绝保留端口 39080；添加 Host 重载后 7890 仍监听，离开 Wi-Fi 关闭、重入恢复。未验证实际 DNS 应答与公网成功路径。
+- 待真机：ARM64 覆盖安装、滑动触感、跨设备 LAN 实连、真实节点出口、正式 Release 下载到系统安装。
+- 下轮建议（未开工）：让「下次连接」预览复用真实启动的场景和待应用更新逻辑；从指定网站诊断串起命中原因、规则调整和新连接验证。其次考虑长期节点质量与单节点订阅更新保障。
+- 先沟通方向再开发；原创克制、无紫色、少开关。区分自动化、模拟器与真机结论。

@@ -23,6 +23,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.wisp.app.AppGraph
 import com.wisp.app.data.EgressChecker
 import com.wisp.app.data.EgressLookupResult
 import com.wisp.app.ui.InsetDivider
@@ -44,24 +46,39 @@ import com.wisp.app.ui.WispType
  */
 @Composable
 fun EgressLookupSheet(
-    activeNodeLabel: String?,
+    graph: AppGraph,
     controller: SheetController,
 ) {
     val c = LocalWispColors.current
     val context = LocalContext.current
     var attempt by remember { mutableIntStateOf(0) }
-    var loading by remember { mutableStateOf(true) }
-    var result by remember { mutableStateOf<EgressLookupResult?>(null) }
-
-    LaunchedEffect(attempt) {
-        loading = true
-        result = EgressChecker.lookup()
-        loading = false
+    val state by graph.controller.state.collectAsStateWithLifecycle()
+    val selected = graph.controller.activeProxyForDiagnostics()
+    val target = remember(attempt) { Triple(state.runningProfileId, state.startedAtMs, selected) }
+    val proxy = target.third
+    var invalidated by remember(attempt) { mutableStateOf(false) }
+    val current = !invalidated && state.runningProfileId == target.first &&
+        state.startedAtMs == target.second && proxy == selected
+    var response by remember(attempt) { mutableStateOf<EgressLookupResult?>(null) }
+    LaunchedEffect(attempt, current) {
+        if (!current) {
+            // Switching back must neither resurrect an old result nor start a second query.
+            invalidated = true
+            return@LaunchedEffect
+        }
+        response = if (proxy == null) EgressLookupResult.Error("当前没有可查询的代理节点") else {
+            EgressChecker.lookup(proxy.nodeId) { nodeId, url ->
+                graph.nodeProbe.fetch(nodeId, url, timeoutMs = 6_000L, maxBodyBytes = 8192,
+                    headers = mapOf("Accept" to "application/json"))
+            }
+        }
     }
+    val result = if (current) response else EgressLookupResult.Error("连接或节点已变化，请重新查询")
+    val loading = result == null
 
     SheetHeader(
         title = "实际出口信息",
-        subtitle = activeNodeLabel?.let { "当前出口 · $it" } ?: "按需查询当前公网出口",
+        subtitle = proxy?.takeIf { current }?.let { "默认代理 · ${it.name}" } ?: "按需查询代理出口",
         controller = controller,
     )
 
@@ -79,7 +96,7 @@ fun EgressLookupSheet(
             }
         }
         result is EgressLookupResult.Ok -> {
-            val info = (result as EgressLookupResult.Ok).info
+            val info = result.info
             SheetPanel {
                 SheetRow(
                     title = "出口 IP",

@@ -117,6 +117,7 @@ data class RunState(
     /** Currently matched network automation scene (v1.3.0), null when none matched or automation off. */
     val activeSceneId: String? = null,
     val activeSceneName: String? = null,
+    val activeSceneLanOverride: Boolean? = null,
     /** The scheme to use when returning from a global-mode scene to rules. */
     val activeScheme: String? = null,
     /** True while user temporarily overrode the active scene on the current network; clears on leave. */
