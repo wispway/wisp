@@ -64,6 +64,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -403,9 +404,16 @@ class RunController(
         com.wisp.app.service.policy.AppPolicyCoordinator(
             policyStore = repository.exposePolicyStore(),
             host = AppPolicyHost(),
+            owner = scope,
+            mutex = gate,
         )
 
     private inner class AppPolicyHost : com.wisp.app.service.policy.AppPolicyCoordinator.Host {
+        override fun canAssign(packageName: String): Boolean = packageName != app.packageName && isInstalled(packageName)
+
+        override fun isCurrent(profileId: String): Boolean = repository.index.value.currentId == profileId &&
+            (_state.value.runningProfileId ?: profileId) == profileId
+
         override fun activeContext(): com.wisp.app.service.policy.AppPolicyCoordinator.ActiveContext? {
             val s = _state.value
             val session = active ?: return null
@@ -426,11 +434,11 @@ class RunController(
             affectedPackages: Set<String>,
             candidatePolicy: com.wisp.core.policy.ProfilePolicy,
             commit: suspend () -> Unit,
-        ): Int? = gate.withLock {
-            val session = active ?: return@withLock null
+        ): Int? { // Coordinator holds the session gate through validation, activation and commit.
+            val session = active ?: return null
             if (sessionEpoch != epoch || session.epoch != epoch || _state.value.phase != ConnPhase.CONNECTED ||
                 session.mode != ProxyMode.RULE || session.profile.summary.id != profileId || transitionJob?.isActive == true
-            ) return@withLock null
+            ) return null
             val appliedScheme = session.compiled.appliedPolicy?.scheme ?: _state.value.appliedPolicy?.scheme
             val activeTemp = temporaryRuleStore?.activeFor(profileId).orEmpty()
             val compiled = try {
@@ -443,14 +451,14 @@ class RunController(
                 throw ce
             } catch (t: Throwable) {
                 logStore.add(LogStore.LEVEL_WARN, "应用分流编译失败：${Redactor.sanitize(t.message ?: "")}")
-                return@withLock null
+                return null
             }
-            when (val ro = applyReload(session, compiled, preserveSessionMemory = true) {
+            return when (val ro = applyReload(session, compiled, preserveSessionMemory = true) {
                 commit()
                 check(isEpochCurrent(epoch)) { "连接已结束" }
             }) {
                 is ReloadOutcome.Success -> {
-                    if (!isEpochCurrent(epoch)) return@withLock null
+                    if (!isEpochCurrent(epoch)) return null
                     val gen = connections.generation
                     active = session.copy(compiled = compiled, warnings = compiled.warnings)
                     _state.update {
@@ -482,27 +490,28 @@ class RunController(
         }
     }
 
-    /**
-     * Explicit user-confirmed VPN scope exclusion (escape hatch when an app needs native DNS / zero Fake-IP).
-     * Never silently widens allowlist mode or leaves an empty allowlist.
-     */
-    suspend fun excludeAppFromVpn(packageName: String): Boolean {
-        val pkg = packageName.trim()
-        if (pkg.isEmpty() || pkg == app.packageName) return false
-        val current = settingsStore.current()
-        when (current.perAppMode) {
-            PerAppMode.ALL -> settingsStore.setPerApp(PerAppMode.DISALLOW, current.allowPackages, current.disallowPackages + pkg)
-            PerAppMode.DISALLOW -> settingsStore.setPerApp(PerAppMode.DISALLOW, current.allowPackages, current.disallowPackages + pkg)
-            PerAppMode.ALLOW -> {
-                val next = current.allowPackages - pkg
-                if (next.isEmpty()) return false
-                settingsStore.setPerApp(PerAppMode.ALLOW, next, current.disallowPackages)
+    /** An explicit, global scope change, separate from the profile's routing policy. */
+    internal suspend fun excludeAppFromVpn(profileId: String, packageName: String): String? = scope.async {
+        try {
+            gate.withLock {
+                val session = active
+                if (session == null || !isEpochCurrent(session.epoch) || _state.value.phase != ConnPhase.CONNECTED ||
+                    session.profile.summary.id != profileId || transitionJob?.isActive == true ||
+                    repository.exposePolicyStore().policyFor(profileId).appPolicies[packageName] != Targets.DIRECT
+                ) return@withLock "状态已变更，请重新确认"
+                val current = settingsStore.current()
+                val next = SettingsResolver.excludingApp(current, packageName) { it != app.packageName && isInstalled(it) }
+                    ?: return@withLock "应用不可用或已是仅代理列表中的最后一个应用"
+                if (!reloadSettingsLocked(session, settings = next) { settingsStore.commitPerApp(current, next) }) {
+                    return@withLock "排除未生效，请检查代理范围"
+                }
+                logStore.add(LogStore.LEVEL_INFO, "已从代理范围排除：$packageName")
+                null
             }
+        } catch (_: Exception) {
+            "未能修改代理范围，请重试"
         }
-        if (_state.value.phase == ConnPhase.CONNECTED) reapplySettings()
-        logStore.add(LogStore.LEVEL_INFO, "已从代理范围排除：$pkg")
-        return true
-    }
+    }.await()
 
     private fun endTemporarySession() {
         val store = temporaryRuleStore ?: return
@@ -1207,9 +1216,14 @@ class RunController(
         }
     }
 
-    private suspend fun reloadSettingsLocked(session: ActiveSession, scheme: String? = null): Boolean {
-        val settings = settingsStore.current()
-        val eff = SettingsResolver.effectiveSettings(session.profile.config, settings, ::isInstalled, app.packageName)
+    private suspend fun reloadSettingsLocked(
+        session: ActiveSession,
+        scheme: String? = null,
+        settings: AppSettings? = null,
+        commit: suspend () -> Unit = {},
+    ): Boolean {
+        val desired = settings ?: settingsStore.current()
+        val eff = SettingsResolver.effectiveSettings(session.profile.config, desired, ::isInstalled, app.packageName)
         if (eff.perAppMode == PerAppMode.ALLOW && eff.allowPackages.isEmpty()) {
             _state.update { it.copy(error = ErrorCatalog.describe(Codes.E_APP_001)) }
             logStore.add(LogStore.LEVEL_WARN, "未能应用设置：仅代理模式没有有效应用")
@@ -1226,6 +1240,7 @@ class RunController(
         }
         val outcome = applyReload(session, compiled) {
             if (scheme != null) check(repository.setScheme(session.profile.config.id, scheme)) { "配置已移除" }
+            commit()
         }
         when (outcome) {
             is ReloadOutcome.Success -> {
@@ -2137,7 +2152,13 @@ class RunController(
             settleUsage()
             bridge.stopClient()
             speedTester.beginSession()
-            if (preserveSessionMemory) connections.demoteActiveForSoftReload() else connections.clear()
+            if (preserveSessionMemory) {
+                connections.demoteActiveForSoftReload()
+            } else {
+                connections.clear()
+                // Network recovery and rollback also reset the store's generation to zero.
+                _state.update { it.copy(appPolicyAppliedGen = emptyMap()) }
+            }
             clearTraffic()
             _state.update { it.copy(groups = emptyList(), outbounds = emptyList(), status = null, statusAtMs = null) }
             bridge.startOrReloadService(runtime.configJson)
@@ -2197,6 +2218,7 @@ class RunController(
 
     override fun onStatus(status: CoreStatus) {
         if (active == null) return
+        connections.expireRecent()
         _state.update { it.copy(status = status, statusAtMs = System.currentTimeMillis()) }
     }
 

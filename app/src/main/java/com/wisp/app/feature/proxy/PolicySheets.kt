@@ -232,8 +232,9 @@ fun AppPolicySheet(graph: AppGraph, profileId: String, config: WispConfig?, sche
                         } else {
                             busy = true
                             opError = null
+                            val pkg = pickingPkg
                             scope.launch {
-                                val res = graph.controller.appPolicyCoordinator.setAppPolicy(profileId, pickingPkg, raw)
+                                val res = graph.controller.appPolicyCoordinator.setAppPolicy(profileId, pkg, raw, config)
                                 busy = false
                                 if (res.ok) pickingPkg = "" else opError = res.message ?: "保存失败"
                             }
@@ -353,7 +354,7 @@ fun AppPolicySheet(graph: AppGraph, profileId: String, config: WispConfig?, sche
                 busy = true
                 opError = null
                 scope.launch {
-                    val res = graph.controller.appPolicyCoordinator.resetAll(profileId)
+                    val res = graph.controller.appPolicyCoordinator.resetAll(profileId, config)
                     busy = false
                     if (!res.ok) opError = res.message ?: "恢复失败"
                 }

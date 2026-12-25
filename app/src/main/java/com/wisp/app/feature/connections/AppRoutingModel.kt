@@ -1,13 +1,11 @@
 package com.wisp.app.feature.connections
 
-import com.wisp.app.corebridge.CoreGroup
 import com.wisp.app.service.ConnPhase
 import com.wisp.app.service.ConnectionUi
 import com.wisp.core.compile.Compiler
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.PerAppMode
 import com.wisp.core.compile.ProxyMode
-import com.wisp.core.model.Reserved
 import com.wisp.core.model.Targets
 import com.wisp.core.model.WispConfig
 import com.wisp.core.policy.APP_FOLLOW
@@ -44,7 +42,7 @@ data class RuleReason(
 )
 
 /** One event interpretation for both list filters and exit summaries. Unknown is kind 0. */
-data class RecordedExit(val kind: Int, val label: String)
+data class RecordedExit(val kind: Int, val label: String, val nodeId: String? = null)
 
 fun recordedExit(config: WispConfig?, conn: ConnectionUi): RecordedExit {
     val tags = listOf(conn.outbound) + conn.chain
@@ -54,7 +52,7 @@ fun recordedExit(config: WispConfig?, conn: ConnectionUi): RecordedExit {
         for (tag in tags) {
             if (tag.isBlank()) continue
             val node = config.nodes.firstOrNull { it.id == tag } ?: continue
-            return RecordedExit(1, node.name)
+            return RecordedExit(1, node.name, node.id)
         }
     }
     return RecordedExit(0, "未知")
@@ -97,6 +95,12 @@ private fun unwrapBrackets(raw: String): String {
     return if (t.startsWith("[") && t.endsWith("]") && t.length >= 2) {
         t.substring(1, t.length - 1).trim()
     } else t
+}
+
+/** Old flows have no snapshot of the previous policy. Never attribute them to a newly added rule. */
+internal fun previousRuleReason(conn: ConnectionUi): RuleReason {
+    val rule = displayRule(conn.rule).takeUnless { it.isBlank() || it == "未知" } ?: "修改前连接"
+    return RuleReason(rule, HitLayer.UNKNOWN, conn.rule)
 }
 
 /**
@@ -254,23 +258,20 @@ fun summarizeExits(
         .sortedWith(compareByDescending<Map.Entry<RecordedExit, Int>> { it.value }.thenBy { it.key.kind }.thenBy { it.key.label })
         .map { it.key }
     val hasUnknown = ordered.any { it.kind == 0 }
-    return when (ordered.size) {
-        1 -> ExitSummary(ordered[0].label, isMixed = false, distinctExits = ordered, hasUnknown = hasUnknown, fromRecentOnly = fromRecentOnly)
-        2 -> ExitSummary(
-            label = "混合 · ${ordered[0].label} / ${ordered[1].label}",
-            isMixed = true,
-            distinctExits = ordered,
-            hasUnknown = hasUnknown,
-            fromRecentOnly = fromRecentOnly,
-        )
-        else -> ExitSummary(
-            label = "混合 · ${ordered.size} 个出口",
-            isMixed = true,
-            distinctExits = ordered,
-            hasUnknown = hasUnknown,
-            fromRecentOnly = fromRecentOnly,
-        )
+    val known = ordered.filter { it.kind != 0 }
+    val label = when {
+        known.isEmpty() -> "未知"
+        known.size == 1 -> known.single().label
+        known.size == 2 && known[0].label != known[1].label -> "混合 · ${known[0].label} / ${known[1].label}"
+        else -> "混合 · ${known.size} 个出口"
     }
+    return ExitSummary(
+        label = if (hasUnknown && known.isNotEmpty()) "$label · 部分未知" else label,
+        isMixed = known.size > 1,
+        distinctExits = ordered,
+        hasUnknown = hasUnknown,
+        fromRecentOnly = fromRecentOnly,
+    )
 }
 
 enum class AppBucketKind { SINGLE_APP, SHARED, UNKNOWN }
@@ -370,8 +371,8 @@ fun aggregateConnectionsByApp(
             exitSummary = summary,
             configuredPolicyRaw = acc.packageName?.let { appPolicies[it] },
             latestActivityMs = latest,
-            activeConnections = acc.activeList,
-            recentConnections = acc.recentList,
+            activeConnections = relevantActive,
+            recentConnections = relevantRecent,
         )
     }
 }
@@ -390,8 +391,7 @@ fun stabilizeAppGroups(
 
     val apps = groups.filter { it.kind == AppBucketKind.SINGLE_APP }
     val orderedApps = apps.sortedWith(
-        compareBy<AppGroupSummary> { if (it.activeCount > 0) 0 else 1 }
-            .thenBy { rank[it.key] ?: Int.MAX_VALUE }
+        compareBy<AppGroupSummary> { rank[it.key] ?: Int.MAX_VALUE }
             .thenByDescending { it.activeCount }
             .thenByDescending { it.latestActivityMs }
             .thenBy { it.label.lowercase() }
@@ -400,9 +400,7 @@ fun stabilizeAppGroups(
     val others = groups.filter { it.kind != AppBucketKind.SINGLE_APP }
         .sortedBy { if (it.kind == AppBucketKind.SHARED) 0 else 1 }
 
-    val nextSeen = LinkedHashSet<String>(seenOrder)
-    orderedApps.forEach { nextSeen.add(it.key) }
-    return (orderedApps + others) to nextSeen.toList()
+    return (orderedApps + others) to orderedApps.map { it.key }
 }
 
 /** Display filter for the aggregated app view (matches query and exit-kind without mutating state). */
@@ -415,18 +413,18 @@ fun filterAppGroups(
     val q = query.trim()
     if (q.isEmpty() && kindFilter == 0) return groups
     return groups.filter { group ->
-        val allConns = group.activeConnections + group.recentConnections
-        val matchesKind = kindFilter == 0 || allConns.any { outboundKind(config, it) == kindFilter }
-        val matchesQuery = q.isEmpty() ||
-            group.label.contains(q, ignoreCase = true) ||
-            (group.packageName?.contains(q, ignoreCase = true) == true) ||
-            group.exitSummary.label.contains(q, ignoreCase = true) ||
-            allConns.any { conn ->
-                conn.destination.contains(q, ignoreCase = true) ||
-                    conn.domain.contains(q, ignoreCase = true) ||
-                    resolveOutboundName(config, conn).contains(q, ignoreCase = true)
-            }
-        matchesKind && matchesQuery
+        val appMatches = q.isEmpty() || group.label.contains(q, ignoreCase = true) ||
+            group.packageName?.contains(q, ignoreCase = true) == true
+        if (kindFilter == 0 && (appMatches || group.exitSummary.label.contains(q, ignoreCase = true))) {
+            return@filter true
+        }
+        // Both criteria must match one flow, not e.g. a proxy host and an unrelated direct request.
+        fun matches(conn: ConnectionUi): Boolean {
+            val exit = recordedExit(config, conn)
+            return (kindFilter == 0 || exit.kind == kindFilter) &&
+                (appMatches || connectionMatchesQuery(conn, emptyMap(), exit.label, q))
+        }
+        group.activeConnections.any(::matches) || group.recentConnections.any(::matches)
     }
 }
 
@@ -504,7 +502,6 @@ fun verifyAppRouting(
     appRoutingSupported: Boolean,
     appConnections: List<ConnectionUi>,
     appliedGen: Int?,
-    kernelGroups: List<CoreGroup> = emptyList(),
     labels: Map<String, String> = emptyMap(),
 ): AppRoutingVerification {
     val normalizedRaw = configuredRaw?.trim()?.takeIf { it.isNotEmpty() && it != APP_FOLLOW }
@@ -616,7 +613,6 @@ fun verifyAppRouting(
                 config = config,
                 appliedPolicy = appliedPolicy,
                 activeMode = mode,
-                kernelGroups = kernelGroups,
                 labels = labels,
             )
 
@@ -644,10 +640,9 @@ private fun detectPostChangeMismatch(
     config: WispConfig?,
     appliedPolicy: EffectivePolicy?,
     activeMode: ProxyMode,
-    kernelGroups: List<CoreGroup>,
     labels: Map<String, String>,
 ): RoutingIssue? {
-    val mismatched = postChange.filterNot { connMatchesExpectedTarget(it, expected, config, kernelGroups) }
+    val mismatched = postChange.filterNot { connMatchesExpectedTarget(it, expected, config) }
     if (mismatched.isEmpty()) return null
 
     // Check whether a higher-priority rule layer explicitly captured the connection.
@@ -657,10 +652,12 @@ private fun detectPostChangeMismatch(
             return RoutingIssue("部分新连接被「${reason.summary}」优先命中", null)
         }
     }
-    return if (mismatched.all { outboundKind(config, it) == 0 }) {
-        RoutingIssue("新连接出口尚未确认", null)
-    } else {
-        RoutingIssue("部分新连接实际出口与预期不一致", null)
+    return when {
+        mismatched.all { outboundKind(config, it) == 0 } -> RoutingIssue("新连接出口尚未确认", null)
+        (expected.kind == PolicyTargetKind.GROUP || expected.kind == PolicyTargetKind.DEFAULT_PROXY) &&
+            mismatched.all { conn -> config?.groups?.none { it.id == conn.outbound || it.id in conn.chain } == true } ->
+            RoutingIssue("未确认新连接经过指定出口", null)
+        else -> RoutingIssue("部分新连接实际出口与预期不一致", null)
     }
 }
 
@@ -668,7 +665,6 @@ private fun connMatchesExpectedTarget(
     conn: ConnectionUi,
     expected: PolicyTarget,
     config: WispConfig?,
-    kernelGroups: List<CoreGroup>,
 ): Boolean {
     val exit = recordedExit(config, conn)
     if (exit.kind == 0) return false
@@ -676,49 +672,9 @@ private fun connMatchesExpectedTarget(
     return when (expected.kind) {
         PolicyTargetKind.DIRECT -> exit.kind == 2
         PolicyTargetKind.REJECT -> exit.kind == 3
-        PolicyTargetKind.DEFAULT_PROXY -> {
-            val dp = config?.defaultProxy
-            exit.kind == 1 && (dp == null || dp in tags || conn.outbound == dp || isUnderGroup(config, kernelGroups, dp, tags))
-        }
-        PolicyTargetKind.NODE -> {
-            val id = expected.tag ?: return false
-            id in tags
-        }
-        PolicyTargetKind.GROUP -> {
-            val gid = expected.tag ?: return false
-            if (gid in tags) return true
-            isUnderGroup(config, kernelGroups, gid, tags)
-        }
+        // A node can belong to multiple groups. Neither group membership nor today's selection
+        // proves a particular group handled this request; use the recorded path only.
+        PolicyTargetKind.DEFAULT_PROXY -> config?.defaultProxy?.let { it in tags } == true
+        PolicyTargetKind.NODE, PolicyTargetKind.GROUP -> expected.tag?.let { it in tags } == true
     }
-}
-
-private fun isUnderGroup(
-    config: WispConfig?,
-    kernelGroups: List<CoreGroup>,
-    groupId: String,
-    tags: List<String>,
-): Boolean {
-    if (config == null) return false
-    val visited = HashSet<String>()
-    val queue = ArrayDeque<String>()
-    queue.add(groupId)
-    while (queue.isNotEmpty()) {
-        val cur = queue.removeFirst()
-        if (!visited.add(cur)) continue
-        if (cur in tags) return true
-        val g = config.groups.firstOrNull { it.id == cur } ?: continue
-        val selected = kernelGroups.firstOrNull { it.tag == cur }?.selected
-        if (!selected.isNullOrBlank()) {
-            if ((selected == Reserved.DIRECT_OUTBOUND || selected == Targets.DIRECT) &&
-                tags.any { it.equals("direct", ignoreCase = true) }
-            ) return true
-            if (selected in tags) return true
-        }
-        for (m in g.members) {
-            if (m == Targets.DIRECT && tags.any { it.equals("direct", ignoreCase = true) }) return true
-            if (m in tags) return true
-            if (config.groups.any { it.id == m }) queue.add(m)
-        }
-    }
-    return false
 }

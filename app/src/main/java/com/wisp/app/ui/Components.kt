@@ -102,6 +102,11 @@ class SheetController(private val stack: MutableList<SheetSpec>, private val onC
         onChange()
     }
 
+    fun closeToPage() {
+        stack.clear()
+        onChange()
+    }
+
     fun closeIfTop(id: String) {
         if (stack.lastOrNull()?.id == id) close()
     }

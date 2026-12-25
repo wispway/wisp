@@ -1,6 +1,8 @@
 package com.wisp.app
 
 import com.wisp.app.corebridge.CoreConnection
+import com.wisp.app.data.AppSettings
+import com.wisp.app.data.SettingsResolver
 import com.wisp.app.data.ConnectionStore
 import com.wisp.app.data.PolicyStore
 import com.wisp.app.feature.connections.AppBucketKind
@@ -419,6 +421,9 @@ class AppRoutingTest {
         var beforeCommit: suspend () -> Unit = {}
         val appliedPolicies = mutableListOf<ProfilePolicy>()
 
+        var installed = true
+        override fun canAssign(packageName: String) = installed
+        override fun isCurrent(profileId: String) = ctx?.profileId == profileId
         override fun activeContext(): AppPolicyCoordinator.ActiveContext? = ctx
         override suspend fun loadConfig(profileId: String): WispConfig? = cfg?.takeIf { it.id == profileId }
         override suspend fun applyCandidate(
@@ -445,7 +450,7 @@ class AppRoutingTest {
         try {
             val store = PolicyStore(dir).apply { initialize() }
             val host = FakeHost(cfg = config)
-            val coord = AppPolicyCoordinator(store, host)
+            val coord = AppPolicyCoordinator(store, host, this)
 
             // Rejects missing profile or vanished node without touching store or kernel.
             assertFalse(coord.setAppPolicy("p_missing", "com.demo", Targets.DIRECT).ok)
@@ -499,7 +504,7 @@ class AppRoutingTest {
         try {
             val store = PolicyStore(dir).apply { initialize() }
             val host = FakeHost(cfg = config)
-            val coord = AppPolicyCoordinator(store, host)
+            val coord = AppPolicyCoordinator(store, host, this)
 
             val entered = CompletableDeferred<Unit>()
             val resume = CompletableDeferred<Unit>()
@@ -522,5 +527,176 @@ class AppRoutingTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+
+    @Test
+    fun repeatedClosedSnapshotsNeverConfirmANewPolicyEvenAfterTwoReloads() {
+        val store = ConnectionStore { 12_000L }
+        val one = coreConn("old", createdAtMs = 10_000L)
+        val closed = coreConn("short", closedAtMs = 11_000L)
+        store.update(listOf(one, closed))
+        store.demoteActiveForSoftReload()
+        store.update(listOf(one.copy(closedAtMs = 12_000L), closed))
+        store.demoteActiveForSoftReload()
+        store.update(listOf(closed, one.copy(closedAtMs = 12_000L), coreConn("fresh", createdAtMs = 12_000L)))
+        assertEquals(listOf(0, 0), store.recentClosed.value.map { it.sessionGeneration })
+        assertEquals(2, store.allActive.value.single().sessionGeneration)
+    }
+
+    @Test
+    fun unknownDoesNotCountAsASecondExit() {
+        val exits = summarizeExits(listOf(uiConn("a"), uiConn("b", outbound = "", chain = emptyList())), config)
+        assertTrue(exits.hasUnknown)
+        assertFalse(exits.isMixed)
+        assertTrue(exits.label.contains("日本 02"))
+    }
+
+    @Test
+    fun sameLabelDoesNotMergeDifferentExitIds() {
+        val cfg = config.copy(nodes = config.nodes.map { it.copy(name = "线路") })
+        val exits = summarizeExits(listOf(uiConn("a"), uiConn("b", outbound = "n_hk")), cfg)
+        assertTrue(exits.isMixed)
+        assertEquals("混合 · 2 个出口", exits.label)
+    }
+
+    @Test
+    fun filterCannotCombineEvidenceFromTwoFlowsOrFromBeforeEdit() {
+        val pkg = "com.app.a"
+        val active = listOf(uiConn("a", dest = "now.org", gen = 1), uiConn("b", dest = "other.org", outbound = "direct", gen = 1))
+        val recent = listOf(uiConn("old", dest = "old.org", outbound = "direct", closedAtMs = 11_000))
+        val groups = aggregateConnectionsByApp(active, recent, config, emptyMap(), emptyMap(), mapOf(pkg to 1))
+        assertTrue(filterAppGroups(groups, "now.org", 2, config).isEmpty())
+        assertTrue(filterAppGroups(groups, "old.org", 2, config).isEmpty())
+        assertEquals(1, filterAppGroups(groups, "other.org", 2, config).size)
+        val switched = aggregateConnectionsByApp(active.take(1), recent, config, emptyMap(), emptyMap(), mapOf(pkg to 1))
+        assertTrue(filterAppGroups(switched, "", 2, config).isEmpty())
+    }
+
+    @Test
+    fun stalePolicyCommitIsRefusedWhenTargetChangesDuringApply() = runBlocking {
+        val dir = kotlin.io.path.createTempDirectory("wisp-stale-policy").toFile()
+        try {
+            val store = PolicyStore(dir).apply { initialize() }
+            val host = FakeHost(cfg = config)
+            val coordinator = AppPolicyCoordinator(store, host, this)
+            host.beforeCommit = { host.cfg = config.copy(nodes = config.nodes.drop(1)) }
+            val res = coordinator.setAppPolicy(config.id, "com.demo", PolicyTargets.node("n_hk"))
+            assertFalse(res.ok)
+            assertTrue(store.policyFor(config.id).appPolicies.isEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun failedCommitNeverRollsBackUnrelatedChanges() = runBlocking {
+        val dir = kotlin.io.path.createTempDirectory("wisp-overlap-policy").toFile()
+        try {
+            val store = PolicyStore(dir).apply { initialize() }
+            val host = FakeHost(cfg = config, mode = "fail_after_commit")
+            val coordinator = AppPolicyCoordinator(store, host, this)
+            host.beforeCommit = { store.setAppPolicy(config.id, "com.another", Targets.DIRECT) }
+            assertFalse(coordinator.setAppPolicy(config.id, "com.demo", PolicyTargets.node("n_hk")).ok)
+            assertEquals(mapOf("com.another" to Targets.DIRECT), store.policyFor(config.id).appPolicies)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+
+    @Test
+    fun idleWindowExpiresAndReusedIdIsANewFlow() {
+        val store = ConnectionStore { 12_000L }
+        store.update(listOf(coreConn("a")))
+        store.demoteActiveForSoftReload()
+        store.update(listOf(coreConn("a", createdAtMs = 12_001L)))
+        assertEquals(1, store.allActive.value.single().sessionGeneration)
+        assertEquals(0, store.recentClosed.value.single().sessionGeneration)
+        store.expireRecent(12_001L + ConnectionStore.RECENT_WINDOW_MS)
+        assertTrue(store.recentClosed.value.isEmpty())
+        assertEquals(1, store.total.value)
+    }
+
+    @Test
+    fun excludeOneNeverActivatesDormantExclusionsOrAnEmptyAllowlist() {
+        val settings = AppSettings(allowPackages = setOf("a", "removed"), disallowPackages = setOf("b"))
+        fun exclude(mode: PerAppMode) = SettingsResolver.excludingApp(settings.copy(perAppMode = mode), "a") { it != "removed" }
+        assertEquals(setOf("a"), exclude(PerAppMode.ALL)?.disallowPackages)
+        assertEquals(setOf("a", "b"), exclude(PerAppMode.DISALLOW)?.disallowPackages)
+        assertNull(exclude(PerAppMode.ALLOW))
+        val valid = SettingsResolver.excludingApp(settings.copy(perAppMode = PerAppMode.ALLOW), "a") { true }
+        assertEquals(setOf("removed"), valid?.allowPackages)
+    }
+
+    @Test
+    fun closingSheetDoesNotCancelConfirmedApply() = runBlocking {
+        val dir = kotlin.io.path.createTempDirectory("wisp-dismiss").toFile()
+        try {
+            val store = PolicyStore(dir).apply { initialize() }
+            val host = FakeHost(cfg = config)
+            val coordinator = AppPolicyCoordinator(store, host, this)
+            val entered = CompletableDeferred<Unit>()
+            val resume = CompletableDeferred<Unit>()
+            host.beforeCommit = { entered.complete(Unit); resume.await() }
+            val caller = async { coordinator.setAppPolicy(config.id, "com.demo", Targets.DIRECT) }
+            entered.await()
+            caller.cancel()
+            resume.complete(Unit)
+            host.beforeCommit = {}
+            assertTrue(coordinator.setAppPolicy(config.id, "com.other", Targets.DIRECT).ok)
+            assertEquals(Targets.DIRECT, store.policyFor(config.id).appPolicies["com.demo"])
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun staleSourceOrMissingPackageCannotApplyButUninstalledOverrideCanBeCleared() = runBlocking {
+        val dir = kotlin.io.path.createTempDirectory("wisp-source").toFile()
+        try {
+            val store = PolicyStore(dir).apply { initialize() }
+            val host = FakeHost(cfg = config)
+            val coordinator = AppPolicyCoordinator(store, host, this)
+            assertFalse(coordinator.setAppPolicy(config.id, "com.demo", Targets.DIRECT, config.copy(nodes = emptyList())).ok)
+            host.ctx = AppPolicyCoordinator.ActiveContext(2L, "other", true)
+            assertFalse(coordinator.setAppPolicy(config.id, "com.demo", Targets.DIRECT, requireCurrent = true).ok)
+            assertTrue(coordinator.setAppPolicy(config.id, "com.demo", Targets.DIRECT).ok)
+            host.installed = false
+            assertFalse(coordinator.setAppPolicy(config.id, "com.demo", PolicyTargets.PROXY).ok)
+            assertTrue(coordinator.setAppPolicy(config.id, "com.demo", null).ok)
+            assertTrue(store.policyFor(config.id).appPolicies.isEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+
+    @Test
+    fun endingAFlowDoesNotReorderAppsAndLeavingWindowForgetsRank() {
+        val a = uiConn("a", pkgs = listOf("com.a"))
+        val b = uiConn("b", pkgs = listOf("com.b"))
+        val old = listOf("app:com.a", "app:com.b", "app:expired")
+        val groups = aggregateConnectionsByApp(listOf(b), listOf(a.copy(closedAtMs = 11_000)), config, emptyMap(), emptyMap())
+        val (ordered, next) = stabilizeAppGroups(groups, old)
+        assertEquals(old.take(2), next)
+        assertEquals(listOf("com.a", "com.b"), ordered.map { it.packageName })
+    }
+
+    @Test
+    fun sharedNodeMembershipDoesNotProveTheExpectedGroupWasUsed() {
+        val pkg = "com.app.a"
+        val cfg = config.copy(groups = config.groups + config.groups.first().copy(id = "g_other", name = "其他"))
+        val target = PolicyTargets.group("g_default")
+        val applied = PolicyEngine.build(cfg, Scheme.SMART, policy = ProfilePolicy(appPolicies = mapOf(pkg to target)))
+        fun result(group: String) = verifyAppRouting(
+            packageName = pkg, config = cfg, configuredRaw = target, scheme = Scheme.SMART,
+            targetProfileId = cfg.id, runningProfileId = cfg.id, phase = ConnPhase.CONNECTED,
+            activeMode = ProxyMode.RULE, selectedMode = ProxyMode.RULE, appliedPolicy = applied,
+            appliedEffective = EffectiveSettings(), desiredEffective = null, policyDirty = false, appRoutingSupported = true,
+            appConnections = listOf(uiConn("a", chain = listOf(group, "n_jp"))), appliedGen = null,
+        )
+        assertNull(result("g_default").issue)
+        assertNotNull(result("g_other").issue)
     }
 }

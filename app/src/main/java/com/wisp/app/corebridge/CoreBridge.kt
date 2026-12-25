@@ -48,10 +48,6 @@ class CoreBridge(private val context: Context) {
     @Volatile
     var listener: CoreEventListener? = null
 
-    private companion object {
-        const val RECENT_CLOSED_CUTOFF_MS = 300_000L
-    }
-
     suspend fun ensureSetup() {
         if (setupDone) return
         setupMutex.withLock {
@@ -309,7 +305,7 @@ class CoreBridge(private val context: Context) {
                     if (ProbeSpec.isInternalTag(c.getInbound() ?: "")) continue
                     val closed = c.getClosedAt().let { if (it in 1..9_999_999_999L) it * 1000 else it }
                     // Keep active connections and recently closed connections from this session only.
-                    if (closed > 0L && nowMs - closed > RECENT_CLOSED_CUTOFF_MS) continue
+                    if (closed > 0L && nowMs - closed > RECENT_CONNECTION_WINDOW_MS) continue
                     val chain = mutableListOf<String>()
                     val chainIterator = c.chain()
                     if (chainIterator != null) {
@@ -346,7 +342,8 @@ class CoreBridge(private val context: Context) {
                         closedAtMs = closed,
                     )
                 }
-                if (active()) listener?.onConnections(list)
+                // Do not let a stale client publish after stopClient() cleared its session.
+                synchronized(clientLock) { if (active()) listener?.onConnections(list) }
             }.onFailure {
                 if (active()) listener?.onClientDisconnected("读取活动连接失败：${it.javaClass.simpleName}")
             }

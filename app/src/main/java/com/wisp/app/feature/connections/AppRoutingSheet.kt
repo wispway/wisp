@@ -125,6 +125,7 @@ internal fun AppIconBadge(
 internal fun AppRoutingSheet(
     graph: AppGraph,
     packageName: String,
+    sourceId: String?,
     controller: SheetController,
     onOpenFlow: (ConnectionUi) -> Unit,
 ) {
@@ -140,11 +141,17 @@ internal fun AppRoutingSheet(
     val allActive by graph.connections.allActive.collectAsStateWithLifecycle()
     val recentClosed by graph.connections.recentClosed.collectAsStateWithLifecycle()
 
-    val targetProfileId = state.runningProfileId ?: index.currentId
-    val config: WispConfig? = currentConfig?.takeIf { it.id == targetProfileId } ?: currentConfig
+    val targetProfileId = sourceId
+    if (targetProfileId == null || index.currentId != targetProfileId ||
+        (state.runningProfileId != null && state.runningProfileId != targetProfileId)
+    ) {
+        LaunchedEffect(sourceId) { controller.closeIfTop("app-$packageName") }
+        return
+    }
+    val config = currentConfig?.takeIf { it.id == targetProfileId } ?: return
     val scheme = state.appliedPolicy?.scheme
         ?: index.profiles.firstOrNull { it.id == targetProfileId }?.scheme
-    val policy: ProfilePolicy = targetProfileId?.let { policyState.profiles[it] } ?: ProfilePolicy()
+    val policy = policyState.profiles[targetProfileId] ?: ProfilePolicy()
     val configuredRaw = policy.appPolicies[packageName]
     val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
 
@@ -181,7 +188,6 @@ internal fun AppRoutingSheet(
             appRoutingSupported = supported,
             appConnections = appConns,
             appliedGen = appliedGen,
-            kernelGroups = state.groups,
             labels = labels,
         )
     }
@@ -196,7 +202,7 @@ internal fun AppRoutingSheet(
     val options = remember(config, configuredRaw) {
         val raw = policyTargetOptions(config, includeFollow = true, includeReject = false)
         // Avoid redundant single-node / default-group entries when there is only one proxy candidate.
-        if (config != null && config.nodes.size <= 1 && config.groups.size <= 1) {
+        if (config.nodes.size <= 1 && config.groups.size <= 1) {
             raw.filter {
                 it.raw == APP_FOLLOW || it.raw == Targets.DIRECT || it.raw == PolicyTargets.PROXY || it.raw == configuredRaw
             }
@@ -207,12 +213,12 @@ internal fun AppRoutingSheet(
     }
 
     fun applyTarget(raw: String?) {
-        val pid = targetProfileId ?: return
+        val pid = targetProfileId
         if (busy) return
         busy = true
         opError = null
         scope.launch {
-            val res = graph.controller.appPolicyCoordinator.setAppPolicy(pid, packageName, raw)
+            val res = graph.controller.appPolicyCoordinator.setAppPolicy(pid, packageName, raw, config, requireCurrent = true)
             busy = false
             if (res.ok) {
                 picking = false
@@ -239,11 +245,10 @@ internal fun AppRoutingSheet(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (verification.postChangeConnections.isNotEmpty() || verification.awaitingNewConnections) {
+            if (verification.postChangeConnections.isNotEmpty()) {
                 Spacer(Modifier.height(2.dp))
                 val activeCnt = verification.postChangeConnections.count { it.isActive }
                 val sub = when {
-                    verification.awaitingNewConnections -> "已应用 · 等待新连接"
                     activeCnt > 0 -> "$activeCnt 条活动连接"
                     else -> "最近 ${verification.postChangeConnections.size} 条连接"
                 }
@@ -255,7 +260,7 @@ internal fun AppRoutingSheet(
 
     // ---- Policy & Verification panel: silent when healthy, explicit single reason when divergent.
     SheetPanel {
-        val canEdit = supported && targetProfileId != null && !busy
+        val canEdit = supported && !busy
         SheetRow(
             title = "应用分流",
             value = if (busy) "正在应用…" else verification.configuredLabel,
@@ -359,7 +364,7 @@ internal fun AppRoutingSheet(
     }
 
     // One-tap restore to default when customized.
-    if (configuredRaw != null && supported && targetProfileId != null) {
+    if (configuredRaw != null && supported) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
             horizontalArrangement = Arrangement.End,
@@ -379,32 +384,22 @@ internal fun AppRoutingSheet(
 
     val primaryHeader = when {
         appliedGen != null && postConns.isNotEmpty() -> "新连接 · ${postConns.size}"
-        appliedGen != null -> "新连接"
         postConns.isNotEmpty() -> "请求明细 · ${postConns.size}"
         else -> null
     }
     if (primaryHeader != null) {
         GroupTitle(primaryHeader, horizontal = 4.dp, top = 14.dp, bottom = 6.dp)
-        if (postConns.isEmpty()) {
-            Text(
-                "返回应用发起新请求后，此处将显示实际命中与出口。",
-                style = WispType.label,
-                color = c.mid,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
-            )
-        } else {
-            SheetPanel {
-                postConns.take(40).forEachIndexed { i, conn ->
-                    if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
-                    AppFlowItemRow(
-                        conn = conn,
-                        config = config,
-                        appliedPolicy = state.appliedPolicy,
-                        activeMode = activeMode,
-                        labels = labels,
-                        onClick = { onOpenFlow(conn) },
-                    )
-                }
+        SheetPanel {
+            postConns.take(40).forEachIndexed { i, conn ->
+                if (i > 0) RowDivider(Modifier.padding(horizontal = 20.dp))
+                AppFlowItemRow(
+                    conn = conn,
+                    config = config,
+                    appliedPolicy = state.appliedPolicy,
+                    activeMode = activeMode,
+                    labels = labels,
+                    onClick = { onOpenFlow(conn) },
+                )
             }
         }
     }
@@ -481,7 +476,7 @@ internal fun AppRoutingSheet(
                 title = "代理范围",
                 value = if (verification.inVpnScope) "已接管" else "未接管（始终直连）",
             )
-            val canExclude = supported &&
+            val canExclude = supported && !busy && state.phase == ConnPhase.CONNECTED &&
                 verification.inVpnScope &&
                 configuredRaw == Targets.DIRECT &&
                 packageName != context.packageName &&
@@ -505,9 +500,11 @@ internal fun AppRoutingSheet(
             confirmText = "确认排除",
             onConfirm = {
                 confirmExclude = false
+                busy = true
                 scope.launch {
-                    val ok = graph.controller.excludeAppFromVpn(packageName)
-                    if (ok) controller.close() else opError = "无法排除：仅代理模式至少需保留一个应用"
+                    opError = graph.controller.excludeAppFromVpn(targetProfileId, packageName)
+                    busy = false
+                    if (opError == null) controller.closeIfTop("app-$packageName")
                 }
             },
             onDismiss = { confirmExclude = false },
@@ -586,8 +583,8 @@ private fun AppFlowItemRow(
 ) {
     val c = LocalWispColors.current
     val exit = remember(config, conn) { recordedExit(config, conn) }
-    val reason = remember(conn, config, appliedPolicy, activeMode, labels) {
-        translateRuleReason(conn, config, appliedPolicy, activeMode, labels)
+    val reason = remember(conn, config, appliedPolicy, activeMode, labels, muted) {
+        if (muted) previousRuleReason(conn) else translateRuleReason(conn, config, appliedPolicy, activeMode, labels)
     }
     val totalBytes = conn.upload + conn.download
     Row(

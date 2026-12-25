@@ -13,6 +13,19 @@ data class SelectionResult(
 )
 
 object SettingsResolver {
+    /** Only exclude the confirmed app. ALL may retain dormant lists from a previous mode. */
+    internal fun excludingApp(settings: AppSettings, pkg: String, eligible: (String) -> Boolean): AppSettings? {
+        if (pkg.isBlank() || !eligible(pkg)) return null
+        return when (settings.perAppMode) {
+            PerAppMode.ALL -> settings.copy(perAppMode = PerAppMode.DISALLOW, disallowPackages = setOf(pkg))
+            PerAppMode.DISALLOW -> settings.copy(disallowPackages = settings.disallowPackages + pkg)
+            PerAppMode.ALLOW -> {
+                val left = settings.allowPackages - pkg
+                if (pkg !in settings.allowPackages || left.none(eligible)) null else settings.copy(allowPackages = left)
+            }
+        }
+    }
+
     fun effectiveSettings(
         config: WispConfig,
         settings: AppSettings,

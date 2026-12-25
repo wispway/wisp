@@ -35,6 +35,8 @@ data class CoreGroup(
     val items: List<CoreGroupItem>,
 )
 
+internal const val RECENT_CONNECTION_WINDOW_MS = 180_000L
+
 data class CoreConnection(
     val id: String,
     val inbound: String,

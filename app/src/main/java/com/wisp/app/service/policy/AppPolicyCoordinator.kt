@@ -6,7 +6,11 @@ import com.wisp.core.model.WispConfig
 import com.wisp.core.policy.APP_FOLLOW
 import com.wisp.core.policy.PolicyTargets
 import com.wisp.core.policy.ProfilePolicy
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -24,6 +28,8 @@ import kotlinx.coroutines.withContext
 class AppPolicyCoordinator(
     private val policyStore: PolicyStore,
     private val host: Host,
+    private val owner: CoroutineScope,
+    private val mutex: Mutex = Mutex(),
 ) {
     data class ActiveContext(
         val epoch: Long,
@@ -40,6 +46,8 @@ class AppPolicyCoordinator(
 
     interface Host {
         fun activeContext(): ActiveContext?
+        fun canAssign(packageName: String): Boolean
+        fun isCurrent(profileId: String): Boolean
         suspend fun loadConfig(profileId: String): WispConfig?
         /**
          * Activates [candidatePolicy] for [profileId], running [commit] only after kernel reload
@@ -55,94 +63,86 @@ class AppPolicyCoordinator(
         fun log(message: String, isWarning: Boolean)
     }
 
-    private val mutex = Mutex()
-
     suspend fun setAppPolicy(
         profileId: String,
         packageName: String,
         rawTarget: String?,
-    ): Outcome = mutex.withLock {
+        shownConfig: WispConfig? = null,
+        requireCurrent: Boolean = false,
+    ): Outcome = submit {
         val pkg = packageName.trim()
-        if (pkg.isEmpty()) return@withLock Outcome(false, message = "应用包名无效")
-
-        val config = host.loadConfig(profileId)
-            ?: return@withLock Outcome(false, message = "配置已删除或不可读")
-
+        if (pkg.isEmpty()) return@submit Outcome(false, message = "应用包名无效")
         val target = rawTarget?.trim()?.takeIf { it.isNotEmpty() && it != APP_FOLLOW }
-        if (target != null) {
-            val invalid = validateTarget(config, target)
-            if (invalid != null) return@withLock Outcome(false, message = invalid)
-        }
-
-        val current = policyStore.policyFor(profileId)
-        val existing = current.appPolicies[pkg]
-        if (existing == target) {
-            return@withLock Outcome(true, appliedLive = false)
-        }
-
-        val nextMap = current.appPolicies.toMutableMap().apply {
-            if (target == null) remove(pkg) else put(pkg, target)
-        }
-        val candidate = current.copy(appPolicies = nextMap)
-
-        val ctx = host.activeContext()
-        val liveForCurrent = ctx != null && ctx.isRuleMode && ctx.profileId == profileId
-        if (!liveForCurrent) {
-            val saved = policyStore.setAppPolicy(profileId, pkg, target)
-            if (!saved) return@withLock Outcome(false, message = "应用分流保存失败")
-            host.log("已保存应用分流：$pkg → ${target ?: "跟随规则"}（待规则模式连接生效）", false)
-            return@withLock Outcome(true, appliedLive = false)
-        }
-
-        val prevPolicy = current
-        var wrote = false
-        val newGen = runCatching {
-            host.applyCandidate(ctx!!.epoch, profileId, setOf(pkg), candidate) {
-                check(policyStore.setAppPolicy(profileId, pkg, target)) { "应用分流写入存储失败" }
-                wrote = true
-            }
-        }.getOrNull()
-
-        if (newGen == null) {
-            if (wrote) restoreAppPolicies(profileId, prevPolicy)
-            return@withLock Outcome(false, message = "内核未能应用更改，已保留原策略")
-        }
-        host.log("已应用应用分流：$pkg → ${target ?: "跟随规则"}", false)
-        Outcome(true, appliedLive = true, appliedGeneration = newGen)
+        edit(profileId, shownConfig, requireCurrent, pkg, target)
     }
 
-    suspend fun resetAll(profileId: String): Outcome = mutex.withLock {
-        val config = host.loadConfig(profileId)
-            ?: return@withLock Outcome(false, message = "配置已删除或不可读")
-        val current = policyStore.policyFor(profileId)
-        if (current.appPolicies.isEmpty()) return@withLock Outcome(true, appliedLive = false)
+    suspend fun resetAll(profileId: String, shownConfig: WispConfig? = null): Outcome = submit {
+        edit(profileId, shownConfig, false, null, null)
+    }
 
-        val affected = current.appPolicies.keys.toSet()
-        val candidate = current.copy(appPolicies = emptyMap())
-        val ctx = host.activeContext()
-        val liveForCurrent = ctx != null && ctx.isRuleMode && ctx.profileId == profileId
-        if (!liveForCurrent) {
-            val saved = policyStore.resetAppPolicies(profileId)
-            if (!saved) return@withLock Outcome(false, message = "恢复跟随保存失败")
-            host.log("已清除 ${config.name} 的全部应用分流（待规则模式连接生效）", false)
-            return@withLock Outcome(true, appliedLive = false)
+    // The application owns the transaction. Closing a sheet cancels only its wait.
+    private suspend fun submit(block: suspend () -> Outcome): Outcome = owner.async {
+        try {
+            mutex.withLock { block() }
+        } catch (e: CancellationException) {
+            if (!isActive) throw e
+            Outcome(false, message = "连接已变化，请重试")
+        } catch (_: Exception) {
+            Outcome(false, message = "应用分流保存失败，请重试")
+        }
+    }.await()
+
+    private suspend fun edit(
+        profileId: String,
+        shownConfig: WispConfig?,
+        requireCurrent: Boolean,
+        pkg: String?,
+        target: String?,
+    ): Outcome {
+        val config = host.loadConfig(profileId) ?: return Outcome(false, message = "配置已删除或不可读")
+        if (config.id != profileId || (shownConfig != null && config != shownConfig) ||
+            (requireCurrent && !host.isCurrent(profileId))
+        ) return Outcome(false, message = "配置已变化，请重新选择")
+        if (pkg != null && target != null) {
+            if (!host.canAssign(pkg)) return Outcome(false, message = "应用已不可用")
+            validateTarget(config, target)?.let { return Outcome(false, message = it) }
         }
 
-        val prevPolicy = current
+        val current = policyStore.policyFor(profileId)
+        val old = current.appPolicies
+        val next = when {
+            pkg == null -> emptyMap()
+            target == null -> old - pkg
+            else -> old + (pkg to target)
+        }
+        if (old == next) return Outcome(true)
+        val affected = if (pkg == null) old.keys else setOf(pkg)
+        val ctx = host.activeContext()
+        if (ctx == null || !ctx.isRuleMode || ctx.profileId != profileId) {
+            if (!policyStore.replaceAppPolicies(profileId, old, next)) return Outcome(false, message = "应用分流保存失败")
+            host.log("已保存应用分流，规则模式下生效", false)
+            return Outcome(true)
+        }
+
         var wrote = false
-        val newGen = runCatching {
-            host.applyCandidate(ctx!!.epoch, profileId, affected, candidate) {
-                check(policyStore.resetAppPolicies(profileId)) { "恢复跟随写入存储失败" }
+        val generation = runCatching {
+            host.applyCandidate(ctx.epoch, profileId, affected, current.copy(appPolicies = next)) {
+                check(host.activeContext() == ctx && host.loadConfig(profileId) == config)
+                check(!requireCurrent || host.isCurrent(profileId))
+                check(pkg == null || target == null || host.canAssign(pkg))
+                check(policyStore.replaceAppPolicies(profileId, old, next))
                 wrote = true
             }
         }.getOrNull()
-
-        if (newGen == null) {
-            if (wrote) restoreAppPolicies(profileId, prevPolicy)
-            return@withLock Outcome(false, message = "内核未能应用更改，已保留原策略")
+        if (generation == null) {
+            if (wrote && !withContext(NonCancellable) { policyStore.replaceAppPolicies(profileId, next, old) }) {
+                host.log("应用分流未能恢复，请核对当前策略", true)
+                return Outcome(false, message = "恢复失败，请核对当前策略")
+            }
+            return Outcome(false, message = "分流未应用，请核对当前配置")
         }
-        host.log("已恢复 ${affected.size} 个应用为跟随规则", false)
-        Outcome(true, appliedLive = true, appliedGeneration = newGen)
+        host.log(if (pkg == null) "已恢复 ${affected.size} 个应用跟随规则" else "已应用分流：$pkg → ${target ?: "跟随规则"}", false)
+        return Outcome(true, appliedLive = true, appliedGeneration = generation)
     }
 
     private fun validateTarget(config: WispConfig, target: String): String? {
@@ -159,18 +159,5 @@ class AppPolicyCoordinator(
             }
             else -> "分流目标无效"
         }
-    }
-
-    private suspend fun restoreAppPolicies(profileId: String, snapshot: ProfilePolicy) = withContext(NonCancellable) {
-        val current = policyStore.policyFor(profileId)
-        val keys = (current.appPolicies.keys + snapshot.appPolicies.keys).distinct()
-        var ok = true
-        for (k in keys) {
-            val want = snapshot.appPolicies[k]
-            if (current.appPolicies[k] != want) {
-                if (!policyStore.setAppPolicy(profileId, k, want)) ok = false
-            }
-        }
-        if (!ok) host.log("应用分流回滚失败", true)
     }
 }

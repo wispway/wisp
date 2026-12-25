@@ -44,9 +44,9 @@ class PolicyStore(filesDir: File) {
         }
     }
 
-    private suspend fun mutate(transform: (PolicyState) -> PolicyState): Boolean = withContext(Dispatchers.IO) {
+    private suspend fun mutate(transform: (PolicyState) -> PolicyState?): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
-            val next = transform(_state.value)
+            val next = transform(_state.value) ?: return@withLock false
             val ok = runCatching {
                 writeTextAtomic(file, WispJson.json.encodeToString(PolicyState.serializer(), next))
             }.isSuccess
@@ -92,6 +92,17 @@ class PolicyStore(filesDir: File) {
             list.add(to, item)
             st.copy(profiles = st.profiles + (profileId to current.copy(personalRules = list)))
         }
+
+    /** A stale kernel commit or rollback must never overwrite edits made while it was in flight. */
+    internal suspend fun replaceAppPolicies(
+        profileId: String,
+        expected: Map<String, String>,
+        replacement: Map<String, String>,
+    ): Boolean = mutate { st ->
+        val current = st.profiles[profileId] ?: ProfilePolicy()
+        if (current.appPolicies != expected) return@mutate null
+        st.copy(profiles = st.profiles + (profileId to current.copy(appPolicies = replacement)))
+    }
 
     suspend fun setAppPolicy(profileId: String, packageName: String, target: String?): Boolean =
         mutate { st ->

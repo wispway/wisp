@@ -140,6 +140,18 @@ class SettingsStore(context: Context) : SettingsPort {
         else -> null
     }
 
+    /** Commit only after the new VPN scope is active; refuse a stale confirmation. */
+    internal suspend fun commitPerApp(expected: AppSettings, candidate: AppSettings) {
+        appContext.wispDataStore.edit { prefs ->
+            check(PerAppMode.fromKey(prefs[Keys.perAppMode]) == expected.perAppMode &&
+                prefs[Keys.allowPackages].orEmpty() == expected.allowPackages &&
+                prefs[Keys.disallowPackages].orEmpty() == expected.disallowPackages) { "代理范围已更改" }
+            prefs[Keys.perAppMode] = candidate.perAppMode.key
+            prefs[Keys.allowPackages] = candidate.allowPackages
+            prefs[Keys.disallowPackages] = candidate.disallowPackages
+        }
+    }
+
     suspend fun setPerApp(mode: PerAppMode, allow: Set<String>, disallow: Set<String>) =
         appContext.wispDataStore.edit {
             it[Keys.perAppMode] = mode.key

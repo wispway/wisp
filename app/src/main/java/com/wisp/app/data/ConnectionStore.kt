@@ -35,78 +35,50 @@ class ConnectionStore(
     private var _generation = 0
     val generation: Int get() = synchronized(lock) { _generation }
 
-    fun update(list: List<CoreConnection>, nowMs: Long = clock()) {
-        synchronized(lock) {
-            val gen = _generation
-            val prevActiveById = _allActive.value.associateBy { it.id }
-            val activeRaw = mutableListOf<ConnectionUi>()
-            val incomingClosed = LinkedHashMap<String, ConnectionUi>()
-            for (item in list) {
-                val base = item.toUi()
-                val preservedGen = prevActiveById[base.id]?.sessionGeneration ?: gen
-                val ui = base.copy(sessionGeneration = preservedGen)
-                if (ui.closedAtMs <= 0L) {
-                    activeRaw += ui
-                } else if (nowMs - ui.closedAtMs <= RECENT_WINDOW_MS) {
-                    incomingClosed[ui.id] = ui
-                }
-            }
-            val activeSorted = activeRaw.sortedByDescending { it.createdAtMs }
-            val activeIds = activeSorted.mapTo(HashSet(activeSorted.size)) { it.id }
+    // libbox replays closed rows on successive snapshots. A reused ID with a new start is a new flow.
+    private val ConnectionUi.key get() = id to createdAtMs
 
-            val mergedClosed = LinkedHashMap<String, ConnectionUi>()
-            for (prev in _allActive.value) {
-                if (prev.id !in activeIds && prev.id !in incomingClosed) {
-                    mergedClosed[prev.id] = prev.copy(closedAtMs = nowMs)
-                }
+    fun update(list: List<CoreConnection>, nowMs: Long = clock()) = synchronized(lock) {
+        val previous = _allActive.value.associateBy { it.key }
+        val recent = _recentClosed.value.associateByTo(LinkedHashMap()) { it.key }
+        val active = ArrayList<ConnectionUi>()
+        val seen = HashSet<String>()
+        for (item in list) {
+            val key = item.id to item.createdAtMs
+            val prior = previous[key] ?: recent[key]
+            val row = item.toUi().copy(sessionGeneration = prior?.sessionGeneration ?: _generation)
+            if (row.isActive) {
+                active += row
+                seen += item.id
+                recent.remove(key)
+            } else {
+                recent[key] = row
             }
-            for ((id, item) in incomingClosed) {
-                if (id !in activeIds) mergedClosed[id] = item
-            }
-            for (existing in _recentClosed.value) {
-                if (existing.id !in activeIds && existing.id !in mergedClosed &&
-                    nowMs - existing.closedAtMs <= RECENT_WINDOW_MS
-                ) {
-                    mergedClosed[existing.id] = existing
-                }
-            }
+        }
+        for ((key, old) in previous) {
+            if (old.id !in seen && key !in recent) recent[key] = old.copy(closedAtMs = nowMs)
+        }
+        active.sortByDescending { it.createdAtMs }
+        _total.value = active.size
+        _allActive.value = active
+        _connections.value = active.take(MAX_DISPLAY_ACTIVE)
+        _recentClosed.value = recent.values.asSequence()
+            .filter { nowMs - it.closedAtMs <= RECENT_WINDOW_MS }
+            .sortedWith(compareByDescending<ConnectionUi> { it.closedAtMs }.thenByDescending { it.createdAtMs }.thenBy { it.id })
+            .take(MAX_RECENT_CLOSED).toList()
+    }
 
-            val closedSorted = mergedClosed.values
-                .filter { it.closedAtMs > 0L && nowMs - it.closedAtMs <= RECENT_WINDOW_MS }
-                .sortedWith(compareByDescending<ConnectionUi> { it.closedAtMs }.thenByDescending { it.createdAtMs })
-                .take(MAX_RECENT_CLOSED)
-
-            _total.value = activeSorted.size
-            _allActive.value = activeSorted
-            _connections.value = activeSorted.take(MAX_DISPLAY_ACTIVE)
-            _recentClosed.value = closedSorted
+    /** A quiet tunnel may have status ticks but no connection events for several minutes. */
+    fun expireRecent(nowMs: Long = clock()) = synchronized(lock) {
+        val recent = _recentClosed.value
+        if (recent.isNotEmpty() && nowMs - recent.last().closedAtMs > RECENT_WINDOW_MS) {
+            _recentClosed.value = recent.takeWhile { nowMs - it.closedAtMs <= RECENT_WINDOW_MS }
         }
     }
 
-    /**
-     * Used during an in-session soft policy reload: existing active connections keep their old
-     * generation and move to the recent closed window, while [generation] advances for newly
-     * observed connections from the reloaded kernel instance.
-     */
     fun demoteActiveForSoftReload(nowMs: Long = clock()): Int = synchronized(lock) {
-        val merged = LinkedHashMap<String, ConnectionUi>()
-        for (conn in _allActive.value) {
-            merged[conn.id] = conn.copy(closedAtMs = nowMs)
-        }
-        for (existing in _recentClosed.value) {
-            if (existing.id !in merged && nowMs - existing.closedAtMs <= RECENT_WINDOW_MS) {
-                merged[existing.id] = existing
-            }
-        }
-        val closedSorted = merged.values
-            .sortedWith(compareByDescending<ConnectionUi> { it.closedAtMs }.thenByDescending { it.createdAtMs })
-            .take(MAX_RECENT_CLOSED)
-        _generation++
-        _total.value = 0
-        _allActive.value = emptyList()
-        _connections.value = emptyList()
-        _recentClosed.value = closedSorted
-        _generation
+        update(emptyList(), nowMs)
+        ++_generation
     }
 
     fun clear() {
@@ -122,6 +94,6 @@ class ConnectionStore(
     companion object {
         const val MAX_DISPLAY_ACTIVE = 200
         const val MAX_RECENT_CLOSED = 200
-        const val RECENT_WINDOW_MS = 180_000L
+        const val RECENT_WINDOW_MS = com.wisp.app.corebridge.RECENT_CONNECTION_WINDOW_MS
     }
 }

@@ -277,6 +277,9 @@ private fun LiveConnectionsSection(graph: AppGraph, state: RunState, sheets: She
                 onFilterApp = { pkg ->
                     onlyPackage = pkg
                     viewMode = 1
+                    query = ""
+                    kindFilter = 0
+                    searchOpen = false
                     filterOpen = false
                 },
                 onOpenApp = { pkg ->
@@ -284,6 +287,7 @@ private fun LiveConnectionsSection(graph: AppGraph, state: RunState, sheets: She
                         AppRoutingSheet(
                             graph = graph,
                             packageName = pkg,
+                            sourceId = profileId,
                             controller = appCtl,
                             onOpenFlow = { openFlowSheet(it) },
                         )
@@ -298,6 +302,7 @@ private fun LiveConnectionsSection(graph: AppGraph, state: RunState, sheets: She
             AppRoutingSheet(
                 graph = graph,
                 packageName = pkg,
+                sourceId = profileId,
                 controller = ctl,
                 onOpenFlow = { openFlowSheet(it) },
             )
@@ -533,7 +538,6 @@ private fun AppAggregatedView(
                         appRoutingSupported = true,
                         appConnections = group.activeConnections + group.recentConnections,
                         appliedGen = state.appPolicyAppliedGen[pkg],
-                        kernelGroups = state.groups,
                         labels = labels,
                     )
                 }
@@ -802,8 +806,9 @@ private fun FlowSheet(
         identityMap = graph.appLabels.resolveIdentities(current.packageNames)
     }
     val labelMap = remember(identityMap) { identityMap.mapValues { it.value.label } }
-    val reason = remember(current, config, state.appliedPolicy, activeMode, labelMap) {
-        translateRuleReason(current, config, state.appliedPolicy, activeMode, labelMap)
+    val beforeEdit = onePkg?.let { state.appPolicyAppliedGen[it] }?.let { current.sessionGeneration < it } == true
+    val reason = remember(current, config, state.appliedPolicy, activeMode, labelMap, beforeEdit) {
+        if (beforeEdit) previousRuleReason(current) else translateRuleReason(current, config, state.appliedPolicy, activeMode, labelMap)
     }
     val configuredAppRaw = onePkg?.let { pkg -> profileId?.let { policyState.profiles[it]?.appPolicies?.get(pkg) } }
     val draft = remember(current.destination) { ruleDraftForDestination(current.destination) }
@@ -951,7 +956,7 @@ private fun FlowSheet(
             Spacer(Modifier.width(16.dp))
             RowAction("只看此应用", {
                 onFilterApp(onePkg)
-                controller.close()
+                controller.closeToPage()
             })
         }
         Spacer(Modifier.weight(1f))
