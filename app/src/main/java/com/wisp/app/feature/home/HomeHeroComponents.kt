@@ -2,8 +2,14 @@ package com.wisp.app.feature.home
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -35,13 +41,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -51,8 +61,13 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import com.wisp.app.data.EgressInfo
 import com.wisp.app.data.LastSessionSummary
 import com.wisp.app.data.SpeedState
@@ -76,9 +91,72 @@ import com.wisp.app.ui.rowPressFeedback
 import com.wisp.core.compile.ProxyMode
 
 /**
- * Wisp 2.1 Original Hero Status Card ("Aura Arc" centerpiece):
- * - Single sculpted Start/Stop control anchored inside the right atmospheric arc zone.
- * - Left column maintains consistent rhythm across Idle, Connecting, Live (with optional exit IP), and Paused.
+ * Builds a C-infinity smooth scalloped petal path ("Wisp Bloom Seal"):
+ * r(θ) = R * (1 + depth * (0.88 * cos(nθ) - 0.12 * cos(2nθ)))
+ * Produces broad, cushioned ceramic petals with clean organic valleys and zero sharp corners.
+ */
+internal fun buildWispPetalPath(
+    cx: Float,
+    cy: Float,
+    baseRadius: Float,
+    lobes: Int,
+    depth: Float,
+    rotationRad: Float = 0f,
+    target: Path = Path(),
+): Path {
+    target.reset()
+    if (baseRadius <= 0f || lobes <= 0) return target
+    val samples = maxOf(lobes * 14, 96)
+    val twoPi = (2.0 * PI).toFloat()
+    val xs = FloatArray(samples)
+    val ys = FloatArray(samples)
+    for (i in 0 until samples) {
+        val theta = twoPi * i / samples
+        val wave = 0.88f * cos(lobes * theta) - 0.12f * cos(2f * lobes * theta)
+        val r = baseRadius * (1f + depth * wave)
+        val a = theta + rotationRad
+        xs[i] = cx + r * cos(a)
+        ys[i] = cy + r * sin(a)
+    }
+    val startX = (xs[samples - 1] + xs[0]) * 0.5f
+    val startY = (ys[samples - 1] + ys[0]) * 0.5f
+    target.moveTo(startX, startY)
+    for (i in 0 until samples) {
+        val next = (i + 1) % samples
+        val midX = (xs[i] + xs[next]) * 0.5f
+        val midY = (ys[i] + ys[next]) * 0.5f
+        target.quadraticTo(xs[i], ys[i], midX, midY)
+    }
+    target.close()
+    return target
+}
+
+/** Reusable Compose Shape for Wisp's scalloped petal seals (micro country badge & press clipping). */
+internal class WispPetalShape(
+    private val lobes: Int = 8,
+    private val depth: Float = 0.068f,
+    private val rotationDeg: Float = 0f,
+) : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        val minDim = minOf(size.width, size.height)
+        val maxGain = 1f + depth * 0.76f
+        val baseR = (minDim * 0.5f) / maxGain
+        val path = buildWispPetalPath(
+            cx = size.width * 0.5f,
+            cy = size.height * 0.5f,
+            baseRadius = baseR,
+            lobes = lobes,
+            depth = depth,
+            rotationRad = (rotationDeg * PI / 180.0).toFloat(),
+        )
+        return Outline.Generic(path)
+    }
+}
+
+/**
+ * Wisp 2.1 Original Hero Status Card ("Wisp Bloom Seal"):
+ * - Dual-layer living scalloped petal backdrop that blooms on start and counter-drifts softly when live.
+ * - Single sculpted 8-petal morphing Start/Stop seal harmonized with the active accent palette.
  */
 @Composable
 internal fun WispHeroStatusCard(
@@ -130,16 +208,55 @@ internal fun WispHeroStatusCard(
 
     val backdropTintTarget = when {
         paused -> c.warn
-        live -> c.success
-        busy -> c.accent
         else -> c.accent
     }
     val backdropTint by animateColorAsState(backdropTintTarget, tween(dur), label = "heroBackdropColor")
-    val expansion by animateFloatAsState(
+    val bloomProgress by animateFloatAsState(
         targetValue = if (live || busy) 1f else 0f,
-        animationSpec = tween(dur),
-        label = "heroBackdropExpand",
+        animationSpec = if (!anims) tween(0) else spring(
+            dampingRatio = 0.72f,
+            stiffness = 210f,
+        ),
+        label = "heroPetalBloom",
     )
+
+    // Living counter-drifting airflow motion — ONLY composed while live or connecting (zero idle wakeups).
+    val liveDrift = if ((live || busy) && anims) {
+        val inf = rememberInfiniteTransition(label = "wispPetalDrift")
+        val frontAngle by inf.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = if (busy) 12_000 else 38_000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "frontPetalDrift",
+        )
+        val backAngle by inf.animateFloat(
+            initialValue = 360f,
+            targetValue = 0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = if (busy) 9_500 else 26_000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "backPetalDrift",
+        )
+        val breath by inf.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 4_200, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "petalBreath",
+        )
+        Triple(frontAngle, backAngle, breath)
+    } else {
+        Triple(0f, 0f, 0f)
+    }
+
+    val backVeilPath = remember { Path() }
+    val frontPetalPath = remember { Path() }
 
     Box(
         modifier = Modifier
@@ -148,62 +265,69 @@ internal fun WispHeroStatusCard(
             .background(c.panel)
             .border(0.5.dp, c.cardBorder, cardShape),
     ) {
-        // Wisp original concentric orbital arc backdrop behind the right-side hero control.
+        // Wisp original dual-layer living scalloped petal backdrop bleeding off the right edge.
         Canvas(modifier = Modifier.matchParentSize()) {
             val cx = size.width - 52.dp.toPx()
-            val cy = size.height * 0.5f
-            val baseScale = 1f + 0.08f * expansion
-            val washAlpha = when {
-                live || paused -> if (c.dark) 0.16f else 0.12f
-                busy -> if (c.dark) 0.14f else 0.10f
-                else -> if (c.dark) 0.08f else 0.065f
-            }
-            val arcAlpha = when {
-                live || paused -> if (c.dark) 0.22f else 0.18f
-                else -> if (c.dark) 0.11f else 0.10f
-            }
+            val cy = size.height * 0.50f
+            val p = bloomProgress.coerceIn(0f, 1.2f)
+            val breathScale = 1f + 0.032f * liveDrift.third * p.coerceIn(0f, 1f)
 
-            // Sweeping atmospheric tonal wash anchored around the Start/Stop control
-            drawCircle(
+            // Layer 1 (Back): Broad 6-petal counter-drifting whisper veil
+            val backRadius = 136.dp.toPx() * (0.86f + 0.19f * p) * breathScale
+            val backRotRad = ((-18f - 18f * p + liveDrift.second) * PI / 180.0).toFloat()
+            val backAlpha = if (c.dark) (0.045f + 0.085f * p.coerceIn(0f, 1f)) else (0.032f + 0.068f * p.coerceIn(0f, 1f))
+            buildWispPetalPath(
+                cx = cx + 10.dp.toPx(),
+                cy = cy - 12.dp.toPx(),
+                baseRadius = backRadius,
+                lobes = 6,
+                depth = 0.078f,
+                rotationRad = backRotRad,
+                target = backVeilPath,
+            )
+            drawPath(
+                path = backVeilPath,
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        backdropTint.copy(alpha = washAlpha * 1.35f),
-                        backdropTint.copy(alpha = washAlpha * 0.55f),
+                        backdropTint.copy(alpha = backAlpha * 1.25f),
+                        backdropTint.copy(alpha = backAlpha * 0.55f),
                         Color.Transparent,
                     ),
-                    center = Offset(cx, cy),
-                    radius = size.width * 0.62f * baseScale,
+                    center = Offset(cx + 10.dp.toPx(), cy - 12.dp.toPx()),
+                    radius = backRadius * 1.15f,
                 ),
-                radius = size.width * 0.62f * baseScale,
-                center = Offset(cx, cy),
             )
 
-            // Soft inner translucent disc
-            drawCircle(
-                color = backdropTint.copy(alpha = washAlpha * 0.72f),
-                radius = 52.dp.toPx() * baseScale,
-                center = Offset(cx, cy),
+            // Layer 2 (Front): Sweeping 10-petal sculpted main silhouette anchored behind the hero button
+            val frontRadius = 108.dp.toPx() * (0.90f + 0.16f * p) * (1f + 0.018f * liveDrift.third * p.coerceIn(0f, 1f))
+            val frontRotRad = ((12f + 24f * p + liveDrift.first) * PI / 180.0).toFloat()
+            val frontStartAlpha = if (c.dark) (0.095f + 0.135f * p.coerceIn(0f, 1f)) else (0.065f + 0.095f * p.coerceIn(0f, 1f))
+            val frontEndAlpha = if (c.dark) (0.045f + 0.055f * p.coerceIn(0f, 1f)) else (0.025f + 0.045f * p.coerceIn(0f, 1f))
+            buildWispPetalPath(
+                cx = cx + 4.dp.toPx(),
+                cy = cy + 4.dp.toPx(),
+                baseRadius = frontRadius,
+                lobes = 10,
+                depth = 0.056f + 0.018f * p.coerceIn(0f, 1f),
+                rotationRad = frontRotRad,
+                target = frontPetalPath,
             )
-
-            // Three concentric orbital hairline arcs (Wisp signature atmosphere)
-            val stroke = Stroke(width = 1.dp.toPx())
-            drawCircle(
-                color = backdropTint.copy(alpha = arcAlpha),
-                radius = 52.dp.toPx() * baseScale,
-                center = Offset(cx, cy),
-                style = stroke,
+            drawPath(
+                path = frontPetalPath,
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        backdropTint.copy(alpha = frontStartAlpha),
+                        backdropTint.copy(alpha = frontEndAlpha),
+                    ),
+                    start = Offset(cx - frontRadius * 0.7f, cy - frontRadius * 0.6f),
+                    end = Offset(size.width, size.height),
+                ),
             )
-            drawCircle(
-                color = backdropTint.copy(alpha = arcAlpha * 0.65f),
-                radius = 82.dp.toPx() * baseScale,
-                center = Offset(cx, cy),
-                style = stroke,
-            )
-            drawCircle(
-                color = backdropTint.copy(alpha = arcAlpha * 0.35f),
-                radius = 114.dp.toPx() * baseScale,
-                center = Offset(cx, cy),
-                style = stroke,
+            // Delicate luminous petal contour along the sculpted silhouette
+            drawPath(
+                path = frontPetalPath,
+                color = backdropTint.copy(alpha = if (c.dark) 0.16f * p.coerceIn(0.35f, 1f) else 0.11f * p.coerceIn(0.35f, 1f)),
+                style = Stroke(width = 0.9.dp.toPx()),
             )
         }
 
@@ -296,12 +420,13 @@ internal fun WispHeroStatusCard(
                                 .padding(vertical = 1.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            val microSealShape = remember { WispPetalShape(lobes = 8, depth = 0.062f) }
                             Box(
                                 modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(11.dp))
+                                    .size(36.dp)
+                                    .clip(microSealShape)
                                     .background(c.tile)
-                                    .border(0.5.dp, c.cardBorder, RoundedCornerShape(11.dp)),
+                                    .border(0.6.dp, c.cardBorder, microSealShape),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
@@ -501,32 +626,61 @@ private fun WispHeroActionButton(
     val c = LocalWispColors.current
     val haptic = LocalHapticFeedback.current
     val anims = LocalWispAnimationsEnabled.current
-    val dur = effectiveMotionMs(260, anims)
+    val dur = effectiveMotionMs(280, anims)
 
+    // Harmonized with the active Wisp accent theme (status pill carries emerald live indicator).
     val containerTarget = when {
         paused -> c.warn
-        live -> c.success
         else -> c.accent
     }
     val contentTarget = when {
-        paused || live -> Color.White
+        paused -> Color.White
         else -> c.onAccent
     }
     val containerColor by animateColorAsState(containerTarget, tween(dur), label = "heroBtnBg")
     val contentColor by animateColorAsState(contentTarget, tween(dur), label = "heroBtnFg")
-    // Smooth geometric morph: full circle in idle -> refined squircle when connected
-    val cornerRadius by animateDpAsState(
-        targetValue = if (live && !paused) 22.dp else 34.dp,
-        animationSpec = tween(dur),
-        label = "heroBtnRadius",
+
+    // Organic spring morph: soft cushioned seal (idle) -> plump 8-petal Wisp Bloom Seal (live)
+    val morph by animateFloatAsState(
+        targetValue = when {
+            live && !paused -> 1f
+            busy -> 0.72f
+            else -> 0f
+        },
+        animationSpec = if (!anims) tween(0) else spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = 240f,
+        ),
+        label = "heroSealMorph",
     )
-    val shape = RoundedCornerShape(cornerRadius)
+
+    // Gentle living rotation while connecting or running (zero ticks when idle or animations off)
+    val sealSpinDeg = if ((live || busy) && !paused && anims) {
+        val inf = rememberInfiniteTransition(label = "heroSealSpin")
+        val deg by inf.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = if (busy) 6_000 else 32_000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "heroSealSpinDeg",
+        )
+        deg
+    } else {
+        0f
+    }
+
     val labelText = when {
         paused -> "恢复连接"
         busy -> "正在连接"
         live -> "断开连接"
         else -> "启动连接"
     }
+
+    val shadowPath = remember { Path() }
+    val sealPath = remember { Path() }
+    val innerRimPath = remember { Path() }
 
     Pressable(
         onClick = {
@@ -536,19 +690,84 @@ private fun WispHeroActionButton(
         role = Role.Button,
         stateDescription = labelText,
         modifier = Modifier
-            .size(68.dp)
-            .shadow(
-                elevation = if (c.dark) 12.dp else 10.dp,
-                shape = shape,
-                ambientColor = containerColor.copy(alpha = 0.34f),
-                spotColor = containerColor.copy(alpha = 0.42f),
-            )
-            .clip(shape)
-            .background(containerColor)
-            .border(0.75.dp, Color.White.copy(alpha = if (c.dark) 0.16f else 0.32f), shape)
+            .size(78.dp)
+            .clip(CircleShape)
             .semantics { contentDescription = labelText },
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Canvas(Modifier.fillMaxSize()) {
+                val cx = size.width * 0.5f
+                val cy = size.height * 0.5f
+                val m = morph.coerceIn(0f, 1.15f)
+                val depth = 0.032f + 0.056f * m.coerceIn(0f, 1f)
+                val baseR = size.minDimension * (0.388f + 0.024f * m.coerceIn(0f, 1f))
+                val rotRad = ((22.5f * m + sealSpinDeg) * PI / 180.0).toFloat()
+
+                // Soft colored shadow petal below for ceramic depth
+                buildWispPetalPath(
+                    cx = cx,
+                    cy = cy + 2.5.dp.toPx(),
+                    baseRadius = baseR * 1.035f,
+                    lobes = 8,
+                    depth = depth,
+                    rotationRad = rotRad,
+                    target = shadowPath,
+                )
+                drawPath(
+                    path = shadowPath,
+                    color = containerColor.copy(alpha = if (c.dark) 0.28f else 0.24f),
+                )
+
+                // Sculpted 8-petal Wisp ceramic seal body
+                buildWispPetalPath(
+                    cx = cx,
+                    cy = cy,
+                    baseRadius = baseR,
+                    lobes = 8,
+                    depth = depth,
+                    rotationRad = rotRad,
+                    target = sealPath,
+                )
+                drawPath(path = sealPath, color = containerColor)
+
+                // Subtle top-to-bottom dimensional satin sheen
+                drawPath(
+                    path = sealPath,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = if (c.dark) 0.14f else 0.18f),
+                            Color.Transparent,
+                            Color.Black.copy(alpha = if (c.dark) 0.16f else 0.10f),
+                        ),
+                        startY = cy - baseR,
+                        endY = cy + baseR,
+                    ),
+                )
+
+                // Crisp outer hairline + delicate inner petal halo when active
+                drawPath(
+                    path = sealPath,
+                    color = Color.White.copy(alpha = if (c.dark) 0.18f else 0.34f),
+                    style = Stroke(width = 0.9.dp.toPx()),
+                )
+                if (m > 0.1f) {
+                    buildWispPetalPath(
+                        cx = cx,
+                        cy = cy,
+                        baseRadius = baseR * 0.84f,
+                        lobes = 8,
+                        depth = depth * 0.72f,
+                        rotationRad = rotRad,
+                        target = innerRimPath,
+                    )
+                    drawPath(
+                        path = innerRimPath,
+                        color = contentColor.copy(alpha = 0.18f * m.coerceIn(0f, 1f)),
+                        style = Stroke(width = 1.dp.toPx()),
+                    )
+                }
+            }
+
             AnimatedContent(
                 targetState = Triple(live, busy, paused),
                 transitionSpec = {
@@ -560,7 +779,7 @@ private fun WispHeroActionButton(
             ) { (isLive, isBusy, isPaused) ->
                 when {
                     isBusy && !isLive -> CircularProgressIndicator(
-                        modifier = Modifier.size(26.dp),
+                        modifier = Modifier.size(25.dp),
                         color = contentColor,
                         strokeWidth = 2.6.dp,
                         trackColor = contentColor.copy(alpha = 0.24f),
@@ -569,13 +788,13 @@ private fun WispHeroActionButton(
                         WispIcons.Stop,
                         contentDescription = null,
                         tint = contentColor,
-                        modifier = Modifier.size(26.dp),
+                        modifier = Modifier.size(24.dp),
                     )
                     else -> Icon(
                         WispIcons.PlaySolid,
                         contentDescription = null,
                         tint = contentColor,
-                        modifier = Modifier.size(28.dp),
+                        modifier = Modifier.size(27.dp),
                     )
                 }
             }
