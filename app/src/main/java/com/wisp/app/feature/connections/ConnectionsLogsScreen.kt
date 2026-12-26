@@ -542,7 +542,7 @@ private fun LiveConnectionsLazyPage(
                             ) {
                                 if (summary.stalePreEdit.isNotEmpty()) {
                                     ChoiceChip(
-                                        text = "断开旧连接（${summary.stalePreEdit.size}）",
+                                        text = "断开旧连接 ${summary.stalePreEdit.size}",
                                         selected = true,
                                         onClick = {
                                             graph.controller.closeConnections(summary.stalePreEdit, summary.watch.displayName)

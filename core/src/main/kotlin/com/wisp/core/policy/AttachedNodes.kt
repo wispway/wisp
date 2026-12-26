@@ -216,9 +216,9 @@ data class AttachedNodeUsage(
         val parts = buildList {
             if (personalRules.isNotEmpty()) add("${personalRules.size} 条规则")
             if (appPackages.isNotEmpty()) add("${appPackages.size} 个应用")
-            if (sceneApps.isNotEmpty()) add("${sceneApps.size} 项场景例外")
+            if (sceneApps.isNotEmpty()) add("${sceneApps.size} 项场景")
         }
-        return parts.joinToString(" · ")
+        return parts.joinToString("、")
     }
 }
 
@@ -249,16 +249,16 @@ data class AttachedImpactSummary(
         val detailParts = buildList {
             if (totalRules > 0) add("$totalRules 条规则")
             if (totalApps > 0) add("$totalApps 个应用")
-            if (totalSceneApps > 0) add("$totalSceneApps 项场景例外")
+            if (totalSceneApps > 0) add("$totalSceneApps 项场景")
         }
-        val usageSuffix = if (detailParts.isEmpty()) "" else "（关联 ${detailParts.joinToString("、")}）"
+        val usageSuffix = if (detailParts.isEmpty()) "" else "，关联 ${detailParts.joinToString("、")}"
         val hostPart = if (profiles.size == 1) {
-            "「${profiles.first().hostProfileName}」中 ${totalNodes} 个附加节点"
+            "${profiles.first().hostProfileName} 的 $totalNodes 个附加节点"
         } else {
-            "${profiles.size} 个配置中共 ${totalNodes} 个附加节点"
+            "${profiles.size} 个配置中的 $totalNodes 个附加节点"
         }
-        val tail = if (hasFailClosed) "，其中含防泄漏节点，失效后将拒绝连接" else ""
-        return "${actionVerb}将导致${hostPart}失效${usageSuffix}${tail}"
+        val tail = if (hasFailClosed) "，含防泄漏节点，失效后将拒绝连接" else ""
+        return "${actionVerb}后 ${hostPart}将失效${usageSuffix}${tail}"
     }
 }
 

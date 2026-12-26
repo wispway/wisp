@@ -220,7 +220,7 @@ fun NodeDetailSheet(
                 value = if (referencingHosts.size == 1) referencingHosts.first()
                 else "${referencingHosts.size} 个配置",
                 valueColor = c.accent,
-                subtitle = if (referencingHosts.size > 1) referencingHosts.joinToString(" · ") else "作为跨配置附加节点",
+                subtitle = if (referencingHosts.size > 1) referencingHosts.joinToString("、") else null,
             )
         }
     }

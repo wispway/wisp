@@ -80,7 +80,7 @@ object RoutingVerificationEvaluator {
                     mismatchedNewCount = 0,
                     stalePreEdit = emptyList(),
                     actualMismatchExit = null,
-                    headline = "已恢复规则分流 · 改后观察到 ${postEdit.size} 条新连接",
+                    headline = "已恢复规则分流  新连接 ${postEdit.size}",
                     detail = null,
                 )
                 stalePreEdit.isNotEmpty() -> RoutingVerificationSummary(
@@ -90,8 +90,8 @@ object RoutingVerificationEvaluator {
                     mismatchedNewCount = 0,
                     stalePreEdit = stalePreEdit,
                     actualMismatchExit = null,
-                    headline = "已改为「${watch.expectedLabel}」，仍有 ${stalePreEdit.size} 条旧连接未断开",
-                    detail = "长连接改规则后不会自动中断，断开旧连接即可立即生效",
+                    headline = "${watch.displayName} 仍有 ${stalePreEdit.size} 条旧连接",
+                    detail = "断开旧连接后立即按新策略生效",
                 )
                 else -> RoutingVerificationSummary(
                     watch = watch,
@@ -100,8 +100,8 @@ object RoutingVerificationEvaluator {
                     mismatchedNewCount = 0,
                     stalePreEdit = emptyList(),
                     actualMismatchExit = null,
-                    headline = "「${watch.displayName}」已改为「${watch.expectedLabel}」",
-                    detail = "切回应用发起一次新请求后将自动验证出口",
+                    headline = "${watch.displayName} 已设为${watch.expectedLabel}",
+                    detail = "产生新连接后自动校验",
                 )
             }
         }
@@ -119,8 +119,8 @@ object RoutingVerificationEvaluator {
                     mismatchedNewCount = mismatchedNew.size,
                     stalePreEdit = stalePreEdit,
                     actualMismatchExit = actualExit,
-                    headline = "「${watch.displayName}」改后仍有 ${mismatchedNew.size} 条新连接走了「$actualExit」",
-                    detail = "预期「${watch.expectedLabel}」，可能命中了更高优先级规则或临时策略",
+                    headline = "${watch.displayName} 有 ${mismatchedNew.size} 条新连接走了 $actualExit",
+                    detail = "预期 ${watch.expectedLabel}，可能命中更高优先级规则",
                 )
             }
             stalePreEdit.isNotEmpty() && matchedNew.isNotEmpty() -> RoutingVerificationSummary(
@@ -130,7 +130,7 @@ object RoutingVerificationEvaluator {
                 mismatchedNewCount = 0,
                 stalePreEdit = stalePreEdit,
                 actualMismatchExit = null,
-                headline = "改后 ${matchedNew.size} 条新连接已走「${watch.expectedLabel}」，但有 ${stalePreEdit.size} 条旧连接残留",
+                headline = "新连接已走${watch.expectedLabel}，仍有 ${stalePreEdit.size} 条旧连接",
                 detail = "断开旧连接即可彻底切到新线路",
             )
             stalePreEdit.isNotEmpty() -> RoutingVerificationSummary(
@@ -140,8 +140,8 @@ object RoutingVerificationEvaluator {
                 mismatchedNewCount = 0,
                 stalePreEdit = stalePreEdit,
                 actualMismatchExit = null,
-                headline = "「${watch.displayName}」已改为「${watch.expectedLabel}」，仍有 ${stalePreEdit.size} 条旧连接运行中",
-                detail = "现有 TCP/QUIC 长连接仍在旧线路，断开旧连接后新请求将立即生效",
+                headline = "${watch.displayName} 仍有 ${stalePreEdit.size} 条旧连接",
+                detail = "断开旧连接后将立即走${watch.expectedLabel}",
             )
             matchedNew.isNotEmpty() -> RoutingVerificationSummary(
                 watch = watch,
@@ -150,7 +150,7 @@ object RoutingVerificationEvaluator {
                 mismatchedNewCount = 0,
                 stalePreEdit = emptyList(),
                 actualMismatchExit = null,
-                headline = "验证通过 · 「${watch.displayName}」改后 ${matchedNew.size} 条新连接均走「${watch.expectedLabel}」",
+                headline = "${watch.displayName} 已走${watch.expectedLabel}  新连接 ${matchedNew.size}",
                 detail = null,
             )
             else -> RoutingVerificationSummary(
@@ -160,8 +160,8 @@ object RoutingVerificationEvaluator {
                 mismatchedNewCount = 0,
                 stalePreEdit = emptyList(),
                 actualMismatchExit = null,
-                headline = "「${watch.displayName}」已改为「${watch.expectedLabel}」",
-                detail = "打开应用或重新加载页面后，此处会自动对比改后新连接的真实出口",
+                headline = "${watch.displayName} 已设为${watch.expectedLabel}",
+                detail = "产生新连接后自动校验出口",
             )
         }
     }

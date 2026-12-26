@@ -173,7 +173,7 @@ class V170AttachedLifecycleTest {
         assertEquals(2, usage.personalRules.size)
         assertEquals(listOf("com.openai.chatgpt"), usage.appPackages)
         assertEquals(listOf("公司 Wi-Fi" to "com.slack"), usage.sceneApps)
-        assertEquals("2 条规则 · 1 个应用 · 1 项场景例外", usage.conciseSummary())
+        assertEquals("2 条规则、1 个应用、1 项场景", usage.conciseSummary())
 
         // Referencing host lookup
         assertEquals(listOf("主力订阅"), AttachedNodeLifecycle.referencingHostsOfNode("p_src", usNode, allPolicies, names))

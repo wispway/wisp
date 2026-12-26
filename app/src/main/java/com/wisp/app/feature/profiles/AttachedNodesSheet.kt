@@ -130,7 +130,7 @@ fun AttachedNodesSheet(
             busy = false
             if (outcome.ok) {
                 rebindTarget = null
-                Toast.makeText(context, "已指向「${node.name}」，原有规则与应用关系已保留", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "已指向 ${node.name}", Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(context, outcome.message ?: "替换失败，请重试", Toast.LENGTH_SHORT).show()
             }
@@ -154,7 +154,7 @@ fun AttachedNodesSheet(
             )
             busy = false
             if (outcome.ok) {
-                val msg = if (nextPolicy == AttachedMissingPolicy.REJECT) "已开启失效时拒绝连接（防泄漏）" else "已改为失效时回退默认代理"
+                val msg = if (nextPolicy == AttachedMissingPolicy.REJECT) "失效时将拒绝连接" else "失效时将回退默认代理"
                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(context, outcome.message ?: "修改失败", Toast.LENGTH_SHORT).show()
@@ -197,7 +197,7 @@ fun AttachedNodesSheet(
         ) {
             Column(Modifier.weight(1f)) {
                 Text("替换节点指向", style = WispType.sheetTitle, color = c.ink)
-                Text("原绑定：$currentName · 保留所有规则与应用", style = WispType.caption, color = c.mid)
+                Text("当前 $currentName", style = WispType.caption, color = c.mid)
             }
             RowAction("返回", onClick = { rebindTarget = null })
         }
@@ -211,7 +211,7 @@ fun AttachedNodesSheet(
                         if (idx > 0) InsetDivider(16.dp)
                         val isSame = target.sourceProfileId == src.profileId && target.sourceNodeId == node.id
                         val health = passiveHealthText(src.profileId, node.id)
-                        val sub = listOfNotNull(nodeProtocolLabel(node), health).joinToString(" · ")
+                        val sub = listOfNotNull(nodeProtocolLabel(node), health).joinToString("  ")
                         SheetRow(
                             title = node.name,
                             subtitle = sub,
@@ -248,7 +248,7 @@ fun AttachedNodesSheet(
 
     // 1. Currently attached references with lifecycle controls
     if (refs.isNotEmpty()) {
-        GroupTitle("已附加 · ${refs.size}", horizontal = 4.dp, top = 4.dp, bottom = 6.dp)
+        GroupTitle("已附加 ${refs.size}", horizontal = 4.dp, top = 4.dp, bottom = 6.dp)
         SheetPanel {
             refs.forEachIndexed { i, ref ->
                 if (i > 0) InsetDivider(16.dp)
@@ -281,13 +281,13 @@ fun AttachedNodesSheet(
                             )
                             Spacer(Modifier.height(2.dp))
                             val subText = if (missing != null) {
-                                val fallbackDesc = if (failClosed) "已按防泄漏拒绝连接" else "规则安全回退默认代理"
-                                "${missing.reason} · $fallbackDesc"
+                                val fallbackDesc = if (failClosed) "已拒绝连接" else "已回退默认代理"
+                                "${missing.reason}  $fallbackDesc"
                             } else {
                                 listOfNotNull(
-                                    "来源 · ${resolved?.sourceProfileName ?: ref.cachedSourceName}",
+                                    resolved?.sourceProfileName ?: ref.cachedSourceName,
                                     health,
-                                ).joinToString(" · ")
+                                ).joinToString("  ")
                             }
                             Text(
                                 subText,
@@ -328,19 +328,19 @@ fun AttachedNodesSheet(
                                 verticalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
                                 usage.personalRules.take(8).forEach { r ->
-                                    Text("· 规则：${r.value}", style = WispType.caption, color = c.mid)
+                                    Text("规则  ${r.value}", style = WispType.caption, color = c.mid)
                                 }
                                 if (usage.personalRules.size > 8) {
-                                    Text("· 另有 ${usage.personalRules.size - 8} 条规则", style = WispType.caption, color = c.quiet)
+                                    Text("另有 ${usage.personalRules.size - 8} 条规则", style = WispType.caption, color = c.quiet)
                                 }
                                 usage.appPackages.take(6).forEach { pkg ->
-                                    Text("· 应用：$pkg", style = WispType.caption, color = c.mid)
+                                    Text("应用  $pkg", style = WispType.caption, color = c.mid)
                                 }
                                 if (usage.appPackages.size > 6) {
-                                    Text("· 另有 ${usage.appPackages.size - 6} 个应用", style = WispType.caption, color = c.quiet)
+                                    Text("另有 ${usage.appPackages.size - 6} 个应用", style = WispType.caption, color = c.quiet)
                                 }
                                 usage.sceneApps.take(4).forEach { (scene, pkg) ->
-                                    Text("· 场景「$scene」：$pkg", style = WispType.caption, color = c.mid)
+                                    Text("$scene  $pkg", style = WispType.caption, color = c.mid)
                                 }
                             }
                         }
@@ -360,7 +360,7 @@ fun AttachedNodesSheet(
                             )
                         }
                         ChoiceChip(
-                            text = if (failClosed) "失效拒绝 · 开" else "失效拒绝",
+                            text = "失效拒绝",
                             selected = failClosed,
                             onClick = { if (!busy) toggleMissingPolicy(ref) },
                         )
@@ -383,7 +383,7 @@ fun AttachedNodesSheet(
         }
         Spacer(Modifier.height(10.dp))
     } else {
-        SheetHint("仅引用节点，不引入对方规则与 DNS")
+        Spacer(Modifier.height(2.dp))
     }
 
     // 2. Available other profiles & nodes
@@ -427,7 +427,7 @@ fun AttachedNodesSheet(
         val summary = usage.conciseSummary().orEmpty()
         WispAlert(
             title = "移除附加节点",
-            message = "「$name」仍关联 $summary。移除后将自动把这些规则与应用迁移为默认代理。",
+            message = "$name 仍关联 $summary，移除后将自动迁移至默认代理",
             confirmText = "迁移并移除",
             danger = true,
             onConfirm = {
