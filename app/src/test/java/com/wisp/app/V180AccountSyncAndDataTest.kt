@@ -70,10 +70,10 @@ class V180AccountSyncAndDataTest {
             assertTrue(devId.startsWith("and_"))
             assertFalse(store1.current().isSignedIn)
 
-            assertNull(WispAccountStore.normalizeServerUrl("http://remote.example.com"))
-            assertNull(WispAccountStore.normalizeServerUrl("https://user:pass@remote.example.com"))
-            assertEquals("https://cloud.wisp.app", WispAccountStore.normalizeServerUrl("https://cloud.wisp.app/"))
-            assertEquals("http://127.0.0.1:8080", WispAccountStore.normalizeServerUrl("http://127.0.0.1:8080/"))
+            assertNull(WispAccountStore.normalizeBaseUrl("http://remote.example.com"))
+            assertNull(WispAccountStore.normalizeBaseUrl("https://user:pass@remote.example.com"))
+            assertEquals("https://cloud.wisp.app", WispAccountStore.normalizeBaseUrl("https://cloud.wisp.app/"))
+            assertEquals("http://127.0.0.1:8080", WispAccountStore.normalizeBaseUrl("http://127.0.0.1:8080/"))
 
             // Reload from disk preserves stable deviceId
             val store2 = WispAccountStore(dir)
@@ -166,7 +166,6 @@ class V180AccountSyncAndDataTest {
         }
         try {
             val acc = WispAccountStore(dir).apply { initialize() }
-            assertTrue(acc.setCustomServerUrl(server.baseUrl))
             val pol = PolicyStore(dir).apply { initialize() }
             val scn = NetworkSceneStore(dir).apply { initialize() }
             // Add local Android global rule AND a profile-specific rule that must stay untouched
@@ -186,6 +185,7 @@ class V180AccountSyncAndDataTest {
                 accountStore = acc,
                 policyStore = pol,
                 sceneStore = scn,
+                config = WispCloudConfig(officialBaseUrl = server.baseUrl),
                 vaultExportProvider = { secretSubText },
                 onLocalPolicySynced = { reapplyCalled++ },
                 clock = { 3_000L },

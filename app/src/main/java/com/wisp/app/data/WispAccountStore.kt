@@ -40,14 +40,12 @@ enum class SyncUiStatus { IDLE, SYNCING, SYNCED, ERROR }
 @Serializable
 private data class PersistedAccountFile(
     val deviceId: String = "",
-    val customServerUrl: String? = null,
     val session: WispAccountSession? = null,
     val lastSyncPayload: SyncPayload? = null,
 )
 
 data class WispAccountState(
     val deviceId: String = "",
-    val customServerUrl: String? = null,
     val session: WispAccountSession? = null,
     val lastSyncPayload: SyncPayload? = null,
     val syncStatus: SyncUiStatus = SyncUiStatus.IDLE,
@@ -88,10 +86,9 @@ class WispAccountStore(filesDir: File) {
             }
             _state.value = WispAccountState(
                 deviceId = persisted.deviceId,
-                customServerUrl = persisted.customServerUrl,
                 session = persisted.session,
                 lastSyncPayload = persisted.lastSyncPayload,
-                syncStatus = if (persisted.session?.lastSyncedAtMs ?: 0L > 0L) SyncUiStatus.SYNCED else SyncUiStatus.IDLE,
+                syncStatus = if ((persisted.session?.lastSyncedAtMs ?: 0L) > 0L) SyncUiStatus.SYNCED else SyncUiStatus.IDLE,
             )
         }
     }
@@ -117,15 +114,6 @@ class WispAccountStore(filesDir: File) {
                 syncStatus = if (session.lastSyncedAtMs > 0L) SyncUiStatus.SYNCED else SyncUiStatus.IDLE,
                 lastError = null,
             )
-            persistStateLocked(next)
-        }
-    }
-
-    suspend fun setCustomServerUrl(rawUrl: String?): Boolean = withContext(Dispatchers.IO) {
-        val normalized = normalizeServerUrl(rawUrl)
-        if (rawUrl != null && rawUrl.trim().isNotEmpty() && normalized == null) return@withContext false
-        mutex.withLock {
-            val next = _state.value.copy(customServerUrl = normalized, lastError = null)
             persistStateLocked(next)
         }
     }
@@ -196,7 +184,6 @@ class WispAccountStore(filesDir: File) {
     private fun persistStateLocked(state: WispAccountState): Boolean {
         val fileObj = PersistedAccountFile(
             deviceId = state.deviceId,
-            customServerUrl = state.customServerUrl,
             session = state.session,
             lastSyncPayload = state.lastSyncPayload,
         )
@@ -211,18 +198,13 @@ class WispAccountStore(filesDir: File) {
     }.isSuccess
 
     companion object {
-        /**
-         * Accepts HTTPS URLs for production servers and localhost/127.0.0.1 HTTP for local self-hosted dev/tests.
-         * Strips trailing slashes for deterministic REST path concatenation.
-         */
-        fun normalizeServerUrl(raw: String?): String? {
+        fun normalizeBaseUrl(raw: String?): String? {
             val trimmed = raw?.trim()?.trimEnd('/') ?: return null
             if (trimmed.isEmpty()) return null
             val lower = trimmed.lowercase()
             val validScheme = lower.startsWith("https://") ||
                 lower.startsWith("http://127.0.0.1") ||
-                lower.startsWith("http://localhost") ||
-                lower.startsWith("http://10.0.2.2")
+                lower.startsWith("http://localhost")
             if (!validScheme) return null
             val hostPart = trimmed.substringAfter("://").substringBefore('/')
             if (hostPart.isBlank() || hostPart.contains('@') || hostPart.contains(' ')) return null

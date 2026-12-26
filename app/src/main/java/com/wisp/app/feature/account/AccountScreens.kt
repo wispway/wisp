@@ -2,10 +2,22 @@ package com.wisp.app.feature.account
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -18,12 +30,20 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,16 +59,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -58,7 +86,6 @@ import com.wisp.app.AppGraph
 import com.wisp.app.R
 import com.wisp.app.data.SyncUiStatus
 import com.wisp.app.data.WispAccountState
-import com.wisp.app.data.WispAccountStore
 import com.wisp.app.data.WispDeviceSession
 import com.wisp.app.service.cloud.CloudResult
 import com.wisp.app.ui.Chevron
@@ -66,6 +93,7 @@ import com.wisp.app.ui.GroupTitle
 import com.wisp.app.ui.InsetDivider
 import com.wisp.app.ui.LaterButton
 import com.wisp.app.ui.LocalWispColors
+import com.wisp.app.ui.PageTitleBar
 import com.wisp.app.ui.Panel
 import com.wisp.app.ui.PrimaryButton
 import com.wisp.app.ui.RowAction
@@ -80,11 +108,11 @@ import com.wisp.app.ui.WispAlert
 import com.wisp.app.ui.WispIcons
 import com.wisp.app.ui.WispPage
 import com.wisp.app.ui.WispRow
-import com.wisp.app.ui.WispSegment
 import com.wisp.app.ui.WispTextField
 import com.wisp.app.ui.WispType
 import com.wisp.app.ui.relativeTime
 import com.wisp.app.ui.rowPressFeedback
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -168,13 +196,11 @@ private fun AccountAvatar(username: String?, size: Dp) {
             Canvas(Modifier.fillMaxSize()) {
                 val w = this.size.width
                 val h = this.size.height
-                // Sculpted solid head centered optically above mid-line
                 drawCircle(
                     color = figureColor,
                     radius = w * 0.185f,
                     center = Offset(w * 0.5f, h * 0.385f),
                 )
-                // Smooth solid shoulders oval seamlessly clipped by CircleShape bottom arc
                 drawOval(
                     color = figureColor,
                     topLeft = Offset(w * 0.155f, h * 0.615f),
@@ -211,27 +237,27 @@ private fun AccountAvatar(username: String?, size: Dp) {
     }
 }
 
-/** Authentic 1st-party Wisp sculpted brand squircle used for the sign-in hero (matches AboutScreen). */
+/** Crisp 1st-party sculpted Wisp brand squircle (clean, zero decorative rings). */
 @Composable
-private fun WispAccountEmblem(size: Dp = 64.dp) {
+private fun WispBrandMark(size: Dp = 56.dp) {
     val c = LocalWispColors.current
-    val iconShape = RoundedCornerShape(size * 0.27f)
+    val shape = RoundedCornerShape(size * 0.27f)
     Box(
         modifier = Modifier
             .size(size)
             .shadow(
-                elevation = 12.dp,
-                shape = iconShape,
-                ambientColor = c.accent.copy(alpha = 0.36f),
-                spotColor = c.accent.copy(alpha = 0.36f),
+                elevation = if (c.dark) 0.dp else 10.dp,
+                shape = shape,
+                ambientColor = c.accent.copy(alpha = 0.32f),
+                spotColor = c.accent.copy(alpha = 0.32f),
             )
-            .clip(iconShape)
+            .clip(shape)
             .background(
                 Brush.linearGradient(
-                    listOf(Color(0xFF42A1FF), Color(0xFF0A6CFF), Color(0xFF0648B8)),
+                    listOf(Color(0xFF4CA8FF), Color(0xFF0A72FF), Color(0xFF0648B8)),
                 ),
             )
-            .border(0.75.dp, Color.White.copy(alpha = 0.28f), iconShape),
+            .border(0.75.dp, Color.White.copy(alpha = 0.28f), shape),
         contentAlignment = Alignment.Center,
     ) {
         Image(
@@ -244,9 +270,10 @@ private fun WispAccountEmblem(size: Dp = 64.dp) {
 
 /**
  * Dedicated Wisp Account & Cloud Sync screen (v1.8.0):
- * - Signed out: crisp single-viewport Apple-grade sign-in / registration with unified grouped fields.
- * - Signed in: monogram header, rules & scenes sync toggle, zero-knowledge E2EE vault toggle,
- *   manual sync, multi-device session management, and non-destructive sign-out.
+ * - Signed out: True iOS 18 Apple Account / Things 3 / Linear hierarchy — cardless full-canvas layout,
+ *   strong typographic anchor at top, single progressive focus field (Username -> Continue -> Password),
+ *   and unmistakable full-width primary CTA anchored in the bottom thumb zone (with quiet secondary link).
+ * - Signed in: Monogram profile header, sync controls, device management, and non-destructive sign-out.
  */
 @Composable
 fun AccountScreen(
@@ -254,220 +281,467 @@ fun AccountScreen(
     sheets: SheetController,
     onBack: () -> Unit,
 ) {
-    BackHandler(onBack = onBack)
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val accountState by graph.accountStore.state.collectAsStateWithLifecycle()
     val session = accountState.session
-    val customServerHost = remember(accountState.customServerUrl) {
-        accountState.customServerUrl?.let { com.wisp.app.data.hostOfUrl(it) ?: it }
-    }
 
-    fun openServerSheet() {
-        sheets.open(SheetSpec("account-server") { ctl ->
-            CloudServerSheet(
-                currentUrl = accountState.customServerUrl.orEmpty(),
-                controller = ctl,
-                onSave = { nextUrl ->
-                    scope.launch {
-                        val ok = graph.accountStore.setCustomServerUrl(nextUrl)
-                        if (ok) ctl.close()
-                        else Toast.makeText(context, "服务器地址无效", Toast.LENGTH_SHORT).show()
-                    }
-                },
-            )
-        })
-    }
-
-    WispPage(
-        title = if (session == null) "" else "Wisp 账号",
-        onBack = onBack,
-        backgroundTint = session == null,
-        contentPadding = PaddingValues(bottom = 32.dp),
-    ) {
-        if (session == null) {
-            SignedOutAccountContent(
-                graph = graph,
-                customServerHost = customServerHost,
-                onOpenServer = ::openServerSheet,
-            )
-        } else {
+    if (session == null) {
+        SignedOutAccountScreen(graph = graph, onBack = onBack)
+    } else {
+        BackHandler(onBack = onBack)
+        WispPage(
+            title = "Wisp 账号",
+            onBack = onBack,
+            contentPadding = PaddingValues(bottom = 32.dp),
+        ) {
             SignedInAccountContent(
                 graph = graph,
                 accountState = accountState,
-                customServerHost = customServerHost,
                 sheets = sheets,
-                onOpenServer = ::openServerSheet,
             )
         }
     }
 }
 
 @Composable
-private fun SignedOutAccountContent(
+private fun SignedOutAccountScreen(
     graph: AppGraph,
-    customServerHost: String?,
-    onOpenServer: () -> Unit,
+    onBack: () -> Unit,
 ) {
     val c = LocalWispColors.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    var mode by rememberSaveable { mutableIntStateOf(0) } // 0 = 登录, 1 = 注册
+
+    var isRegister by rememberSaveable { mutableStateOf(false) }
+    var step by rememberSaveable { mutableIntStateOf(0) } // 0 = 用户名, 1 = 密码(+邮箱)
     var username by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
     var email by rememberSaveable { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
     var feedbackIsError by remember { mutableStateOf(false) }
 
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        WispAccountEmblem(size = 64.dp)
-        Spacer(Modifier.height(16.dp))
-        Text(
-            text = "Wisp 账号",
-            style = WispType.title.copy(fontSize = 23.sp),
-            color = c.ink,
-        )
-        Spacer(Modifier.height(5.dp))
-        Text(
-            text = "跨端同步规则与加密配置",
-            style = WispType.caption,
-            color = c.mid,
-        )
+    val passwordFocus = remember { FocusRequester() }
+    val emailFocus = remember { FocusRequester() }
+
+    // Hardware/gesture Back in Step 2 gracefully steps back to Step 1 first (native iOS feel)
+    BackHandler {
+        if (step == 1 && !busy) {
+            step = 0
+            password = ""
+            feedback = null
+        } else {
+            onBack()
+        }
     }
 
-    Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp)) {
-            WispSegment(
-                options = listOf("登录", "注册"),
-                selectedIndex = mode,
-                onSelect = { mode = it; feedback = null },
-            )
-            Spacer(Modifier.height(14.dp))
+    LaunchedEffect(step) {
+        if (step == 1) {
+            delay(130L)
+            runCatching { passwordFocus.requestFocus() }
+        }
+    }
 
-            // Unified Apple-style grouped form container with hairline inset dividers
-            val groupShape = RoundedCornerShape(14.dp)
+    val cleanUser = username.trim()
+    val usernameReady = cleanUser.length in 3..32
+    val passwordReady = password.length >= 8
+
+    fun advanceToPassword() {
+        if (!usernameReady) {
+            feedback = "用户名需为 3 至 32 位字符"
+            feedbackIsError = true
+            return
+        }
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        feedback = null
+        step = 1
+    }
+
+    fun submitCredentials() {
+        if (busy) return
+        if (!usernameReady) {
+            step = 0
+            feedback = "用户名需为 3 至 32 位字符"
+            feedbackIsError = true
+            return
+        }
+        if (!passwordReady) {
+            feedback = "密码至少需要 8 位"
+            feedbackIsError = true
+            return
+        }
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        busy = true
+        feedback = null
+        scope.launch {
+            val res = if (isRegister) {
+                graph.cloudService.register(cleanUser, password, email)
+            } else {
+                graph.cloudService.login(cleanUser, password)
+            }
+            busy = false
+            when (res) {
+                is CloudResult.Success -> {
+                    password = ""
+                    feedback = null
+                }
+                is CloudResult.Unavailable -> {
+                    feedback = res.message
+                    feedbackIsError = false
+                }
+                is CloudResult.Error -> {
+                    feedback = res.message
+                    feedbackIsError = true
+                }
+            }
+        }
+    }
+
+    // True full-viewport iOS 18 layout: top content + flexible whitespace + thumb-anchored bottom dock
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(c.paper)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(horizontal = 24.dp),
+    ) {
+        // Minimal navigation bar (Back button only; steps back from Step 2 -> Step 1 naturally)
+        PageTitleBar(
+            title = "",
+            onBack = {
+                if (step == 1 && !busy) {
+                    step = 0
+                    password = ""
+                    feedback = null
+                } else {
+                    onBack()
+                }
+            },
+        )
+
+        // Scrollable upper zone so small screens with keyboard open never clip
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(Modifier.height(22.dp))
+
+            // Tier 1 Header Anchor: Clean Wisp icon + Large Bold iOS Title 1 + concise 1-line subtitle
+            WispBrandMark(size = 56.dp)
+            Spacer(Modifier.height(20.dp))
+            AnimatedContent(
+                targetState = isRegister,
+                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(130)) },
+                label = "iosAuthTitle",
+            ) { reg ->
+                Text(
+                    text = if (reg) "创建 Wisp 账号" else "Wisp 账号",
+                    style = WispType.title.copy(
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.6).sp,
+                    ),
+                    color = c.ink,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            AnimatedContent(
+                targetState = Triple(isRegister, step, cleanUser),
+                transitionSpec = { fadeIn(tween(170)) togetherWith fadeOut(tween(130)) },
+                label = "iosAuthSub",
+            ) { (reg, curStep, usr) ->
+                val sub = when {
+                    curStep == 1 && reg -> "为 $usr 设置登录密码"
+                    curStep == 1 -> "输入 $usr 的密码以继续"
+                    reg -> "创建一个账号以跨端同步"
+                    else -> "登录以同步规则、场景与加密配置"
+                }
+                Text(
+                    text = sub,
+                    style = WispType.body.copy(fontSize = 15.sp),
+                    color = c.mid,
+                    textAlign = TextAlign.Center,
+                )
+            }
+
+            Spacer(Modifier.height(34.dp))
+
+            // Tier 1 Action Core: Native iOS grouped surface directly on canvas (NO card-in-card!)
+            val fieldSurfaceShape = RoundedCornerShape(14.dp)
+            val surfaceBg = if (c.dark) Color(0xFF15171D) else Color.White
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(groupShape)
-                    .background(c.fieldBg)
-                    .border(0.5.dp, c.cardBorder, groupShape),
+                    .clip(fieldSurfaceShape)
+                    .background(surfaceBg)
+                    .border(0.75.dp, c.cardBorder, fieldSurfaceShape),
             ) {
-                GroupedFieldRow(
-                    value = username,
-                    onValueChange = { username = it; feedback = null },
-                    placeholder = "用户名",
-                )
-                InsetDivider(14.dp)
-                GroupedFieldRow(
-                    value = password,
-                    onValueChange = { password = it; feedback = null },
-                    placeholder = "密码",
-                    visualTransformation = PasswordVisualTransformation(),
-                )
-                if (mode == 1) {
-                    InsetDivider(14.dp)
-                    GroupedFieldRow(
-                        value = email,
-                        onValueChange = { email = it; feedback = null },
-                        placeholder = "邮箱 选填",
+                if (step == 0) {
+                    NativeInputRow(
+                        value = username,
+                        onValueChange = { username = it; feedback = null },
+                        placeholder = "用户名",
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Ascii,
+                            imeAction = ImeAction.Next,
+                        ),
+                        keyboardActions = KeyboardActions(onNext = { advanceToPassword() }),
+                        trailing = if (username.isNotEmpty()) {
+                            {
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(CircleShape)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            role = Role.Button,
+                                            onClick = { username = ""; feedback = null },
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(WispIcons.Close, contentDescription = "清除", tint = c.quiet, modifier = Modifier.size(14.dp))
+                                }
+                            }
+                        } else null,
                     )
+                } else {
+                    // Locked username row at top of unified native grouped container
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = cleanUser,
+                            style = WispType.bodyStrong,
+                            color = c.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        RowAction(
+                            text = "更改",
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                step = 0
+                                password = ""
+                                feedback = null
+                            },
+                        )
+                    }
+                }
+
+                // Apple Progressive Reveal: Password (+ optional Email on Register) expands seamlessly below hairline
+                AnimatedVisibility(
+                    visible = step == 1,
+                    enter = fadeIn(tween(200)) + expandVertically(
+                        animationSpec = spring(dampingRatio = 0.85f, stiffness = 380f),
+                    ),
+                    exit = fadeOut(tween(130)) + shrinkVertically(tween(160)),
+                ) {
+                    Column(Modifier.fillMaxWidth()) {
+                        InsetDivider(16.dp)
+                        NativeInputRow(
+                            value = password,
+                            onValueChange = { password = it; feedback = null },
+                            placeholder = if (isRegister) "设置密码  至少 8 位" else "密码",
+                            modifier = Modifier.focusRequester(passwordFocus),
+                            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                imeAction = if (isRegister) ImeAction.Next else ImeAction.Done,
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onNext = { runCatching { emailFocus.requestFocus() } },
+                                onDone = { submitCredentials() },
+                            ),
+                            trailing = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            role = Role.Button,
+                                            onClick = { showPassword = !showPassword },
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        if (showPassword) WispIcons.EyeOff else WispIcons.Eye,
+                                        contentDescription = if (showPassword) "隐藏密码" else "显示密码",
+                                        tint = c.mid,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            },
+                        )
+                        if (isRegister) {
+                            InsetDivider(16.dp)
+                            NativeInputRow(
+                                value = email,
+                                onValueChange = { email = it; feedback = null },
+                                placeholder = "邮箱 选填",
+                                modifier = Modifier.focusRequester(emailFocus),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Email,
+                                    imeAction = ImeAction.Done,
+                                ),
+                                keyboardActions = KeyboardActions(onDone = { submitCredentials() }),
+                            )
+                        }
+                    }
                 }
             }
 
-            if (!feedback.isNullOrBlank()) {
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    text = feedback!!,
-                    style = WispType.caption,
-                    color = if (feedbackIsError) c.warn else c.mid,
-                    modifier = Modifier.padding(horizontal = 2.dp),
-                )
+            // Thin 3-segment strength bar only while creating a password
+            AnimatedVisibility(visible = step == 1 && isRegister && password.isNotEmpty()) {
+                Box(Modifier.fillMaxWidth().padding(top = 10.dp)) {
+                    PasswordStrengthBar(password)
+                }
             }
 
-            Spacer(Modifier.height(14.dp))
+            // Actionable feedback message (only visible on validation or server response)
+            AnimatedVisibility(visible = !feedback.isNullOrBlank()) {
+                Text(
+                    text = feedback.orEmpty(),
+                    style = WispType.caption,
+                    color = if (feedbackIsError) c.warn else c.mid,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                )
+            }
+        }
+
+        // Bottom Thumb-Zone Action Dock (Unmistakable Primary CTA + Quiet Secondary Link)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 12.dp, bottom = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
             PrimaryButton(
-                text = if (mode == 0) "登录" else "创建账号",
+                text = when {
+                    step == 0 -> "继续"
+                    isRegister -> "创建账号"
+                    else -> "登录"
+                },
                 busy = busy,
-                enabled = username.trim().isNotEmpty() && password.isNotEmpty(),
+                enabled = if (step == 0) usernameReady else passwordReady,
                 onClick = {
-                    if (busy) return@PrimaryButton
-                    busy = true
+                    if (step == 0) advanceToPassword() else submitCredentials()
+                },
+                modifier = Modifier.heightIn(min = 52.dp),
+            )
+            Spacer(Modifier.height(6.dp))
+            LaterButton(
+                text = if (isRegister) "已有账号，直接登录" else "创建新账号",
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    isRegister = !isRegister
+                    step = 0
+                    password = ""
                     feedback = null
-                    scope.launch {
-                        val res = if (mode == 0) {
-                            graph.cloudService.login(username, password)
-                        } else {
-                            graph.cloudService.register(username, password, email)
-                        }
-                        busy = false
-                        when (res) {
-                            is CloudResult.Success -> {
-                                password = ""
-                                feedback = null
-                            }
-                            is CloudResult.Unavailable -> {
-                                feedback = res.message
-                                feedbackIsError = false
-                            }
-                            is CloudResult.Error -> {
-                                feedback = res.message
-                                feedbackIsError = true
-                            }
-                        }
-                    }
                 },
             )
         }
     }
-
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        RowAction(
-            text = if (customServerHost != null) "服务器  $customServerHost" else "自定义服务器",
-            onClick = onOpenServer,
-            color = c.mid,
-        )
-    }
 }
 
-/** Single crisp row inside an Apple-style unified grouped form container. */
+/** Crisp full-width native iOS input row inside a unified grouped field surface. */
 @Composable
-private fun GroupedFieldRow(
+private fun NativeInputRow(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
+    modifier: Modifier = Modifier,
     visualTransformation: VisualTransformation = VisualTransformation.None,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    trailing: (@Composable () -> Unit)? = null,
 ) {
     val c = LocalWispColors.current
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    Box(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 50.dp)
-            .background(if (focused) c.panel.copy(alpha = if (c.dark) 0.35f else 0.55f) else Color.Transparent)
-            .padding(horizontal = 14.dp, vertical = 13.dp),
-        contentAlignment = Alignment.CenterStart,
+            .heightIn(min = 54.dp)
+            .background(if (focused) c.accent.copy(alpha = if (c.dark) 0.06f else 0.03f) else Color.Transparent)
+            .padding(start = 16.dp, end = if (trailing != null) 10.dp else 16.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (value.isEmpty()) {
-            Text(placeholder, style = WispType.body, color = c.quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Box(
+            modifier = Modifier.weight(1f),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            if (value.isEmpty()) {
+                Text(placeholder, style = WispType.body.copy(fontSize = 16.sp), color = c.quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                interactionSource = interaction,
+                visualTransformation = visualTransformation,
+                keyboardOptions = keyboardOptions,
+                keyboardActions = keyboardActions,
+                textStyle = WispType.body.copy(fontSize = 16.sp, color = c.ink),
+                cursorBrush = SolidColor(c.accent),
+                modifier = modifier.fillMaxWidth(),
+            )
         }
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            singleLine = true,
-            interactionSource = interaction,
-            visualTransformation = visualTransformation,
-            textStyle = WispType.body.copy(color = c.ink),
-            cursorBrush = SolidColor(c.accent),
-            modifier = Modifier.fillMaxWidth(),
-        )
+        trailing?.invoke()
+    }
+}
+
+/** Restrained 3-segment cool-blue password strength cue (zero prose clutter). */
+@Composable
+private fun PasswordStrengthBar(password: String) {
+    val c = LocalWispColors.current
+    val hasLetter = password.any { it.isLetter() }
+    val hasDigit = password.any { it.isDigit() }
+    val hasSymbol = password.any { !it.isLetterOrDigit() }
+    val level = when {
+        password.length >= 12 && ((hasLetter && hasDigit) || hasSymbol) -> 3
+        password.length >= 8 && (hasLetter && hasDigit) -> 2
+        password.length >= 8 -> 1
+        else -> 0
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        for (i in 1..3) {
+            val active = i <= level
+            val barColor by animateColorAsState(
+                targetValue = when {
+                    !active -> c.track
+                    level == 1 -> Color(0xFF7BB8FF)
+                    level == 2 -> Color(0xFF389BFF)
+                    else -> c.accent
+                },
+                animationSpec = tween(180),
+                label = "strength$i",
+            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(3.dp)
+                    .clip(CircleShape)
+                    .background(barColor),
+            )
+        }
     }
 }
 
@@ -475,9 +749,7 @@ private fun GroupedFieldRow(
 private fun SignedInAccountContent(
     graph: AppGraph,
     accountState: WispAccountState,
-    customServerHost: String?,
     sheets: SheetController,
-    onOpenServer: () -> Unit,
 ) {
     val c = LocalWispColors.current
     val context = LocalContext.current
@@ -508,7 +780,7 @@ private fun SignedInAccountContent(
         AccountAvatar(username = session.username, size = 64.dp)
         Spacer(Modifier.height(12.dp))
         Text(session.username, style = WispType.heroTitle, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        val sub = session.email?.takeIf { it.isNotBlank() } ?: customServerHost
+        val sub = session.email?.takeIf { it.isNotBlank() }
         if (!sub.isNullOrBlank()) {
             Spacer(Modifier.height(3.dp))
             Text(sub, style = WispType.caption, color = c.mid, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -628,12 +900,6 @@ private fun SignedInAccountContent(
 
     Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
         WispRow(
-            title = "服务器",
-            value = customServerHost ?: "官方默认",
-            onClick = onOpenServer,
-        )
-        InsetDivider(16.dp)
-        WispRow(
             title = "退出登录",
             titleColor = c.red,
             chevron = false,
@@ -654,46 +920,6 @@ private fun SignedInAccountContent(
             onDismiss = { confirmSignOut = false },
         )
     }
-}
-
-@Composable
-private fun CloudServerSheet(
-    currentUrl: String,
-    controller: SheetController,
-    onSave: (String?) -> Unit,
-) {
-    val c = LocalWispColors.current
-    var url by remember(currentUrl) { mutableStateOf(currentUrl) }
-    var error by remember { mutableStateOf<String?>(null) }
-
-    SheetHeader(title = "云服务器", controller = controller)
-    WispTextField(
-        value = url,
-        onValueChange = { url = it; error = null },
-        label = "服务器地址",
-        placeholder = "https://cloud.example.com",
-    )
-    if (error != null) {
-        Text(error!!, style = WispType.caption, color = c.warn, modifier = Modifier.padding(start = 2.dp, top = 6.dp))
-    }
-    PrimaryButton(
-        text = "保存",
-        onClick = {
-            val trimmed = url.trim()
-            if (trimmed.isEmpty()) {
-                onSave(null)
-            } else if (WispAccountStore.normalizeServerUrl(trimmed) == null) {
-                error = "请输入有效的 HTTPS 地址"
-            } else {
-                onSave(trimmed)
-            }
-        },
-        modifier = Modifier.padding(top = 14.dp),
-    )
-    if (currentUrl.isNotBlank()) {
-        LaterButton(text = "恢复官方默认", onClick = { onSave(null) })
-    }
-    SheetHint("留空使用官方默认服务")
 }
 
 @Composable

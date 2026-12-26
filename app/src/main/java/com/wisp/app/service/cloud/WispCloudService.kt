@@ -125,7 +125,7 @@ class WispCloudService(
         .build()
 
     fun effectiveBaseUrl(): String? =
-        accountStore.current().customServerUrl ?: WispAccountStore.normalizeServerUrl(config.officialBaseUrl)
+        WispAccountStore.normalizeBaseUrl(config.officialBaseUrl)
 
     val isServiceConfigured: Boolean get() = effectiveBaseUrl() != null
 

@@ -211,10 +211,10 @@ fun WispLazyPage(
 }
 
 @Composable
-private fun PageTitleBar(
+internal fun PageTitleBar(
     title: String,
-    onBack: (() -> Unit)?,
-    actions: (@Composable RowScope.() -> Unit)?,
+    onBack: (() -> Unit)? = null,
+    actions: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val c = LocalWispColors.current
     Row(
