@@ -79,8 +79,19 @@ class NodeDiagnosticsEngine(
         checkExitAndStack: Boolean = true,
         stillCurrent: () -> Boolean = { true },
         onStep: (String) -> Unit = {},
+        onProgress: (Float, String) -> Unit = { _, _ -> },
     ): NodePerformanceSnapshot = withContext(Dispatchers.IO) {
-        onStep("测量延迟与抖动")
+        val catalog = BundledServiceCatalog.data
+        val validServices = serviceIds.distinct().mapNotNull { id ->
+            catalog.byId(id)?.takeIf { it.probeUrl.isNotBlank() }
+        }
+        val totalSteps = (if (checkExitAndStack) 2 else 1) + validServices.size
+        fun report(stepFraction: Float, label: String) {
+            onStep(label)
+            onProgress(stepFraction.coerceIn(0.05f, 1f), label)
+        }
+
+        report(0.18f / totalSteps, "测量延迟与抖动")
         val burst = measureLatencyBurst(outboundTag, samples = 3)
         if (!stillCurrent()) return@withContext NodePerformanceSnapshot(profileId, nodeId)
         if (burst.avgMs != null) {
@@ -88,6 +99,7 @@ class NodeDiagnosticsEngine(
         } else {
             qualityStore?.record(profileId, nodeId, ok = false, latencyMs = null)
         }
+        var completedSteps = 1
 
         var exit: ExitNetworkDetails? = null
         var v4: Boolean? = null
@@ -96,7 +108,7 @@ class NodeDiagnosticsEngine(
 
         if (burst.avgMs != null) {
             if (checkExitAndStack) {
-                onStep("检测出口与双栈")
+                report((completedSteps + 0.25f) / totalSteps, "检测出口与双栈")
                 coroutineScope {
                     val exitDeferred = async { fetchExitDetails(outboundTag) }
                     val v4Deferred = async { checkIpStack(outboundTag, IPV4_CHECK_URL) }
@@ -105,19 +117,20 @@ class NodeDiagnosticsEngine(
                     v4 = v4Deferred.await()
                     v6 = v6Deferred.await()
                 }
+                completedSteps += 1
             }
-            val catalog = BundledServiceCatalog.data
-            for (svcId in serviceIds.distinct()) {
-                val def = catalog.byId(svcId) ?: continue
-                if (def.probeUrl.isBlank()) continue
-                onStep("检测 ${def.name}")
-                svcMap[svcId] = probeServiceUrl(outboundTag, def.probeUrl)
+            for (def in validServices) {
+                report((completedSteps + 0.25f) / totalSteps, "检测 ${def.name}")
+                svcMap[def.id] = probeServiceUrl(outboundTag, def.probeUrl)
+                completedSteps += 1
+                report(completedSteps.toFloat() / totalSteps, "检测 ${def.name}")
             }
         } else {
             for (svcId in serviceIds.distinct()) {
                 svcMap[svcId] = ServiceProbeStatus.UNREACHABLE
             }
         }
+        report(1f, "整理检测结果")
 
         if (!stillCurrent()) return@withContext NodePerformanceSnapshot(profileId, nodeId)
         val sampledAt = clock()
@@ -173,11 +186,16 @@ class NodeDiagnosticsEngine(
         maxDurationMs: Long = DEFAULT_DOWNLOAD_MAX_MS,
         urls: List<String> = DOWNLOAD_TEST_URLS,
         onProgressMbps: (Double) -> Unit = {},
+        onProgressFraction: (Float) -> Unit = {},
     ): Double? = withContext(Dispatchers.IO) {
         val duration = maxDurationMs.coerceAtMost(DEFAULT_DOWNLOAD_MAX_MS)
-        var remaining = maxBytes.coerceAtMost(DEFAULT_DOWNLOAD_CAP_BYTES)
+        val totalCap = maxBytes.coerceAtMost(DEFAULT_DOWNLOAD_CAP_BYTES)
+        var remaining = totalCap
         if (remaining <= 0 || duration <= 0) return@withContext null
-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(duration)
+        val startWall = System.nanoTime()
+        val durationNanos = TimeUnit.MILLISECONDS.toNanos(duration).coerceAtLeast(1L)
+        val deadline = startWall + durationNanos
+        onProgressFraction(0.08f)
         // A stalled read still consumes measurement time. Never report its last burst as sustained speed.
         var partialAtDeadline: Double? = null
         val measured = withTimeoutOrNull(duration) {
@@ -217,8 +235,11 @@ class NodeDiagnosticsEngine(
                                     bytes += read
                                     val now = System.nanoTime()
                                     if (bytes >= 32 * 1024) partialAtDeadline = mbps(deadline)
-                                    if (now - lastReport >= 250_000_000L) {
+                                    if (now - lastReport >= 180_000_000L) {
                                         onProgressMbps(mbps(now))
+                                        val byteFrac = (totalCap - remaining).toFloat() / totalCap.toFloat()
+                                        val timeFrac = (now - startWall).toFloat() / durationNanos.toFloat()
+                                        onProgressFraction(maxOf(byteFrac, timeFrac).coerceIn(0.08f, 0.96f))
                                         lastReport = now
                                     }
                                 }
@@ -237,6 +258,7 @@ class NodeDiagnosticsEngine(
             }
             null
         } ?: partialAtDeadline?.takeIf { System.nanoTime() >= deadline }
+        onProgressFraction(1f)
         if (measured != null) {
             testStore.mergeUpdate(profileId, nodeId) { it.copy(downloadMbps = measured, downloadAt = clock()) }
         }

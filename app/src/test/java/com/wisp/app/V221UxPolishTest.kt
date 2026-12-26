@@ -80,7 +80,7 @@ class V221UxPolishTest {
 
         val idle = connectivityBentoDisplay(ConnectivityUiState(catalog = catalog))
         assertEquals("一键测速", idle.headline)
-        assertEquals("轻触测试节点", idle.subline)
+        assertEquals("", idle.subline)
         assertFalse(idle.running)
         assertFalse(idle.hasResult)
 

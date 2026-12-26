@@ -474,7 +474,7 @@ fun DashboardLayoutSheet(
             AppSettings.MODULE_SPEED to "网络速率",
             AppSettings.MODULE_OUTBOUND to "出站模式",
             AppSettings.MODULE_BENTO_PRIMARY to "默认代理与配置",
-            AppSettings.MODULE_BENTO_SECONDARY to "连通性与今日用量",
+            AppSettings.MODULE_BENTO_SECONDARY to "连通性测试与今日用量",
             AppSettings.MODULE_SERVICE_PROBES to "常用服务状态",
             AppSettings.MODULE_LAN_SHARE to "局域网共享",
             AppSettings.MODULE_PINNED_SERVICES to "首页快捷服务",
@@ -543,7 +543,7 @@ fun DashboardLayoutSheet(
     val detailToggles = listOf(
         AppSettings.CARD_HERO_EGRESS to "首页出口信息",
         AppSettings.CARD_PROFILE to "当前配置卡片",
-        AppSettings.CARD_CONNECTIVITY to "连通性卡片",
+        AppSettings.CARD_CONNECTIVITY to "连通性测试卡片",
         AppSettings.CARD_USAGE to "今日用量卡片",
         AppSettings.CARD_LAST_SESSION to "待机上次会话",
     )

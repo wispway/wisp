@@ -431,4 +431,14 @@ object WispIcons {
             circle(15.0f, 17.8f, 1.45f),
         )
     }
+    /** Radar sweep symbol for comprehensive node diagnostics (distinct from Gauge & Pulse). */
+    val Radar: ImageVector by lazy {
+        outline(
+            "Radar",
+            "M19.8 12 A7.8 7.8 0 1 1 12 4.2",
+            "M16.2 12 A4.2 4.2 0 1 1 12 7.8",
+            "M12 12 L18.2 5.8",
+            circle(12f, 12f, 1.15f),
+        )
+    }
 }

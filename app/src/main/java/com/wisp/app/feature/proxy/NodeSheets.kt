@@ -178,10 +178,9 @@ fun NodeDetailSheet(
     SheetPanel {
         WispRow(
             title = "节点综合检测",
-            subtitle = "延迟抖动、出口信息、双栈与服务可达性",
             value = diagSummary,
             valueColor = if (diagSnap?.avgLatencyMs != null) c.accent else c.mid,
-            leading = { RowIconBadge(WispIcons.Gauge, tint = c.accent, containerColor = c.focus) },
+            leading = { RowIconBadge(WispIcons.Radar, tint = c.accent, containerColor = c.focus) },
             onClick = {
                 if (nav != null) {
                     controller.close()
@@ -197,66 +196,73 @@ fun NodeDetailSheet(
 
     val directGroups = NodeQuickPick.directSelectGroups(profileConfig, live.id)
     val defaultGroup = NodeQuickPick.defaultSelectGroup(profileConfig)
-    // Single-node profiles do not need redundant group membership pickers when already active.
-    if (directGroups.isNotEmpty() && (!isCurrent || profileConfig.nodes.size > 1 || directGroups.size > 1)) {
+    // Current-profile nodes are already selected by tapping the node tile directly;
+    // only surface secondary manual groups (without "(默认)") or a clear cross-profile switch action.
+    if (!isCurrent && directGroups.isNotEmpty()) {
+        val targetGroup = defaultGroup?.takeIf { it in directGroups } ?: directGroups.first()
         Spacer(Modifier.height(12.dp))
         SheetPanel {
-            directGroups.forEachIndexed { i, g ->
-                if (i > 0) InsetDivider(16.dp)
-                val savedForGroup = settings.savedSelections[profileId].orEmpty()
-                val selectedId = if (!isCurrent) null else if (g.id == defaultGroup?.id) {
-                    NodeQuickPick.manualSelectedNodeId(profileConfig, state.groups, savedForGroup)
-                } else {
-                    state.groups.firstOrNull { it.tag == g.id }?.selected
+            SheetRow(
+                title = "切换并选用此节点",
+                subtitle = "切换至 $profileName",
+                onClick = {
+                    controller.open(SheetSpec("cross-pick-$profileId-${targetGroup.id}-${live.id}") { ctl ->
+                        CrossProfilePickSheet(
+                            graph = graph,
+                            target = CrossPickTarget(
+                                profileId = profileId,
+                                profileName = profileName,
+                                groupId = targetGroup.id,
+                                groupName = targetGroup.name,
+                                requireDefault = targetGroup.id == defaultGroup?.id,
+                                nodeId = live.id,
+                                nodeName = live.name,
+                                paramHash = nodeParamHash(live),
+                            ),
+                            controller = ctl,
+                        )
+                    })
+                },
+            )
+        }
+    } else if (isCurrent) {
+        val extraGroups = directGroups.filterNot { it.id == profileConfig.defaultProxy }
+        if (extraGroups.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            SheetPanel {
+                extraGroups.forEachIndexed { i, g ->
+                    if (i > 0) InsetDivider(16.dp)
+                    val savedForGroup = settings.savedSelections[profileId].orEmpty()
+                    val selectedId = state.groups.firstOrNull { it.tag == g.id }?.selected
                         ?: savedForGroup[g.id]
-                }
-                SheetRow(
-                    title = if (g.id == profileConfig.defaultProxy) "${g.name}（默认）" else g.name,
-                    subtitle = if (!isCurrent) "切换来源" else null,
-                    checked = selectedId == live.id,
-                    value = if (busyGroup == g.id) "…" else null,
-                    onClick = {
-                        if (busyGroup != null || selectedId == live.id) return@SheetRow
-                        pickError = null
-                        if (isCurrent) {
+                    SheetRow(
+                        title = g.name,
+                        checked = selectedId == live.id,
+                        value = if (busyGroup == g.id) "…" else null,
+                        onClick = {
+                            if (busyGroup != null || selectedId == live.id) return@SheetRow
+                            pickError = null
                             scope.launch {
                                 busyGroup = g.id
                                 val res = graph.controller.pickGroupMember(
-                                    MemberPick(profileId, g.id, live.id, nodeParamHash(live), requireDefault = g.id == defaultGroup?.id),
+                                    MemberPick(profileId, g.id, live.id, nodeParamHash(live), requireDefault = false),
                                 )
                                 busyGroup = null
                                 if (res is NodePickResult.Failed) pickError = res.reason
                                 else haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
-                        } else {
-                            controller.open(SheetSpec("cross-pick-$profileId-${g.id}-${live.id}") { ctl ->
-                                CrossProfilePickSheet(
-                                    graph = graph,
-                                    target = CrossPickTarget(
-                                        profileId = profileId,
-                                        profileName = profileName,
-                                        groupId = g.id,
-                                        groupName = g.name,
-                                        requireDefault = g.id == defaultGroup?.id,
-                                        nodeId = live.id,
-                                        nodeName = live.name,
-                                        paramHash = nodeParamHash(live),
-                                    ),
-                                    controller = ctl,
-                                )
-                            })
-                        }
-                    },
+                        },
+                    )
+                }
+            }
+            if (pickError != null) {
+                Text(
+                    pickError!!,
+                    style = WispType.caption,
+                    color = c.warn,
+                    modifier = Modifier.padding(start = 4.dp, top = 6.dp),
                 )
             }
-        }
-        if (pickError != null) {
-            Text(
-                pickError!!,
-                style = WispType.caption,
-                color = c.warn,
-                modifier = Modifier.padding(start = 4.dp, top = 6.dp),
-            )
         }
     }
 

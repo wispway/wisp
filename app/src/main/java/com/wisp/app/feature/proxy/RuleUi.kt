@@ -163,6 +163,23 @@ internal fun rememberAttachedResolution(
     return resolution
 }
 
+/**
+ * Clean UI target label without redundant `"默认代理 · "` concatenation (v2.2.2):
+ * For [PolicyTargetKind.DEFAULT_PROXY], displays the actual default group/node name (e.g. `"节点选择"`),
+ * falling back to `"默认代理"` only when no named default target exists.
+ */
+fun cleanPolicyTargetLabel(config: WispConfig?, target: com.wisp.core.policy.PolicyTarget): String =
+    when (target.kind) {
+        com.wisp.core.policy.PolicyTargetKind.DEFAULT_PROXY -> {
+            val actual = config?.let { c ->
+                c.groups.firstOrNull { it.id == c.defaultProxy }?.name
+                    ?: c.nodes.firstOrNull { it.id == c.defaultProxy }?.name
+            }?.trim()
+            actual?.takeIf { it.isNotEmpty() } ?: "默认代理"
+        }
+        else -> PolicyEngine.targetLabel(config, target)
+    }
+
 fun policyTargetLabel(
     config: WispConfig?,
     raw: String,
@@ -198,11 +215,11 @@ fun policyTargetLabel(
             raw == "REJECT" -> "拒绝"
             raw == PolicyTargets.PROXY || raw.isBlank() -> "默认代理"
             raw.startsWith("NODE:") -> raw.removePrefix("NODE:")
-            raw.startsWith("GROUP:") -> raw.removePrefix("GROUP:") + " · 策略组"
+            raw.startsWith("GROUP:") -> raw.removePrefix("GROUP:")
             else -> raw
         }
     }
-    return PolicyEngine.targetLabel(config, PolicyEngine.targetForRaw(config, raw))
+    return cleanPolicyTargetLabel(config, PolicyEngine.targetForRaw(config, raw))
 }
 
 data class TargetOption(val raw: String, val label: String, val sub: String? = null)

@@ -101,13 +101,14 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     var showAbout by rememberSaveable { mutableStateOf(false) }
     var showAccount by rememberSaveable { mutableStateOf(false) }
+    var showNetworkControl by rememberSaveable { mutableStateOf(false) }
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
     var showRuntime by rememberSaveable { mutableStateOf(false) }
     var showPolicyTransfer by rememberSaveable { mutableStateOf(false) }
     var showNetworkScenes by rememberSaveable { mutableStateOf(false) }
     val accountState by graph.accountStore.state.collectAsStateWithLifecycle()
     val accountAvailable = graph.cloudService.isServiceConfigured || accountState.session != null
-    val inSubPage = (showAccount && accountAvailable) || showNetworkScenes || showDiagnostics || showRuntime || showPolicyTransfer || showAbout
+    val inSubPage = (showAccount && accountAvailable) || showNetworkControl || showNetworkScenes || showDiagnostics || showRuntime || showPolicyTransfer || showAbout
     androidx.compose.runtime.DisposableEffect(inSubPage) {
         onSubPageActive(inSubPage)
         onDispose { onSubPageActive(false) }
@@ -152,14 +153,21 @@ fun SettingsScreen(
         )
         return
     }
+    if (showNetworkControl) {
+        NetworkControlScreen(
+            graph = graph,
+            settings = settings,
+            state = state,
+            sheets = sheets,
+            onOpenDiagnostics = { showDiagnostics = true },
+            onOpenPolicyTransfer = { showPolicyTransfer = true },
+            onBack = { showNetworkControl = false },
+        )
+        return
+    }
     if (showAbout) {
         AboutScreen(graph = graph) { showAbout = false }
         return
-    }
-    val scopeLabel = when (settings.perAppMode) {
-        PerAppMode.ALL -> "全部应用"
-        PerAppMode.ALLOW -> "仅选 ${settings.allowPackages.size} 个"
-        PerAppMode.DISALLOW -> "排除 ${settings.disallowPackages.size} 个"
     }
     val c = LocalWispColors.current
     WispPage(title = "设置", onBack = onBack) {
@@ -171,53 +179,13 @@ fun SettingsScreen(
             )
         }
 
-        // Surge 6-inspired top Configure card with direct inline pills (zero duplicate rows below)
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 15.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        "网络与控制",
-                        style = WispType.bodyStrong.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
-                        color = c.ink,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(scopeLabel, style = WispType.caption, color = c.mid)
-                }
-                Spacer(Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
-                ) {
-                    SettingsInlinePill(
-                        label = "代理范围",
-                        accent = true,
-                        onClick = {
-                            sheets.open(SheetSpec("settings-perapp") { ctl ->
-                                PerAppSheet(graph, settings, state.phase == com.wisp.app.service.ConnPhase.CONNECTED, ctl)
-                            })
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                    SettingsInlinePill(
-                        label = "网络诊断",
-                        accent = false,
-                        onClick = { showDiagnostics = true },
-                        modifier = Modifier.weight(1f),
-                    )
-                    SettingsInlinePill(
-                        label = "策略迁移",
-                        accent = false,
-                        onClick = { showPolicyTransfer = true },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-        }
-
-        Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
+            WispRow(
+                title = "网络与控制",
+                leading = { RowSymbol(WispIcons.Shield, tint = c.mid) },
+                onClick = { showNetworkControl = true },
+            )
+            InsetDivider(start = 52.dp)
             val sceneValue = when {
                 !sceneState.enabled -> "已关闭"
                 state.activeSceneName != null -> state.activeSceneName!!
@@ -355,31 +323,55 @@ private fun AppearanceSheet(
     )
 }
 
+/** Dedicated Network & Control subpage matching NetworkRuntimeScreen's clean scalable layout (v2.2.2). */
 @Composable
-private fun SettingsInlinePill(
-    label: String,
-    accent: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
+private fun NetworkControlScreen(
+    graph: com.wisp.app.AppGraph,
+    settings: AppSettings,
+    state: RunState,
+    sheets: SheetController,
+    onOpenDiagnostics: () -> Unit,
+    onOpenPolicyTransfer: () -> Unit,
+    onBack: () -> Unit,
 ) {
+    androidx.activity.compose.BackHandler(onBack = onBack)
     val c = LocalWispColors.current
-    val shape = RoundedCornerShape(12.dp)
-    Box(
-        modifier = modifier
-            .heightIn(min = 38.dp)
-            .clip(shape)
-            .background(if (accent) c.focus else c.tile)
-            .rowPressFeedback(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center,
+    val scopeLabel = when (settings.perAppMode) {
+        PerAppMode.ALL -> "全部"
+        PerAppMode.ALLOW -> "仅代理 ${settings.allowPackages.size} 个"
+        PerAppMode.DISALLOW -> "已排除 ${settings.disallowPackages.size} 个"
+    }
+    WispPage(
+        title = "网络与控制",
+        onBack = onBack,
     ) {
-        Text(
-            label,
-            style = WispType.caption.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
-            color = if (accent) c.accent else c.ink,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
+            WispRow(
+                title = "代理范围",
+                value = scopeLabel,
+                valueColor = if (settings.perAppMode == PerAppMode.ALL) c.mid else c.accent,
+                leading = { RowSymbol(WispIcons.Shield, tint = c.mid) },
+                onClick = {
+                    sheets.open(SheetSpec("settings-perapp") { ctl ->
+                        PerAppSheet(graph, settings, state.phase == com.wisp.app.service.ConnPhase.CONNECTED, ctl)
+                    })
+                },
+            )
+        }
+
+        Panel(padding = PaddingValues(0.dp)) {
+            WispRow(
+                title = "网络诊断",
+                leading = { RowSymbol(WispIcons.Radar, tint = c.mid) },
+                onClick = onOpenDiagnostics,
+            )
+            InsetDivider(start = 52.dp)
+            WispRow(
+                title = "策略迁移",
+                leading = { RowSymbol(WispIcons.Transfer, tint = c.mid) },
+                onClick = onOpenPolicyTransfer,
+            )
+        }
     }
 }
 
