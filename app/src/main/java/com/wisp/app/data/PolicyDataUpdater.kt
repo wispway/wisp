@@ -50,6 +50,7 @@ data class PolicyDataUiState(
     val domesticDomainsCount: Int = BundledPolicyData.data.domesticDomains.size,
     val domesticIpsCount: Int = BundledPolicyData.data.domesticIps.size,
     val adDomainsCount: Int = BundledPolicyData.data.adDomains.size,
+    val servicesCount: Int = com.wisp.core.policy.BundledServiceCatalog.data.services.size,
     val statusMessage: String? = null,
     val isError: Boolean = false,
 )
@@ -146,11 +147,15 @@ class PolicyDataUpdater(
                 lastErr = "规则数据清单不完整"
                 continue
             }
+            val namesToDownload = buildList {
+                addAll(requiredNames)
+                if (FILE_SERVICES in entriesByName) add(FILE_SERVICES)
+            }
 
             val downloaded = LinkedHashMap<String, ByteArray>()
             val hashes = LinkedHashMap<String, String>()
             var failedMsg: String? = null
-            for (name in requiredNames) {
+            for (name in namesToDownload) {
                 val spec = entriesByName[name]!!
                 val bytes = fetchBytes(spec.url, allowed)
                 if (bytes == null) {
@@ -195,6 +200,10 @@ class PolicyDataUpdater(
                 lastErr = "规则数据内容异常，已保留当前版本"
                 continue
             }
+            downloaded[FILE_SERVICES]?.toString(Charsets.UTF_8)?.let { svcJson ->
+                val minSvc = entriesByName[FILE_SERVICES]?.minEntries?.coerceAtLeast(1) ?: 5
+                com.wisp.core.policy.BundledServiceCatalog.installOverride(svcJson, minSvc)
+            }
 
             val now = clock()
             val persisted = persistOverrideLocked(manifest.version, now, downloaded, hashes)
@@ -238,8 +247,9 @@ class PolicyDataUpdater(
                 return@withLock false
             }
             _state.value = _state.value.copy(checking = true)
-            listOf(FILE_DOMESTIC_DOMAINS, FILE_DOMESTIC_IPS, FILE_AD_DOMAINS).forEach { File(dir, it).delete() }
+            listOf(FILE_DOMESTIC_DOMAINS, FILE_DOMESTIC_IPS, FILE_AD_DOMAINS, FILE_SERVICES).forEach { File(dir, it).delete() }
             BundledPolicyData.clearOverride()
+            com.wisp.core.policy.BundledServiceCatalog.clearOverride()
             activate(0L, "已恢复随包版本")
         }
     }
@@ -263,7 +273,8 @@ class PolicyDataUpdater(
         val dom = readVerified(FILE_DOMESTIC_DOMAINS) ?: return false
         val ips = readVerified(FILE_DOMESTIC_IPS) ?: return false
         val ads = readVerified(FILE_AD_DOMAINS) ?: return false
-        return BundledPolicyData.installOverride(
+        val svc = readVerified(FILE_SERVICES)
+        val ok = BundledPolicyData.installOverride(
             version = meta.version,
             domesticDomainsText = dom,
             domesticIpsText = ips,
@@ -272,6 +283,10 @@ class PolicyDataUpdater(
             minDomesticIps = 1,
             minAdDomains = 1,
         ) != null
+        if (ok && svc != null) {
+            com.wisp.core.policy.BundledServiceCatalog.installOverride(svc, minServices = 1)
+        }
+        return ok
     }
 
     private fun persistOverrideLocked(
@@ -309,6 +324,7 @@ class PolicyDataUpdater(
             domesticDomainsCount = d.domesticDomains.size,
             domesticIpsCount = d.domesticIps.size,
             adDomainsCount = d.adDomains.size,
+            servicesCount = com.wisp.core.policy.BundledServiceCatalog.data.services.size,
             statusMessage = statusMessage,
             isError = isError,
         )
@@ -321,6 +337,7 @@ class PolicyDataUpdater(
         const val FILE_DOMESTIC_DOMAINS = "domestic_domains.txt"
         const val FILE_DOMESTIC_IPS = "domestic_ips.txt"
         const val FILE_AD_DOMAINS = "ad_domains.txt"
+        const val FILE_SERVICES = "services.json"
         private const val ACTIVATION_FAILED = "规则数据已保存，当前连接未应用，请重新检查或重连"
         private const val MAX_DATASET_BYTES = 16 * 1024 * 1024
         private val sha256Regex = Regex("""^[0-9a-fA-F]{64}$""")

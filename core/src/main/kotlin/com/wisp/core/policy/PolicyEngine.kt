@@ -7,7 +7,7 @@ import com.wisp.core.model.RuleTypes
 import com.wisp.core.model.Targets
 import com.wisp.core.model.WispConfig
 
-enum class PolicyLayer { PERSONAL, CUSTOM_RULE_SET, SCENE, APP, SCHEME, ORIGINAL, TEMPORARY }
+enum class PolicyLayer { PERSONAL, CUSTOM_RULE_SET, SCENE, APP, SERVICE, SCHEME, ORIGINAL, TEMPORARY }
 
 sealed interface PolicyCondition {
     data class DomainExact(val value: String) : PolicyCondition
@@ -18,6 +18,7 @@ sealed interface PolicyCondition {
     data class GeoSite(val code: String) : PolicyCondition
     data class RuleSet(val id: String) : PolicyCondition
     data class CustomRuleSetRef(val id: String, val name: String, val format: String, val behavior: String) : PolicyCondition
+    data class ServiceRuleRef(val rules: EffectiveServiceRules) : PolicyCondition
     data class AppPackage(val packageName: String) : PolicyCondition
     data object LocalNetwork : PolicyCondition {
         // Deliberately exclude carrier NAT, documentation ranges and Fake-IP space.
@@ -102,6 +103,8 @@ object PolicyEngine {
         customRuleSets: List<CustomRuleSet> = emptyList(),
         sceneAppOverrides: Map<String, String> = emptyMap(),
         sceneName: String? = null,
+        servicePolicies: List<ServicePolicy> = emptyList(),
+        serviceCatalog: ServiceCatalogData = BundledServiceCatalog.data,
     ): EffectivePolicy {
         val normalizedScheme = Scheme.normalize(scheme)
         val warnings = mutableListOf<Diagnostic>()
@@ -322,13 +325,47 @@ object PolicyEngine {
                 )
             }
 
+        // 2.5. Service-level routing (v1.10.0): curated services mapped to domains, CIDRs, and Android apps.
+        val serviceHandledPackages = LinkedHashSet<String>()
+        for (sp in servicePolicies) {
+            if (!sp.isActive) continue
+            val def = serviceCatalog.byId(sp.serviceId) ?: continue
+            val eff = ServiceRuleResolver.resolve(def, sp)
+            val source = "服务分流「${def.name}」"
+            val resolved = resolve(sp.target, source)
+            if (appRoutingSupported) {
+                for (pkg in eff.androidPackages) {
+                    if (pkg in sceneOverriddenPackages || pkg in effectiveApps) continue
+                    serviceHandledPackages += pkg
+                    entries += PolicyEntry(
+                        layer = PolicyLayer.SERVICE,
+                        condition = PolicyCondition.AppPackage(pkg),
+                        target = resolved.target,
+                        source = source,
+                        ruleId = "svc_${def.id}",
+                        fallback = resolved.fallback,
+                    )
+                }
+            }
+            if (eff.hasNetworkRules) {
+                entries += PolicyEntry(
+                    layer = PolicyLayer.SERVICE,
+                    condition = PolicyCondition.ServiceRuleRef(eff),
+                    target = resolved.target,
+                    source = source,
+                    ruleId = "svc_${def.id}",
+                    fallback = resolved.fallback,
+                )
+            }
+        }
+
         // 3. Scheme / original rules.
         val finalTarget: PolicyTarget
         when (normalizedScheme) {
             Scheme.SMART -> {
                 if (appRoutingSupported) {
                     for ((pkg, name) in smartDirectApps) {
-                        if (pkg in effectiveApps) continue
+                        if (pkg in effectiveApps || pkg in serviceHandledPackages) continue
                         entries += PolicyEntry(
                             PolicyLayer.SCHEME, PolicyCondition.AppPackage(pkg), PolicyTarget.DIRECT,
                             "智能分流 · $name",

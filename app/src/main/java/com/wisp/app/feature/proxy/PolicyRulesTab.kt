@@ -132,8 +132,9 @@ fun RulesSection(
 
     val attachedRefs = policy.attachedNodes
     val attachedRes = rememberAttachedResolution(graph, profileId, attachedRefs)
-    val auditIssues = remember(config, policy, globalPolicy, attachedRes) {
-        if (attachedRes == null) emptyList() else PolicyAuditor.audit(config, policy, globalPolicy, attachedRes)
+    val auditIssues = remember(config, policy, globalPolicy, attachedRes, policyState.customGroups) {
+        if (attachedRes == null) emptyList()
+        else PolicyAuditor.audit(config, policy, globalPolicy, attachedRes, policyState.customGroups)
     }
     val auditSummary = remember(auditIssues) { PolicyAuditor.summaryText(auditIssues) }
 
@@ -252,23 +253,23 @@ fun RulesSection(
         }
     }
 
-    val filteredRules = remember(combinedRules, ruleQuery, config, policy.attachedNodes) {
+    val filteredRules = remember(combinedRules, ruleQuery, config, policy.attachedNodes, policyState.customGroups) {
         val q = ruleQuery.trim()
         if (q.isEmpty()) combinedRules
         else combinedRules.filter { (_, r) ->
             r.value.contains(q, ignoreCase = true) ||
                 personalTypeLabel(r.type).contains(q, ignoreCase = true) ||
-                policyTargetLabel(config, r.target, policy.attachedNodes).contains(q, ignoreCase = true)
+                policyTargetLabel(config, r.target, policy.attachedNodes, policyState.customGroups).contains(q, ignoreCase = true)
         }
     }
-    val filteredAppMatches = remember(apps, ruleQuery, appIdentities, config, policy.attachedNodes) {
+    val filteredAppMatches = remember(apps, ruleQuery, appIdentities, config, policy.attachedNodes, policyState.customGroups) {
         val q = ruleQuery.trim()
         if (q.isEmpty()) emptyList()
         else apps.entries.filter { (pkg, target) ->
             val label = appIdentities[pkg]?.label.orEmpty()
             pkg.contains(q, ignoreCase = true) ||
                 label.contains(q, ignoreCase = true) ||
-                policyTargetLabel(config, target, policy.attachedNodes).contains(q, ignoreCase = true)
+                policyTargetLabel(config, target, policy.attachedNodes, policyState.customGroups).contains(q, ignoreCase = true)
         }.sortedBy { appIdentities[it.key]?.label?.lowercase() ?: it.key }
     }
 
@@ -394,7 +395,7 @@ fun RulesSection(
                                         buildString {
                                             append(personalTypeLabel(rule.type))
                                             append(" · ")
-                                            append(policyTargetLabel(config, rule.target, policy.attachedNodes))
+                                            append(policyTargetLabel(config, rule.target, policy.attachedNodes, policyState.customGroups))
                                             if (!rule.enabled) append(" · 已停用")
                                         },
                                         style = WispType.caption,
@@ -437,7 +438,7 @@ fun RulesSection(
                         WispRow(
                             title = label,
                             subtitle = if (label != pkg) pkg else null,
-                            value = policyTargetLabel(config, target, policy.attachedNodes),
+                            value = policyTargetLabel(config, target, policy.attachedNodes, policyState.customGroups),
                             valueColor = c.accent,
                             trailing = if (appScope != null) {
                                 {
@@ -575,9 +576,19 @@ private fun PolicyQueryPanel(
     val sceneAppOverrides = preview?.sceneAppOverrides.orEmpty()
     val sceneName = if (live) state.activeSceneName else preview?.sceneName
     val attachedRes = if (live) state.activeAttachedNodes else preview?.attachedNodes ?: attachedResolution
+    val customGroupDefs = policyStateForQuery.customGroups
+    var queryCustomGroups by remember(profileId, evalConfig, customGroupDefs, live, state.activeCustomGroups) {
+        mutableStateOf(if (live) state.activeCustomGroups else com.wisp.core.policy.CustomGroupResolution())
+    }
+    LaunchedEffect(profileId, evalConfig, customGroupDefs, live) {
+        if (!live) {
+            queryCustomGroups = graph.repository.resolveCustomGroups(profileId, evalConfig, customGroupDefs)
+        }
+    }
+    val activeServicePolicies = bindings.activeServicePolicies()
     val result = remember(
         evalConfig, evalScheme, evalMode, queryPolicy, globalPolicy, ads, customSets, eff, query, queryApp,
-        applied, activeTemp, sceneAppOverrides, sceneName, attachedRes,
+        applied, activeTemp, sceneAppOverrides, sceneName, attachedRes, queryCustomGroups, activeServicePolicies,
     ) {
         if (query.isBlank()) null
         else PolicyQuery.evaluate(
@@ -595,6 +606,8 @@ private fun PolicyQueryPanel(
             sceneAppOverrides = sceneAppOverrides,
             sceneName = sceneName,
             attachedNodes = attachedRes,
+            customGroups = queryCustomGroups,
+            servicePolicies = activeServicePolicies,
         )
     }
 
@@ -875,6 +888,11 @@ private fun RulesDetailSheet(
                 }.let { if (it > 0) "$it 条" else "不可用" },
             )
         }
+        InsetDivider(16.dp)
+        SheetRow(
+            title = "服务分流目录",
+            value = "${dataState.servicesCount} 项服务",
+        )
         if (state.runtimeWarnings.isNotEmpty()) {
             InsetDivider(16.dp)
             Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {

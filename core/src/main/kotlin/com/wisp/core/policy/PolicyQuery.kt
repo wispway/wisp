@@ -47,9 +47,15 @@ object PolicyQuery {
         sceneAppOverrides: Map<String, String> = emptyMap(),
         sceneName: String? = null,
         attachedNodes: AttachedNodeResolution = AttachedNodeResolution(),
+        customGroups: CustomGroupResolution = CustomGroupResolution(),
+        servicePolicies: List<ServicePolicy> = emptyList(),
+        serviceCatalog: ServiceCatalogData = BundledServiceCatalog.data,
     ): PolicyQueryResult {
         val baseConfig = config ?: return PolicyQueryResult(error = "没有可用配置")
-        val evalConfig = AttachedNodeResolver.injectOutbounds(baseConfig, attachedNodes)
+        val evalConfig = CustomGroupResolver.injectOutbounds(
+            AttachedNodeResolver.injectOutbounds(baseConfig, attachedNodes),
+            customGroups,
+        )
         val raw = normalizeQueryHost(input.host) ?: return PolicyQueryResult(error = "请输入域名或 IP")
         val ip = parseIpAddress(raw)
         val isIp = ip != null
@@ -91,6 +97,7 @@ object PolicyQuery {
         val effective = appliedPolicy ?: PolicyEngine.build(
             evalConfig, scheme, policy, adSettings, data, settings.appRoutingSupported,
             temporaryRules, globalPolicy, customRuleSets, sceneAppOverrides, sceneName,
+            servicePolicies, serviceCatalog,
         )
 
         // 1. Ad layer: allow list only skips this layer; then custom reject, then built-in reject.
@@ -165,6 +172,16 @@ object PolicyQuery {
                 is PolicyCondition.CustomRuleSetRef -> {
                     conditions += "外部规则集「${cond.name}」依赖已缓存内容，无法离线判定"
                     continue
+                }
+                is PolicyCondition.ServiceRuleRef -> {
+                    matched = if (isIp) {
+                        cond.rules.matchesIp(ip!!)
+                    } else {
+                        cond.rules.matchesDomain(domain)
+                    }
+                    if (!matched && !isIp && cond.rules.ipCidrs.isNotEmpty() && resolved) {
+                        conditions += "实际解析若命中「${entry.source}」的 IP 段将按该服务分流"
+                    }
                 }
                 PolicyCondition.LocalNetwork -> {
                     if (!isIp) {

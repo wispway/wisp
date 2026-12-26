@@ -1,0 +1,153 @@
+{
+  "version": "2026-12-26",
+  "services": [
+    {
+      "id": "chatgpt",
+      "name": "ChatGPT",
+      "category": "AI 服务",
+      "probeUrl": "https://chatgpt.com/",
+      "domainSuffixes": ["openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com", "ai.com"],
+      "domains": ["auth0.openai.com", "api.openai.com"],
+      "androidPackages": ["com.openai.chatgpt"]
+    },
+    {
+      "id": "claude",
+      "name": "Claude",
+      "category": "AI 服务",
+      "probeUrl": "https://claude.ai/",
+      "domainSuffixes": ["anthropic.com", "claude.ai", "claudeusercontent.com"],
+      "androidPackages": ["com.anthropic.claude"]
+    },
+    {
+      "id": "gemini",
+      "name": "Gemini",
+      "category": "AI 服务",
+      "probeUrl": "https://gemini.google.com/",
+      "domainSuffixes": ["deepmind.com", "deepmind.google", "generativeai.google"],
+      "domains": ["gemini.google.com", "aistudio.google.com", "generativelanguage.googleapis.com", "bard.google.com", "makersuite.google.com"],
+      "androidPackages": ["com.google.android.apps.bard"]
+    },
+    {
+      "id": "copilot",
+      "name": "Copilot",
+      "category": "AI 服务",
+      "probeUrl": "https://copilot.microsoft.com/",
+      "domainSuffixes": ["githubcopilot.com"],
+      "domains": ["copilot.microsoft.com", "sydney.bing.com", "api.githubcopilot.com"],
+      "androidPackages": ["com.microsoft.copilot"]
+    },
+    {
+      "id": "youtube",
+      "name": "YouTube",
+      "category": "影音娱乐",
+      "probeUrl": "https://www.youtube.com/generate_204",
+      "domainSuffixes": ["youtube.com", "youtu.be", "googlevideo.com", "ytimg.com", "ggpht.com", "yt.be", "youtube-nocookie.com"],
+      "domains": ["youtubei.googleapis.com"],
+      "androidPackages": ["com.google.android.youtube"]
+    },
+    {
+      "id": "netflix",
+      "name": "Netflix",
+      "category": "影音娱乐",
+      "probeUrl": "https://www.netflix.com/title/80018499",
+      "domainSuffixes": ["netflix.com", "netflix.net", "nflxvideo.net", "nflximg.net", "nflximg.com", "nflxext.com", "nflxso.net"],
+      "androidPackages": ["com.netflix.mediaclient"]
+    },
+    {
+      "id": "spotify",
+      "name": "Spotify",
+      "category": "影音娱乐",
+      "probeUrl": "https://open.spotify.com/",
+      "domainSuffixes": ["spotify.com", "scdn.co", "spotifycdn.com", "pscdn.co", "spoti.fi"],
+      "androidPackages": ["com.spotify.music"]
+    },
+    {
+      "id": "disney",
+      "name": "Disney+",
+      "category": "影音娱乐",
+      "probeUrl": "https://www.disneyplus.com/",
+      "domainSuffixes": ["disneyplus.com", "disney-plus.net", "bamgrid.com", "dssott.com", "disneystreaming.com"],
+      "androidPackages": ["com.disney.disneyplus"]
+    },
+    {
+      "id": "tiktok",
+      "name": "TikTok",
+      "category": "影音娱乐",
+      "probeUrl": "https://www.tiktok.com/",
+      "domainSuffixes": ["tiktok.com", "tiktokv.com", "tiktokcdn.com", "tiktokcdn-us.com", "musical.ly", "byteoversea.com"],
+      "androidPackages": ["com.zhiliaoapp.musically", "com.ss.android.ugc.trill"]
+    },
+    {
+      "id": "bilibili",
+      "name": "Bilibili",
+      "category": "影音娱乐",
+      "probeUrl": "https://www.bilibili.com/",
+      "domainSuffixes": ["bilibili.com", "bilivideo.com", "bilivideo.cn", "hdslb.com", "b23.tv", "biliapi.net", "biliapi.com"],
+      "androidPackages": ["tv.danmaku.bili"]
+    },
+    {
+      "id": "telegram",
+      "name": "Telegram",
+      "category": "社交通讯",
+      "probeUrl": "https://telegram.org/",
+      "domainSuffixes": ["telegram.org", "telegram.me", "t.me", "tdesktop.com", "telegra.ph", "telesco.pe"],
+      "ipCidrs": ["91.108.4.0/22", "91.108.8.0/22", "91.108.12.0/22", "91.108.16.0/22", "91.108.56.0/22", "149.154.160.0/20"],
+      "androidPackages": ["org.telegram.messenger", "org.telegram.messenger.web"]
+    },
+    {
+      "id": "x",
+      "name": "X",
+      "category": "社交通讯",
+      "probeUrl": "https://x.com/",
+      "domainSuffixes": ["x.com", "twitter.com", "twimg.com", "t.co", "twitpic.com"],
+      "androidPackages": ["com.twitter.android"]
+    },
+    {
+      "id": "instagram",
+      "name": "Instagram",
+      "category": "社交通讯",
+      "probeUrl": "https://www.instagram.com/",
+      "domainSuffixes": ["instagram.com", "cdninstagram.com"],
+      "androidPackages": ["com.instagram.android"]
+    },
+    {
+      "id": "discord",
+      "name": "Discord",
+      "category": "社交通讯",
+      "probeUrl": "https://discord.com/",
+      "domainSuffixes": ["discord.com", "discord.gg", "discordapp.com", "discordapp.net", "discord.media", "discordstatus.com"],
+      "androidPackages": ["com.discord"]
+    },
+    {
+      "id": "github",
+      "name": "GitHub",
+      "category": "开发与办公",
+      "probeUrl": "https://github.com/",
+      "domainSuffixes": ["github.com", "githubusercontent.com", "githubassets.com", "github.io", "ghcr.io", "github.dev"],
+      "androidPackages": ["com.github.android"]
+    },
+    {
+      "id": "google",
+      "name": "Google",
+      "category": "开发与办公",
+      "probeUrl": "https://www.google.com/generate_204",
+      "domainSuffixes": ["google.com", "googleapis.com", "gstatic.com", "googleusercontent.com", "gmail.com", "gvt1.com", "gvt2.com"],
+      "androidPackages": ["com.google.android.gm", "com.google.android.apps.docs", "com.android.vending"]
+    },
+    {
+      "id": "microsoft",
+      "name": "Microsoft",
+      "category": "开发与办公",
+      "probeUrl": "https://www.microsoft.com/",
+      "domainSuffixes": ["microsoft.com", "live.com", "office.com", "office365.com", "onedrive.com", "sharepoint.com", "msftncsi.com", "windowsupdate.com"],
+      "androidPackages": ["com.microsoft.office.outlook", "com.microsoft.skydrive"]
+    },
+    {
+      "id": "apple",
+      "name": "Apple",
+      "category": "开发与办公",
+      "probeUrl": "https://www.apple.com/",
+      "domainSuffixes": ["apple.com", "icloud.com", "icloud-content.com", "mzstatic.com", "cdn-apple.com", "aaplimg.com"]
+    }
+  ]
+}

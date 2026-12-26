@@ -142,6 +142,7 @@ fun CustomRuleSetsSheet(
                 CustomRuleSetRow(
                     rs = rs,
                     config = config,
+                    customGroups = policyState.customGroups,
                     onEdit = {
                         controller.open(SheetSpec("custom-rs-edit-${rs.id}") { ctl ->
                             CustomRuleSetEditSheet(graph, profileId, config, rs, ctl)
@@ -164,12 +165,15 @@ fun CustomRuleSetsSheet(
 private fun CustomRuleSetRow(
     rs: CustomRuleSet,
     config: WispConfig,
+    customGroups: List<com.wisp.core.policy.CustomGroupDef> = emptyList(),
     onEdit: () -> Unit,
     onToggle: () -> Unit,
 ) {
     val c = LocalWispColors.current
     val host = remember(rs.url) { hostOfUrl(rs.url) ?: "远程地址" }
-    val targetLabel = remember(config, rs.target) { policyTargetLabel(config, rs.target) }
+    val targetLabel = remember(config, rs.target, customGroups) {
+        policyTargetLabel(config, rs.target, customGroups = customGroups)
+    }
     val metaLine = remember(rs, host, targetLabel) {
         buildList {
             add(targetLabel)
@@ -258,6 +262,7 @@ private fun CustomRuleSetEditSheet(
     val c = LocalWispColors.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val policyState by graph.policyStore.state.collectAsStateWithLifecycle()
     val isEdit = existing != null
 
     var name by remember(existing?.id) { mutableStateOf(existing?.name.orEmpty()) }
@@ -273,14 +278,17 @@ private fun CustomRuleSetEditSheet(
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
 
-    val targetOptions = remember(config, ruleScope) {
+    val targetOptions = remember(config, ruleScope, policyState.customGroups) {
         val base = listOf(
             Targets.DIRECT to "直连",
             PolicyTargets.PROXY to "默认代理",
             Targets.REJECT to "拒绝",
         )
-        if (ruleScope == PolicyScope.GLOBAL) base
-        else base + config.groups.map { PolicyTargets.group(it.id) to it.name }
+        val customOpts = policyState.customGroups.filter { it.enabled }.map {
+            PolicyTargets.group(it.id) to "${it.name}（自建策略组）"
+        }
+        if (ruleScope == PolicyScope.GLOBAL) base + customOpts
+        else base + customOpts + config.groups.map { PolicyTargets.group(it.id) to it.name }
     }
 
     val urlTrimmed = url.trim()
@@ -354,7 +362,7 @@ private fun CustomRuleSetEditSheet(
     SheetPanel {
         WispRow(
             title = "命中去向",
-            value = policyTargetLabel(config, target),
+            value = policyTargetLabel(config, target, customGroups = policyState.customGroups),
             valueColor = c.accent,
             chevron = !targetExpanded,
             onClick = { targetExpanded = !targetExpanded },

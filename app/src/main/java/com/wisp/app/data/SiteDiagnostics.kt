@@ -64,6 +64,8 @@ data class SiteDiagnosisContext(
     val kernelGroups: List<CoreGroup>,
     val appPackage: String? = null,
     val attachedNodes: com.wisp.core.policy.AttachedNodeResolution = com.wisp.core.policy.AttachedNodeResolution(),
+    val customGroups: com.wisp.core.policy.CustomGroupResolution = com.wisp.core.policy.CustomGroupResolution(),
+    val servicePolicies: List<com.wisp.core.policy.ServicePolicy> = emptyList(),
 )
 
 data class SiteDiagnosisReport(
@@ -220,7 +222,10 @@ object SiteDiagnostics {
         val address = parseIpAddress(host)
         val isIp = address != null
 
-        val evalConfig = com.wisp.core.policy.AttachedNodeResolver.injectOutbounds(ctx.config, ctx.attachedNodes)
+        val evalConfig = com.wisp.core.policy.CustomGroupResolver.injectOutbounds(
+            com.wisp.core.policy.AttachedNodeResolver.injectOutbounds(ctx.config, ctx.attachedNodes),
+            ctx.customGroups,
+        )
 
         // 1. Exact route evaluation (live applied policy or next-launch policy)
         val queryResult = PolicyQuery.evaluate(
@@ -238,6 +243,8 @@ object SiteDiagnostics {
             sceneAppOverrides = ctx.sceneAppOverrides,
             sceneName = ctx.sceneName,
             attachedNodes = ctx.attachedNodes,
+            customGroups = ctx.customGroups,
+            servicePolicies = ctx.servicePolicies,
         )
         // GLOBAL and out-of-scope apps can bypass the rule engine's Fake-IP guard.
         if (!queryResult.ok || (address != null && ctx.effectiveSettings.fakeIp && PolicyQuery.isFakeIp(address))) {

@@ -94,7 +94,18 @@ fun HomeScreen(
     val rawUsage by graph.usageStore.state.collectAsStateWithLifecycle()
     val usage = remember(rawUsage) { graph.usageStore.snapshot() }
     val nodePrefs by graph.nodePrefs.state.collectAsStateWithLifecycle()
+    val policyState by graph.policyStore.state.collectAsStateWithLifecycle()
+    val policyDataState by graph.policyDataUpdater.state.collectAsStateWithLifecycle()
     val nextPreview by graph.controller.nextLaunchPreview.collectAsStateWithLifecycle()
+    val serviceCatalog = remember(policyDataState.version, policyDataState.servicesCount) {
+        com.wisp.core.policy.BundledServiceCatalog.data
+    }
+    val pinnedServices = remember(policyState.servicePolicies, serviceCatalog) {
+        policyState.servicePolicies.values
+            .filter { it.pinnedOnHome }
+            .mapNotNull { sp -> serviceCatalog.byId(sp.serviceId)?.let { def -> def to sp } }
+            .take(2)
+    }
     val favCount = remember(nodePrefs) {
         nodePrefs.profiles.values.sumOf { map -> map.values.count { it.favorite } }
     }
@@ -439,6 +450,39 @@ fun HomeScreen(
                     onRefresh = { summary?.let { graph.controller.updateProfileFromUi(it.id) } },
                     onRetryResources = { summary?.let { graph.controller.retryResourcesFromUi(it.id) } },
                 )
+            }
+        }
+
+        if (pinnedServices.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            Panel(padding = PaddingValues(0.dp)) {
+                val attachedRefs = policyState.policyFor(config.id).attachedNodes
+                pinnedServices.forEachIndexed { idx, (def, sp) ->
+                    if (idx > 0) InsetDivider(start = 52.dp)
+                    val targetLbl = if (sp.isActive) {
+                        com.wisp.app.feature.proxy.policyTargetLabel(
+                            config, sp.target, attachedRefs, policyState.customGroups,
+                        )
+                    } else "跟随规则"
+                    WispRow(
+                        title = def.name,
+                        value = targetLbl,
+                        valueColor = if (sp.isActive) c.accent else c.mid,
+                        leading = { RowSymbol(WispIcons.Route, tint = c.accent) },
+                        onClick = {
+                            sheets.open(SheetSpec("home-service-${def.id}") { ctl ->
+                                com.wisp.app.feature.proxy.ServiceDetailSheet(
+                                    graph = graph,
+                                    profileId = config.id,
+                                    config = config,
+                                    def = def,
+                                    state = state,
+                                    controller = ctl,
+                                )
+                            })
+                        },
+                    )
+                }
             }
         }
     }

@@ -55,6 +55,7 @@ object Compiler {
     const val POLICY_AD_BLOCK_TAG = "policy-ad-block"
     const val POLICY_AD_ALLOW_TAG = "policy-ad-allow"
     const val CUSTOM_RULESET_TAG_PREFIX = "custom-"
+    const val SERVICE_RULESET_TAG_PREFIX = "service-"
     private const val FAKEIP_RANGE = "198.18.0.0/15"
 
     fun compile(
@@ -73,10 +74,20 @@ object Compiler {
         sceneAppOverrides: Map<String, String> = emptyMap(),
         sceneName: String? = null,
         attachedNodes: com.wisp.core.policy.AttachedNodeResolution = com.wisp.core.policy.AttachedNodeResolution(),
+        customGroups: com.wisp.core.policy.CustomGroupResolution = com.wisp.core.policy.CustomGroupResolution(),
+        servicePolicies: List<com.wisp.core.policy.ServicePolicy> = emptyList(),
+        serviceCatalog: com.wisp.core.policy.ServiceCatalogData = com.wisp.core.policy.BundledServiceCatalog.data,
     ): CompileResult {
         require(mode != ProxyMode.DIRECT) { "direct mode does not compile a config" }
-        val config = com.wisp.core.policy.AttachedNodeResolver.injectOutbounds(config, attachedNodes)
+        val config = com.wisp.core.policy.CustomGroupResolver.injectOutbounds(
+            com.wisp.core.policy.AttachedNodeResolver.injectOutbounds(config, attachedNodes),
+            customGroups,
+        )
+        val effectiveSelections = com.wisp.core.policy.CustomGroupResolver.defaultSelections(customGroups) + selections
         val warnings = mutableListOf<Diagnostic>()
+        for (warnMsg in customGroups.warnings) {
+            warnings += Diagnostic(Codes.W_POLICY_TARGET_FALLBACK, "policy.custom_groups", warnMsg)
+        }
         for (missing in attachedNodes.missing) {
             val tail = if (missing.ref.onMissing == com.wisp.core.policy.AttachedMissingPolicy.REJECT) {
                 "相关规则已按防泄漏策略拒绝连接"
@@ -123,6 +134,7 @@ object Compiler {
         val declaredRuleSets = LinkedHashSet<String>()
         val declaredCustomBinary = LinkedHashSet<String>()
         val declaredCustomSource = LinkedHashSet<String>()
+        val declaredServiceSets = LinkedHashMap<String, com.wisp.core.policy.EffectiveServiceRules>()
 
         fun tagFor(target: String): String = when (target) {
             Targets.DIRECT -> Reserved.DIRECT_OUTBOUND
@@ -133,6 +145,7 @@ object Compiler {
             PolicyEngine.build(
                 config, scheme, policy, adSettings, policyData, settings.appRoutingSupported,
                 temporaryRules, globalPolicy, customRuleSets, sceneAppOverrides, sceneName,
+                servicePolicies, serviceCatalog,
             ).also { warnings += it.warnings }
         } else null
         var useDomesticDomainsSet = false
@@ -267,6 +280,11 @@ object Compiler {
                             mapOf("rule_set" to listOf(tag))
                         }
                     }
+                    is PolicyCondition.ServiceRuleRef -> {
+                        val svcTag = "$SERVICE_RULESET_TAG_PREFIX${cond.rules.serviceId}"
+                        declaredServiceSets[svcTag] = cond.rules
+                        mapOf("rule_set" to listOf(svcTag))
+                    }
                 }
                 val target = PolicyEngine.outboundTag(entry.target, config) ?: config.defaultProxy
                 val ruleJson = policyRuleJson(fields, target, entry.port)
@@ -274,6 +292,7 @@ object Compiler {
                     is PolicyCondition.IpCidr, is PolicyCondition.GeoIp -> true
                     is PolicyCondition.RuleSet -> convertedRuleSets[cond.id]?.matchesIp == true
                     is PolicyCondition.CustomRuleSetRef -> cond.format == "srs" || convertedCustomSets[cond.id]?.matchesIp == true
+                    is PolicyCondition.ServiceRuleRef -> cond.rules.ipCidrs.isNotEmpty()
                     else -> false
                 }
                 // Kernel Lookup follows DNS rules but excludes Fake-IP. Place it before the first
@@ -353,6 +372,11 @@ object Compiler {
             ruleSetFiles["$ruleSetDirPrefix/custom-$id.json"] = converted.json.toByteArray()
             routeRuleSets += localSourceRuleSet("custom-$id", "$ruleSetDirPrefix/custom-$id.json")
         }
+        for ((tag, svcRules) in declaredServiceSets) {
+            val jsonText = serviceRuleSetJson(svcRules) ?: continue
+            ruleSetFiles["$ruleSetDirPrefix/$tag.json"] = jsonText.toByteArray()
+            routeRuleSets += localSourceRuleSet(tag, "$ruleSetDirPrefix/$tag.json")
+        }
 
         // Outbounds.
         val outbounds = mutableListOf<JsonObject>()
@@ -361,7 +385,7 @@ object Compiler {
             put("tag", Reserved.DIRECT_OUTBOUND)
         }
         for (node in config.nodes) outbounds += compileNode(node)
-        for (group in config.groups) outbounds += compileGroup(group, config, settings, selections)
+        for (group in config.groups) outbounds += compileGroup(group, config, settings, effectiveSelections)
         // Internal probe selectors: one hidden selector per concurrent probe slot so a manual
         // speed test can target a single node without changing the user's selection.
         val probeSecret = settings.probeSecret.ifBlank { "wisp-local-probe" }
@@ -506,6 +530,21 @@ object Compiler {
     private fun ipRuleSetJson(cidrs: List<String>): String {
         val rules = buildJsonArray {
             add(buildJsonObject { putJsonArray("ip_cidr") { cidrs.forEach { add(JsonPrimitive(it)) } } })
+        }
+        return buildJsonObject {
+            put("version", 1)
+            put("rules", rules)
+        }.toString()
+    }
+
+    private fun serviceRuleSetJson(svc: com.wisp.core.policy.EffectiveServiceRules): String? {
+        if (!svc.hasNetworkRules) return null
+        val rules = buildJsonArray {
+            add(buildJsonObject {
+                if (svc.domainSuffixes.isNotEmpty()) putJsonArray("domain_suffix") { svc.domainSuffixes.forEach { add(JsonPrimitive(it)) } }
+                if (svc.domains.isNotEmpty()) putJsonArray("domain") { svc.domains.forEach { add(JsonPrimitive(it)) } }
+                if (svc.ipCidrs.isNotEmpty()) putJsonArray("ip_cidr") { svc.ipCidrs.forEach { add(JsonPrimitive(it)) } }
+            })
         }
         return buildJsonObject {
             put("version", 1)

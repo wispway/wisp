@@ -87,8 +87,8 @@ fun PolicyAuditSheet(
         SheetPanel { WispLoadingRow("正在核对附加节点…") }
         return
     }
-    val issues = remember(config, profilePolicy, globalPolicy, attached) {
-        PolicyAuditor.audit(config, profilePolicy, globalPolicy, attached)
+    val issues = remember(config, profilePolicy, globalPolicy, attached, policyState.customGroups) {
+        PolicyAuditor.audit(config, profilePolicy, globalPolicy, attached, policyState.customGroups)
     }
 
     val pkgs = remember(issues) { issues.mapNotNull { it.packageName }.distinct() }
@@ -227,13 +227,13 @@ fun RuleManageSheet(
     val activeList = if (tab == 0) draftGlobal else draftProfile
     val dirty = draftGlobal != origGlobal || draftProfile != origProfile
 
-    val filtered = remember(activeList, query, config, attachedRefs) {
+    val filtered = remember(activeList, query, config, attachedRefs, policyState.customGroups) {
         val q = query.trim()
         if (q.isEmpty()) activeList
         else activeList.filter { r ->
             r.value.contains(q, ignoreCase = true) ||
                 personalTypeLabel(r.type).contains(q, ignoreCase = true) ||
-                policyTargetLabel(config, r.target, attachedRefs).contains(q, ignoreCase = true)
+                policyTargetLabel(config, r.target, attachedRefs, policyState.customGroups).contains(q, ignoreCase = true)
         }
     }
 
@@ -389,7 +389,7 @@ fun RuleManageSheet(
                                 buildString {
                                     append(personalTypeLabel(rule.type))
                                     append(" · ")
-                                    append(policyTargetLabel(config, rule.target, attachedRefs))
+                                    append(policyTargetLabel(config, rule.target, attachedRefs, policyState.customGroups))
                                     if (!rule.enabled) append(" · 已停用")
                                 },
                                 style = WispType.caption,

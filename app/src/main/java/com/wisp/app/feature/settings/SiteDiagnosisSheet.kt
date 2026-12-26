@@ -108,10 +108,13 @@ internal suspend fun AppGraph.runSiteDiagnosis(
             kernelGroups = live.kernelGroups,
             appPackage = appPackage,
             attachedNodes = live.attachedNodes,
+            customGroups = controller.state.value.activeCustomGroups,
+            servicePolicies = policyState.activeServicePolicies(),
         )
     } else {
         val preview = controller.computePreviewFor(targetProfileId) ?: return null
         val bindings = policyState.remapNodeIds(targetProfileId, preview.remappedNodeIds)
+        val previewCustomGroups = repository.resolveCustomGroups(preview.profileId, preview.config, bindings.customGroups)
         SiteDiagnosisContext(
             profileId = preview.profileId,
             config = preview.config,
@@ -132,6 +135,8 @@ internal suspend fun AppGraph.runSiteDiagnosis(
             kernelGroups = emptyList(),
             appPackage = appPackage,
             attachedNodes = preview.attachedNodes,
+            customGroups = previewCustomGroups,
+            servicePolicies = bindings.activeServicePolicies(),
         )
     }
 

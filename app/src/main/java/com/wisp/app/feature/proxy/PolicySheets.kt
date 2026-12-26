@@ -214,8 +214,11 @@ fun AppPolicySheet(
     val effectiveConfig = remember(config, attachedRes) {
         config?.let { com.wisp.core.policy.AttachedNodeResolver.injectOutbounds(it, attachedRes) }
     }
-    val options = remember(config, attachedRes) {
-        policyTargetOptions(config, includeFollow = true, includeReject = false, attachedNodes = attachedRes)
+    val options = remember(config, attachedRes, state.customGroups) {
+        policyTargetOptions(
+            config, includeFollow = true, includeReject = false,
+            attachedNodes = attachedRes, customGroups = state.customGroups,
+        )
     }
     val hasScopeRestriction = settings.perAppMode != com.wisp.core.compile.PerAppMode.ALL
 

@@ -43,13 +43,18 @@ object PolicyAuditor {
         profilePolicy: ProfilePolicy,
         globalPolicy: ProfilePolicy,
         attachedNodes: AttachedNodeResolution = AttachedNodeResolution(),
+        customGroups: List<CustomGroupDef> = emptyList(),
     ): List<PolicyAuditIssue> {
         val evalConfig = AttachedNodeResolver.injectOutbounds(config, attachedNodes)
+        val activeCustomGroupIds = customGroups.filter { it.enabled }.mapTo(HashSet()) { it.id }
         val issues = mutableListOf<PolicyAuditIssue>()
 
         fun targetMissing(raw: String): Boolean = when {
             raw.startsWith("NODE:") -> evalConfig.nodes.none { it.id == raw.removePrefix("NODE:") }
-            raw.startsWith("GROUP:") -> evalConfig.groups.none { it.id == raw.removePrefix("GROUP:") }
+            raw.startsWith("GROUP:") -> {
+                val id = raw.removePrefix("GROUP:")
+                evalConfig.groups.none { it.id == id } && id !in activeCustomGroupIds
+            }
             else -> false
         }
 
@@ -68,7 +73,7 @@ object PolicyAuditor {
             else "指向的节点或策略组已不存在，当前回退默认代理"
         }
 
-        // 1. Invalid node/group/attached-node targets in profile personal rules and app policies.
+        // 1. Invalid node/group/attached-node/custom-group targets in profile and global policies.
         for (rule in profilePolicy.personalRules) {
             if (targetMissing(rule.target)) {
                 issues += PolicyAuditIssue(
@@ -78,6 +83,34 @@ object PolicyAuditor {
                     ruleId = rule.id,
                     title = rule.value,
                     reason = missingReason(rule.target, isApp = false),
+                    fixAction = AuditFixAction.REPOINT_DEFAULT_PROXY,
+                    fixLabel = "改为默认代理",
+                )
+            }
+        }
+        for (rule in globalPolicy.personalRules) {
+            if (PolicyTargets.isCustomGroup(rule.target) && targetMissing(rule.target)) {
+                issues += PolicyAuditIssue(
+                    id = "inv-grule-${rule.id}",
+                    kind = AuditIssueKind.INVALID_TARGET,
+                    scope = PolicyScope.GLOBAL,
+                    ruleId = rule.id,
+                    title = rule.value,
+                    reason = "指向的自定义策略组已删除或停用，当前回退默认代理",
+                    fixAction = AuditFixAction.REPOINT_DEFAULT_PROXY,
+                    fixLabel = "改为默认代理",
+                )
+            }
+        }
+        for ((pkg, target) in globalPolicy.appPolicies.entries.sortedBy { it.key }) {
+            if (PolicyTargets.isCustomGroup(target) && targetMissing(target)) {
+                issues += PolicyAuditIssue(
+                    id = "inv-gapp-$pkg",
+                    kind = AuditIssueKind.INVALID_TARGET,
+                    scope = PolicyScope.GLOBAL,
+                    packageName = pkg,
+                    title = pkg,
+                    reason = "应用指向的自定义策略组已删除或停用，当前回退默认代理",
                     fixAction = AuditFixAction.REPOINT_DEFAULT_PROXY,
                     fixLabel = "改为默认代理",
                 )

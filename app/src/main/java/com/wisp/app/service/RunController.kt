@@ -122,6 +122,7 @@ class RunController(
     private val appUsageStore: com.wisp.app.data.AppUsageStore? = null,
     private val networkSceneStore: com.wisp.app.data.NetworkSceneStore? = null,
     private val nodeQualityStore: com.wisp.app.data.NodeQualityStore? = null,
+    private val nodeTestStore: com.wisp.app.data.NodeTestStore? = null,
 ) : CoreEventListener {
     private val _state = MutableStateFlow(RunState())
     val state: StateFlow<RunState> = _state.asStateFlow()
@@ -1700,10 +1701,13 @@ class RunController(
 
         override suspend fun onSourceProfileUpdated(profileId: String) {
             onAttachedSourceProfileChanged(profileId)
+            customRouting.onSourceProfileChanged(profileId)
         }
 
         override suspend fun onProfileDeleted(profileId: String) {
+            runCatching { nodeTestStore?.clearProfile(profileId) }
             onAttachedSourceProfileChanged(profileId)
+            customRouting.onSourceProfileChanged(profileId)
         }
 
         override suspend fun disconnectAndWait() = this@RunController.disconnectAndWait()
@@ -1789,6 +1793,17 @@ class RunController(
             },
         )
     }
+
+    val customRouting: com.wisp.app.service.policy.CustomRoutingCoordinator =
+        com.wisp.app.service.policy.CustomRoutingCoordinator(
+            policyStore = repository.exposePolicyStore(),
+            selectOutbound = { groupTag, memberTag -> bridge.selectOutbound(groupTag, memberTag) },
+            logStore = logStore,
+            gate = gate,
+            isConnected = { _state.value.phase == ConnPhase.CONNECTED },
+            reloadActiveSession = { applyPolicyData() },
+            activeGroupType = { gid -> _state.value.activeCustomGroups.byId(gid)?.compiledGroup?.type },
+        )
 
     private suspend fun onAttachedSourceProfileChanged(sourceProfileId: String) =
         attachedNodes.onSourceProfileChanged(sourceProfileId)
@@ -2034,9 +2049,10 @@ class RunController(
         val strategy = runCatching { groupStrategyStore?.migrateNodeIds(id, remap) }
         val policy = runCatching { repository.exposePolicyStore().migrateNodeIds(id, remap) }
         val quality = runCatching { nodeQualityStore?.migrateNodeIds(id, remap) ?: true }
+        val tests = runCatching { nodeTestStore?.migrateNodeIds(id, remap) ?: true }
         val scenes = runCatching { networkSceneStore?.migrateNodeIds(id, remap) ?: true }
         val refreshed = runCatching { if (repository.index.value.currentId == id) repository.refreshEffective() }
-        if (strategy.isFailure || refreshed.isFailure || listOf(prefs, policy, quality, scenes).any { !it.getOrDefault(false) }) {
+        if (strategy.isFailure || refreshed.isFailure || listOf(prefs, policy, quality, tests, scenes).any { !it.getOrDefault(false) }) {
             logStore.add(LogStore.LEVEL_WARN, "配置已更新，部分节点偏好未能迁移")
         }
     }

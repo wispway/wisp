@@ -140,6 +140,8 @@ data class RunState(
     /** v1.6.0: attached cross-profile nodes resolved for the active session, plus any missing-node warnings. */
     val activeAttachedNodes: AttachedNodeResolution = AttachedNodeResolution(),
     val missingAttachedNotice: String? = null,
+    /** v1.10.0: resolved autonomous cross-subscription custom strategy groups in the active session. */
+    val activeCustomGroups: com.wisp.core.policy.CustomGroupResolution = com.wisp.core.policy.CustomGroupResolution(),
 ) {
     val isPaused: Boolean get() = phase == ConnPhase.DISCONNECTED && pausedUntilMs != null
     fun policyGeneration(pkg: String?): Int? = pkg?.let { appPolicyAppliedGen[it] } ?: rulesAppliedGen
@@ -150,6 +152,7 @@ internal fun RunState.withAppliedRuntime(runtime: CompiledRuntime): RunState = c
     appliedPolicy = runtime.appliedPolicy,
     runtimeWarnings = runtime.warnings,
     activeAttachedNodes = runtime.attachedNodes,
+    activeCustomGroups = runtime.customGroups,
     missingAttachedNotice = when {
         activeMode != ProxyMode.RULE -> null
         // Keep “知道了” dismissed across unrelated edits, not across profiles or newly missing nodes.

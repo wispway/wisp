@@ -740,7 +740,7 @@ class PolicyTransactionCoordinator(
     ): String? {
         if (!PolicyTargets.isValid(target)) return "分流目标无效"
         if (scope == PolicyScope.GLOBAL && !PolicyTargets.isGlobalAllowed(target)) {
-            return "通用规则仅支持直连、默认代理或拒绝"
+            return "通用规则仅支持直连、默认代理、拒绝或自建策略组"
         }
         return when {
             target == Targets.DIRECT || target == Targets.REJECT || target == PolicyTargets.PROXY -> null
@@ -751,7 +751,9 @@ class PolicyTransactionCoordinator(
             }
             target.startsWith("GROUP:") -> {
                 val id = target.removePrefix("GROUP:")
-                if (config.groups.any { it.id == id }) null else "所选策略组已不存在，请重新选择"
+                val valid = config.groups.any { it.id == id } ||
+                    policyStore.customGroups().any { it.enabled && it.id == id }
+                if (valid) null else "所选策略组已不存在，请重新选择"
             }
             else -> "分流目标无效"
         }

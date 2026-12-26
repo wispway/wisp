@@ -50,6 +50,7 @@ class AppGraph(val app: Application) {
     val maintenanceStore = MaintenanceStore(app.filesDir)
     val nodePrefs = NodePrefsStore(app.filesDir)
     val nodeQualityStore = com.wisp.app.data.NodeQualityStore(app.filesDir)
+    val nodeTestStore = com.wisp.app.data.NodeTestStore(app.filesDir)
     val usageStore = UsageStore(app.filesDir)
     val appUsageStore = com.wisp.app.data.AppUsageStore(app.filesDir)
     val networkSceneStore = com.wisp.app.data.NetworkSceneStore(app.filesDir)
@@ -62,6 +63,12 @@ class AppGraph(val app: Application) {
     val appLabels = com.wisp.app.data.AppLabelResolver(app)
     val probeTransport = KernelProbeTransport(bridge) { settingsStore.current().probeSecret.ifBlank { "wisp-local-probe" } }
     val nodeProbe = NodeProbe(probeTransport)
+    val nodeDiagnosticsEngine = com.wisp.app.data.NodeDiagnosticsEngine(
+        probe = nodeProbe,
+        transport = probeTransport,
+        testStore = nodeTestStore,
+        qualityStore = nodeQualityStore,
+    )
     val speedTester = SpeedTester(scope, nodeProbe)
     val diagnosticsRunner = DiagnosticsRunner(AndroidDiagnosticsIo(app, nodeProbe))
     private val isolatedProbeTransport = IsolatedProbeTransport(app, scope)
@@ -80,6 +87,8 @@ class AppGraph(val app: Application) {
         kernelCheck = { json -> bridge.checkConfig(json) },
         temporaryRuleStore = temporaryRuleStore,
         customRuleSetService = customRuleSetService,
+        nodeTestStore = nodeTestStore,
+        nodeQualityStore = nodeQualityStore,
     )
     val networkEnv = com.wisp.app.service.network.AndroidNetworkEnvironment(app)
     val controller = RunController(
@@ -106,6 +115,7 @@ class AppGraph(val app: Application) {
         appUsageStore = appUsageStore,
         networkSceneStore = networkSceneStore,
         nodeQualityStore = nodeQualityStore,
+        nodeTestStore = nodeTestStore,
     )
     val updater = com.wisp.app.data.AppUpdater(
         context = app,
@@ -191,6 +201,7 @@ class AppGraph(val app: Application) {
                 runCatching { maintenanceStore.initialize() }
                 runCatching { nodePrefs.initialize() }
                 runCatching { nodeQualityStore.initialize() }
+                runCatching { nodeTestStore.initialize() }
                 runCatching { usageStore.initialize() }
                 runCatching { appUsageStore.initialize() }
                 val legacySettings = runCatching { settingsStore.current() }.getOrNull()

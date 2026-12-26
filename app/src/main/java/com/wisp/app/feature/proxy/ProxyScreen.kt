@@ -199,11 +199,17 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
         })
     }
 
-    val showGroupsTab = remember(config.groups, config.nodes.size) { shouldShowGroupsTab(config) }
+    val showGroupsTab = remember(config.groups, config.nodes.size, index.profiles.size, graph.policyStore.state.collectAsStateWithLifecycle().value.customGroups.size) {
+        shouldShowGroupsTab(config) ||
+            index.profiles.size > 1 ||
+            config.nodes.size > 1 ||
+            graph.policyStore.current().customGroups.isNotEmpty()
+    }
     val tabs = remember(showGroupsTab) {
         buildList {
             add(0 to "节点")
             if (showGroupsTab) add(1 to "策略组")
+            add(3 to "服务")
             add(2 to "规则")
         }
     }
@@ -233,6 +239,9 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
         when (activeSection) {
             1 -> item(key = "groups-section") {
                 GroupsSection(graph, config, state, sheets)
+            }
+            3 -> item(key = "services-section") {
+                ServicesSection(graph, config, profileId, state, sheets)
             }
             2 -> item(key = "rules-section") {
                 RulesSection(
@@ -611,10 +620,18 @@ private fun GroupsSection(graph: AppGraph, config: WispConfig, state: RunState, 
     val saved = currentId?.let { settings.savedSelections[it] }.orEmpty()
     val connected = state.phase == ConnPhase.CONNECTED
     val groups = remember(config.groups, config.defaultProxy) { displayGroups(config) }
+    val policyState by graph.policyStore.state.collectAsStateWithLifecycle()
+
+    CustomGroupsSection(graph = graph, config = config, state = state, sheets = sheets)
+
     if (groups.isEmpty()) {
-        HintText("当前配置没有策略组")
+        if (policyState.customGroups.isEmpty()) {
+            HintText("当前配置没有自带策略组，可在上方新建自定义策略组")
+        }
         return
     }
+
+    GroupTitle("配置策略组", top = 2.dp, bottom = 6.dp)
 
     var expandedGroupId by rememberSaveable(config.id, groups.map { it.id }) {
         mutableStateOf(if (groups.size == 1) groups.first().id else null)

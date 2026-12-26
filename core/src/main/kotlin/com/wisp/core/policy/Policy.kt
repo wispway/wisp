@@ -42,10 +42,14 @@ object PolicyTargets {
         value == com.wisp.core.model.Targets.DIRECT || value == com.wisp.core.model.Targets.REJECT ||
             value == PROXY || value.startsWith("NODE:") || value.startsWith("GROUP:")
 
-    /** Targets allowed in the cross-profile GLOBAL tier (never tied to a profile's node/group IDs). */
+    fun isCustomGroup(value: String): Boolean =
+        value.startsWith("GROUP:${CustomGroupResolver.GROUP_ID_PREFIX}") ||
+            value.startsWith(CustomGroupResolver.GROUP_ID_PREFIX)
+
+    /** Targets allowed in the cross-profile GLOBAL tier (abstract targets + autonomous cross-profile custom groups). */
     fun isGlobalAllowed(value: String): Boolean =
         value == com.wisp.core.model.Targets.DIRECT || value == com.wisp.core.model.Targets.REJECT ||
-            value == PROXY
+            value == PROXY || isCustomGroup(value)
 }
 
 @Serializable

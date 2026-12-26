@@ -166,8 +166,14 @@ fun policyTargetLabel(
     config: WispConfig?,
     raw: String,
     attachedNodes: List<AttachedNodeRef> = emptyList(),
+    customGroups: List<com.wisp.core.policy.CustomGroupDef> = emptyList(),
 ): String {
-    if (raw == APP_FOLLOW) return "跟随规则"
+    if (raw == APP_FOLLOW || raw == com.wisp.core.policy.SERVICE_FOLLOW) return "跟随规则"
+    if (PolicyTargets.isCustomGroup(raw)) {
+        val id = raw.removePrefix("GROUP:")
+        customGroups.firstOrNull { it.id == id }?.let { return it.name }
+        config?.groups?.firstOrNull { it.id == id }?.let { return it.name }
+    }
     if (raw.startsWith("NODE:${AttachedNodeResolver.OUTBOUND_PREFIX}")) {
         val tag = raw.removePrefix("NODE:")
         config?.nodes?.firstOrNull { it.id == tag }?.let { return it.name }
@@ -198,6 +204,7 @@ fun policyTargetOptions(
     includeFollow: Boolean,
     includeReject: Boolean,
     attachedNodes: AttachedNodeResolution = AttachedNodeResolution(),
+    customGroups: List<com.wisp.core.policy.CustomGroupDef> = emptyList(),
 ): List<TargetOption> {
     val out = mutableListOf<TargetOption>()
     if (includeFollow) out += TargetOption("FOLLOW", "跟随规则", "按方案与其他规则决定")
@@ -206,21 +213,32 @@ fun policyTargetOptions(
     })
     out += TargetOption("DIRECT", "直连")
     if (includeReject) out += TargetOption("REJECT", "拒绝")
+    customGroups.filter { it.enabled }.sortedWith(compareBy({ it.order }, { it.name })).forEach { cg ->
+        out += TargetOption(
+            raw = cg.policyTarget,
+            label = cg.name,
+            sub = "自建策略组  ${com.wisp.core.policy.CustomGroupStrategy.label(cg.strategy)}",
+        )
+    }
     attachedNodes.resolved.forEach { item ->
         out += TargetOption(
             raw = item.ref.policyTarget,
             label = item.sourceNodeName,
-            sub = "附加 · ${item.sourceProfileName}",
+            sub = "附加  ${item.sourceProfileName}",
         )
     }
     config?.nodes?.forEach { node ->
         // A connection detail may already carry the injected display view.
-        if (!AttachedNodeResolver.isAttachedOutboundTag(node.id)) {
+        if (!AttachedNodeResolver.isAttachedOutboundTag(node.id) &&
+            !com.wisp.core.policy.CustomGroupResolver.isCrossNodeTag(node.id)
+        ) {
             out += TargetOption(PolicyTargets.node(node.id), node.name, nodeProtocolLabel(node))
         }
     }
     config?.groups?.forEach { group ->
-        out += TargetOption(PolicyTargets.group(group.id), group.name, "策略组")
+        if (!com.wisp.core.policy.CustomGroupResolver.isCustomGroupId(group.id)) {
+            out += TargetOption(PolicyTargets.group(group.id), group.name, "策略组")
+        }
     }
     return out
 }
@@ -280,8 +298,11 @@ fun PersonalRuleSheet(
 
     val attachedRefs = policyState.policyFor(profileId).attachedNodes
     val attachedRes = rememberAttachedResolution(graph, profileId, attachedRefs) ?: AttachedNodeResolution()
-    val options = remember(config, attachedRes) {
-        policyTargetOptions(config, includeFollow = false, includeReject = true, attachedNodes = attachedRes)
+    val options = remember(config, attachedRes, policyState.customGroups) {
+        policyTargetOptions(
+            config, includeFollow = false, includeReject = true,
+            attachedNodes = attachedRes, customGroups = policyState.customGroups,
+        )
     }
     val targetRequiresProfile = !PolicyTargets.isGlobalAllowed(target)
     val effectiveScope = if (targetRequiresProfile) PolicyScope.PROFILE else ruleScope
@@ -329,7 +350,7 @@ fun PersonalRuleSheet(
                         domain = normalized,
                         ruleType = rule.type,
                         expectedRawTarget = target,
-                        expectedLabel = policyTargetLabel(config, target, attachedRefs),
+                        expectedLabel = policyTargetLabel(config, target, attachedRefs, policyState.customGroups),
                         appliedGen = appliedGen,
                     )
                 }
@@ -446,7 +467,7 @@ fun PersonalRuleSheet(
         ) {
             Text("去向", style = WispType.body, color = c.ink, modifier = Modifier.weight(1f))
             Text(
-                policyTargetLabel(config, target, attachedRefs),
+                policyTargetLabel(config, target, attachedRefs, policyState.customGroups),
                 style = WispType.value,
                 color = c.accent,
                 maxLines = 1,

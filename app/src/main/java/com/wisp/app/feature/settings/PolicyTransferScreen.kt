@@ -886,7 +886,7 @@ internal fun PolicyImportPreviewSheet(
                         shownConfig?.let {
                             val policy = after.policyFor(it.id)
                             val resolved = graph.repository.resolveAttachedNodes(it.id, policy.attachedNodes)
-                            PolicyAuditor.audit(it, policy, after.global, resolved).size
+                            PolicyAuditor.audit(it, policy, after.global, resolved, after.customGroups).size
                         } ?: 0
                     }
                     controller.close()

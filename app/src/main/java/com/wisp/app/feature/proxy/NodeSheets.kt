@@ -101,6 +101,7 @@ fun NodeDetailSheet(
     val (profileConfig, loaded) = rememberProfileConfig(graph, profileId)
     val index by graph.repository.index.collectAsStateWithLifecycle()
     val prefsState by graph.nodePrefs.state.collectAsStateWithLifecycle()
+    val testState by graph.nodeTestStore.state.collectAsStateWithLifecycle()
     val settings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = AppSettings())
     val state by graph.controller.state.collectAsStateWithLifecycle()
     val live = profileConfig?.nodes?.firstOrNull { it.id == nodeId }
@@ -142,6 +143,33 @@ fun NodeDetailSheet(
         SheetRow(title = "服务器", value = live.server)
         InsetDivider(16.dp)
         SheetRow(title = "端口", value = live.port.toString())
+    }
+
+    val diagSnap = testState.snapshots["$profileId|$nodeId"]
+    val diagSummary = remember(diagSnap) {
+        when {
+            diagSnap?.downloadMbps != null && diagSnap.avgLatencyMs != null ->
+                String.format(java.util.Locale.US, "%d ms  %.1f Mbps", diagSnap.avgLatencyMs, diagSnap.downloadMbps)
+            diagSnap?.avgLatencyMs != null -> "${diagSnap.avgLatencyMs} ms"
+            diagSnap?.downloadMbps != null -> String.format(java.util.Locale.US, "%.1f Mbps", diagSnap.downloadMbps)
+            diagSnap != null && diagSnap.lossPercent >= 100 -> "无响应"
+            else -> "未检测"
+        }
+    }
+    Spacer(Modifier.height(12.dp))
+    SheetPanel {
+        WispRow(
+            title = "节点综合检测",
+            subtitle = "延迟抖动、出口信息、双栈与服务可达性",
+            value = diagSummary,
+            valueColor = if (diagSnap?.avgLatencyMs != null) c.accent else c.mid,
+            leading = { RowIconBadge(WispIcons.Gauge, tint = c.accent, containerColor = c.focus) },
+            onClick = {
+                controller.open(SheetSpec("node-diag-$profileId-$nodeId") { ctl ->
+                    NodeDiagnosticsSheet(graph, profileId, live, live.id, ctl)
+                })
+            },
+        )
     }
 
     val directGroups = NodeQuickPick.directSelectGroups(profileConfig, live.id)

@@ -63,6 +63,7 @@ data class CompiledRuntime(
     val warnings: List<Diagnostic>,
     val appliedPolicy: EffectivePolicy?,
     val attachedNodes: com.wisp.core.policy.AttachedNodeResolution = com.wisp.core.policy.AttachedNodeResolution(),
+    val customGroups: com.wisp.core.policy.CustomGroupResolution = com.wisp.core.policy.CustomGroupResolution(),
 )
 
 internal fun List<Diagnostic>.resourceWarnings(): List<Diagnostic> = filter {
@@ -171,6 +172,8 @@ class ProfileRepository(
     private val kernelCheck: suspend (String) -> Unit,
     private val temporaryRuleStore: TemporaryRuleStore? = null,
     private val customRuleSetService: CustomRuleSetService? = null,
+    private val nodeTestStore: NodeTestStore? = null,
+    private val nodeQualityStore: NodeQualityStore? = null,
 ) {
     private val mutex = Mutex()
     private val _index = MutableStateFlow(ProfileIndex())
@@ -287,6 +290,61 @@ class ProfileRepository(
         refs: List<com.wisp.core.policy.AttachedNodeRef> = policyStore.attachedNodesFor(hostProfileId),
     ): com.wisp.core.policy.AttachedNodeResolution = withContext(Dispatchers.IO) {
         resolveAttachedNodesSync(hostProfileId, refs)
+    }
+
+    /** Loads all stored effective configs and display names for cross-subscription custom strategy groups. */
+    fun loadAllSourceConfigsSync(): Pair<Map<String, WispConfig>, Map<String, String>> {
+        val configs = LinkedHashMap<String, WispConfig>()
+        val names = LinkedHashMap<String, String>()
+        for (summary in _index.value.profiles) {
+            val raw = store.readConfig(summary.id, summary.revision) ?: continue
+            configs[summary.id] = effective(raw)
+            names[summary.id] = summary.name
+        }
+        return configs to names
+    }
+
+    suspend fun loadAllSourceConfigs(): Pair<Map<String, WispConfig>, Map<String, String>> =
+        withContext(Dispatchers.IO) { loadAllSourceConfigsSync() }
+
+    /** Resolves autonomous cross-subscription custom strategy groups live from disk and test metrics. */
+    fun resolveCustomGroupsSync(
+        hostProfileId: String,
+        hostConfig: WispConfig,
+        defs: List<com.wisp.core.policy.CustomGroupDef> = policyStore.customGroups(),
+    ): com.wisp.core.policy.CustomGroupResolution {
+        if (defs.isEmpty()) return com.wisp.core.policy.CustomGroupResolution()
+        val (sourceConfigs, sourceNames) = loadAllSourceConfigsSync()
+        val perfByKey = nodeTestStore?.allSnapshots().orEmpty()
+        val histLat = LinkedHashMap<String, Int>()
+        val histRate = LinkedHashMap<String, Float>()
+        if (nodeQualityStore != null) {
+            for (pid in sourceConfigs.keys) {
+                for ((nid, summary) in nodeQualityStore.summariesFor(pid)) {
+                    val key = "$pid|$nid"
+                    summary.medianLatencyMs?.let { histLat[key] = it }
+                    histRate[key] = summary.successRate
+                }
+            }
+        }
+        return com.wisp.core.policy.CustomGroupResolver.resolve(
+            hostProfileId = hostProfileId,
+            hostConfig = hostConfig,
+            customGroups = defs,
+            sourceConfigs = sourceConfigs,
+            sourceNames = sourceNames,
+            perfByKey = perfByKey,
+            historyLatencyByKey = histLat,
+            historySuccessRateByKey = histRate,
+        )
+    }
+
+    suspend fun resolveCustomGroups(
+        hostProfileId: String,
+        hostConfig: WispConfig,
+        defs: List<com.wisp.core.policy.CustomGroupDef> = policyStore.customGroups(),
+    ): com.wisp.core.policy.CustomGroupResolution = withContext(Dispatchers.IO) {
+        resolveCustomGroupsSync(hostProfileId, hostConfig, defs)
     }
 
     /** Finds an existing profile whose node parameter fingerprints exactly match [incomingHashes]. */
@@ -1159,6 +1217,7 @@ class ProfileRepository(
         val attachedResolution = resolveAttachedNodesSync(config.id, effectivePolicy.attachedNodes)
         val effectiveScheme = scheme ?: _index.value.profiles.firstOrNull { it.id == config.id }?.scheme
         val appliedConfig = config.withNodePrefs(nodePrefs.prefsFor(config.id).remapPrefs(remappedNodeIds))
+        val customGroupsResolution = resolveCustomGroupsSync(config.id, appliedConfig, bindings.customGroups)
         val result: CompileResult = Compiler.compile(
             config = appliedConfig,
             mode = mode,
@@ -1181,8 +1240,14 @@ class ProfileRepository(
             sceneAppOverrides = sceneAppOverrides,
             sceneName = sceneName,
             attachedNodes = attachedResolution,
+            customGroups = customGroupsResolution,
+            servicePolicies = bindings.activeServicePolicies(),
+            serviceCatalog = com.wisp.core.policy.BundledServiceCatalog.data,
         )
-        CompiledRuntime(appliedConfig, slot, result.configJson, result.ruleSetFiles, result.warnings, result.appliedPolicy, attachedResolution)
+        CompiledRuntime(
+            appliedConfig, slot, result.configJson, result.ruleSetFiles,
+            result.warnings, result.appliedPolicy, attachedResolution, customGroupsResolution,
+        )
     }
 
     fun reportFor(prepared: PreparedProfile): ImportReport = ImportReport(

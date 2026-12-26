@@ -343,6 +343,7 @@ private fun NetworkSceneEditorSheet(
         SceneAppOverridePicker(
             existing = appOverrides,
             attachedRefs = attachedRefs,
+            customGroups = policyState.customGroups.filter { it.enabled },
             onAdd = { pkg, target ->
                 appOverrides = appOverrides + (pkg to target)
                 pickingApp = false
@@ -475,9 +476,13 @@ private fun NetworkSceneEditorSheet(
         } else {
             appOverrides.entries.forEachIndexed { idx, (pkg, tgt) ->
                 if (idx > 0) InsetDivider(16.dp)
-                val lbl = when (tgt) {
-                    Targets.DIRECT -> "直连"
-                    PolicyTargets.PROXY -> "代理"
+                val lbl = when {
+                    tgt == Targets.DIRECT -> "直连"
+                    tgt == PolicyTargets.PROXY -> "代理"
+                    PolicyTargets.isCustomGroup(tgt) -> {
+                        val gid = tgt.removePrefix("GROUP:")
+                        policyState.customGroups.firstOrNull { it.id == gid }?.name ?: tgt
+                    }
                     else -> {
                         val extTag = tgt.removePrefix("NODE:")
                         attachedRefs.firstOrNull { it.outboundTag == extTag }?.let { r ->
@@ -556,6 +561,7 @@ private fun NetworkSceneEditorSheet(
 private fun SceneAppOverridePicker(
     existing: Map<String, String>,
     attachedRefs: List<com.wisp.core.policy.AttachedNodeRef> = emptyList(),
+    customGroups: List<com.wisp.core.policy.CustomGroupDef> = emptyList(),
     onAdd: (String, String) -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -582,6 +588,14 @@ private fun SceneAppOverridePicker(
     ) {
         ChoiceChip("在该场景直连", target == Targets.DIRECT, onClick = { target = Targets.DIRECT })
         ChoiceChip("在该场景代理", target == PolicyTargets.PROXY, onClick = { target = PolicyTargets.PROXY })
+        customGroups.forEach { cg ->
+            val raw = PolicyTargets.group(cg.id)
+            ChoiceChip(
+                text = cg.name,
+                selected = target == raw,
+                onClick = { target = raw },
+            )
+        }
         attachedRefs.forEach { ref ->
             val label = ref.cachedNodeName.ifBlank { ref.sourceNodeId }
             ChoiceChip(

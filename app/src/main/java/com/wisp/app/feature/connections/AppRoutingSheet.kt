@@ -237,9 +237,14 @@ internal fun AppRoutingSheet(
     var infoExpanded by rememberSaveable(packageName) { mutableStateOf(false) }
     var confirmExclude by remember { mutableStateOf(false) }
 
-    val options = remember(config, configuredRaw, attachedRes) {
-        val raw = policyTargetOptions(config, includeFollow = true, includeReject = false, attachedNodes = attachedRes)
-        if (config.nodes.size <= 1 && config.groups.size <= 1 && attachedRes.resolved.isEmpty()) {
+    val options = remember(config, configuredRaw, attachedRes, policyState.customGroups) {
+        val raw = policyTargetOptions(
+            config, includeFollow = true, includeReject = false,
+            attachedNodes = attachedRes, customGroups = policyState.customGroups,
+        )
+        if (config.nodes.size <= 1 && config.groups.size <= 1 &&
+            attachedRes.resolved.isEmpty() && policyState.customGroups.none { it.enabled }
+        ) {
             raw.filter {
                 it.raw == APP_FOLLOW || it.raw == Targets.DIRECT || it.raw == PolicyTargets.PROXY || it.raw == configuredRaw
             }
@@ -268,7 +273,7 @@ internal fun AppRoutingSheet(
                 val appliedGen = res.appliedGeneration
                 if (appliedGen != null) {
                     val expectedRaw = raw ?: "FOLLOW"
-                    val expectedLbl = if (raw == null) "跟随规则" else com.wisp.app.feature.proxy.policyTargetLabel(displayConfig, raw, attachedRefs)
+                    val expectedLbl = if (raw == null) "跟随规则" else com.wisp.app.feature.proxy.policyTargetLabel(displayConfig, raw, attachedRefs, policyState.customGroups)
                     graph.controller.verificationTracker.watchApp(
                         profileId = targetProfileId,
                         packageName = packageName,
