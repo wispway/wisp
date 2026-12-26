@@ -1,19 +1,29 @@
 package com.wisp.core.compile
 
+import com.wisp.core.model.Group
+import com.wisp.core.model.GroupType
 import com.wisp.core.model.Node
+import com.wisp.core.model.NodeTypes
 import com.wisp.core.model.Reserved
+import com.wisp.core.model.Targets
+import com.wisp.core.model.WispConfig
 import com.wisp.core.util.NetUtil
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
-import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 
 /** One unique outbound in the isolated probe process (tag already namespaces equivalence hash). */
-data class ProbeOutboundSpec(val tag: String, val node: Node)
+data class ProbeOutboundSpec(val tag: String, val node: Node, val source: ProbeSource? = null)
+
+/** Shared within a profile snapshot. Only transitively referenced relays go into the probe process. */
+class ProbeSource(config: WispConfig, val selections: Map<String, String>) {
+    val nodes = config.nodes.associateBy { it.id }
+    val groups = config.groups.associateBy { it.id }
+}
 
 /**
  * Compiles a standalone, non-TUN sing-box config used ONLY inside the dedicated `:probe` process
@@ -38,8 +48,37 @@ object ProbeCompiler {
 
         val memberTags = outbounds.map { it.tag }.distinct()
         val selectorMembers = memberTags.ifEmpty { listOf(Reserved.DIRECT_OUTBOUND) }
-        val wgEndpoints = outbounds.filter { it.node.type == com.wisp.core.model.NodeTypes.WIREGUARD }
-        val regularOutbounds = outbounds.filterNot { it.node.type == com.wisp.core.model.NodeTypes.WIREGUARD }
+        val nodes = mutableListOf<Node>()
+        val groups = mutableListOf<Group>()
+        for ((index, batch) in outbounds.groupBy { it.source }.entries.withIndex()) {
+            val (source, specs) = batch
+            val pending = ArrayDeque<String>()
+            val seen = mutableSetOf<String>()
+            fun relayTag(id: String): String {
+                if (id == Targets.DIRECT) return id
+                if (seen.add(id)) pending.addLast(id)
+                return "relay_${index}_$id"
+            }
+            for (spec in specs) {
+                nodes += spec.node.copy(id = spec.tag, detour = spec.node.detour?.let(::relayTag))
+            }
+            while (pending.isNotEmpty()) {
+                val id = pending.removeFirst()
+                val relay = source?.nodes?.get(id)
+                if (relay != null) {
+                    nodes += relay.copy(id = relayTag(id), detour = relay.detour?.let(::relayTag))
+                } else {
+                    val group = requireNotNull(source?.groups?.get(id)) { "测速缺少前置代理" }
+                    // A manual selector needs only its selected relay; URL tests need every candidate.
+                    val members = if (group.type == GroupType.SELECT) {
+                        val selected = source.selections[id]?.takeIf { it in group.members } ?: group.members.first()
+                        listOf(selected)
+                    } else group.members
+                    groups += group.copy(id = relayTag(id), members = members.map(::relayTag))
+                }
+            }
+        }
+        val (wgEndpoints, regularOutbounds) = nodes.partition { it.type == NodeTypes.WIREGUARD }
 
         val root = buildJsonObject {
             put("log", buildJsonObject {
@@ -74,7 +113,7 @@ object ProbeCompiler {
             }
             if (wgEndpoints.isNotEmpty()) {
                 putJsonArray("endpoints") {
-                    for (spec in wgEndpoints) add(Compiler.compileWireGuardEndpoint(spec.node, spec.tag))
+                    for (node in wgEndpoints) add(Compiler.compileWireGuardEndpoint(node))
                 }
             }
             putJsonArray("outbounds") {
@@ -82,7 +121,8 @@ object ProbeCompiler {
                     put("type", "direct")
                     put("tag", Reserved.DIRECT_OUTBOUND)
                 })
-                for (spec in regularOutbounds) add(Compiler.compileNode(spec.node, spec.tag))
+                for (node in regularOutbounds) add(Compiler.compileNode(node))
+                for (group in groups) add(Compiler.compileGroup(group, emptyMap()))
                 for (slot in 0 until ProbeSpec.SLOT_COUNT) {
                     add(buildJsonObject {
                         put("type", "selector")

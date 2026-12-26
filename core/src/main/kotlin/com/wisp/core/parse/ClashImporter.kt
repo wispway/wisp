@@ -130,15 +130,16 @@ object ClashImporter {
         var proxyIndex = 0
 
         fun addNode(node: Node, where: String, dialerProxy: String? = null) {
-            val identity = ParseUtil.nodeIdentity(node)
+            val identityNode = node.copy(detour = dialerProxy?.takeUnless { it.equals("DIRECT", ignoreCase = true) })
+            val identity = ParseUtil.nodeIdentity(identityNode)
             if (!identities.add(identity)) {
                 warn(warnings, Codes.W_IMPORT_DUPLICATE, where, "重复节点「${node.name}」已跳过")
                 return
             }
-            val id = ParseUtil.newNodeId(node, usedNodeIds, warnings, where)
+            val id = ParseUtil.newNodeId(identityNode, usedNodeIds, warnings, where)
             val identified = node.copy(id = id)
             nodes += identified
-            if (!dialerProxy.isNullOrBlank()) pendingDialerByNodeId[id] = dialerProxy
+            identityNode.detour?.let { pendingDialerByNodeId[id] = it }
             if (nameToNode.containsKey(identified.name)) {
                 warn(warnings, Codes.W_IMPORT_DUPLICATE, where, "节点名称「${identified.name}」重复，同名引用将取首个")
             } else {
@@ -195,7 +196,7 @@ object ClashImporter {
                 val map = asMap(entry) ?: continue
                 val node = parseProxy(map, where, warnings) ?: continue
                 val before = nameToNode.size
-                addNode(node, where)
+                addNode(node, where, asString(map["dialer-proxy"])?.trim()?.ifBlank { null })
                 if (nameToNode.size > before) names += node.name
             }
             providerNodes[pname] = names
@@ -312,7 +313,10 @@ object ClashImporter {
                 val rawDialer = pendingDialerByNodeId[n.id] ?: continue
                 val targetId = nameToNode[rawDialer] ?: groupIds[rawDialer]
                 if (targetId == null || targetId == n.id) {
-                    warn(warnings, Codes.W_IMPORT_FIELD_IGNORED, "proxies.${n.name}", "前置代理「$rawDialer」无效或自环，已忽略 dialer-proxy")
+                    return ParseOutcome.fail(
+                        listOf(Diagnostic(Codes.E_VALIDATE_002, "proxies.${n.name}.dialer-proxy", "前置代理不存在或指向自身", Diagnostic.SEV_ERROR)),
+                        warnings,
+                    )
                 } else {
                     nodes[i] = n.copy(detour = targetId)
                 }

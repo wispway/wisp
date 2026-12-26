@@ -150,21 +150,28 @@ object Validator {
                 }
             }
         }
-        // Cycle check.
-        val visiting = mutableSetOf<String>()
-        val visited = mutableSetOf<String>()
-        fun hasCycle(id: String): Boolean {
-            if (id in visited) return false
-            if (!visiting.add(id)) return true
-            val g = groupMap[id]
-            if (g != null) {
-                for (m in g.members) if (m in groupMap && hasCycle(m)) return true
-            }
-            visiting.remove(id)
-            visited.add(id)
-            return false
+        // Selectors and detours share one dependency graph. Use an iterative pass even for long chains.
+        val edges = mutableMapOf<String, List<String>>()
+        config.groups.forEach { group -> edges[group.id] = group.members.filter { it != Targets.DIRECT } }
+        config.nodes.forEachIndexed { index, node ->
+            val relay = node.detour ?: return@forEachIndexed
+            if (relay !in nodeIds && relay !in groupIds) {
+                err(Codes.E_VALIDATE_002, "nodes[$index].detour", "前置代理不存在")
+            } else edges[node.id] = listOf(relay)
         }
-        if (config.groups.any { hasCycle(it.id) }) err(Codes.E_VALIDATE_003, "groups", "策略组存在循环引用")
+        val incoming = edges.keys.associateWith { 0 }.toMutableMap()
+        for (targets in edges.values) for (target in targets) {
+            if (target in edges) incoming[target] = incoming.getValue(target) + 1
+        }
+        val ready = ArrayDeque(incoming.filterValues { it == 0 }.keys)
+        while (ready.isNotEmpty()) {
+            for (target in edges.getValue(ready.removeFirst())) {
+                val count = incoming[target] ?: continue
+                incoming[target] = count - 1
+                if (count == 1) ready.addLast(target)
+            }
+        }
+        if (incoming.values.any { it > 0 }) err(Codes.E_VALIDATE_003, "groups", "策略组或前置代理存在循环引用")
         // default_proxy validation.
         val dp = config.defaultProxy
         val dpGroup = groupMap[dp]

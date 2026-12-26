@@ -241,9 +241,9 @@ fun WispTopIconButton(
 @Composable
 fun WispLatencyBadge(
     delayMs: Int?,
+    modifier: Modifier = Modifier,
     down: Boolean = false,
     testing: Boolean = false,
-    modifier: Modifier = Modifier,
 ) {
     val c = LocalWispColors.current
     when {

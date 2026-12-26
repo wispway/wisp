@@ -111,7 +111,8 @@ class ConnectivityTester(
             catalog = fresh,
             // Finished node results are tied to effective parameters, not subscription metadata.
             results = prev.results.filter { (key, state) ->
-                key in fresh.entryKeys && (state !is SpeedState.Testing || key.profileId in unchanged)
+                key in fresh.entryKeys && (state !is SpeedState.Testing || key.profileId in unchanged) &&
+                    prev.catalog.relayConnections[key] == fresh.relayConnections[key]
             },
             addresses = prev.addresses.filterKeys { it in unchanged },
         )
@@ -271,7 +272,7 @@ class ConnectivityTester(
     }
 
     private suspend fun testBatch(id: Long, batch: List<List<ProbeCatalogEntry>>) {
-        val outbounds = batch.map { group -> group.first().let { ProbeOutboundSpec(it.outboundTag, it.node) } }
+        val outbounds = batch.map { group -> group.first().outboundSpec() }
         val signature = sha256Hex(batch.joinToString("|") { it.first().connectionHash })
         val configured = try {
             withTimeoutOrNull(CONFIGURE_TIMEOUT_MS) {

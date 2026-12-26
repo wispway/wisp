@@ -448,7 +448,7 @@ object Compiler {
             if (node.type == NodeTypes.WIREGUARD) endpoints += compileWireGuardEndpoint(node)
             else outbounds += compileNode(node)
         }
-        for (group in config.groups) outbounds += compileGroup(group, config, settings, effectiveSelections)
+        for (group in config.groups) outbounds += compileGroup(group, effectiveSelections)
         // Internal probe selectors: one hidden selector per concurrent probe slot so a manual
         // speed test can target a single node (or proxy chain) without changing user selection.
         val probeTargets = (config.nodes.map { it.id } + proxyChains.exitGroups.map { it.id }).distinct()
@@ -878,8 +878,8 @@ object Compiler {
         }
     }
 
-    private fun compileGroup(
-        group: Group, config: WispConfig, settings: EffectiveSettings,
+    internal fun compileGroup(
+        group: Group,
         selections: Map<String, String>,
     ): JsonObject = buildJsonObject {
         val type = if (group.type == GroupType.URL_TEST) "urltest" else "selector"

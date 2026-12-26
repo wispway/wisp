@@ -32,18 +32,25 @@ keyPassword=<key-password>
 $env:JAVA_HOME = 'C:\Program Files\Eclipse Adoptium\jdk-21.0.12.101-hotspot'
 $env:Path = "$env:JAVA_HOME\bin;$env:Path"
 
-.\gradlew.bat --offline --no-daemon --max-workers=4 -PwispRequireReleaseSigning `
-  :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleRelease --console=plain
+.\gradlew.bat --offline --no-daemon --max-workers=4 -PwispRequireReleaseSigning -PwispAbiSplits `
+  :core:test :app:testDebugUnitTest :app:lintDebug :app:lintVitalRelease :app:assembleRelease --console=plain
 ```
 
-构建后核验发布包（包名、版本号、仅 `arm64-v8a`、正式证书 v2/v3 签名与 SHA-256）：
+构建后逐包核验包名、版本、单一架构和正式证书 v2/v3 签名；签名证书 SHA-256 必须与上一正式版一致。
 
 ```powershell
-$apk = 'app\build\outputs\apk\release\app-release.apk'
-apksigner verify --verbose --print-certs $apk
-aapt2 dump badging $apk
-Get-FileHash $apk -Algorithm SHA256
+$tools = Join-Path $env:ANDROID_HOME 'build-tools/35.0.0'
+foreach ($abi in 'arm64-v8a', 'armeabi-v7a', 'x86_64') {
+    $apk = "app/build/outputs/apk/release/app-$abi-release.apk"
+    & "$tools/apksigner.bat" verify --verbose --print-certs $apk
+    if ($LASTEXITCODE) { throw "签名校验失败：$abi" }
+    & "$tools/aapt2.exe" dump badging $apk | Select-String '^(package|native-code):'
+    if ($LASTEXITCODE) { throw "包信息读取失败：$abi" }
+    Get-FileHash $apk -Algorithm SHA256
+}
 ```
+
+附件命名为 `Wisp-<版本>-<ABI>.apk`，同时发布 `SHA256SUMS-<版本>.txt`（每行小写散列、两个空格、附件文件名）。先核对草稿附件，再公开发布。未指定 `-PwispAbiSplits` 时默认仅生成 `arm64-v8a` 的 `app-release.apk`。
 
 ## 3. 从测试版迁移到 v1.0.0 正式签名（仅需一次）
 

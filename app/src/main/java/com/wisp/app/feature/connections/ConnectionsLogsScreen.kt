@@ -118,19 +118,15 @@ fun ConnectionsLogsScreen(
     graph: AppGraph,
     state: RunState,
     sheets: SheetController,
-    initialSection: Int = 0, // 0 连接, 1 统计, 2 日志
-    sectionNonce: Long = 0L,
+    topSection: Int, // 0 连接, 1 统计, 2 日志
+    onSelectTopSection: (Int) -> Unit,
 ) {
-    var topSection by rememberSaveable { mutableIntStateOf(initialSection.coerceIn(0, 2)) }
-    LaunchedEffect(sectionNonce) {
-        if (sectionNonce > 0L) topSection = initialSection.coerceIn(0, 2)
-    }
     ActivityLazyPage(
         graph = graph,
         state = state,
         sheets = sheets,
         topSection = topSection,
-        onSelectTopSection = { topSection = it },
+        onSelectTopSection = onSelectTopSection,
     )
 }
 

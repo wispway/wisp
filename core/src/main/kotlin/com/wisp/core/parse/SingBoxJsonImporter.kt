@@ -105,19 +105,21 @@ object SingBoxJsonImporter {
                 return@forEachIndexed
             }
             val parsed = parseWireGuardEndpoint(obj, tag, where, warnings) ?: return@forEachIndexed
-            val identity = ParseUtil.nodeIdentity(parsed)
+            val detour = str(obj, "detour")?.trim()?.ifBlank { null }
+            val identityNode = parsed.copy(detour = detour)
+            val identity = ParseUtil.nodeIdentity(identityNode)
             val existing = nodeByIdentity[identity]
             if (existing != null) {
                 if (tag.isNotEmpty()) targets[tag] = existing
                 warnings += Diagnostic(Codes.W_IMPORT_DUPLICATE, where, "重复节点「${parsed.name}」已跳过")
                 return@forEachIndexed
             }
-            val id = ParseUtil.newNodeId(parsed, usedNodeIds, warnings, where)
+            val id = ParseUtil.newNodeId(identityNode, usedNodeIds, warnings, where)
             nodeByIdentity[identity] = id
             val withId = parsed.copy(id = id)
             nodes += withId
             if (tag.isNotEmpty()) targets[tag] = id
-            str(obj, "detour")?.trim()?.takeIf { it.isNotEmpty() }?.let { pendingDetourByNodeId[id] = it }
+            if (detour != null) pendingDetourByNodeId[id] = detour
         }
 
         outbounds.forEachIndexed { idx, el ->
@@ -147,19 +149,21 @@ object SingBoxJsonImporter {
                 }
                 else -> {
                     val parsed = parseNodeOutbound(obj, type, tag, where, warnings) ?: return@forEachIndexed
-                    val identity = ParseUtil.nodeIdentity(parsed)
+                    val detour = str(obj, "detour")?.trim()?.ifBlank { null }
+                    val identityNode = parsed.copy(detour = detour)
+                    val identity = ParseUtil.nodeIdentity(identityNode)
                     val existing = nodeByIdentity[identity]
                     if (existing != null) {
                         if (tag.isNotEmpty()) targets[tag] = existing
                         warnings += Diagnostic(Codes.W_IMPORT_DUPLICATE, where, "重复节点「${parsed.name}」已跳过")
                         return@forEachIndexed
                     }
-                    val id = ParseUtil.newNodeId(parsed, usedNodeIds, warnings, where)
+                    val id = ParseUtil.newNodeId(identityNode, usedNodeIds, warnings, where)
                     nodeByIdentity[identity] = id
                     val withId = parsed.copy(id = id)
                     nodes += withId
                     if (tag.isNotEmpty()) targets[tag] = id
-                    str(obj, "detour")?.trim()?.takeIf { it.isNotEmpty() }?.let { pendingDetourByNodeId[id] = it }
+                    if (detour != null) pendingDetourByNodeId[id] = detour
                 }
             }
         }
@@ -201,7 +205,7 @@ object SingBoxJsonImporter {
             )
         }
 
-        // Resolve node detours safely (skipping self-loops or non-proxy targets).
+        // Resolve forward references only after both node and group tags are known.
         if (pendingDetourByNodeId.isNotEmpty()) {
             for (i in nodes.indices) {
                 val n = nodes[i]
@@ -209,8 +213,11 @@ object SingBoxJsonImporter {
                 val resolved = resolveTarget(rawDetour)
                 if (resolved != null && resolved != n.id && resolved != Targets.DIRECT && resolved != Targets.REJECT) {
                     nodes[i] = n.copy(detour = resolved)
-                } else {
-                    warnings += Diagnostic(Codes.W_IMPORT_FIELD_IGNORED, "outbounds.${n.name}", "前置 detour「$rawDetour」无效，已忽略")
+                } else if (resolved != Targets.DIRECT) {
+                    return ParseOutcome.fail(
+                        listOf(Diagnostic(Codes.E_VALIDATE_002, "outbounds.${n.name}.detour", "前置代理不存在、重名或指向无效目标", Diagnostic.SEV_ERROR)),
+                        warnings,
+                    )
                 }
             }
         }
@@ -271,12 +278,16 @@ object SingBoxJsonImporter {
             }
             val fmt = when (rawFormat) {
                 "binary", "srs" -> RuleSet.FORMAT_SRS
-                "source", "json", "" -> RuleSet.FORMAT_JSON
+                "source", "json" -> RuleSet.FORMAT_JSON
+                "" -> if (url.substringBefore('?').substringBefore('#').endsWith(".srs", ignoreCase = true)) {
+                    RuleSet.FORMAT_SRS
+                } else RuleSet.FORMAT_JSON
                 else -> {
                     warnings += Diagnostic(Codes.W_IMPORT_PROVIDER_UNSUPPORTED, where, "规则集「$tag」格式 $rawFormat 不受支持，已跳过")
                     return@forEachIndexed
                 }
             }
+            if (tag in ruleSetTagToId) return routeError("$where.tag", "规则集标签重复")
             val base = Hashing.shortId("rs_", tag)
             var id = base
             var n = 2

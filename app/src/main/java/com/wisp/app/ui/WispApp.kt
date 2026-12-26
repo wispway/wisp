@@ -44,7 +44,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -109,7 +108,6 @@ fun WispApp(graph: AppGraph) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var proxySection by rememberSaveable { mutableIntStateOf(0) }
     var activitySection by rememberSaveable { mutableIntStateOf(0) }
-    var activitySectionNonce by remember { mutableLongStateOf(0L) }
     var pendingImport by remember { mutableStateOf<ImportKind?>(null) }
 
     val profileScope = rememberCoroutineScope()
@@ -233,7 +231,6 @@ fun WispApp(graph: AppGraph) {
                         onOpenSettings = { navigator.push(AppRoute.Settings) },
                         onOpenConnections = { sec ->
                             activitySection = sec
-                            activitySectionNonce = System.nanoTime()
                             tab = 3
                         },
                         onOpenProxy = { showGroups ->
@@ -272,7 +269,8 @@ fun WispApp(graph: AppGraph) {
                         config = config,
                         state = state,
                         sheets = sheetController,
-                        initialSection = proxySection,
+                        section = proxySection,
+                        onSectionChange = { proxySection = it },
                     )
                     2 -> RoutingScreen(
                         graph = graph,
@@ -285,8 +283,8 @@ fun WispApp(graph: AppGraph) {
                         graph = graph,
                         state = state,
                         sheets = sheetController,
-                        initialSection = activitySection,
-                        sectionNonce = activitySectionNonce,
+                        topSection = activitySection,
+                        onSelectTopSection = { activitySection = it },
                     )
                 }
             }
@@ -303,7 +301,6 @@ fun WispApp(graph: AppGraph) {
                     BottomBar(
                         tab = tab,
                         onSelect = { next ->
-                            if (next == 1 && tab != 1) proxySection = 0
                             tab = next
                         },
                     )
@@ -479,7 +476,6 @@ fun WispApp(graph: AppGraph) {
                                                     ctl.close()
                                                     navigator.pop()
                                                     activitySection = 0
-                                                    activitySectionNonce = System.nanoTime()
                                                     tab = 3
                                                 },
                                                 onOpenApp = { pkg ->

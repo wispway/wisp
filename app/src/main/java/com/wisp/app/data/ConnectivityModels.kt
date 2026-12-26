@@ -1,6 +1,7 @@
 package com.wisp.app.data
 
 import com.wisp.core.compile.ProbeOutboundSpec
+import com.wisp.core.compile.ProbeSource
 import com.wisp.core.model.Node
 import kotlinx.serialization.json.Json
 import java.security.MessageDigest
@@ -15,7 +16,10 @@ data class ProbeCatalogEntry(
     val outboundTag: String,
     val connectionHash: String,
     val node: Node,
-)
+    val source: ProbeSource? = null,
+) {
+    fun outboundSpec() = ProbeOutboundSpec(outboundTag, node, source)
+}
 
 data class ProbeSourceGroup(
     val profileId: String,
@@ -35,6 +39,9 @@ data class ProbeCatalog(
 ) {
     val entries: List<ProbeCatalogEntry> by lazy { sources.flatMap { it.entries } }
     val entryKeys: Set<ProbeNodeKey> by lazy { entries.map { it.key }.toSet() }
+    val relayConnections by lazy {
+        entries.asSequence().filter { it.node.detour != null }.associate { it.key to it.connectionHash }
+    }
     val subscriptions: List<ProbeSourceGroup> by lazy { sources.filter { it.isSubscription } }
 
     private val bySource by lazy { sources.associate { src -> src.profileId to src.entries.associateBy { it.key.nodeId } } }
@@ -48,7 +55,7 @@ data class ProbeCatalog(
     fun outboundsFor(keys: Set<ProbeNodeKey>): List<ProbeOutboundSpec> = entries
         .filter { it.key in keys }
         .distinctBy { it.connectionHash }
-        .map { ProbeOutboundSpec(it.outboundTag, it.node) }
+        .map { it.outboundSpec() }
 
     companion object {
         val EMPTY = ProbeCatalog(emptyList(), 0L)
@@ -152,15 +159,23 @@ fun buildProbeCatalog(
     profiles: List<ProfileSummary>,
     configsById: Map<String, com.wisp.core.model.WispConfig>,
     capturedAtMs: Long,
+    selections: Map<String, Map<String, String>> = emptyMap(),
 ): ProbeCatalog {
     val groups = profiles.mapNotNull { summary ->
         val config = configsById[summary.id] ?: return@mapNotNull null
+        val source = if (config.nodes.any { it.detour != null }) {
+            ProbeSource(config, selections[summary.id].orEmpty())
+        } else null
+        val scopeHash = source?.let { sha256Hex("${summary.id}|${summary.revision}|${it.selections.toSortedMap()}") }
         val entries = config.nodes.map { node ->
             val hash = nodeParamHash(node)
+            // A group ID can name different relays in different profiles or revisions.
+            val connection = if (node.detour == null) hash else sha256Hex("$scopeHash|$hash")
             ProbeCatalogEntry(
                 key = ProbeNodeKey(summary.id, node.id, hash),
-                outboundTag = connectionOutboundTag(hash),
-                connectionHash = hash,
+                outboundTag = connectionOutboundTag(connection),
+                connectionHash = connection,
+                source = if (node.detour != null) source else null,
                 node = node,
             )
         }

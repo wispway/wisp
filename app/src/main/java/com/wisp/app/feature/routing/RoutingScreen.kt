@@ -73,7 +73,6 @@ fun RoutingScreen(
     state: RunState,
     settings: AppSettings,
     sheets: SheetController,
-    initialSection: Int = 0, // 0 服务, 1 规则, 2 应用
 ) {
     val c = LocalWispColors.current
     val nav = LocalRouteNavigator.current
@@ -86,10 +85,7 @@ fun RoutingScreen(
         return
     }
 
-    var segment by rememberSaveable(config.id) { mutableIntStateOf(initialSection.coerceIn(0, 2)) }
-    LaunchedEffect(initialSection) {
-        if (initialSection in 0..2) segment = initialSection
-    }
+    var segment by rememberSaveable(config.id) { mutableIntStateOf(0) }
 
     WispPage(
         title = "分流",

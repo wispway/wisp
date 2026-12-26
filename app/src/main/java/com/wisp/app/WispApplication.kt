@@ -34,6 +34,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
@@ -167,14 +168,17 @@ class AppGraph(val app: Application) {
                     val loaded = repository.loadProfile(summary.id)
                     if (loaded != null) configs[summary.id] = loaded.config
                 }
-                buildProbeCatalog(summaries, configs, System.currentTimeMillis())
+                buildProbeCatalog(summaries, configs, System.currentTimeMillis(), settingsStore.current().savedSelections)
             }
         },
         probe = isolatedProbe,
         session = isolatedProbeTransport,
         addressChecker = { url -> http.checkSubscriptionAddress(url) },
         networkEnv = networkEnv,
-        catalogChanges = merge(repository.index, nodePrefs.state),
+        catalogChanges = merge(
+            repository.index, nodePrefs.state,
+            settingsStore.flow.map { it.savedSelections }.distinctUntilChanged(),
+        ),
         onNodeMeasured = { profileId, nodeId, ok, latencyMs ->
             scope.launch { nodeQualityStore.record(profileId, nodeId, ok, latencyMs) }
         },

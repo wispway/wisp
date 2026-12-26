@@ -112,7 +112,8 @@ fun ProxyScreen(
     config: WispConfig?,
     state: RunState,
     sheets: SheetController,
-    initialSection: Int = 0, // 0 = 策略组, 1 = 全部节点
+    section: Int, // 0 = 策略组, 1 = 全部节点
+    onSectionChange: (Int) -> Unit,
 ) {
     val c = LocalWispColors.current
     val scope = rememberCoroutineScope()
@@ -147,10 +148,7 @@ fun ProxyScreen(
             policyUiState.proxyChains.isNotEmpty()
     }
 
-    var segment by rememberSaveable(config.id) {
-        mutableIntStateOf(if (showGroupsTab) initialSection.coerceIn(0, 1) else 1)
-    }
-    val activeSection = if (showGroupsTab) segment else 1 // 0 策略组, 1 全部节点
+    val activeSection = if (showGroupsTab) section.coerceIn(0, 1) else 1
 
     val view: DefaultProxyView = remember(config, state.groups, settings.savedSelections) {
         DefaultProxyResolver.view(config, state.groups, settings.savedSelections[config.id].orEmpty())
@@ -273,7 +271,7 @@ fun ProxyScreen(
                 WispSegment(
                     options = listOf("策略组", "全部节点"),
                     selectedIndex = activeSection,
-                    onSelect = { segment = it },
+                    onSelect = onSectionChange,
                     modifier = Modifier.padding(bottom = 12.dp),
                 )
             }
@@ -293,7 +291,7 @@ fun ProxyScreen(
                                     DefaultProxyPicker(graph, config.id, ctl)
                                 })
                             } else if (showGroupsTab) {
-                                segment = 0
+                                onSectionChange(0)
                             }
                         })
                     }

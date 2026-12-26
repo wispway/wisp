@@ -9,7 +9,14 @@ import com.wisp.app.data.SpeedState
 import com.wisp.app.data.TestTarget
 import com.wisp.app.data.buildProbeCatalog
 import com.wisp.app.data.nodeParamHash
+import com.wisp.core.compile.ProbeCompiler
 import com.wisp.core.compile.ProbeOutboundSpec
+import com.wisp.core.model.Group
+import com.wisp.core.model.GroupType
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import com.wisp.core.model.Node
 import com.wisp.core.model.NodeParams
 import com.wisp.core.model.NodeTypes
@@ -541,4 +548,28 @@ class ConnectivityTesterTest {
             st.catalog.entries.firstOrNull { it.key.profileId == profileId && it.key.nodeId == nodeId }?.key
     }
 
+    @Test
+    fun isolatedExitProbesKeepOnlyReachableRelaysAndScopeSameNamedGroupsByProfile() {
+        fun source(id: String, port: Int) = summary(id, id) to cfg(
+            id, node("n_relay", port), node("n_exit", 9000).copy(detour = "g_front"), node("n_unused", 7777),
+        ).copy(groups = listOf(Group("g_front", "Front", GroupType.SELECT, listOf("n_unused", "n_relay"))))
+        val sources = listOf(source("p1", 1200), source("p2", 1300))
+        val catalog = buildProbeCatalog(
+            sources.map { it.first }, sources.associate { it.first.id to it.second }, 1_000L,
+            selections = sources.associate { it.first.id to mapOf("g_front" to "n_relay") },
+        )
+        val keys = catalog.entryKeys.filterTo(mutableSetOf()) { it.nodeId == "n_exit" }
+        val specs = catalog.outboundsFor(keys)
+        val config = ProbeCompiler.compile(specs, listOf(41001, 41002, 41003, 41004), "probe-test")
+        val out = Json.parseToJsonElement(config).jsonObject.getValue("outbounds").jsonArray
+            .map { it.jsonObject }.associateBy { it.getValue("tag").jsonPrimitive.content }
+        assertEquals(2, specs.size)
+        val ports = specs.map { spec ->
+            val front = out.getValue(spec.tag).getValue("detour").jsonPrimitive.content
+            val relay = out.getValue(front).getValue("outbounds").jsonArray.single().jsonPrimitive.content
+            out.getValue(relay).getValue("server_port").jsonPrimitive.content
+        }
+        assertEquals(listOf("1200", "1300"), ports)
+        assertFalse(out.values.any { it["server_port"]?.jsonPrimitive?.content == "7777" })
+    }
 }

@@ -257,6 +257,14 @@ object Normalizer {
             kind = ResourceKind.GEOSITE, key = "cn",
             url = ResourceUrls.geosite("cn"),
         )
+        val byId = config.ruleSets.associateBy { it.id }
+        fun addRuleSet(id: String) {
+            val rs = byId[id] ?: return
+            needs["ruleset:$id"] = ResourceNeed(
+                kind = ResourceKind.RULE_SET, key = rs.id, url = rs.url,
+                format = rs.format, behavior = rs.behavior, ruleSetId = rs.id, displayName = rs.name.ifBlank { null },
+            )
+        }
         for (r in config.rules) {
             when (r.type) {
                 RuleTypes.GEOIP -> {
@@ -271,13 +279,9 @@ object Normalizer {
                         kind = ResourceKind.GEOSITE, key = code, url = ResourceUrls.geosite(code),
                     )
                 }
-                RuleTypes.RULE_SET -> {
-                    val id = r.value ?: continue
-                    val rs = config.ruleSets.firstOrNull { it.id == id } ?: continue
-                    needs["ruleset:$id"] = ResourceNeed(
-                        kind = ResourceKind.RULE_SET, key = rs.id, url = rs.url,
-                        format = rs.format, behavior = rs.behavior, ruleSetId = rs.id, displayName = rs.name.ifBlank { null },
-                    )
+                RuleTypes.RULE_SET -> r.value?.let(::addRuleSet)
+                RuleTypes.COMPOSITE -> r.composite?.let {
+                    com.wisp.core.policy.CompositeRuleHelper.referencedRuleSetIds(it).forEach(::addRuleSet)
                 }
             }
         }

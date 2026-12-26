@@ -14,6 +14,8 @@ import java.util.Base64
 object ShareLinkEncoder {
 
     fun encode(node: Node): String? {
+        // A single-node URI cannot represent a required relay or selector.
+        if (node.detour != null) return null
         if (node.server.isBlank() || node.port !in 1..65535) return null
         return when (node.type) {
             NodeTypes.VLESS -> encodeVless(node)

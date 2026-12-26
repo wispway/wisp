@@ -89,7 +89,9 @@ object ParseUtil {
             rest = rest.substring(0, q)
         }
         var path = ""
-        val slash = rest.indexOf('/')
+        // Some WireGuard clients leave Base64 slashes in the key before the authority delimiter.
+        val pathStart = if (scheme == "wg" || scheme == "wireguard") rest.lastIndexOf('@') + 1 else 0
+        val slash = rest.indexOf('/', startIndex = pathStart)
         if (slash >= 0) {
             path = rest.substring(slash)
             rest = rest.substring(0, slash)
@@ -138,22 +140,26 @@ object ParseUtil {
         val p = node.params
         val tls = node.tls
         val t = node.transport
-        return listOf(
+        val base = listOf(
             node.type, node.server.lowercase(), node.port.toString(),
             p.method ?: "", p.username ?: "", p.password ?: "", p.uuid ?: "", p.alterId?.toString() ?: "",
             p.security ?: "", p.flow ?: "", p.plugin ?: "", p.pluginOpts ?: "",
             p.obfs?.let { "${it.type}:${it.password}" } ?: "",
             p.upMbps?.toString() ?: "", p.downMbps?.toString() ?: "",
-            p.serverPorts?.joinToString(",") ?: "", p.hopInterval ?: "",
             p.congestionControl ?: "", p.udpRelayMode ?: "",
+            tls?.let { "tls:${it.enabled}:${it.sni ?: ""}:${it.insecure ?: false}:${it.alpn?.joinToString(",") ?: ""}:${it.fingerprint ?: ""}:${it.reality?.let { r -> "${r.publicKey}:${r.shortId ?: ""}" } ?: ""}" } ?: "tls:null",
+            t?.let { "tr:${it.type}:${it.path ?: ""}:${it.host ?: ""}:${it.headers?.toSortedMap()?.toString() ?: ""}:${it.serviceName ?: ""}" } ?: "tr:tcp",
+        ).joinToString("|")
+        // Empty extension fields must not change IDs stored by v1.11 and earlier.
+        val extension = listOf(
+            p.serverPorts?.joinToString(",") ?: "", p.hopInterval ?: "",
             p.privateKey ?: "", p.peerPublicKey ?: "", p.preSharedKey ?: "",
             p.localAddress?.joinToString(",") ?: "",
             p.reserved?.joinToString(",") ?: "", p.mtu?.toString() ?: "",
             p.idleSessionCheckInterval ?: "", p.idleSessionTimeout ?: "", p.minIdleSession?.toString() ?: "",
             node.detour ?: "",
-            tls?.let { "tls:${it.enabled}:${it.sni ?: ""}:${it.insecure ?: false}:${it.alpn?.joinToString(",") ?: ""}:${it.fingerprint ?: ""}:${it.reality?.let { r -> "${r.publicKey}:${r.shortId ?: ""}" } ?: ""}" } ?: "tls:null",
-            t?.let { "tr:${it.type}:${it.path ?: ""}:${it.host ?: ""}:${it.headers?.toSortedMap()?.toString() ?: ""}:${it.serviceName ?: ""}" } ?: "tr:tcp",
-        ).joinToString("|")
+        )
+        return if (extension.all { it.isEmpty() }) base else base + "|v2|" + extension.joinToString("|")
     }
 
     fun newNodeId(node: Node, usedIds: MutableSet<String>, warnings: MutableList<com.wisp.core.model.Diagnostic>, where: String): String {
