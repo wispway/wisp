@@ -338,39 +338,21 @@ internal fun WispHeroStatusCard(
                             color = statusPillFg,
                         )
                     }
-                    if (liveEgress != null) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(c.neutralBg)
-                                .rowPressFeedback(onClick = onOpenEgress)
-                                .padding(horizontal = 7.dp, vertical = 2.5.dp),
-                        ) {
-                            Text(
-                                liveEgress.shortCode,
-                                style = WispType.mono.copy(
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = 0.6.sp,
-                                    lineHeight = 14.sp,
-                                ),
-                                color = c.ink,
-                            )
-                        }
-                    }
                     if (displayLatencyMs > 0) {
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(if (displayLatencyMs < 220) c.successBg else c.focus)
-                                .padding(horizontal = 7.dp, vertical = 2.5.dp),
-                        ) {
-                            Text(
-                                "$displayLatencyMs ms",
-                                style = WispType.badge.copy(fontSize = 10.5.sp),
-                                color = if (displayLatencyMs < 220) c.success else c.accent,
-                            )
+                        val msColor = when {
+                            displayLatencyMs < 220 -> c.success
+                            displayLatencyMs < 450 -> c.accent
+                            else -> c.warn
                         }
+                        Text(
+                            "$displayLatencyMs ms",
+                            style = WispType.caption.copy(
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = msColor,
+                            maxLines = 1,
+                        )
                     }
                     if (paused) {
                         Text(
@@ -401,16 +383,40 @@ internal fun WispHeroStatusCard(
                         color = c.ink,
                         maxLines = 1,
                     )
-                    liveEgress != null -> Text(
-                        liveEgress.ip,
-                        style = WispType.rate.copy(fontSize = 22.sp, letterSpacing = (-0.45).sp),
-                        color = c.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    liveEgress != null -> Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .rowPressFeedback(onClick = onOpenEgress),
-                    )
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            liveEgress.ip,
+                            style = WispType.rate.copy(fontSize = 22.sp, letterSpacing = (-0.45).sp),
+                            color = c.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(c.neutralBg)
+                                .padding(horizontal = 7.dp, vertical = 2.5.dp),
+                        ) {
+                            Text(
+                                liveEgress.shortCode,
+                                style = WispType.mono.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.6.sp,
+                                    lineHeight = 14.sp,
+                                ),
+                                color = c.ink,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                     live -> Text(
                         formatDurationHms(elapsedMs),
                         style = WispType.rate.copy(fontSize = 24.sp),
