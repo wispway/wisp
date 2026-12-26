@@ -8,9 +8,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
@@ -113,3 +120,86 @@ fun TrafficGraph(
 }
 
 private const val CAPACITY = 48
+
+/**
+ * Smooth cubic-Bezier gradient area sparkline for Wisp 2.1's dual Upload / Download tiles.
+ * Renders a serene hairline curve when idle (`maxVal == 0`) and fluidly scales on live traffic.
+ */
+@Composable
+fun SmoothSparkline(
+    samples: List<Long?>,
+    color: Color,
+    modifier: Modifier = Modifier,
+    height: Dp = 36.dp,
+) {
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height),
+    ) {
+        val w = size.width
+        val h = size.height
+        val count = 24
+        val values = FloatArray(count) { i ->
+            val idx = samples.size - count + i
+            if (idx in samples.indices) (samples[idx] ?: 0L).coerceAtLeast(0L).toFloat() else 0f
+        }
+        val peak = values.maxOrNull()?.coerceAtLeast(0f) ?: 0f
+        val topPad = 4.dp.toPx()
+        val bottomPad = 2.dp.toPx()
+        val usableH = (h - topPad - bottomPad).coerceAtLeast(2f)
+        val baselineY = h - bottomPad
+
+        if (peak <= 0f) {
+            drawLine(
+                color = color.copy(alpha = 0.24f),
+                start = Offset(0f, baselineY - 1.dp.toPx()),
+                end = Offset(w, baselineY - 1.dp.toPx()),
+                strokeWidth = 1.4.dp.toPx(),
+                cap = StrokeCap.Round,
+            )
+            return@Canvas
+        }
+
+        val stepX = w / (count - 1).coerceAtLeast(1).toFloat()
+        val pts = Array(count) { i ->
+            val norm = (values[i] / peak).coerceIn(0f, 1f)
+            Offset(i * stepX, baselineY - norm * usableH)
+        }
+
+        val strokePath = Path().apply {
+            moveTo(pts[0].x, pts[0].y)
+            for (i in 0 until count - 1) {
+                val p0 = pts[i]
+                val p1 = pts[i + 1]
+                val midX = (p0.x + p1.x) / 2f
+                cubicTo(midX, p0.y, midX, p1.y, p1.x, p1.y)
+            }
+        }
+
+        val fillPath = Path().apply {
+            addPath(strokePath)
+            lineTo(w, h)
+            lineTo(0f, h)
+            close()
+        }
+
+        drawPath(
+            path = fillPath,
+            brush = Brush.verticalGradient(
+                colors = listOf(color.copy(alpha = 0.24f), color.copy(alpha = 0.02f)),
+                startY = topPad,
+                endY = h,
+            ),
+        )
+        drawPath(
+            path = strokePath,
+            color = color,
+            style = Stroke(
+                width = 1.8.dp.toPx(),
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+            ),
+        )
+    }
+}

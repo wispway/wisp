@@ -84,6 +84,7 @@ data class AppSettings(
         const val CARD_PROFILE = "profile"
         const val CARD_PINNED_SERVICES = "pinned_services"
         const val CARD_LAST_SESSION = "last_session"
+        const val CARD_HERO_EGRESS = "hero_egress"
         val LOG_LEVELS = listOf("trace", "debug", "info", "warn", "error")
         val DIRECT_DNS_PRESETS = listOf(
             "阿里 DNS" to "223.5.5.5",
