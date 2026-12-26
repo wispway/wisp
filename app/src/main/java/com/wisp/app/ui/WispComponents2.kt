@@ -12,6 +12,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,15 +41,27 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -57,6 +70,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 
 /**
  * Tactile morphing Start/Stop primary action anchored in the docked bottom navigation bar (v2.0.1):
@@ -384,6 +398,185 @@ fun WispFullScreenEditorScaffold(
                     .padding(horizontal = pad, vertical = 12.dp),
             ) {
                 bottomBar()
+            }
+        }
+    }
+}
+
+/**
+ * Reusable vertical drag-to-reorder panel for bottom sheets (v2.2.1):
+ * - Attaches `detectVerticalDragGestures` strictly to the 6-dot `⋮⋮` drag handle so normal sheet
+ *   scrolling never collides with reordering.
+ * - Provides tactile haptics on lift and every slot swap, subtle lift scale/elevation, live
+ *   neighbor swapping, and commits the reordered list cleanly on release.
+ */
+@Composable
+fun <T> WispDraggableReorderPanel(
+    items: List<T>,
+    keyOf: (T) -> Any,
+    onCommitOrder: (List<T>) -> Unit,
+    modifier: Modifier = Modifier,
+    onDragStart: ((T) -> Unit)? = null,
+    rowContent: @Composable (item: T, isDragging: Boolean, dragHandle: @Composable () -> Unit) -> Unit,
+) {
+    val c = LocalWispColors.current
+    val anims = LocalWispAnimationsEnabled.current
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val fallbackRowPx = with(density) { 54.dp.toPx() }
+
+    var working by remember { mutableStateOf(items) }
+    var draggingKey by remember { mutableStateOf<Any?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    val rowHeights = remember { mutableStateMapOf<Any, Int>() }
+
+    val latestItems by rememberUpdatedState(items)
+    val latestCommit by rememberUpdatedState(onCommitOrder)
+    val latestDragStart by rememberUpdatedState(onDragStart)
+
+    LaunchedEffect(items) {
+        if (draggingKey == null) {
+            working = items
+        }
+    }
+
+    val draggingIndex = remember(working, draggingKey) {
+        if (draggingKey == null) -1 else working.indexOfFirst { keyOf(it) == draggingKey }
+    }
+
+    SheetPanel(modifier = modifier) {
+        working.forEachIndexed { idx, item ->
+            val itemKey = keyOf(item)
+            key(itemKey) {
+                val isDragging = draggingKey == itemKey
+                val hideDivider = idx == 0 || isDragging || (draggingIndex >= 0 && idx - 1 == draggingIndex)
+                val liftScale by animateFloatAsState(
+                    targetValue = if (isDragging) 1.018f else 1f,
+                    animationSpec = wispSpringSpec(anims, stiffness = 560f, dampingRatio = 0.85f),
+                    label = "dragLiftScale",
+                )
+                val dragBg by animateColorAsState(
+                    targetValue = if (isDragging) c.focus else Color.Transparent,
+                    animationSpec = tween(effectiveMotionMs(140, anims)),
+                    label = "dragRowBg",
+                )
+                val dragBorder by animateColorAsState(
+                    targetValue = if (isDragging) c.accent.copy(alpha = 0.28f) else Color.Transparent,
+                    animationSpec = tween(effectiveMotionMs(140, anims)),
+                    label = "dragRowBorder",
+                )
+
+                val dragHandle: @Composable () -> Unit = {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 40.dp, height = 48.dp)
+                            .semantics { contentDescription = "按住拖动排序" }
+                            .pointerInput(itemKey) {
+                                detectVerticalDragGestures(
+                                    onDragStart = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        draggingKey = itemKey
+                                        dragOffsetY = 0f
+                                        val started = working.firstOrNull { keyOf(it) == itemKey }
+                                        if (started != null) latestDragStart?.invoke(started)
+                                    },
+                                    onVerticalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        if (draggingKey != itemKey) return@detectVerticalDragGestures
+                                        dragOffsetY += dragAmount
+                                        var currentIdx = working.indexOfFirst { keyOf(it) == itemKey }
+                                        if (currentIdx < 0) return@detectVerticalDragGestures
+
+                                        while (dragOffsetY > 0f && currentIdx < working.lastIndex) {
+                                            val nextKey = keyOf(working[currentIdx + 1])
+                                            val nextH = (rowHeights[nextKey]?.toFloat() ?: fallbackRowPx).coerceAtLeast(1f)
+                                            if (dragOffsetY > nextH * 0.50f) {
+                                                val swapped = working.toMutableList().apply {
+                                                    val moved = removeAt(currentIdx)
+                                                    add(currentIdx + 1, moved)
+                                                }
+                                                working = swapped
+                                                dragOffsetY -= nextH
+                                                currentIdx += 1
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            } else {
+                                                break
+                                            }
+                                        }
+                                        while (dragOffsetY < 0f && currentIdx > 0) {
+                                            val prevKey = keyOf(working[currentIdx - 1])
+                                            val prevH = (rowHeights[prevKey]?.toFloat() ?: fallbackRowPx).coerceAtLeast(1f)
+                                            if (dragOffsetY < -prevH * 0.50f) {
+                                                val swapped = working.toMutableList().apply {
+                                                    val moved = removeAt(currentIdx)
+                                                    add(currentIdx - 1, moved)
+                                                }
+                                                working = swapped
+                                                dragOffsetY += prevH
+                                                currentIdx -= 1
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            } else {
+                                                break
+                                            }
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        val committed = working.toList()
+                                        draggingKey = null
+                                        dragOffsetY = 0f
+                                        if (committed != latestItems) {
+                                            latestCommit(committed)
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        val committed = working.toList()
+                                        draggingKey = null
+                                        dragOffsetY = 0f
+                                        if (committed != latestItems) {
+                                            latestCommit(committed)
+                                        }
+                                    },
+                                )
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            WispIcons.DragHandle,
+                            contentDescription = null,
+                            tint = if (isDragging) c.accent else c.quiet,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .zIndex(if (isDragging) 1f else 0f)
+                        .onSizeChanged { rowHeights[itemKey] = it.height }
+                        .graphicsLayer {
+                            val clampedY = when {
+                                !isDragging -> 0f
+                                idx == 0 && dragOffsetY < 0f -> dragOffsetY.coerceAtLeast(-fallbackRowPx * 0.22f)
+                                idx == working.lastIndex && dragOffsetY > 0f -> dragOffsetY.coerceAtMost(fallbackRowPx * 0.22f)
+                                else -> dragOffsetY
+                            }
+                            translationY = clampedY
+                            scaleX = liftScale
+                            scaleY = liftScale
+                            shadowElevation = if (isDragging) 12.dp.toPx() else 0f
+                            shape = RoundedCornerShape(14.dp)
+                            clip = isDragging
+                        }
+                        .background(dragBg)
+                        .then(
+                            if (isDragging) Modifier.border(0.6.dp, dragBorder, RoundedCornerShape(14.dp))
+                            else Modifier,
+                        ),
+                ) {
+                    if (!hideDivider) InsetDivider(48.dp)
+                    rowContent(item, isDragging, dragHandle)
+                }
             }
         }
     }

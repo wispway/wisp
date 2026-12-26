@@ -153,6 +153,7 @@ internal fun WispHeroStatusCard(
     onCancelPause: () -> Unit,
     onOpenEgress: () -> Unit,
     onOpenConnections: () -> Unit,
+    onOpenPause: (() -> Unit)? = null,
 ) {
     val c = LocalWispColors.current
     val anims = LocalWispAnimationsEnabled.current
@@ -327,6 +328,16 @@ internal fun WispHeroStatusCard(
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(statusPillBg)
+                            .then(
+                                if (live && !paused && onOpenPause != null) {
+                                    Modifier.rowPressFeedback(
+                                        onClick = onOpenPause,
+                                        stateDescription = "临时暂停",
+                                    )
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .padding(horizontal = 9.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -530,6 +541,7 @@ internal fun WispHeroStatusCard(
                 busy = busy,
                 paused = paused,
                 onClick = onToggleConnection,
+                onLongClick = if (live && !paused) onOpenPause else null,
             )
         }
     }
@@ -562,6 +574,7 @@ private fun WispHeroActionButton(
     busy: Boolean,
     paused: Boolean,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val c = LocalWispColors.current
     val haptic = LocalHapticFeedback.current
@@ -626,6 +639,12 @@ private fun WispHeroActionButton(
         onClick = {
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             onClick()
+        },
+        onLongClick = onLongClick?.let { cb ->
+            {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                cb()
+            }
         },
         role = Role.Button,
         stateDescription = labelText,
@@ -744,6 +763,8 @@ private fun WispHeroActionButton(
 
 /**
  * Dual-sparkline Network Speed Card inspired by FlClash's calm recessed Upload/Download tiles.
+ * Shows a subtle warm-up breathing shimmer while awaiting the first live sample after connect
+ * (zero idle animations once samples arrive or while disconnected).
  */
 @Composable
 internal fun WispNetworkSpeedCard(
@@ -752,8 +773,27 @@ internal fun WispNetworkSpeedCard(
     live: Boolean,
     connections: Int,
     onOpenActivity: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val c = LocalWispColors.current
+    val anims = LocalWispAnimationsEnabled.current
+    val warmingUp = live && traffic.up.all { it == null } && traffic.down.all { it == null }
+    val shimmerAlpha = if (warmingUp && anims) {
+        val inf = rememberInfiniteTransition(label = "speedWarmup")
+        val a by inf.animateFloat(
+            initialValue = 0.36f,
+            targetValue = 0.86f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 820, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "speedWarmupAlpha",
+        )
+        a
+    } else {
+        0.60f
+    }
+
     val (upNum, upUnit) = TrafficHistory.formatRate((if (live) traffic.latestUp else null) ?: 0L)
     val (dnNum, dnUnit) = TrafficHistory.formatRate((if (live) traffic.latestDown else null) ?: 0L)
 
@@ -763,7 +803,7 @@ internal fun WispNetworkSpeedCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(42.dp)
-                    .rowPressFeedback(onClick = onOpenActivity)
+                    .rowPressFeedback(onClick = onOpenActivity, onLongClick = onLongClick)
                     .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -801,6 +841,8 @@ internal fun WispNetworkSpeedCard(
                     samples = if (live) traffic.up else emptyList(),
                     accentColor = c.lineUp,
                     dimmed = !live,
+                    warmingUp = warmingUp,
+                    shimmerAlpha = shimmerAlpha,
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                 )
                 SpeedSparkTile(
@@ -811,6 +853,8 @@ internal fun WispNetworkSpeedCard(
                     samples = if (live) traffic.down else emptyList(),
                     accentColor = c.lineDown,
                     dimmed = !live,
+                    warmingUp = warmingUp,
+                    shimmerAlpha = shimmerAlpha,
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                 )
             }
@@ -827,9 +871,12 @@ private fun SpeedSparkTile(
     samples: List<Long?>,
     accentColor: Color,
     dimmed: Boolean,
+    warmingUp: Boolean,
+    shimmerAlpha: Float,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalWispColors.current
+    val anims = LocalWispAnimationsEnabled.current
     val tileShape = RoundedCornerShape(16.dp)
     Column(
         modifier = modifier
@@ -845,20 +892,46 @@ private fun SpeedSparkTile(
                 color = if (dimmed) c.mid else accentColor,
             )
             Spacer(Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.Bottom) {
-                Text(
-                    rateNumber,
-                    style = WispType.metricLarge.copy(fontSize = 20.sp),
-                    color = if (dimmed) c.mid else c.ink,
-                    maxLines = 1,
-                )
-                Spacer(Modifier.width(3.dp))
-                Text(
-                    rateUnit,
-                    style = WispType.unit.copy(fontSize = 10.5.sp),
-                    color = c.mid,
-                    modifier = Modifier.padding(bottom = 2.5.dp),
-                )
+            AnimatedContent(
+                targetState = warmingUp,
+                transitionSpec = {
+                    if (!anims) fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                    else fadeIn(tween(220)) togetherWith fadeOut(tween(150))
+                },
+                label = "speedRateWarmup",
+            ) { isWarming ->
+                if (isWarming) {
+                    Box(
+                        modifier = Modifier
+                            .height(25.dp)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(66.dp)
+                                .height(16.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(c.track.copy(alpha = shimmerAlpha)),
+                        )
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            rateNumber,
+                            style = WispType.metricLarge.copy(fontSize = 20.sp),
+                            color = if (dimmed) c.mid else c.ink,
+                            maxLines = 1,
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            rateUnit,
+                            style = WispType.unit.copy(fontSize = 10.5.sp),
+                            color = c.mid,
+                            modifier = Modifier.padding(bottom = 2.5.dp),
+                        )
+                    }
+                }
             }
             Spacer(Modifier.height(2.dp))
             Text(
@@ -870,11 +943,29 @@ private fun SpeedSparkTile(
             )
         }
         Spacer(Modifier.height(6.dp))
-        SmoothSparkline(
-            samples = samples,
-            color = accentColor,
-            height = 34.dp,
-        )
+        if (warmingUp) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(34.dp)
+                    .padding(horizontal = 12.dp, vertical = 14.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(CircleShape)
+                        .background(accentColor.copy(alpha = 0.24f * shimmerAlpha)),
+                )
+            }
+        } else {
+            SmoothSparkline(
+                samples = samples,
+                color = accentColor,
+                height = 34.dp,
+            )
+        }
     }
 }
 
@@ -887,6 +978,7 @@ internal fun WispOutboundModeCard(
     schemeBadge: String?,
     onSelectMode: (ProxyMode) -> Unit,
     onOpenScheme: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val c = LocalWispColors.current
     val items = listOf(
@@ -898,7 +990,17 @@ internal fun WispOutboundModeCard(
     Panel(padding = PaddingValues(0.dp), shape = RoundedCornerShape(22.dp)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp)) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .then(
+                        if (onLongClick != null) {
+                            Modifier.rowPressFeedback(onClick = onOpenScheme, onLongClick = onLongClick)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .padding(horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(WispIcons.Route, contentDescription = null, tint = c.mid, modifier = Modifier.size(15.dp))

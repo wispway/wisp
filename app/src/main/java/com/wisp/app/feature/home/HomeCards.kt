@@ -163,6 +163,7 @@ internal fun TodayUsageBentoCard(
     today: UsageAmount,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val c = LocalWispColors.current
     val total = (today.up + today.down).coerceAtLeast(0L)
@@ -171,7 +172,7 @@ internal fun TodayUsageBentoCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight()
-                .rowPressFeedback(onClick = onClick)
+                .rowPressFeedback(onClick = onClick, onLongClick = onLongClick)
                 .padding(horizontal = 15.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {

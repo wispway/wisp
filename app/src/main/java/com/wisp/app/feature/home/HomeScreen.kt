@@ -1,5 +1,14 @@
 package com.wisp.app.feature.home
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,6 +38,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -50,6 +61,7 @@ import com.wisp.app.service.connectionHealth
 import com.wisp.app.ui.AtmosphereState
 import com.wisp.app.ui.Chevron
 import com.wisp.app.ui.GroupTitle
+import com.wisp.app.ui.LocalWispAnimationsEnabled
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.Panel
 import com.wisp.app.ui.RowAction
@@ -96,6 +108,8 @@ fun HomeScreen(
     onImport: (HomeImport) -> Unit,
 ) {
     val c = LocalWispColors.current
+    val anims = LocalWispAnimationsEnabled.current
+    val haptic = LocalHapticFeedback.current
     val connectivity by graph.connectivityTester.ui.collectAsStateWithLifecycle()
     val traffic by graph.controller.traffic.collectAsStateWithLifecycle()
     val connTotal by graph.connections.total.collectAsStateWithLifecycle()
@@ -176,13 +190,30 @@ fun HomeScreen(
         })
     }
 
+    fun openDashboardLayout() {
+        sheets.open(SheetSpec("dashboard-layout-editor") { ctl ->
+            DashboardLayoutSheet(graph = graph, settings = settings, controller = ctl)
+        })
+    }
+
+    fun openDashboardLayoutFromLongPress() {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        openDashboardLayout()
+    }
+
+    fun openQuickPause() {
+        sheets.open(SheetSpec("quick-pause") { ctl ->
+            QuickPauseSheet(graph, ctl)
+        })
+    }
+
     Box(Modifier.fillMaxSize()) {
         WispPage(
             title = "",
             atmosphere = atmosphere,
             contentPadding = PaddingValues(bottom = 24.dp),
         ) {
-            // ---- Airy Top Header: Clean Title (left) + Pause & Settings Gear (right)
+            // ---- Airy Top Header: Clean Title (left) + Dashboard Layout & Settings Gear (right)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -200,15 +231,11 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (config != null && live) {
+                    if (config != null) {
                         WispTopIconButton(
-                            icon = WispIcons.Pause,
-                            contentDescription = "临时暂停",
-                            onClick = {
-                                sheets.open(SheetSpec("quick-pause") { ctl ->
-                                    QuickPauseSheet(graph, ctl)
-                                })
-                            },
+                            icon = WispIcons.GridView,
+                            contentDescription = "编排首页卡片",
+                            onClick = ::openDashboardLayout,
                             tint = c.mid,
                         )
                     }
@@ -351,6 +378,7 @@ fun HomeScreen(
                     })
                 },
                 onOpenConnections = { onOpenConnections(0) },
+                onOpenPause = ::openQuickPause,
             )
 
             // ---- Contextual Notices
@@ -427,14 +455,37 @@ fun HomeScreen(
                 if (moduleKey in hiddenCards) return@forEach
                 when (moduleKey) {
                     AppSettings.MODULE_SPEED -> {
-                        Spacer(Modifier.height(12.dp))
-                        WispNetworkSpeedCard(
-                            traffic = traffic,
-                            todayUsage = usage.day,
-                            live = live,
-                            connections = connTotal,
-                            onOpenActivity = { onOpenConnections(if (live) 0 else 2) },
-                        )
+                        AnimatedVisibility(
+                            visible = live,
+                            enter = if (anims) {
+                                expandVertically(
+                                    animationSpec = spring(dampingRatio = 0.86f, stiffness = 360f),
+                                    expandFrom = Alignment.Top,
+                                ) + fadeIn(tween(260))
+                            } else {
+                                EnterTransition.None
+                            },
+                            exit = if (anims) {
+                                shrinkVertically(
+                                    animationSpec = tween(220),
+                                    shrinkTowards = Alignment.Top,
+                                ) + fadeOut(tween(160))
+                            } else {
+                                ExitTransition.None
+                            },
+                        ) {
+                            Column(Modifier.fillMaxWidth()) {
+                                Spacer(Modifier.height(12.dp))
+                                WispNetworkSpeedCard(
+                                    traffic = traffic,
+                                    todayUsage = usage.day,
+                                    live = live,
+                                    connections = connTotal,
+                                    onOpenActivity = { onOpenConnections(0) },
+                                    onLongClick = ::openDashboardLayoutFromLongPress,
+                                )
+                            }
+                        }
                     }
                     AppSettings.MODULE_OUTBOUND -> {
                         Spacer(Modifier.height(12.dp))
@@ -461,6 +512,7 @@ fun HomeScreen(
                                     sheets.open(SheetSpec("home-route") { ctl -> RoutingSheet(graph, config.id, ctl) })
                                 }
                             },
+                            onLongClick = ::openDashboardLayoutFromLongPress,
                         )
                     }
                     AppSettings.MODULE_BENTO_PRIMARY -> {
@@ -476,6 +528,7 @@ fun HomeScreen(
                                 onClick = {
                                     if (view.canQuickPick || view.singleNodeId != null) onPickDefault() else onOpenProxy(view.complex)
                                 },
+                                onLongClick = ::openDashboardLayoutFromLongPress,
                                 modifier = Modifier.weight(1f).fillMaxHeight(),
                             )
                             if (showProfileCard) {
@@ -485,6 +538,7 @@ fun HomeScreen(
                                     update = summary?.let { state.updates[it.id] },
                                     onClick = ::openQuickProfiles,
                                     onRefresh = { summary?.let { graph.controller.updateProfileFromUi(it.id) } },
+                                    onLongClick = ::openDashboardLayoutFromLongPress,
                                     modifier = Modifier.weight(1f).fillMaxHeight(),
                                 )
                             }
@@ -500,13 +554,13 @@ fun HomeScreen(
                                 if (showConnCard) {
                                     ConnectivityBentoCard(
                                         connectivity = connectivity,
-                                        latencyVisible = live && nodeId != null,
                                         onTestAll = { graph.connectivityTester.testAll() },
                                         onOpenDetails = {
                                             sheets.open(SheetSpec("home-connectivity", scrollsOwnContent = true) { ctl ->
                                                 ConnectivityDetailSheet(graph, ctl)
                                             })
                                         },
+                                        onLongClick = ::openDashboardLayoutFromLongPress,
                                         modifier = Modifier.weight(1f).fillMaxHeight(),
                                     )
                                 }
@@ -514,6 +568,7 @@ fun HomeScreen(
                                     TodayUsageBentoCard(
                                         today = usage.day,
                                         onClick = { onOpenConnections(2) },
+                                        onLongClick = ::openDashboardLayoutFromLongPress,
                                         modifier = Modifier.weight(1f).fillMaxHeight(),
                                     )
                                 }
@@ -522,11 +577,22 @@ fun HomeScreen(
                     }
                     AppSettings.MODULE_SERVICE_PROBES -> {
                         Spacer(Modifier.height(12.dp))
-                        WispServiceProbesCard(graph = graph, live = live, direct = direct)
+                        WispServiceProbesCard(
+                            graph = graph,
+                            live = live,
+                            direct = direct,
+                            onLongClick = ::openDashboardLayoutFromLongPress,
+                        )
                     }
                     AppSettings.MODULE_LAN_SHARE -> {
                         Spacer(Modifier.height(12.dp))
-                        WispLanShareCard(graph = graph, settings = settings, live = live, sheets = sheets)
+                        WispLanShareCard(
+                            graph = graph,
+                            settings = settings,
+                            live = live,
+                            sheets = sheets,
+                            onLongClick = ::openDashboardLayoutFromLongPress,
+                        )
                     }
                     AppSettings.MODULE_PINNED_SERVICES -> {
                         if (pinnedServices.isNotEmpty()) {
@@ -553,17 +619,20 @@ fun HomeScreen(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
                                                         .fillMaxHeight()
-                                                        .rowPressFeedback(onClick = {
-                                                            sheets.open(SheetSpec("home-service-${def.id}") { ctl ->
-                                                                com.wisp.app.feature.proxy.ServiceDetailSheet(
-                                                                    graph = graph,
-                                                                    profileId = config.id,
-                                                                    config = config,
-                                                                    def = def,
-                                                                    controller = ctl,
-                                                                )
-                                                            })
-                                                        })
+                                                        .rowPressFeedback(
+                                                            onClick = {
+                                                                sheets.open(SheetSpec("home-service-${def.id}") { ctl ->
+                                                                    com.wisp.app.feature.proxy.ServiceDetailSheet(
+                                                                        graph = graph,
+                                                                        profileId = config.id,
+                                                                        config = config,
+                                                                        def = def,
+                                                                        controller = ctl,
+                                                                    )
+                                                                })
+                                                            },
+                                                            onLongClick = ::openDashboardLayoutFromLongPress,
+                                                        )
                                                         .padding(horizontal = 14.dp, vertical = 12.dp),
                                                     verticalArrangement = Arrangement.SpaceBetween,
                                                 ) {
@@ -593,27 +662,6 @@ fun HomeScreen(
                     }
                 }
             }
-
-            // Subtle bottom dashboard layout editor button (keeps top app bar pure & uncluttered)
-            Spacer(Modifier.height(14.dp))
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Row(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(c.neutralBg)
-                        .rowPressFeedback(onClick = {
-                            sheets.open(SheetSpec("dashboard-layout-editor") { ctl ->
-                                DashboardLayoutSheet(graph = graph, settings = settings, controller = ctl)
-                            })
-                        })
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(WispIcons.Edit, contentDescription = null, tint = c.mid, modifier = Modifier.size(13.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("编排首页卡片", style = WispType.caption.copy(fontWeight = FontWeight.Medium), color = c.mid)
-                }
-            }
         }
     }
 }
@@ -625,6 +673,7 @@ private fun DefaultProxyBentoCard(
     speedState: SpeedState?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val c = LocalWispColors.current
     Panel(modifier = modifier, padding = PaddingValues(0.dp)) {
@@ -632,7 +681,7 @@ private fun DefaultProxyBentoCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight()
-                .rowPressFeedback(onClick = onClick)
+                .rowPressFeedback(onClick = onClick, onLongClick = onLongClick)
                 .padding(horizontal = 15.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -668,72 +717,66 @@ private fun DefaultProxyBentoCard(
 @Composable
 private fun ConnectivityBentoCard(
     connectivity: com.wisp.app.data.ConnectivityUiState,
-    latencyVisible: Boolean,
     onTestAll: () -> Unit,
     onOpenDetails: () -> Unit,
     modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val c = LocalWispColors.current
-    val display = com.wisp.app.ui.connectivityRowDisplay(connectivity, latencyVisible)
-    val addressFailed = connectivity.addresses.values.any { it is com.wisp.app.data.AddressCheckState.Failed }
-    val hasResult = display.text != null
+    val bento = com.wisp.app.ui.connectivityBentoDisplay(connectivity)
     Panel(modifier = modifier, padding = PaddingValues(0.dp)) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight()
-                .rowPressFeedback(onClick = {
-                    if (display.running || hasResult) onOpenDetails() else onTestAll()
-                })
+                .rowPressFeedback(
+                    onClick = { if (bento.running || bento.hasResult) onOpenDetails() else onTestAll() },
+                    onLongClick = onLongClick,
+                )
                 .padding(horizontal = 15.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("连通性测试", style = WispType.caption.copy(fontWeight = FontWeight.Medium), color = c.mid, modifier = Modifier.weight(1f))
-                if (display.running) {
+                Text("连通性", style = WispType.caption.copy(fontWeight = FontWeight.Medium), color = c.mid, modifier = Modifier.weight(1f))
+                if (bento.running) {
                     SmallSpinner(size = 14.dp, color = c.accent)
                 } else {
-                    Icon(WispIcons.Gauge, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .rowPressFeedback(onClick = onTestAll, stateDescription = "测试全部节点"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            WispIcons.Refresh,
+                            contentDescription = "测试全部节点",
+                            tint = if (bento.warnHeadline) c.warn else c.accent,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(10.dp))
             Text(
-                text = display.text ?: "一键测试",
+                text = bento.headline,
                 style = WispType.heroTitle.copy(fontSize = 16.5.sp),
                 color = when {
-                    display.running -> c.accent
-                    addressFailed || connectivity.probeError != null || display.text == "未测得" -> c.warn
+                    bento.running -> c.accent
+                    bento.warnHeadline -> c.warn
                     else -> c.ink
                 },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(5.dp))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = when {
-                        display.running -> "查看进度"
-                        hasResult -> "查看明细"
-                        else -> "测试全部节点"
-                    },
-                    style = WispType.caption,
-                    color = c.mid,
-                    maxLines = 1,
-                    modifier = Modifier.weight(1f),
-                )
-                if (hasResult && !display.running) {
-                    Text(
-                        text = "重测",
-                        style = WispType.badge,
-                        color = c.accent,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(c.focus)
-                            .rowPressFeedback(onClick = onTestAll)
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                    )
-                }
-            }
+            Text(
+                text = bento.subline,
+                style = WispType.caption,
+                color = if (bento.warnSubline) c.warn else c.mid,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -750,6 +793,7 @@ private fun ProfileStatusBentoCard(
     onClick: () -> Unit,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val c = LocalWispColors.current
     val isSub = !summary?.sourceUrl.isNullOrBlank()
@@ -783,7 +827,7 @@ private fun ProfileStatusBentoCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight()
-                .rowPressFeedback(onClick = onClick)
+                .rowPressFeedback(onClick = onClick, onLongClick = onLongClick)
                 .padding(horizontal = 15.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {

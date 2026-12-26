@@ -2,9 +2,12 @@ package com.wisp.app.feature.proxy
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -12,9 +15,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -29,6 +35,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,12 +66,16 @@ import com.wisp.app.ui.SheetRow
 import com.wisp.app.ui.SheetSpec
 import com.wisp.app.ui.SmallSpinner
 import com.wisp.app.ui.ToggleRow
+import com.wisp.app.ui.WispDraggableReorderPanel
 import com.wisp.app.ui.WispIcons
 import com.wisp.app.ui.WispRow
 import com.wisp.app.ui.WispSearchField
 import com.wisp.app.ui.WispTextField
+import com.wisp.app.ui.WispToggle
 import com.wisp.app.ui.WispType
+import com.wisp.app.ui.Pressable
 import com.wisp.app.ui.rowPressFeedback
+import com.wisp.core.model.Targets
 import com.wisp.core.model.WispConfig
 import com.wisp.core.policy.AttachedNodeResolution
 import com.wisp.core.policy.BundledServiceCatalog
@@ -72,9 +86,34 @@ import com.wisp.core.policy.ServiceProbeStatus
 import com.wisp.core.policy.ServiceRuleResolver
 import kotlinx.coroutines.launch
 
+/** Temporary routing-direction filter for `分流 → 服务` (v2.2.1). */
+enum class ServiceRouteFilter(val key: String, val label: String) {
+    ALL("all", "全部方向"),
+    PROXY("proxy", "走代理"),
+    DIRECT("direct", "走直连"),
+    REJECT("reject", "已拒绝"),
+    FOLLOW("follow", "跟随规则");
+
+    companion object {
+        fun fromKey(key: String?): ServiceRouteFilter =
+            entries.firstOrNull { it.key == key } ?: ALL
+    }
+}
+
+fun matchesServiceRouteFilter(policy: ServicePolicy?, filter: ServiceRouteFilter): Boolean = when (filter) {
+    ServiceRouteFilter.ALL -> true
+    ServiceRouteFilter.FOLLOW -> policy == null || !policy.isActive
+    ServiceRouteFilter.DIRECT -> policy?.isActive == true && policy.target == Targets.DIRECT
+    ServiceRouteFilter.REJECT -> policy?.isActive == true && policy.target == Targets.REJECT
+    ServiceRouteFilter.PROXY -> policy?.isActive == true &&
+        policy.target != Targets.DIRECT &&
+        policy.target != Targets.REJECT
+}
+
 /**
- * Service-Level Routing Center rendered under `分流 → 服务` (v2.0.0 Bento grid).
- * Users control routing by service name (ChatGPT, YouTube, GitHub) without writing YAML.
+ * Service-Level Routing Center rendered under `分流 → 服务` (v2.2.1):
+ * - Chip row pairs quick scopes (`全部 / 自定义 / 已钉选`) with right-aligned `[Filter]` (temporary)
+ *   and `[Edit]` (persistent drag-reorder + visibility).
  */
 @Composable
 fun ServicesSection(
@@ -96,8 +135,22 @@ fun ServicesSection(
     }
     val customCount = remember(services) { services.values.count { it.isActive } }
     val pinnedCount = remember(services) { services.values.count { it.pinnedOnHome } }
+    val defaultCategories = remember(catalog) { catalog.categories() }
+    val orderedCategories = remember(defaultCategories, settings.serviceCategoryOrder) {
+        com.wisp.app.data.AppSettings.normalizeOrder(settings.serviceCategoryOrder, defaultCategories)
+    }
+
     var query by rememberSaveable(profileId) { mutableStateOf("") }
     var filterMode by rememberSaveable(profileId) { mutableIntStateOf(0) } // 0 全部, 1 自定义, 2 已钉选
+    var routeFilterKey by rememberSaveable(profileId) { mutableStateOf(ServiceRouteFilter.ALL.key) }
+    var filterCategory by rememberSaveable(profileId) { mutableStateOf<String?>(null) }
+
+    val routeFilter = ServiceRouteFilter.fromKey(routeFilterKey)
+    val effectiveFilterCategory = filterCategory?.takeIf { it in orderedCategories }
+    val hasTempFilter = routeFilter != ServiceRouteFilter.ALL || effectiveFilterCategory != null
+    val hasCustomDisplay = settings.hiddenServiceCategories.isNotEmpty() ||
+        settings.hiddenServiceIds.isNotEmpty() ||
+        (settings.serviceCategoryOrder.isNotEmpty() && orderedCategories != defaultCategories)
 
     Column(Modifier.fillMaxWidth()) {
         WispSearchField(
@@ -107,42 +160,123 @@ fun ServicesSection(
             modifier = Modifier.padding(bottom = 8.dp),
         )
         Row(
-            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth().padding(bottom = if (hasTempFilter) 8.dp else 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            ChoiceChip("全部", selected = filterMode == 0, onClick = { filterMode = 0 })
-            ChoiceChip(
-                text = if (customCount > 0) "自定义 $customCount" else "自定义",
-                selected = filterMode == 1,
-                onClick = { filterMode = 1 },
-            )
-            if (pinnedCount > 0 || filterMode == 2) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ChoiceChip("全部", selected = filterMode == 0, onClick = { filterMode = 0 })
                 ChoiceChip(
-                    text = "已钉选 $pinnedCount",
-                    selected = filterMode == 2,
-                    onClick = { filterMode = 2 },
+                    text = if (customCount > 0) "自定义 $customCount" else "自定义",
+                    selected = filterMode == 1,
+                    onClick = { filterMode = 1 },
+                )
+                if (pinnedCount > 0 || filterMode == 2) {
+                    ChoiceChip(
+                        text = "已钉选 $pinnedCount",
+                        selected = filterMode == 2,
+                        onClick = { filterMode = 2 },
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ServiceToolIconButton(
+                    icon = WispIcons.Filter,
+                    contentDescription = "筛选服务",
+                    active = hasTempFilter,
+                    onClick = {
+                        sheets.open(SheetSpec("service-filter") { ctl ->
+                            ServiceFilterSheet(
+                                categories = orderedCategories,
+                                selectedRoute = routeFilter,
+                                selectedCategory = effectiveFilterCategory,
+                                onApply = { nextRoute, nextCategory ->
+                                    routeFilterKey = nextRoute.key
+                                    filterCategory = nextCategory
+                                    ctl.close()
+                                },
+                                controller = ctl,
+                            )
+                        })
+                    },
+                )
+                ServiceToolIconButton(
+                    icon = WispIcons.Edit,
+                    contentDescription = "编辑显示服务",
+                    active = hasCustomDisplay,
+                    onClick = {
+                        sheets.open(SheetSpec("service-visibility") { ctl ->
+                            ServiceVisibilitySheet(
+                                graph = graph,
+                                settings = settings,
+                                controller = ctl,
+                            )
+                        })
+                    },
+                )
+            }
+        }
+        if (hasTempFilter) {
+            val parts = buildList {
+                if (routeFilter != ServiceRouteFilter.ALL) add(routeFilter.label)
+                if (effectiveFilterCategory != null) add(effectiveFilterCategory)
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(c.focus)
+                    .padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "筛选：${parts.joinToString(" · ")}",
+                    style = WispType.caption.copy(fontWeight = FontWeight.Medium),
+                    color = c.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                RowAction(
+                    text = "清除",
+                    color = c.accent,
+                    onClick = {
+                        routeFilterKey = ServiceRouteFilter.ALL.key
+                        filterCategory = null
+                    },
                 )
             }
         }
         val q = query.trim().lowercase()
-        val categories = catalog.categories()
         var shownAny = false
-        categories.forEach { cat ->
-            if (q.isEmpty() && filterMode == 0 && cat in settings.hiddenServiceCategories) return@forEach
+        orderedCategories.forEach { cat ->
+            if (effectiveFilterCategory != null && cat != effectiveFilterCategory) return@forEach
+            if (q.isEmpty() && filterMode == 0 && !hasTempFilter && cat in settings.hiddenServiceCategories) return@forEach
             val items = catalog.inCategory(cat).filter { def ->
                 val sp = services[def.id]
-                val passVisibility = q.isNotEmpty() || filterMode != 0 || def.id !in settings.hiddenServiceIds
-                val passFilter = when (filterMode) {
+                val passVisibility = q.isNotEmpty() || filterMode != 0 || hasTempFilter || def.id !in settings.hiddenServiceIds
+                val passMode = when (filterMode) {
                     1 -> sp?.isActive == true
                     2 -> sp?.pinnedOnHome == true
                     else -> true
                 }
+                val passRoute = matchesServiceRouteFilter(sp, routeFilter)
                 val passQuery = q.isEmpty() ||
                     def.name.lowercase().contains(q) ||
                     def.id.lowercase().contains(q) ||
                     def.domainSuffixes.any { it.contains(q) } ||
                     def.domains.any { it.contains(q) }
-                passVisibility && passFilter && passQuery
+                passVisibility && passMode && passRoute && passQuery
             }
             if (items.isEmpty()) return@forEach
             shownAny = true
@@ -225,7 +359,7 @@ fun ServicesSection(
             }
         }
         if (!shownAny) {
-            val allHidden = q.isEmpty() && filterMode == 0 &&
+            val allHidden = q.isEmpty() && filterMode == 0 && !hasTempFilter &&
                 (settings.hiddenServiceCategories.isNotEmpty() || settings.hiddenServiceIds.isNotEmpty())
             Panel(padding = PaddingValues(0.dp)) {
                 Row(
@@ -235,6 +369,7 @@ fun ServicesSection(
                     Text(
                         when {
                             allHidden -> "当前已隐藏所有服务分组"
+                            hasTempFilter -> "当前筛选条件下暂无匹配服务"
                             filterMode == 1 -> "暂未自定义任何服务分流"
                             filterMode == 2 -> "暂未钉选任何服务到首页"
                             else -> "未找到匹配的服务"
@@ -249,6 +384,11 @@ fun ServicesSection(
                                 ServiceVisibilitySheet(graph = graph, settings = settings, controller = ctl)
                             })
                         })
+                    } else if (hasTempFilter) {
+                        RowAction("清除筛选", onClick = {
+                            routeFilterKey = ServiceRouteFilter.ALL.key
+                            filterCategory = null
+                        })
                     }
                 }
             }
@@ -256,9 +396,110 @@ fun ServicesSection(
     }
 }
 
+@Composable
+private fun ServiceToolIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    val c = LocalWispColors.current
+    val shape = CircleShape
+    val bg = if (active) c.focus else c.track
+    val fg = if (active) c.accent else c.mid
+    Pressable(
+        onClick = onClick,
+        role = Role.Button,
+        stateDescription = contentDescription,
+        modifier = Modifier
+            .size(34.dp)
+            .clip(shape)
+            .background(bg)
+            .then(if (active) Modifier.border(0.5.dp, c.accent.copy(alpha = 0.28f), shape) else Modifier)
+            .semantics { this.contentDescription = contentDescription },
+    ) {
+        Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
+        }
+    }
+}
+
 /**
- * Customizable visibility sheet for `分流 → 服务` (v2.2.0):
- * Lets users toggle entire service categories (AI 服务, 影音流媒体, etc.) or individual service cards.
+ * Temporary Filter Sheet for `分流 → 服务` (v2.2.1):
+ * Filters by routing target direction and/or quick-focuses a single service category without
+ * altering persistent visibility settings.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ServiceFilterSheet(
+    categories: List<String>,
+    selectedRoute: ServiceRouteFilter,
+    selectedCategory: String?,
+    onApply: (ServiceRouteFilter, String?) -> Unit,
+    controller: SheetController,
+) {
+    var route by remember(selectedRoute) { mutableStateOf(selectedRoute) }
+    var category by remember(selectedCategory) { mutableStateOf(selectedCategory) }
+
+    SheetHeader(title = "筛选服务", controller = controller)
+
+    GroupTitle("路由方向", top = 0.dp, bottom = 6.dp)
+    SheetPanel {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ServiceRouteFilter.entries.forEach { option ->
+                ChoiceChip(
+                    text = option.label,
+                    selected = route == option,
+                    onClick = { route = option },
+                )
+            }
+        }
+    }
+
+    GroupTitle("服务分组", top = 14.dp, bottom = 6.dp)
+    SheetPanel {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ChoiceChip(
+                text = "全部分组",
+                selected = category == null,
+                onClick = { category = null },
+            )
+            categories.forEach { cat ->
+                ChoiceChip(
+                    text = cat,
+                    selected = category == cat,
+                    onClick = { category = if (category == cat) null else cat },
+                )
+            }
+        }
+    }
+
+    PrimaryButton(
+        text = "应用筛选",
+        onClick = { onApply(route, category) },
+        modifier = Modifier.padding(top = 16.dp),
+    )
+
+    if (route != ServiceRouteFilter.ALL || category != null || selectedRoute != ServiceRouteFilter.ALL || selectedCategory != null) {
+        LaterButton(
+            text = "重置筛选",
+            onClick = { onApply(ServiceRouteFilter.ALL, null) },
+            modifier = Modifier.padding(top = 4.dp),
+        )
+    }
+}
+
+/**
+ * Persistent Drag-Reorder & Visibility Editor for `分流 → 服务` (v2.2.1):
+ * Reorders service categories via 6-dot `⋮⋮` drag handles and toggles category / individual service visibility.
  */
 @Composable
 fun ServiceVisibilitySheet(
@@ -273,29 +514,52 @@ fun ServiceVisibilitySheet(
     val catalog = remember(policyDataState.version, policyDataState.servicesCount) {
         BundledServiceCatalog.data
     }
-    val categories = remember(catalog) { catalog.categories() }
+    val defaultCategories = remember(catalog) { catalog.categories() }
+    val orderedCategories = remember(defaultCategories, liveSettings.serviceCategoryOrder) {
+        com.wisp.app.data.AppSettings.normalizeOrder(liveSettings.serviceCategoryOrder, defaultCategories)
+    }
     var expandedCat by remember { mutableStateOf<String?>(null) }
 
-    SheetHeader(title = "显示服务", controller = controller)
+    SheetHeader(title = "编辑服务", controller = controller)
 
-    GroupTitle("服务分组", top = 0.dp, bottom = 6.dp)
-    SheetPanel {
-        categories.forEachIndexed { idx, cat ->
-            if (idx > 0) InsetDivider(16.dp)
-            val catItems = remember(catalog, cat) { catalog.inCategory(cat) }
-            val catVisible = cat !in liveSettings.hiddenServiceCategories
-            val visibleItemCount = catItems.count { it.id !in liveSettings.hiddenServiceIds }
-            val isExpanded = expandedCat == cat
-            Column(Modifier.fillMaxWidth()) {
+    GroupTitle("拖动排序与显示", top = 0.dp, bottom = 6.dp)
+    WispDraggableReorderPanel(
+        items = orderedCategories,
+        keyOf = { it },
+        onDragStart = { expandedCat = null },
+        onCommitOrder = { next ->
+            scope.launch { graph.settingsStore.setServiceCategoryOrder(next) }
+        },
+    ) { cat, isDragging, dragHandle ->
+        val catItems = remember(catalog, cat) { catalog.inCategory(cat) }
+        val catVisible = cat !in liveSettings.hiddenServiceCategories
+        val visibleItemCount = catItems.count { it.id !in liveSettings.hiddenServiceIds }
+        val isExpanded = expandedCat == cat && !isDragging
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .padding(start = 6.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                dragHandle()
                 Row(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .rowPressFeedback(onClick = { expandedCat = if (isExpanded) null else cat })
-                        .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .rowPressFeedback(onClick = { expandedCat = if (expandedCat == cat) null else cat })
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text(cat, style = WispType.bodyStrong, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            cat,
+                            style = WispType.bodyStrong,
+                            color = if (catVisible) c.ink else c.mid,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                         Text(
                             if (catVisible) "已显示 $visibleItemCount/${catItems.size} 项" else "已隐藏",
                             style = WispType.caption,
@@ -308,51 +572,55 @@ fun ServiceVisibilitySheet(
                         tint = c.mid,
                         modifier = Modifier.size(16.dp),
                     )
-                    Spacer(Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(androidx.compose.foundation.shape.CircleShape)
-                            .rowPressFeedback(
-                                onClick = {
-                                    val next = if (!catVisible) liveSettings.hiddenServiceCategories - cat
-                                    else liveSettings.hiddenServiceCategories + cat
-                                    scope.launch { graph.settingsStore.setHiddenServiceCategories(next) }
-                                },
-                                role = androidx.compose.ui.semantics.Role.Switch,
-                                checked = catVisible,
-                                stateDescription = if (catVisible) "已显示" else "已隐藏",
-                            )
-                            .padding(horizontal = 6.dp, vertical = 6.dp),
-                    ) {
-                        com.wisp.app.ui.WispToggle(checked = catVisible)
-                    }
                 }
-                if (isExpanded && catVisible) {
-                    catItems.forEach { def ->
-                        InsetDivider(28.dp)
-                        val itemVisible = def.id !in liveSettings.hiddenServiceIds
-                        ToggleRow(
-                            title = def.name,
-                            checked = itemVisible,
-                            onChange = { show ->
-                                val next = if (show) liveSettings.hiddenServiceIds - def.id
-                                else liveSettings.hiddenServiceIds + def.id
-                                scope.launch { graph.settingsStore.setHiddenServiceIds(next) }
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .rowPressFeedback(
+                            onClick = {
+                                val next = if (!catVisible) liveSettings.hiddenServiceCategories - cat
+                                else liveSettings.hiddenServiceCategories + cat
+                                scope.launch { graph.settingsStore.setHiddenServiceCategories(next) }
                             },
+                            role = Role.Switch,
+                            checked = catVisible,
+                            stateDescription = if (catVisible) "已显示" else "已隐藏",
                         )
-                    }
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                ) {
+                    WispToggle(checked = catVisible)
+                }
+            }
+            if (isExpanded && catVisible) {
+                catItems.forEach { def ->
+                    InsetDivider(48.dp)
+                    val itemVisible = def.id !in liveSettings.hiddenServiceIds
+                    ToggleRow(
+                        title = def.name,
+                        checked = itemVisible,
+                        onChange = { show ->
+                            val next = if (show) liveSettings.hiddenServiceIds - def.id
+                            else liveSettings.hiddenServiceIds + def.id
+                            scope.launch { graph.settingsStore.setHiddenServiceIds(next) }
+                        },
+                    )
                 }
             }
         }
     }
 
-    if (liveSettings.hiddenServiceCategories.isNotEmpty() || liveSettings.hiddenServiceIds.isNotEmpty()) {
+    val isCustom = liveSettings.hiddenServiceCategories.isNotEmpty() ||
+        liveSettings.hiddenServiceIds.isNotEmpty() ||
+        (liveSettings.serviceCategoryOrder.isNotEmpty() && orderedCategories != defaultCategories)
+    if (isCustom) {
         LaterButton(
-            text = "恢复全部显示",
+            text = "恢复默认显示与顺序",
             onClick = {
                 scope.launch {
                     graph.settingsStore.setHiddenServiceCategories(emptySet())
                     graph.settingsStore.setHiddenServiceIds(emptySet())
+                    graph.settingsStore.setServiceCategoryOrder(emptyList())
                 }
             },
         )
