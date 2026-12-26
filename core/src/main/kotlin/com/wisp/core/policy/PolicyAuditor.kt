@@ -45,11 +45,21 @@ object PolicyAuditor {
         attachedNodes: AttachedNodeResolution = AttachedNodeResolution(),
         customGroups: List<CustomGroupDef> = emptyList(),
         proxyChains: List<ProxyChainDef> = emptyList(),
+        proxyChainResolution: ProxyChainResolution? = null,
     ): List<PolicyAuditIssue> {
         val evalConfig = AttachedNodeResolver.injectOutbounds(config, attachedNodes)
         val activeCustomGroupIds = customGroups.filter { it.enabled }.mapTo(HashSet()) { it.id }
         val activeChainIds = proxyChains.filter { it.enabled }.mapTo(HashSet()) { it.id }
         val issues = mutableListOf<PolicyAuditIssue>()
+
+        fun chainUnavailableReason(chainId: String): String? {
+            if (chainId !in activeChainIds) return "链式代理已删除或停用"
+            val resolved = proxyChainResolution?.byId(chainId)
+            if (resolved != null && !resolved.available) {
+                return resolved.unavailableReason ?: "链式代理节点或前置不可用"
+            }
+            return null
+        }
 
         fun targetMissing(raw: String): Boolean = when {
             raw.startsWith("NODE:") -> evalConfig.nodes.none { it.id == raw.removePrefix("NODE:") }
@@ -57,11 +67,23 @@ object PolicyAuditor {
                 val id = raw.removePrefix("GROUP:")
                 evalConfig.groups.none { it.id == id } && id !in activeCustomGroupIds
             }
-            raw.startsWith("CHAIN:") -> raw.removePrefix("CHAIN:") !in activeChainIds
+            raw.startsWith("CHAIN:") -> chainUnavailableReason(raw.removePrefix("CHAIN:")) != null
             else -> false
         }
 
         fun missingReason(raw: String, isApp: Boolean): String {
+            if (raw.startsWith("CHAIN:")) {
+                val cid = raw.removePrefix("CHAIN:")
+                val reason = chainUnavailableReason(cid) ?: "链式代理已删除或停用"
+                val chainDef = proxyChains.firstOrNull { it.id == cid }
+                val tail = if (chainDef?.onMissing == AttachedMissingPolicy.REJECT) {
+                    "当前已按防泄漏策略拒绝连接"
+                } else {
+                    "当前回退默认代理"
+                }
+                return if (isApp) "应用指向的链式代理不可用（$reason），$tail"
+                else "指向的链式代理不可用（$reason），$tail"
+            }
             val tag = raw.removePrefix("NODE:")
             val missingAttached = attachedNodes.missing.firstOrNull { it.outboundTag == tag }
             if (missingAttached != null) {

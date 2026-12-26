@@ -180,6 +180,18 @@ object Validator {
             if (r.target !in allTargets) err(Codes.E_VALIDATE_004, where, "规则目标不存在")
             if (r.type == RuleTypes.MATCH) {
                 if (!r.value.isNullOrEmpty()) err(Codes.E_VALIDATE_004, where, "MATCH 不应有值")
+            } else if (r.type == RuleTypes.COMPOSITE) {
+                val group = r.composite
+                if (group == null) {
+                    err(Codes.E_VALIDATE_004, where, "组合规则缺少条件定义")
+                } else {
+                    com.wisp.core.policy.CompositeRuleHelper.validate(group)?.let { msg ->
+                        err(Codes.E_VALIDATE_004, where, msg)
+                    }
+                    for (rsId in com.wisp.core.policy.CompositeRuleHelper.referencedRuleSetIds(group)) {
+                        if (rsId !in ruleSetIds) err(Codes.E_VALIDATE_004, where, "组合规则引用的规则集不存在：$rsId")
+                    }
+                }
             } else {
                 val v = r.value
                 if (v.isNullOrBlank()) {

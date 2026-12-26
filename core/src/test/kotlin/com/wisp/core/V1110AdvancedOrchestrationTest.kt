@@ -745,4 +745,52 @@ class V1110AdvancedOrchestrationTest {
         assertFalse(missing.readyCustomGroups.single().dynamicEnabled)
         assertEquals(listOf(group.name), missing.incompleteGroups)
     }
+
+    @Test
+    fun validatorChecksCompositeRuleStructureAndRuleSetRefs() {
+        val (host, _, _) = fixtureConfigs()
+        val missingGroup = host.copy(
+            rules = listOf(
+                com.wisp.core.model.Rule(id = "r_bad1", type = RuleTypes.COMPOSITE, value = "broken", target = Targets.DIRECT, composite = null),
+                com.wisp.core.model.Rule(id = "r_m", type = RuleTypes.MATCH, target = host.defaultProxy),
+            ),
+        )
+        assertTrue(com.wisp.core.validate.Validator.validate(missingGroup).any { it.where == "rules[0]" })
+
+        val badRuleSet = host.copy(
+            rules = listOf(
+                com.wisp.core.model.Rule(
+                    id = "r_bad2",
+                    type = RuleTypes.COMPOSITE,
+                    value = "rs",
+                    target = Targets.DIRECT,
+                    composite = RuleConditionGroup(
+                        predicates = listOf(RulePredicate(RulePredicateKind.RULE_SET, "rs_missing")),
+                    ),
+                ),
+                com.wisp.core.model.Rule(id = "r_m", type = RuleTypes.MATCH, target = host.defaultProxy),
+            ),
+        )
+        assertTrue(com.wisp.core.validate.Validator.validate(badRuleSet).any { "rs_missing" in it.message })
+    }
+
+    @Test
+    fun policyAuditorFlagsUnavailableResolvedProxyChainTargets() {
+        val (host, _, _) = fixtureConfigs()
+        val chain = ProxyChainDef(
+            id = "pc_broken",
+            name = "Broken",
+            front = ChainHop(ChainHopKind.NODE, CustomNodeRef("p_deleted", "n_gone")),
+            exit = ChainHop(ChainHopKind.NODE, CustomNodeRef(host.id, "hk1")),
+        )
+        val chainsRes = ProxyChainResolver.resolve(host.id, host, listOf(chain), com.wisp.core.policy.CustomGroupResolution(), mapOf(host.id to host))
+        val global = ProfilePolicy(
+            personalRules = listOf(
+                PersonalRule("pr_1", RuleTypes.DOMAIN_SUFFIX, "example.com", PolicyTargets.chain(chain.id)),
+            ),
+        )
+        val issues = PolicyAuditor.audit(host, ProfilePolicy(), global, proxyChains = listOf(chain), proxyChainResolution = chainsRes)
+        assertEquals(1, issues.size)
+        assertEquals("pr_1", issues.single().ruleId)
+    }
 }

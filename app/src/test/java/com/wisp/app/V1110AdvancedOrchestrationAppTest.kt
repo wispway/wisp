@@ -549,4 +549,20 @@ class V1110AdvancedOrchestrationAppTest {
         assertEquals(1, removal.summary.removedItems)
         assertEquals(original, restored.withImport(removal, null))
     }
+
+    @Test
+    fun deletingCustomGroupDisablesDependentProxyChains() {
+        val cg = CustomGroupDef("cg_front", "Front")
+        val chain = ProxyChainDef(
+            id = "pc_dep",
+            name = "Dep",
+            front = ChainHop(ChainHopKind.CUSTOM_GROUP, groupId = cg.id),
+            exit = ChainHop(ChainHopKind.NODE, CustomNodeRef("p_a", "n_1")),
+        )
+        val state = PolicyState(customGroups = listOf(cg), proxyChains = listOf(chain))
+        val after = state.withoutGroup(cg.id)
+        assertTrue(after.customGroups.isEmpty())
+        assertEquals(1, after.proxyChains.size)
+        assertFalse(after.proxyChains.single().enabled)
+    }
 }

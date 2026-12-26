@@ -87,8 +87,19 @@ fun PolicyAuditSheet(
         SheetPanel { WispLoadingRow("正在核对附加节点…") }
         return
     }
-    val issues = remember(config, profilePolicy, globalPolicy, attached, policyState.customGroups, policyState.proxyChains) {
-        PolicyAuditor.audit(config, profilePolicy, globalPolicy, attached, policyState.customGroups, policyState.proxyChains)
+    val runState by graph.controller.state.collectAsStateWithLifecycle()
+    val live = runState.phase == com.wisp.app.service.ConnPhase.CONNECTED && runState.runningProfileId == profileId
+    var previewChains by remember(profileId, config.id) { mutableStateOf(com.wisp.core.policy.ProxyChainResolution()) }
+    LaunchedEffect(profileId, config, policyState.customGroups, policyState.proxyChains, live) {
+        if (!live) {
+            previewChains = graph.repository.resolveOrchestration(
+                profileId, config, policyState.customGroups, policyState.proxyChains,
+            ).second
+        }
+    }
+    val activeChainsRes = if (live) runState.activeProxyChains else previewChains
+    val issues = remember(config, profilePolicy, globalPolicy, attached, policyState.customGroups, policyState.proxyChains, activeChainsRes) {
+        PolicyAuditor.audit(config, profilePolicy, globalPolicy, attached, policyState.customGroups, policyState.proxyChains, activeChainsRes)
     }
 
     val pkgs = remember(issues) { issues.mapNotNull { it.packageName }.distinct() }

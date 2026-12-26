@@ -132,9 +132,28 @@ fun RulesSection(
 
     val attachedRefs = policy.attachedNodes
     val attachedRes = rememberAttachedResolution(graph, profileId, attachedRefs)
-    val auditIssues = remember(config, policy, globalPolicy, attachedRes, policyState.customGroups, policyState.proxyChains) {
+    var previewOrch by remember(profileId, config.id) {
+        mutableStateOf(
+            com.wisp.core.policy.CustomGroupResolution() to com.wisp.core.policy.ProxyChainResolution(),
+        )
+    }
+    LaunchedEffect(profileId, config, policyState.customGroups, policyState.proxyChains, live) {
+        if (!live) {
+            previewOrch = graph.repository.resolveOrchestration(
+                profileId, config, policyState.customGroups, policyState.proxyChains,
+            )
+        }
+    }
+    val effectiveCustomGroups = if (live) state.activeCustomGroups else previewOrch.first
+    val effectiveProxyChains = if (live) state.activeProxyChains else previewOrch.second
+    val auditIssues = remember(
+        config, policy, globalPolicy, attachedRes, policyState.customGroups, policyState.proxyChains, effectiveProxyChains,
+    ) {
         if (attachedRes == null) emptyList()
-        else PolicyAuditor.audit(config, policy, globalPolicy, attachedRes, policyState.customGroups, policyState.proxyChains)
+        else PolicyAuditor.audit(
+            config, policy, globalPolicy, attachedRes,
+            policyState.customGroups, policyState.proxyChains, effectiveProxyChains,
+        )
     }
     val auditSummary = remember(auditIssues) { PolicyAuditor.summaryText(auditIssues) }
 
@@ -158,8 +177,30 @@ fun RulesSection(
     }
 
     var queryVisible by rememberSaveable(profileId) { mutableStateOf(false) }
-    val effectivePolicy = applied ?: remember(config, scheme, policy, globalPolicy, ads, policyState.customRuleSets) {
-        PolicyEngine.build(config, scheme, policy, ads, globalPolicy = globalPolicy, customRuleSets = policyState.customRuleSets)
+    val effectivePolicy = applied ?: remember(
+        config, scheme, policy, globalPolicy, ads, policyState.customRuleSets,
+        attachedRes, effectiveCustomGroups, effectiveProxyChains, policyState.servicePolicies, policyState.profileServices, profileId,
+    ) {
+        val evalCfg = com.wisp.core.policy.ProxyChainResolver.injectOutbounds(
+            com.wisp.core.policy.CustomGroupResolver.injectOutbounds(
+                com.wisp.core.policy.AttachedNodeResolver.injectOutbounds(
+                    config,
+                    attachedRes ?: com.wisp.core.policy.AttachedNodeResolution(),
+                ),
+                effectiveCustomGroups,
+            ),
+            effectiveProxyChains,
+        )
+        PolicyEngine.build(
+            config = evalCfg,
+            scheme = scheme,
+            policy = policy,
+            adSettings = ads,
+            globalPolicy = globalPolicy,
+            customRuleSets = policyState.customRuleSetsFor(profileId),
+            servicePolicies = policyState.activeServicePolicies(profileId),
+            proxyChains = effectiveProxyChains,
+        )
     }
     Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 4.dp)) {
         WispRow(
@@ -253,16 +294,17 @@ fun RulesSection(
         }
     }
 
-    val filteredRules = remember(combinedRules, ruleQuery, config, policy.attachedNodes, policyState.customGroups) {
+    val filteredRules = remember(combinedRules, ruleQuery, config, policy.attachedNodes, policyState.customGroups, policyState.proxyChains) {
         val q = ruleQuery.trim()
         if (q.isEmpty()) combinedRules
         else combinedRules.filter { (_, r) ->
             r.value.contains(q, ignoreCase = true) ||
+                r.displayTitle().contains(q, ignoreCase = true) ||
                 personalTypeLabel(r.type).contains(q, ignoreCase = true) ||
-                policyTargetLabel(config, r.target, policy.attachedNodes, policyState.customGroups).contains(q, ignoreCase = true)
+                policyTargetLabel(config, r.target, policy.attachedNodes, policyState.customGroups, policyState.proxyChains).contains(q, ignoreCase = true)
         }
     }
-    val filteredAppMatches = remember(apps, ruleQuery, appIdentities, config, policy.attachedNodes, policyState.customGroups) {
+    val filteredAppMatches = remember(apps, ruleQuery, appIdentities, config, policy.attachedNodes, policyState.customGroups, policyState.proxyChains) {
         val q = ruleQuery.trim()
         if (q.isEmpty()) emptyList()
         else apps.entries.filter { (pkg, target) ->

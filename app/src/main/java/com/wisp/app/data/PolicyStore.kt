@@ -111,7 +111,23 @@ data class PolicyState(
         val nextServices = servicePolicies.mapValues { (_, sp) ->
             if (sp.target == targetRef || sp.target == groupId) sp.copy(target = com.wisp.core.policy.SERVICE_FOLLOW) else sp
         }
-        return copy(customGroups = remaining, servicePolicies = nextServices)
+        val nextProfileServices = profileServices.mapValues { (_, map) ->
+            map.mapValues { (_, sp) ->
+                if (sp.target == targetRef || sp.target == groupId) sp.copy(target = com.wisp.core.policy.SERVICE_FOLLOW) else sp
+            }
+        }
+        // Disable proxy chains whose front or exit hop depended on the deleted custom group.
+        val nextChains = proxyChains.map { chain ->
+            val refsGroup = (chain.front.kind == ChainHopKind.CUSTOM_GROUP && chain.front.groupId == groupId) ||
+                (chain.exit.kind == ChainHopKind.CUSTOM_GROUP && chain.exit.groupId == groupId)
+            if (refsGroup) chain.copy(enabled = false) else chain
+        }
+        return copy(
+            customGroups = remaining,
+            servicePolicies = nextServices,
+            profileServices = nextProfileServices,
+            proxyChains = nextChains,
+        )
     }
 
     internal fun withChain(def: ProxyChainDef): PolicyState {
