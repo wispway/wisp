@@ -77,6 +77,10 @@ class V222BaselinePolishTest {
         assertFalse("设置一级页网络与控制不应漂浮 '全部应用' 文案", rootSettingsBlock.contains("全部应用"))
         assertFalse("设置页不应再保留三胶囊 SettingsInlinePill", settingsSrc.contains("SettingsInlinePill"))
         assertTrue("设置页应具备独立的 NetworkControlScreen 子页", settingsSrc.contains("private fun NetworkControlScreen("))
+        val idxControl = rootSettingsBlock.indexOf("title = \"网络与控制\"")
+        val idxRuntime = rootSettingsBlock.indexOf("title = \"网络与运行\"")
+        val idxScenes = rootSettingsBlock.indexOf("title = \"网络场景\"")
+        assertTrue("设置页顺序应为：网络与控制 -> 网络与运行 -> 网络场景", idxControl in 0 until idxRuntime && idxRuntime < idxScenes)
 
         // 3. Routing rules: clean target label without "默认代理 · "
         val rulesSrc = File(root, "app/src/main/java/com/wisp/app/feature/proxy/PolicyRulesTab.kt").readText()
