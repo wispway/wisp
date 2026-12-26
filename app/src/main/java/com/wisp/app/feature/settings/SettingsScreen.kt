@@ -186,6 +186,12 @@ fun SettingsScreen(
                 onClick = { showNetworkControl = true },
             )
             InsetDivider(start = 52.dp)
+            WispRow(
+                title = "网络与运行",
+                leading = { RowSymbol(WispIcons.Layers, tint = c.mid) },
+                onClick = { showRuntime = true },
+            )
+            InsetDivider(start = 52.dp)
             val sceneValue = when {
                 !sceneState.enabled -> "已关闭"
                 state.activeSceneName != null -> state.activeSceneName!!
@@ -197,12 +203,6 @@ fun SettingsScreen(
                 value = sceneValue,
                 leading = { RowSymbol(WispIcons.Wifi, tint = c.mid) },
                 onClick = { showNetworkScenes = true },
-            )
-            InsetDivider(start = 52.dp)
-            WispRow(
-                title = "网络与运行",
-                leading = { RowSymbol(WispIcons.Layers, tint = c.mid) },
-                onClick = { showRuntime = true },
             )
         }
 
