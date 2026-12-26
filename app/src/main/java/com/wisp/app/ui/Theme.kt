@@ -161,7 +161,7 @@ fun buildLightWispColors(accentKey: String? = AppSettings.ACCENT_BLUE): WispColo
         liveGlowA = Color(0x2810B981),
         liveGlowB = a.lightTintA,
         warnGlowA = Color(0x26F59E0B),
-        navSurface = Color(0xF7FFFFFF),
+        navSurface = Color(0xFFFFFFFF),
         navBorder = Color(0x140F172A),
     )
 }
@@ -210,8 +210,8 @@ fun buildDarkWispColors(accentKey: String? = AppSettings.ACCENT_BLUE): WispColor
         liveGlowA = Color(0x3610B981),
         liveGlowB = a.darkTintA,
         warnGlowA = Color(0x30D97706),
-        navSurface = Color(0xF215181F),
-        navBorder = Color(0x22FFFFFF),
+        navSurface = Color(0xFF121418),
+        navBorder = Color(0x1AFFFFFF),
     )
 }
 

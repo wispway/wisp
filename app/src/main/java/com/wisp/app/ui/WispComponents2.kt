@@ -59,8 +59,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * FlClash-inspired morphing tactile Start/Stop FAB with Wisp's signature restraint (v2.0.0):
- * - Always within 1-thumb reach on Dashboard; 1-tap Start / Stop / Resume.
+ * Tactile morphing Start/Stop primary action anchored in the docked bottom navigation bar (v2.0.1):
+ * - Single unambiguous connection trigger across the app; never occludes any page content.
  * - Morphs smoothly across Idle (Brand Accent + Play), Connecting (Progress Ring),
  *   Live (Restrained Emerald + Stop), and Paused (Warm Amber + Play).
  */
@@ -71,6 +71,7 @@ fun WispStartStopFab(
     paused: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     val c = LocalWispColors.current
     val haptic = LocalHapticFeedback.current
@@ -89,7 +90,10 @@ fun WispStartStopFab(
     }
     val containerColor by animateColorAsState(containerTarget, tween(dur), label = "fabBg")
     val contentColor by animateColorAsState(contentTarget, tween(dur), label = "fabFg")
-    val shape = RoundedCornerShape(20.dp)
+    val sizeDp = if (compact) 46.dp else 54.dp
+    val cornerDp = if (compact) 14.dp else 18.dp
+    val iconDp = if (compact) 21.dp else 23.dp
+    val shape = RoundedCornerShape(cornerDp)
     val labelText = when {
         paused -> "恢复连接"
         busy -> "正在连接"
@@ -105,16 +109,10 @@ fun WispStartStopFab(
         role = Role.Button,
         stateDescription = labelText,
         modifier = modifier
-            .size(58.dp)
-            .shadow(
-                elevation = if (c.dark) 12.dp else 10.dp,
-                shape = shape,
-                ambientColor = containerColor.copy(alpha = 0.35f),
-                spotColor = containerColor.copy(alpha = 0.40f),
-            )
+            .size(sizeDp)
             .clip(shape)
             .background(containerColor)
-            .border(0.75.dp, Color.White.copy(alpha = if (c.dark) 0.16f else 0.34f), shape)
+            .border(0.6.dp, Color.White.copy(alpha = if (c.dark) 0.14f else 0.28f), shape)
             .semantics { contentDescription = labelText },
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -129,22 +127,22 @@ fun WispStartStopFab(
             ) { (isLive, isBusy, isPaused) ->
                 when {
                     isBusy && !isLive -> CircularProgressIndicator(
-                        modifier = Modifier.size(23.dp),
+                        modifier = Modifier.size(iconDp - 2.dp),
                         color = contentColor,
-                        strokeWidth = 2.4.dp,
+                        strokeWidth = 2.2.dp,
                         trackColor = contentColor.copy(alpha = 0.24f),
                     )
                     isLive && !isPaused -> Icon(
                         WispIcons.Stop,
                         contentDescription = null,
                         tint = contentColor,
-                        modifier = Modifier.size(24.dp),
+                        modifier = Modifier.size(iconDp),
                     )
                     else -> Icon(
                         WispIcons.PlaySolid,
                         contentDescription = null,
                         tint = contentColor,
-                        modifier = Modifier.size(24.dp),
+                        modifier = Modifier.size(iconDp),
                     )
                 }
             }

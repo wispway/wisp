@@ -312,7 +312,6 @@ fun NodeDetailSheet(
             InsetDivider(16.dp)
             SheetRow(
                 title = "编辑节点参数",
-                subtitle = "仅本机生效",
                 onClick = {
                     controller.open(SheetSpec("node-edit-$nodeId") { ctl ->
                         NodeEditSheet(graph, profileId, nodeId, ctl)
@@ -440,7 +439,7 @@ fun NodeEditSheet(
     val portValid = portValue != null && portValue in 1..65535
     val valid = server.isNotBlank() && portValid
 
-    SheetHeader(title = "编辑节点参数", subtitle = "仅保存在本机", controller = controller)
+    SheetHeader(title = "编辑节点参数", controller = controller)
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),

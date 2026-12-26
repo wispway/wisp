@@ -244,7 +244,6 @@ fun SettingsScreen(
             val accentName = AppSettings.ACCENT_THEMES.firstOrNull { it.first == settings.accentTheme }?.second ?: "冰川蓝"
             WispRow(
                 title = "外观与布局",
-                subtitle = "主题、强调色与首页卡片",
                 value = "$themeName · $accentName",
                 leading = { RowSymbol(if (c.dark) WispIcons.Moon else WispIcons.Sun, tint = c.mid) },
                 onClick = {
@@ -260,7 +259,7 @@ fun SettingsScreen(
                 title = "关于",
                 value = if (availVer != null) "有新版本 v$availVer" else BuildConfig.VERSION_NAME,
                 valueColor = if (availVer != null) c.accent else c.mid,
-                leading = { RowSymbol(WispIcons.Globe, tint = c.mid) },
+                leading = { RowSymbol(WispIcons.Info, tint = c.mid) },
                 onClick = { showAbout = true },
             )
         }
@@ -345,14 +344,16 @@ private fun AppearanceSheet(
     }
 
     com.wisp.app.ui.GroupTitle("代理列表视图", top = 14.dp, bottom = 6.dp)
-    SheetPanel {
-        ToggleRow(
-            title = "默认紧凑列表",
-            subtitle = "单行高密度展示节点与延迟，关闭则使用双列卡片",
-            checked = liveSettings.compactNodeList,
-            onChange = { on -> scope.launch { graph.settingsStore.setCompactNodeList(on) } },
-        )
-    }
+    WispSegment(
+        options = listOf("双列卡片", "紧凑列表"),
+        selectedIndex = if (liveSettings.compactNodeList) 1 else 0,
+        onSelect = { idx ->
+            val compact = idx == 1
+            if (compact != liveSettings.compactNodeList) {
+                scope.launch { graph.settingsStore.setCompactNodeList(compact) }
+            }
+        },
+    )
 }
 
 @Composable
@@ -468,7 +469,6 @@ private fun NetworkRuntimeScreen(
             }
             WispRow(
                 title = "内核与 TUN",
-                subtitle = "协议栈、MTU 与 IPv6 策略",
                 value = tunSummary,
                 onClick = {
                     sheets.open(SheetSpec("settings-engine") { ctl ->
@@ -539,7 +539,7 @@ private fun EngineTuningSheet(
         com.wisp.core.compile.EffectiveSettings.TUN_STACK_SYSTEM to "System",
     )
 
-    SheetHeader(title = "内核与 TUN", subtitle = "调整 sing-box 虚拟网卡与双栈参数", controller = controller)
+    SheetHeader(title = "内核与 TUN", controller = controller)
     Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
         Text("TUN 协议栈", style = WispType.label, color = c.mid)
         Spacer(Modifier.height(8.dp))
@@ -548,22 +548,12 @@ private fun EngineTuningSheet(
             selectedIndex = stacks.indexOfFirst { it.first == tunStack }.coerceAtLeast(0),
             onSelect = { tunStack = stacks[it].first; error = null },
         )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            when (tunStack) {
-                com.wisp.core.compile.EffectiveSettings.TUN_STACK_MIXED -> "TCP 走系统栈、UDP 走 gVisor，高吞吐且兼容性均衡"
-                com.wisp.core.compile.EffectiveSettings.TUN_STACK_SYSTEM -> "系统原生协议栈，极低 CPU 占用，依赖设备内核兼容"
-                else -> "纯用户态 gVisor 栈，跨机型兼容性最稳健"
-            },
-            style = WispType.caption,
-            color = c.mid,
-        )
         Spacer(Modifier.height(14.dp))
         WispTextField(
             value = mtuText,
             onValueChange = { v -> mtuText = v.filter { it.isDigit() }.take(4); error = null },
             label = "TUN MTU",
-            placeholder = "默认 1500，范围 1280–9000",
+            placeholder = "1280–9000，默认 1500",
         )
         Spacer(Modifier.height(6.dp))
         Row(
@@ -584,7 +574,6 @@ private fun EngineTuningSheet(
     SheetPanel {
         ToggleRow(
             title = "IPv6 流量支持",
-            subtitle = "关闭后将强制仅使用 IPv4 解析与路由，排查双栈故障时推荐关闭",
             checked = ipv6Enabled,
             onChange = { on ->
                 ipv6Enabled = on
@@ -595,7 +584,6 @@ private fun EngineTuningSheet(
             InsetDivider(16.dp)
             ToggleRow(
                 title = "Fake-IP IPv6",
-                subtitle = "开启 Fake-IP 时一并分配 fc00::/18 虚拟 IPv6 地址",
                 checked = fakeIpV6,
                 onChange = { fakeIpV6 = it },
             )
@@ -636,7 +624,6 @@ private fun EngineTuningSheet(
             modifier = Modifier.padding(top = 14.dp),
         )
     }
-    SheetHint("更改 TUN 参数后若已连接将自动平滑重载")
 }
 
 /** DNS 解析 sheet. Empty field inherits the current profile's value. */
@@ -769,7 +756,6 @@ private fun DnsSheet(
         },
         modifier = Modifier.padding(top = 16.dp),
     )
-    SheetHint("留空跟随配置")
 }
 
 @Composable
@@ -805,7 +791,6 @@ private fun LanShareSheet(
 
     SheetHeader(
         title = "局域网共享",
-        subtitle = "允许同局域网设备共用本机 HTTP / SOCKS5 代理",
         controller = controller,
     )
     SheetPanel {
@@ -882,7 +867,6 @@ private fun LanShareSheet(
             modifier = Modifier.padding(top = 14.dp),
         )
     }
-    SheetHint("仅在可信网络开启，可在网络场景中按 Wi-Fi 单独配置")
 }
 
 @Composable
@@ -904,7 +888,6 @@ private fun LocalHostsSheet(
 
     SheetHeader(
         title = "本地 Host 映射",
-        subtitle = "在 DNS 解析层优先返回指定 IP，绕过远程解析与 Fake-IP",
         controller = controller,
     )
     WispTextField(

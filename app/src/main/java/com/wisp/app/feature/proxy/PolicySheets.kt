@@ -137,7 +137,6 @@ fun AdBlockSheet(graph: AppGraph, controller: SheetController) {
             }
         },
     )
-    SheetHint("放行仅跳过广告拦截，不改变原有分流", top = 4)
 }
 
 // --------------------------------------------------------------------------- app policies

@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -131,108 +132,6 @@ fun ConnectionsLogsScreen(
 }
 
 @Composable
-private fun UsageTab(graph: AppGraph) {
-    val c = LocalWispColors.current
-    val raw by graph.usageStore.state.collectAsStateWithLifecycle()
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(60_000L - System.currentTimeMillis() % 60_000L)
-            now = System.currentTimeMillis()
-        }
-    }
-    val data = remember(raw, now) { graph.usageStore.snapshot() }
-    var confirmClear by remember { mutableStateOf(false) }
-    val empty = data.isEmpty
-
-    Panel(padding = PaddingValues(0.dp), modifier = Modifier.fillMaxWidth()) {
-        UsageRow("今日", data.day)
-        InsetDivider(16.dp)
-        UsageRow("本周", data.week)
-        InsetDivider(16.dp)
-        UsageRow("本月", data.month)
-    }
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RowAction("清空统计", { confirmClear = true }, enabled = !empty)
-        Spacer(Modifier.weight(1f))
-        if (!empty) {
-            Text(
-                "本月合计 ${formatBytes(data.month.up + data.month.down)}",
-                style = WispType.caption,
-                color = c.mid,
-            )
-        }
-    }
-    if (confirmClear) {
-        WispAlert(
-            title = "清空流量统计",
-            message = "将清除本地保存的今日、本周和本月流量统计，操作不可撤销",
-            confirmText = "清空",
-            danger = true,
-            onConfirm = {
-                confirmClear = false
-                graph.controller.clearUsage()
-            },
-            onDismiss = { confirmClear = false },
-        )
-    }
-}
-
-@Composable
-private fun UsageRow(label: String, amount: com.wisp.app.data.UsageAmount) {
-    val c = LocalWispColors.current
-    val total = (amount.up + amount.down).coerceAtLeast(0L)
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(label, style = WispType.bodyStrong, color = c.ink, modifier = Modifier.weight(1f))
-            Text(
-                formatBytes(total),
-                style = WispType.stat,
-                color = if (total > 0L) c.ink else c.mid,
-                maxLines = 1,
-            )
-        }
-        Spacer(Modifier.height(6.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(
-                "↓ ${formatBytes(amount.down)}",
-                style = WispType.caption,
-                color = if (amount.down > 0L) c.accent else c.quiet,
-                maxLines = 1,
-            )
-            Text(
-                "↑ ${formatBytes(amount.up)}",
-                style = WispType.caption,
-                color = if (amount.up > 0L) c.uploadLabel else c.quiet,
-                maxLines = 1,
-            )
-        }
-        Spacer(Modifier.height(7.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(4.dp)
-                .clip(androidx.compose.foundation.shape.CircleShape)
-                .background(c.track),
-        ) {
-            if (total > 0L) {
-                Row(Modifier.fillMaxWidth().height(4.dp)) {
-                    if (amount.down > 0L) {
-                        Box(Modifier.weight(amount.down.toFloat()).height(4.dp).background(c.lineDown))
-                    }
-                    if (amount.up > 0L) {
-                        Box(Modifier.weight(amount.up.toFloat()).height(4.dp).background(c.lineUp))
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun ActivityLazyPage(
     graph: AppGraph,
     state: RunState,
@@ -247,7 +146,10 @@ private fun ActivityLazyPage(
     var connSubMode by rememberSaveable { mutableIntStateOf(if (supportsAppView) 0 else 1) } // 0 按应用, 1 按流
     if (!supportsAppView && connSubMode == 0) connSubMode = 1
 
-    val logsState = rememberLogsHostState(graph)
+    val connListState = rememberLazyListState()
+    val statsListState = rememberLazyListState()
+    val logListState = rememberLazyListState()
+    val logsState = if (topSection == 2) rememberLogsHostState(graph) else null
     val config by graph.repository.currentConfig.collectAsStateWithLifecycle()
     val index by graph.repository.index.collectAsStateWithLifecycle()
     val policyState by graph.policyStore.state.collectAsStateWithLifecycle()
@@ -483,8 +385,13 @@ private fun ActivityLazyPage(
 
     WispLazyPage(
         title = "活动",
+        listState = when (topSection) {
+            1 -> statsListState
+            2 -> logListState
+            else -> connListState
+        },
         actions = {
-            if (live && supportsAppView) {
+            if (live && supportsAppView && topSection == 0) {
                 RowAction("专项排查", { openInspectorSheet(null) })
             }
         },
@@ -499,29 +406,31 @@ private fun ActivityLazyPage(
         }
 
         if (topSection == 2) {
-            inlineLogsItems(logsState)
+            logsState?.let { inlineLogsItems(it) }
             return@WispLazyPage
         }
 
         if (topSection == 1) {
             item(key = "traffic-analysis") {
-                AppTrafficAnalysisSection(
-                    graph = graph,
-                    sheets = sheets,
-                    onOpenAppRouting = { pkg -> if (profileId != null) openAppSheet(pkg) },
-                )
+                Column(Modifier.fillMaxWidth()) {
+                    AppTrafficAnalysisSection(
+                        graph = graph,
+                        sheets = sheets,
+                        onOpenAppRouting = { pkg -> if (profileId != null) openAppSheet(pkg) },
+                    )
+                }
             }
             return@WispLazyPage
         }
 
         if (!live) {
             item(key = "disconnected-connections") {
-                Panel(padding = PaddingValues(16.dp)) {
-                    Column(Modifier.fillMaxWidth()) {
+                Panel(padding = PaddingValues(0.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp)) {
                         Text("连接后可实时查看应用流向", style = WispType.bodyStrong, color = c.ink)
                         Spacer(Modifier.height(4.dp))
-                        Text("已保存的历史流量与内核日志可在上方切换查看", style = WispType.caption, color = c.mid)
-                        Spacer(Modifier.height(10.dp))
+                        Text("历史流量与内核日志可在上方切换查看", style = WispType.caption, color = c.mid)
+                        Spacer(Modifier.height(12.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             ChoiceChip("查看统计", selected = false, onClick = { onSelectTopSection(1) })
                             ChoiceChip("查看日志", selected = false, onClick = { onSelectTopSection(2) })
@@ -533,6 +442,7 @@ private fun ActivityLazyPage(
         }
 
         item(key = "controls") {
+            Column(Modifier.fillMaxWidth()) {
             if (supportsAppView) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
@@ -718,21 +628,22 @@ private fun ActivityLazyPage(
                     RowAction("恢复实时", onClick = { snapshot = null })
                 }
             }
-            if (connSubMode == 1 && onlyPackage != null) {
-                val pkg = onlyPackage!!
-                val label = labels[pkg] ?: pkg
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    ChoiceChip(
-                        text = "只看：$label ×",
-                        selected = true,
-                        onClick = { onlyPackage = null },
-                    )
-                    Spacer(Modifier.weight(1f))
-                    if (supportsAppView) {
-                        RowAction("应用分流", onClick = { openAppSheet(pkg) })
+            if (connSubMode == 1) {
+                onlyPackage?.let { pkg ->
+                    val label = labels[pkg] ?: pkg
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ChoiceChip(
+                            text = "只看：$label ×",
+                            selected = true,
+                            onClick = { onlyPackage = null },
+                        )
+                        Spacer(Modifier.weight(1f))
+                        if (supportsAppView) {
+                            RowAction("应用分流", onClick = { openAppSheet(pkg) })
+                        }
                     }
                 }
             }
@@ -782,6 +693,7 @@ private fun ActivityLazyPage(
                     }
                 }
             }
+            }
         }
 
         if (connSubMode == 0) {
@@ -798,7 +710,7 @@ private fun ActivityLazyPage(
             } else {
                 if (singleApps.isNotEmpty()) {
                     itemsIndexed(singleApps, key = { _, g -> g.key }) { idx, group ->
-                        val pkg = group.packageName!!
+                        val pkg = group.packageName ?: return@itemsIndexed
                         val (_, appScope) = remember(policyState, profileId, pkg) {
                             profileId?.let { policyState.effectiveAppPolicy(it, pkg) } ?: (null to null)
                         }
@@ -932,7 +844,7 @@ private fun LazyListScope.flatConnectionsItems(
                 )
             }
         }
-        itemsIndexed(shown, key = { _, conn -> "a-${conn.id}-${conn.createdAtMs}" }) { i, conn ->
+        itemsIndexed(shown, key = { i, conn -> "a-${conn.id}-${conn.createdAtMs}-$i" }) { i, conn ->
             GroupedCardRow(index = i, count = shown.size, dividerStart = 16.dp) {
                 FlatConnectionRow(conn, labels, config, muted = false, editGen = editGenFor(conn), onClick = { onOpenFlow(conn) })
             }
@@ -952,7 +864,7 @@ private fun LazyListScope.flatConnectionsItems(
             }
         }
         if (showRecentList) {
-            itemsIndexed(filteredRecent, key = { _, conn -> "r-${conn.id}-${conn.createdAtMs}" }) { i, conn ->
+            itemsIndexed(filteredRecent, key = { i, conn -> "r-${conn.id}-${conn.createdAtMs}-$i" }) { i, conn ->
                 GroupedCardRow(index = i, count = filteredRecent.size, dividerStart = 16.dp) {
                     FlatConnectionRow(conn, labels, config, muted = true, editGen = editGenFor(conn), onClick = { onOpenFlow(conn) })
                 }
@@ -985,7 +897,7 @@ private fun AppSummaryRow(
             val rem = TemporaryRules.formatRemaining(tempRule.expiresAtMs, System.currentTimeMillis())
             "临时${TemporaryRules.targetLabel(tempRule.target)} · $rem" to if (tempRule.target == Targets.DIRECT) c.success else c.accent
         }
-        hasIssue -> verification!!.issue!!.reason to c.warn
+        hasIssue -> (verification?.issue?.reason ?: "规则异常") to c.warn
         group.configuredPolicyRaw != null -> {
             val label = appPolicyDisplayLabel(config, group.configuredPolicyRaw, scheme, group.packageName)
             val prefix = if (policyScope == PolicyScope.GLOBAL) "通用" else "当前"

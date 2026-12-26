@@ -410,4 +410,13 @@ object WispIcons {
             stroke = STROKE_BOLD,
         )
     }
+    /** Standard circular info symbol (`i`) for About & info rows. */
+    val Info: ImageVector by lazy {
+        outline(
+            "Info",
+            circle(12f, 12f, 8.8f),
+            "M12 11.2 V16.2",
+            "M12 8.1 H12.01",
+        )
+    }
 }

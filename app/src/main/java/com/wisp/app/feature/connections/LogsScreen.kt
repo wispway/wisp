@@ -79,8 +79,9 @@ internal fun rememberLogsHostState(graph: AppGraph): LogsHostState {
 
     val filteredReversed = remember(logs, levelFilter, keyword) {
         val kw = keyword.trim()
+        val lf = levelFilter
         logs.filter { line ->
-            (levelFilter == null || line.level <= levelFilter!!) &&
+            (lf == null || line.level <= lf) &&
                 (kw.isEmpty() || line.message.contains(kw, ignoreCase = true))
         }.asReversed()
     }
@@ -139,51 +140,53 @@ internal class LogsHostState(
 internal fun androidx.compose.foundation.lazy.LazyListScope.inlineLogsItems(state: LogsHostState) {
     item(key = "log-controls") {
         val c = LocalWispColors.current
-        state.logError?.let { msg ->
-            Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 8.dp)) {
-                IssueRow(text = msg, actionLabel = "知道了", onAction = state.onClearError)
+        Column(Modifier.fillMaxWidth()) {
+            state.logError?.let { msg ->
+                Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 8.dp)) {
+                    IssueRow(text = msg, actionLabel = "知道了", onAction = state.onClearError)
+                }
             }
-        }
-        WispSearchField(
-            value = state.keyword,
-            onValueChange = state.onKeyword,
-            placeholder = "按关键词筛选日志",
-            modifier = Modifier.padding(bottom = 8.dp),
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            val filters = listOf<Pair<String, Int?>>(
-                "全部" to null,
-                "常规" to LogStore.LEVEL_INFO,
-                "警告" to LogStore.LEVEL_WARN,
-                "错误" to LogStore.LEVEL_ERROR,
+            WispSearchField(
+                value = state.keyword,
+                onValueChange = state.onKeyword,
+                placeholder = "按关键词筛选日志",
+                modifier = Modifier.padding(bottom = 8.dp),
             )
-            filters.forEach { (label, value) ->
-                ChoiceChip(
-                    text = label,
-                    selected = state.levelFilter == value,
-                    onClick = { state.onLevelFilter(value) },
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val filters = listOf<Pair<String, Int?>>(
+                    "全部" to null,
+                    "常规" to LogStore.LEVEL_INFO,
+                    "警告" to LogStore.LEVEL_WARN,
+                    "错误" to LogStore.LEVEL_ERROR,
                 )
+                filters.forEach { (label, value) ->
+                    ChoiceChip(
+                        text = label,
+                        selected = state.levelFilter == value,
+                        onClick = { state.onLevelFilter(value) },
+                    )
+                }
             }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RowAction("清空", state.onClearLogs, enabled = state.logsCount > 0)
+                Spacer(Modifier.weight(1f))
+                RowAction("保存文本", state.onRequestSave, enabled = state.filteredReversed.isNotEmpty())
+                Spacer(Modifier.width(16.dp))
+                RowAction("分享", state.onRequestShare, enabled = state.filteredReversed.isNotEmpty())
+            }
+            Text(
+                "${state.filteredReversed.size} 条 · 最新在前",
+                style = WispType.caption,
+                color = c.mid,
+                modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
+            )
         }
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            RowAction("清空", state.onClearLogs, enabled = state.logsCount > 0)
-            Spacer(Modifier.weight(1f))
-            RowAction("保存文本", state.onRequestSave, enabled = state.filteredReversed.isNotEmpty())
-            Spacer(Modifier.width(16.dp))
-            RowAction("分享", state.onRequestShare, enabled = state.filteredReversed.isNotEmpty())
-        }
-        Text(
-            "${state.filteredReversed.size} 条 · 最新在前",
-            style = WispType.caption,
-            color = c.mid,
-            modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
-        )
     }
 
     if (state.filteredReversed.isEmpty()) {
@@ -194,7 +197,7 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.inlineLogsItems(stat
         val totalFiltered = state.filteredReversed.size
         itemsIndexed(
             state.filteredReversed,
-            key = { idx, line -> "${line.timestampMs}-${totalFiltered - idx}-${line.message.hashCode()}" },
+            key = { idx, line -> "log-${line.id}-$idx" },
         ) { i, line ->
             GroupedCardRow(index = i, count = totalFiltered, dividerStart = 14.dp) {
                 LogRow(line)

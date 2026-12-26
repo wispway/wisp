@@ -78,8 +78,13 @@ fun RoutingScreen(
     val nav = LocalRouteNavigator.current
     if (config == null) {
         WispPage(title = "分流") {
-            Panel(padding = PaddingValues(16.dp)) {
-                Text("导入配置后可管理服务分流、个人规则与应用策略", style = WispType.label, color = c.mid)
+            Panel(padding = PaddingValues(0.dp)) {
+                Text(
+                    "导入配置后可管理服务分流、个人规则与应用策略",
+                    style = WispType.label,
+                    color = c.mid,
+                    modifier = Modifier.padding(16.dp),
+                )
             }
         }
         return
@@ -184,8 +189,13 @@ private fun AppsRoutingSection(
     }
 
     if (!supported) {
-        Panel(padding = PaddingValues(16.dp)) {
-            Text("按应用指定分流线路需要 Android 10 及以上系统", style = WispType.label, color = c.mid)
+        Panel(padding = PaddingValues(0.dp)) {
+            Text(
+                "按应用指定分流线路需要 Android 10 及以上系统",
+                style = WispType.label,
+                color = c.mid,
+                modifier = Modifier.padding(16.dp),
+            )
         }
         return
     }
@@ -264,8 +274,13 @@ private fun AppsRoutingSection(
             )
         }
     } else if (sortedApps.isEmpty()) {
-        Panel(padding = PaddingValues(16.dp)) {
-            Text("没有匹配的应用例外", style = WispType.label, color = c.mid)
+        Panel(padding = PaddingValues(0.dp)) {
+            Text(
+                "没有匹配的应用例外",
+                style = WispType.label,
+                color = c.mid,
+                modifier = Modifier.padding(16.dp),
+            )
         }
     } else {
         Panel(padding = PaddingValues(0.dp)) {

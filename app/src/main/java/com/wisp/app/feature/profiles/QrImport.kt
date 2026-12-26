@@ -379,7 +379,6 @@ private fun ScanFallbackSheet(
         modifier = Modifier.padding(top = 14.dp),
     )
     LaterButton(text = "粘贴链接或内容", onClick = onPaste)
-    SheetHint("识别仅在本机完成，不会上传原图")
 }
 
 /** Camera resources owned by one scan dialog; released as soon as a code is hit or the dialog exits. */

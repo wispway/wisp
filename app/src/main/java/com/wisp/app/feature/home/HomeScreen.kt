@@ -31,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -57,6 +58,7 @@ import com.wisp.app.ui.IconTool
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.Panel
 import com.wisp.app.ui.RowAction
+import com.wisp.app.ui.RowDivider
 import com.wisp.app.ui.RoutingSheet
 import com.wisp.app.ui.SchemeSheet
 import com.wisp.app.ui.SheetController
@@ -69,13 +71,13 @@ import com.wisp.app.ui.WispIcons
 import com.wisp.app.ui.WispLatencyBadge
 import com.wisp.app.ui.WispPage
 import com.wisp.app.ui.WispSegment
-import com.wisp.app.ui.WispStartStopFab
 import com.wisp.app.ui.WispTopIconButton
 import com.wisp.app.ui.WispTopProfilePill
 import com.wisp.app.ui.WispType
 import com.wisp.app.ui.formatTrafficAmount
 import com.wisp.app.ui.relativeTime
 import com.wisp.app.ui.rowPressFeedback
+import com.wisp.app.service.formatBytes
 import com.wisp.core.compile.ProxyMode
 import com.wisp.core.model.WispConfig
 import com.wisp.core.policy.Scheme
@@ -170,7 +172,7 @@ fun HomeScreen(
         WispPage(
             title = "",
             atmosphere = atmosphere,
-            contentPadding = PaddingValues(bottom = 136.dp),
+            contentPadding = PaddingValues(bottom = 24.dp),
         ) {
             // ---- Top Command Bar: Profile Switcher Pill (left) + Pause & Settings Gear (right)
             Row(
@@ -359,64 +361,21 @@ fun HomeScreen(
                     }
                 }
             } else {
-                // Disconnected Ready Hero Card (clean, instant 1-tap connect + next-launch preview)
+                // Unified Standby Network Activity Card (matches live ActivityCard visual language, zero duplicate play button)
                 val preview = nextPreview?.takeIf { it.profileId == config.id }
-                val readySub = preview?.heroSubtitle
-                    ?: "${config.nodes.size} 个节点  ${if (direct) "直连模式" else Scheme.label(summary?.scheme)}"
-                Panel(padding = PaddingValues(0.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .rowPressFeedback(onClick = { graph.controller.requestConnect() })
-                            .padding(horizontal = 18.dp, vertical = 18.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                StatusDot(tone = StatusTone.NEUTRAL, size = 7.dp)
-                                Spacer(Modifier.width(7.dp))
-                                Text(
-                                    if (direct) "当前直连" else "轻触启动代理",
-                                    style = WispType.caption.copy(fontWeight = FontWeight.Medium),
-                                    color = c.mid,
-                                )
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                view.label,
-                                style = WispType.metricLarge,
-                                color = c.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                readySub,
-                                style = WispType.caption,
-                                color = c.mid,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(RoundedCornerShape(15.dp))
-                                .background(c.focus)
-                                .border(0.6.dp, c.accent.copy(alpha = 0.22f), RoundedCornerShape(15.dp)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(WispIcons.PlaySolid, contentDescription = "启动", tint = c.accent, modifier = Modifier.size(20.dp))
-                        }
-                    }
+                val standbyBadge = when {
+                    preview?.sceneName != null -> "场景 · ${preview.sceneName}"
+                    direct -> "直连模式"
+                    else -> Scheme.label(preview?.scheme ?: summary?.scheme)
                 }
-                if (AppSettings.CARD_LAST_SESSION !in hiddenCards) {
-                    usage.lastSession?.takeIf { it.isValid }?.let { last ->
-                        Spacer(Modifier.height(10.dp))
-                        LastSessionCard(last)
-                    }
-                }
+                val lastSession = usage.lastSession?.takeIf { it.isValid && AppSettings.CARD_LAST_SESSION !in hiddenCards }
+                StandbyActivityCard(
+                    statusLabel = if (direct) "当前直连" else "未连接",
+                    badgeText = standbyBadge,
+                    nodeCount = config.nodes.size,
+                    lastSession = lastSession,
+                    onOpenStats = { onOpenConnections(1) },
+                )
             }
 
             // ---- Contextual Notices
@@ -679,23 +638,128 @@ fun HomeScreen(
                 }
             }
         }
+    }
+}
 
-        // ---- FlClash-inspired Tactile Morphing Start/Stop FAB (1-thumb reach above 4-tab bar)
-        if (config != null) {
-            WispStartStopFab(
-                live = live,
-                busy = busy,
-                paused = paused,
-                onClick = {
-                    if (paused) graph.controller.resumeFromPause()
-                    else graph.controller.toggleConnection()
-                },
+/**
+ * Calm standby counterpart to live [ActivityCard]: preserves identical card geometry & tabular
+ * rhythm when disconnected (zero duplicate play trigger, zero layout jump on connect).
+ */
+@Composable
+private fun StandbyActivityCard(
+    statusLabel: String,
+    badgeText: String,
+    nodeCount: Int,
+    lastSession: com.wisp.app.data.LastSessionSummary?,
+    onOpenStats: () -> Unit,
+) {
+    val c = LocalWispColors.current
+    Panel(padding = PaddingValues(0.dp)) {
+        Column(Modifier.fillMaxWidth()) {
+            Row(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(end = 18.dp, bottom = 84.dp),
-            )
+                    .fillMaxWidth()
+                    .height(42.dp)
+                    .rowPressFeedback(onClick = onOpenStats)
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                StatusDot(tone = StatusTone.NEUTRAL, size = 7.dp)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    statusLabel,
+                    style = WispType.bodyStrong.copy(fontWeight = FontWeight.SemiBold),
+                    color = c.ink,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    badgeText,
+                    style = WispType.caption,
+                    color = c.mid,
+                    maxLines = 1,
+                )
+                Spacer(Modifier.width(4.dp))
+                Chevron()
+            }
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 2.dp, bottom = 12.dp),
+            ) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    StandbyRateColumn(label = "↓ 下载", labelColor = c.accent.copy(alpha = 0.72f), modifier = Modifier.weight(1f))
+                    StandbyRateColumn(label = "↑ 上传", labelColor = c.uploadLabel.copy(alpha = 0.72f), modifier = Modifier.weight(1f))
+                }
+                Spacer(Modifier.height(12.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .clip(CircleShape)
+                        .background(c.track),
+                )
+            }
+            RowDivider(indent = 16.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (lastSession != null) {
+                    StandbyMetricCell(
+                        label = "上次时长",
+                        value = formatCompactDuration(lastSession.durationMs),
+                        modifier = Modifier.weight(1.1f),
+                    )
+                    StandbyMetricCell(
+                        label = "上次流量",
+                        value = formatBytes(lastSession.totalBytes),
+                        modifier = Modifier.weight(1.1f),
+                    )
+                    StandbyMetricCell(
+                        label = "结束时间",
+                        value = relativeTime(java.time.Instant.ofEpochMilli(lastSession.endedAtMs).toString()),
+                        modifier = Modifier.weight(0.95f),
+                    )
+                } else {
+                    StandbyMetricCell(
+                        label = "可用节点",
+                        value = "$nodeCount 个",
+                        modifier = Modifier.weight(1f),
+                    )
+                    StandbyMetricCell(
+                        label = "当前方案",
+                        value = badgeText,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun StandbyRateColumn(label: String, labelColor: Color, modifier: Modifier = Modifier) {
+    val c = LocalWispColors.current
+    Column(modifier) {
+        Text(label, style = WispType.caption.copy(fontWeight = FontWeight.Medium), color = labelColor)
+        Spacer(Modifier.height(2.dp))
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text("0.0", style = WispType.rate, color = c.quiet)
+            Spacer(Modifier.width(4.dp))
+            Text("KB/S", style = WispType.unit, color = c.quiet, modifier = Modifier.padding(bottom = 4.dp))
+        }
+    }
+}
+
+@Composable
+private fun StandbyMetricCell(label: String, value: String, modifier: Modifier = Modifier) {
+    val c = LocalWispColors.current
+    Column(modifier) {
+        Text(label, style = WispType.caption.copy(fontSize = 11.5.sp), color = c.mid, maxLines = 1)
+        Spacer(Modifier.height(2.dp))
+        Text(value, style = WispType.stat.copy(fontSize = 14.5.sp), color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

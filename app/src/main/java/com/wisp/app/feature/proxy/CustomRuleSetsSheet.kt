@@ -159,7 +159,6 @@ fun CustomRuleSetsSheet(
             }
         }
     }
-    SheetHint("在个人规则之后生效，更新失败自动保留旧缓存")
 }
 
 @Composable

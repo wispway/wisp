@@ -98,7 +98,7 @@ internal fun LastSessionCard(last: LastSessionSummary) {
     }
 }
 
-private fun formatCompactDuration(ms: Long): String {
+internal fun formatCompactDuration(ms: Long): String {
     val sec = (ms / 1_000L).coerceAtLeast(1L)
     val h = sec / 3600L
     val m = (sec % 3600L) / 60L

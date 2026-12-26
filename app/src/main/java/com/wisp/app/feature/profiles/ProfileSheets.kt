@@ -669,7 +669,6 @@ fun LocalReplaceSheet(controller: SheetController, onFile: () -> Unit, onPaste: 
         InsetDivider(16.dp)
         SheetRow(title = "粘贴内容", onClick = { controller.close(); onPaste() })
     }
-    SheetHint("失败时保留旧版本，内容相同不中断连接")
 }
 
 /** Multiline paste sheet used for importing content and replacing a local profile. */
@@ -707,7 +706,6 @@ fun PasteSheet(
         onClick = { onConfirm(text, name.trim().takeIf { it.isNotEmpty() }) },
         modifier = Modifier.padding(top = 16.dp),
     )
-    SheetHint("仅在本机解析，不会上传")
 }
 
 /** Shown when scanned/picked text is not a supported format; nothing is fetched or opened. */
@@ -748,7 +746,6 @@ private fun SubscriptionUaModeSheet(
             onClick = { onSelect(com.wisp.app.data.WispHttp.UA_MODE_RAW) },
         )
     }
-    SheetHint("保存后将立即刷新一次订阅")
 }
 
 @Composable

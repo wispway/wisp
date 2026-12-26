@@ -96,6 +96,8 @@ val LocalPageHorizontalPadding = staticCompositionLocalOf { 16.dp }
 /** Shared list row minimum height so rows, toggles and sheet rows sit on one crisp rhythm (>= 48dp). */
 val WispRowMinHeight = 52.dp
 val LocalScrollToTop = staticCompositionLocalOf { {} }
+/** True inside the 4 root tabs when the docked solid bottom navigation bar owns the bottom inset. */
+val LocalHasDockedBottomBar = staticCompositionLocalOf { false }
 
 /** A bottom sheet route. [id] is stable for keying; [sheet] draws the content. */
 @Immutable
@@ -155,12 +157,13 @@ fun WispPage(
     actions: (@Composable RowScope.() -> Unit)? = null,
     backgroundTint: Boolean = false,
     atmosphere: AtmosphereState? = null,
-    contentPadding: PaddingValues = PaddingValues(bottom = 112.dp),
+    contentPadding: PaddingValues = PaddingValues(bottom = 24.dp),
     scrollState: androidx.compose.foundation.ScrollState = rememberScrollState(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = LocalWispColors.current
     val pad = LocalPageHorizontalPadding.current
+    val hasDockedBar = LocalHasDockedBottomBar.current
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -176,7 +179,7 @@ fun WispPage(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .verticalScroll(scrollState)
-                .navigationBarsPadding()
+                .then(if (hasDockedBar) Modifier else Modifier.navigationBarsPadding())
                 .padding(contentPadding)
                 .padding(horizontal = pad),
         ) {
@@ -201,6 +204,7 @@ fun WispLazyPage(
 ) {
     val c = LocalWispColors.current
     val pad = LocalPageHorizontalPadding.current
+    val hasDockedBar = LocalHasDockedBottomBar.current
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -211,12 +215,14 @@ fun WispLazyPage(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .navigationBarsPadding(),
-            contentPadding = PaddingValues(start = pad, end = pad, bottom = 112.dp),
+                .then(if (hasDockedBar) Modifier else Modifier.navigationBarsPadding()),
+            contentPadding = PaddingValues(start = pad, end = pad, bottom = 24.dp),
         ) {
             item(key = "__wisp_page_title__") {
-                PageTitleBar(title = title, onBack = onBack, actions = actions)
-                Spacer(Modifier.height(10.dp))
+                Column(Modifier.fillMaxWidth()) {
+                    PageTitleBar(title = title, onBack = onBack, actions = actions)
+                    Spacer(Modifier.height(10.dp))
+                }
             }
             content()
         }

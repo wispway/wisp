@@ -281,5 +281,4 @@ internal fun NodeDiagnosticsSheet(
             } else null,
         )
     }
-    SheetHint("检测结果会自动用于自定义策略组的智能优选排序")
 }

@@ -165,5 +165,4 @@ fun NodeQrSheet(
         },
         modifier = Modifier.padding(top = 18.dp),
     )
-    SheetHint("含节点凭据，请勿公开截图")
 }

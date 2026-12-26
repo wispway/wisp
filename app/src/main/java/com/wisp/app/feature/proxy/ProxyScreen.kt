@@ -132,6 +132,7 @@ fun ProxyScreen(
 
     val settings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = AppSettings())
     val index by graph.repository.index.collectAsStateWithLifecycle()
+    val orch by graph.orchestration.state.collectAsStateWithLifecycle()
     val policyUiState by graph.policyStore.state.collectAsStateWithLifecycle()
     val connectivity by graph.connectivityTester.ui.collectAsStateWithLifecycle()
     val nodePrefs by graph.nodePrefs.state.collectAsStateWithLifecycle()
@@ -244,15 +245,34 @@ fun ProxyScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                // FlClash-inspired in-page delay ping trigger
+                // Single unified in-page delay ping (tests current profile + any cross-profile custom group members)
                 WispTopIconButton(
                     icon = WispIcons.Gauge,
-                    contentDescription = if (connectivity.running) "取消测速" else "测速当前配置",
+                    contentDescription = if (connectivity.running) "取消测速" else "测速全部节点",
                     active = connectivity.running,
                     tint = c.accent,
                     onClick = {
-                        if (connectivity.running) graph.connectivityTester.cancel()
-                        else graph.connectivityTester.testProfile(config.id)
+                        if (connectivity.running) {
+                            graph.connectivityTester.cancel()
+                        } else {
+                            val liveGroups = if (state.phase == ConnPhase.CONNECTED && state.runningProfileId == config.id) {
+                                state.activeCustomGroups
+                            } else {
+                                orch.takeIf { it.profileId == config.id }?.customGroups
+                            }
+                            val crossTargets = liveGroups?.groups
+                                ?.asSequence()
+                                ?.flatMap { it.members.asSequence() }
+                                ?.map { it.sourceProfileId to it.sourceNodeId }
+                                ?.toMutableSet()
+                                ?: LinkedHashSet()
+                            if (crossTargets.isEmpty()) {
+                                graph.connectivityTester.testProfile(config.id)
+                            } else {
+                                config.nodes.forEach { n -> crossTargets.add(config.id to n.id) }
+                                graph.connectivityTester.testTargets(crossTargets)
+                            }
+                        }
                     },
                 )
                 // FlClash-inspired card density switcher (2-column grid <-> compact list)
@@ -283,6 +303,7 @@ fun ProxyScreen(
             }
         } else {
             item(key = "nodes-header") {
+                Column(Modifier.fillMaxWidth()) {
                 if (view.singleNodeId == null) {
                     Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 8.dp)) {
                         WispRow(title = "默认代理", value = view.label, onClick = {
@@ -327,8 +348,8 @@ fun ProxyScreen(
                     enter = if (anims) expandVertically() + fadeIn() else EnterTransition.None,
                     exit = if (anims) shrinkVertically() + fadeOut() else ExitTransition.None,
                 ) {
-                    Panel(padding = PaddingValues(horizontal = 12.dp, vertical = 10.dp), modifier = Modifier.padding(bottom = 10.dp)) {
-                        Column(Modifier.fillMaxWidth()) {
+                    Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 10.dp)) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
                             WispSegment(
                                 options = listOf("默认顺序", "按名称", "按延迟"),
                                 selectedIndex = sortMode,
@@ -396,6 +417,7 @@ fun ProxyScreen(
                             modifier = Modifier.padding(bottom = 10.dp),
                         )
                     }
+                }
                 }
             }
             if (crossSearch) {
@@ -1041,23 +1063,13 @@ private fun ExpandedPolicyGroupCard(
                         ?: "未选择"
                     Text(activeText, style = WispType.caption, color = c.mid, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                // FlClash-style inline group delay ping + sort
-                if (concreteMemberNodeIds.isNotEmpty()) {
+                if (concreteMemberNodeIds.size >= 3) {
                     IconTool(
-                        icon = WispIcons.Gauge,
-                        label = "测速 ${group.name}",
-                        enabled = !testingActive,
-                        tint = if (testingActive) c.quiet else c.accent,
-                        onClick = { graph.connectivityTester.testProfile(config.id, concreteMemberNodeIds) },
+                        icon = WispIcons.Sort,
+                        label = if (sortByDelay) "恢复原序" else "按延迟排序",
+                        tint = if (sortByDelay) c.accent else c.mid,
+                        onClick = { sortByDelay = !sortByDelay },
                     )
-                    if (concreteMemberNodeIds.size >= 3) {
-                        IconTool(
-                            icon = WispIcons.Sort,
-                            label = if (sortByDelay) "恢复原序" else "按延迟排序",
-                            tint = if (sortByDelay) c.accent else c.mid,
-                            onClick = { sortByDelay = !sortByDelay },
-                        )
-                    }
                 }
                 if (showStrategyControls) {
                     Pressable(

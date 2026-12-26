@@ -222,7 +222,7 @@ fun ServicesSection(
             }
         }
         if (!shownAny) {
-            Panel(padding = PaddingValues(16.dp)) {
+            Panel(padding = PaddingValues(0.dp)) {
                 Text(
                     when (filterMode) {
                         1 -> "暂未自定义任何服务分流"
@@ -231,6 +231,7 @@ fun ServicesSection(
                     },
                     style = WispType.label,
                     color = c.mid,
+                    modifier = Modifier.padding(16.dp),
                 )
             }
         }
@@ -555,5 +556,4 @@ internal fun ServiceDetailSheet(
             modifier = Modifier.padding(top = 4.dp),
         )
     }
-    SheetHint("服务规则目录随内置分流数据支持在线热更新")
 }

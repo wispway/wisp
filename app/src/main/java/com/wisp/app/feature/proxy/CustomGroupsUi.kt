@@ -264,12 +264,6 @@ internal fun CustomGroupsSection(
                     testSnapshots = remember(testState) { graph.nodeTestStore.allSnapshots() },
                     onCollapse = { expandedId = null },
                     onEdit = { openEditor(def) },
-                    onPingGroup = {
-                        if (connectivity.running) graph.connectivityTester.cancel()
-                        else graph.connectivityTester.testTargets(
-                            rg.members.mapTo(LinkedHashSet()) { it.sourceProfileId to it.sourceNodeId },
-                        )
-                    },
                     onSelectMember = { tag ->
                         feedback = null
                         if (!connected && def.strategy != CustomGroupStrategy.MANUAL) {
@@ -333,7 +327,6 @@ private fun ExpandedCustomGroupCard(
     testSnapshots: Map<String, com.wisp.core.policy.NodePerformanceSnapshot>,
     onCollapse: () -> Unit,
     onEdit: () -> Unit,
-    onPingGroup: () -> Unit,
     onSelectMember: (String) -> Unit,
     onBatchProbe: () -> Unit,
 ) {
@@ -374,14 +367,6 @@ private fun ExpandedCustomGroupCard(
                         else "${resolved.effectiveNodeCount} 个节点$chainTag$prefTag",
                         style = WispType.caption,
                         color = c.mid,
-                    )
-                }
-                if (resolved.members.isNotEmpty()) {
-                    IconTool(
-                        WispIcons.Gauge,
-                        if (connectivity.running) "取消测速" else "测速本组",
-                        onClick = onPingGroup,
-                        tint = if (connectivity.running) c.accent else c.mid,
                     )
                 }
                 if (connected && resolved.members.isNotEmpty()) {
@@ -833,7 +818,6 @@ internal fun CustomGroupEditorSheet(
             modifier = Modifier.padding(top = 4.dp),
         )
     }
-    SheetHint("订阅增删节点时将自动动态同步，绝不复制订阅凭据")
 
     if (confirmDelete && existing != null) {
         WispAlert(

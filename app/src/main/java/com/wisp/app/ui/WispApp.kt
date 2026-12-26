@@ -214,97 +214,99 @@ fun WispApp(graph: AppGraph) {
     CompositionLocalProvider(LocalRouteNavigator provides navigator) {
         val c = LocalWispColors.current
         Box(Modifier.fillMaxSize().background(c.paper)) {
-            // 4-tab persistent root container (zero full-page glassSource capture overhead).
-            saveableStateHolder.SaveableStateProvider(key = "wisp-tab-$tab") {
-                when (tab) {
-                    0 -> HomeScreen(
-                        graph = graph,
-                        state = state,
-                        config = config,
-                        summary = summary,
-                        settings = settings,
-                        sheets = sheetController,
-                        onOpenProfiles = { kind ->
-                            if (kind != null) pendingImport = kind
-                            navigator.push(AppRoute.Profiles(pendingImport = kind))
-                        },
-                        onOpenSettings = { navigator.push(AppRoute.Settings) },
-                        onOpenConnections = { sec ->
-                            activitySection = sec
-                            tab = 3
-                        },
-                        onOpenProxy = { showGroups ->
-                            proxySection = if (showGroups) 0 else 1
-                            tab = 1
-                        },
-                        onPickDefault = {
-                            val cfg = config
-                            if (cfg != null) {
-                                sheetController.open(
-                                    SheetSpec("default-proxy") { ctl ->
-                                        DefaultProxyPicker(
-                                            graph = graph,
-                                            profileId = cfg.id,
-                                            controller = ctl,
-                                        )
+            // Structural column: page content is strictly clipped ABOVE the solid docked bottom bar (zero bleed/overlap).
+            Column(Modifier.fillMaxSize()) {
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    CompositionLocalProvider(LocalHasDockedBottomBar provides true) {
+                        saveableStateHolder.SaveableStateProvider(key = "wisp-tab-$tab") {
+                            when (tab) {
+                                0 -> HomeScreen(
+                                    graph = graph,
+                                    state = state,
+                                    config = config,
+                                    summary = summary,
+                                    settings = settings,
+                                    sheets = sheetController,
+                                    onOpenProfiles = { kind ->
+                                        if (kind != null) pendingImport = kind
+                                        navigator.push(AppRoute.Profiles(pendingImport = kind))
+                                    },
+                                    onOpenSettings = { navigator.push(AppRoute.Settings) },
+                                    onOpenConnections = { sec ->
+                                        activitySection = sec
+                                        tab = 3
+                                    },
+                                    onOpenProxy = { showGroups ->
+                                        proxySection = if (showGroups) 0 else 1
+                                        tab = 1
+                                    },
+                                    onPickDefault = {
+                                        val cfg = config
+                                        if (cfg != null) {
+                                            sheetController.open(
+                                                SheetSpec("default-proxy") { ctl ->
+                                                    DefaultProxyPicker(
+                                                        graph = graph,
+                                                        profileId = cfg.id,
+                                                        controller = ctl,
+                                                    )
+                                                },
+                                            )
+                                        }
+                                    },
+                                    onImport = { kind ->
+                                        val mapped = when (kind) {
+                                            HomeImport.SCAN -> ImportKind.SCAN
+                                            HomeImport.PHOTO -> ImportKind.PHOTO
+                                            HomeImport.URL -> ImportKind.URL
+                                            HomeImport.PASTE -> ImportKind.PASTE
+                                            HomeImport.FILE -> ImportKind.FILE
+                                            HomeImport.ADD -> ImportKind.ADD
+                                        }
+                                        pendingImport = mapped
+                                        navigator.push(AppRoute.Profiles(pendingImport = mapped))
                                     },
                                 )
+                                1 -> ProxyScreen(
+                                    graph = graph,
+                                    config = config,
+                                    state = state,
+                                    sheets = sheetController,
+                                    section = proxySection,
+                                    onSectionChange = { proxySection = it },
+                                )
+                                2 -> RoutingScreen(
+                                    graph = graph,
+                                    config = config,
+                                    state = state,
+                                    settings = settings,
+                                    sheets = sheetController,
+                                )
+                                else -> ConnectionsLogsScreen(
+                                    graph = graph,
+                                    state = state,
+                                    sheets = sheetController,
+                                    topSection = activitySection,
+                                    onSelectTopSection = { activitySection = it },
+                                )
                             }
-                        },
-                        onImport = { kind ->
-                            val mapped = when (kind) {
-                                HomeImport.SCAN -> ImportKind.SCAN
-                                HomeImport.PHOTO -> ImportKind.PHOTO
-                                HomeImport.URL -> ImportKind.URL
-                                HomeImport.PASTE -> ImportKind.PASTE
-                                HomeImport.FILE -> ImportKind.FILE
-                                HomeImport.ADD -> ImportKind.ADD
-                            }
-                            pendingImport = mapped
-                            navigator.push(AppRoute.Profiles(pendingImport = mapped))
-                        },
-                    )
-                    1 -> ProxyScreen(
-                        graph = graph,
-                        config = config,
-                        state = state,
-                        sheets = sheetController,
-                        section = proxySection,
-                        onSectionChange = { proxySection = it },
-                    )
-                    2 -> RoutingScreen(
-                        graph = graph,
-                        config = config,
-                        state = state,
-                        settings = settings,
-                        sheets = sheetController,
-                    )
-                    else -> ConnectionsLogsScreen(
-                        graph = graph,
-                        state = state,
-                        sheets = sheetController,
-                        topSection = activitySection,
-                        onSelectTopSection = { activitySection = it },
-                    )
+                        }
+                    }
                 }
-            }
 
-            // Slim floating tonal pill navigation bar (4 tabs; hidden whenever a full-screen route is pushed).
-            if (!navigator.isInSubRoute) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(start = 20.dp, end = 20.dp, bottom = 8.dp),
-                ) {
-                    BottomBar(
-                        tab = tab,
-                        onSelect = { next ->
-                            tab = next
-                        },
-                    )
-                }
+                // Full-width solid docked navigation bar with integrated single Start/Stop action (zero content bleed).
+                DockedBottomBar(
+                    tab = tab,
+                    onSelect = { next -> tab = next },
+                    showAction = config != null,
+                    live = state.phase == com.wisp.app.service.ConnPhase.CONNECTED,
+                    busy = state.phase == com.wisp.app.service.ConnPhase.CONNECTING,
+                    paused = state.isPaused,
+                    onToggleConnection = {
+                        if (state.isPaused) graph.controller.resumeFromPause()
+                        else graph.controller.toggleConnection()
+                    },
+                )
             }
 
             // Full-screen pushed routes overlay (Settings, Profiles, Heavy Editors, Diagnostics).
@@ -565,82 +567,100 @@ fun WispApp(graph: AppGraph) {
 }
 
 @Composable
-private fun BottomBar(tab: Int, onSelect: (Int) -> Unit) {
+private fun DockedBottomBar(
+    tab: Int,
+    onSelect: (Int) -> Unit,
+    showAction: Boolean,
+    live: Boolean,
+    busy: Boolean,
+    paused: Boolean,
+    onToggleConnection: () -> Unit,
+) {
     val c = LocalWispColors.current
-    val shape = RoundedCornerShape(26.dp)
     val indexAnim by animateFloatAsState(
         tab.coerceIn(0, tabs.lastIndex).toFloat(),
         animationSpec = wispSpringSpec(LocalWispAnimationsEnabled.current, stiffness = 580f, dampingRatio = 0.86f),
         label = "navLens",
     )
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .shadow(
-                elevation = if (c.dark) 12.dp else 10.dp,
-                shape = shape,
-                clip = false,
-                ambientColor = Color.Black.copy(alpha = if (c.dark) 0.28f else 0.06f),
-                spotColor = Color.Black.copy(alpha = if (c.dark) 0.36f else 0.11f),
-            )
-            .clip(shape)
-            .background(c.navSurface)
-            .border(0.65.dp, c.navBorder, shape)
-            .padding(3.5.dp),
+            .background(c.navSurface),
     ) {
-        BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min = 50.dp)) {
-            val cellWidth = maxWidth / tabs.size
-            val lensShape = RoundedCornerShape(22.5.dp)
-            Box(
-                Modifier
-                    .width(cellWidth)
-                    .heightIn(min = 50.dp)
-                    .graphicsLayer { translationX = indexAnim * size.width }
-                    .background(if (c.dark) c.accent.copy(alpha = 0.17f) else c.focus, lensShape)
-                    .border(
-                        0.5.dp,
-                        if (c.dark) c.accent.copy(alpha = 0.24f) else c.accent.copy(alpha = 0.14f),
-                        lensShape,
-                    ),
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(0.dp),
-                verticalAlignment = Alignment.CenterVertically,
+        Box(Modifier.fillMaxWidth().height(0.5.dp).background(c.navBorder))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(start = 10.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 50.dp),
             ) {
-                tabs.forEachIndexed { i, t ->
-                    val selected = tab == i
-                    Pressable(
-                        onClick = { if (!selected) onSelect(i) },
-                        role = Role.Tab,
-                        stateDescription = if (selected) "已选中" else "未选中",
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 50.dp),
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
+                val cellWidth = maxWidth / tabs.size
+                val pillShape = RoundedCornerShape(14.dp)
+                Box(
+                    Modifier
+                        .width(cellWidth)
+                        .heightIn(min = 50.dp)
+                        .graphicsLayer { translationX = indexAnim * size.width }
+                        .padding(horizontal = 3.dp, vertical = 1.dp)
+                        .clip(pillShape)
+                        .background(if (c.dark) c.accent.copy(alpha = 0.16f) else c.focus),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    tabs.forEachIndexed { i, t ->
+                        val selected = tab == i
+                        Pressable(
+                            onClick = { if (!selected) onSelect(i) },
+                            role = Role.Tab,
+                            stateDescription = if (selected) "已选中" else "未选中",
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 50.dp),
                         ) {
-                            Icon(
-                                if (selected) t.solid else t.outline,
-                                contentDescription = null,
-                                tint = if (selected) c.accent else c.ink.copy(alpha = 0.62f),
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                t.label,
-                                style = WispType.nav,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (selected) c.accent else c.ink.copy(alpha = 0.62f),
-                                maxLines = 1,
-                                softWrap = false,
-                            )
+                            Column(
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    if (selected) t.solid else t.outline,
+                                    contentDescription = null,
+                                    tint = if (selected) c.accent else c.ink.copy(alpha = 0.58f),
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    t.label,
+                                    style = WispType.nav,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (selected) c.accent else c.ink.copy(alpha = 0.58f),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
                     }
                 }
+            }
+            if (showAction) {
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.width(0.5.dp).height(26.dp).background(c.navBorder))
+                Spacer(Modifier.width(10.dp))
+                WispStartStopFab(
+                    live = live,
+                    busy = busy,
+                    paused = paused,
+                    compact = true,
+                    onClick = onToggleConnection,
+                )
             }
         }
     }
