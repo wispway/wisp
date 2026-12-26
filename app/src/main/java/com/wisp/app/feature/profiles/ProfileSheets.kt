@@ -456,6 +456,10 @@ private fun PendingUpdatePanel(
 ) {
     val c = LocalWispColors.current
     val pad = LocalPageHorizontalPadding.current
+    var attachedImpactWarning by remember(profileId, pending.revision) { mutableStateOf<String?>(null) }
+    androidx.compose.runtime.LaunchedEffect(profileId, pending.revision) {
+        attachedImpactWarning = graph.controller.attachedNodes.pendingUpdateImpact(profileId).formatWarning("应用本次更新")
+    }
     SheetPanel {
         Column(Modifier.fillMaxWidth().padding(horizontal = pad, vertical = 14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -464,6 +468,10 @@ private fun PendingUpdatePanel(
             }
             Spacer(Modifier.height(4.dp))
             Text(changeSummaryText(pending.changes), style = WispType.label, color = c.mid, lineHeight = 22.sp)
+            if (attachedImpactWarning != null) {
+                Spacer(Modifier.height(6.dp))
+                Text(attachedImpactWarning!!, style = WispType.caption, color = c.warn, lineHeight = 19.sp)
+            }
             ChangeItemsToggle(pending.changes)
             Spacer(Modifier.height(4.dp))
             Text("下次连接前自动生效，立即应用会重新加载", style = WispType.caption, color = c.mid, lineHeight = 20.sp)

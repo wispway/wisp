@@ -546,11 +546,17 @@ fun ProfilesScreen(
     }
 
     deleteTarget?.let { p ->
+        val impactNote = remember(p.id) {
+            graph.controller.attachedNodes.deletionImpact(p.id).formatWarning("删除")
+        }
+        val baseMsg = if (p.id == index.currentId) {
+            "将断开连接并删除「${p.name}」，操作不可撤销"
+        } else {
+            "确认删除「${p.name}」？操作不可撤销"
+        }
         WispAlert(
             title = "删除配置",
-            message = if (p.id == index.currentId)
-                "将断开连接并删除「${p.name}」，操作不可撤销"
-            else "确认删除「${p.name}」？操作不可撤销",
+            message = if (impactNote != null) "$baseMsg\n\n$impactNote" else baseMsg,
             confirmText = "删除",
             danger = true,
             onConfirm = {

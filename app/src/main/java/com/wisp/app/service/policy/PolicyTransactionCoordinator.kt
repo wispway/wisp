@@ -319,6 +319,105 @@ class PolicyTransactionCoordinator(
         }
     }
 
+    /**
+     * Atomically repoints an existing attached node reference [refId] to [newNode] in [newSourceProfileId]
+     * while preserving its stable `id` (`ext:<refId>`) and `onMissing` policy — zero rules or apps need rewriting (v1.7.0).
+     */
+    suspend fun rebindAttachedNode(
+        profileId: String,
+        refId: String,
+        newSourceProfileId: String,
+        newNode: com.wisp.core.model.Node,
+        newSourceName: String,
+        expectedRef: AttachedNodeRef,
+    ): Outcome = submit {
+        val config = host.loadConfig(profileId) ?: return@submit Outcome(false, message = "配置已删除或不可读")
+        val old = policyStore.current()
+        val currentRefs = old.policyFor(profileId).attachedNodes
+        val currentRef = currentRefs.firstOrNull { it.id == refId }
+            ?: return@submit Outcome(false, message = "附加节点已移除，请刷新后重试")
+        if (currentRef != expectedRef) {
+            return@submit Outcome(false, message = "附加节点已变化，请重新选择")
+        }
+        val rebound = com.wisp.core.policy.AttachedNodeLifecycle.rebind(
+            ref = currentRef,
+            newSourceProfileId = newSourceProfileId,
+            newNode = newNode,
+            newSourceName = newSourceName,
+        )
+        val duplicateOther = currentRefs.any {
+            it.id != refId && it.sourceProfileId == rebound.sourceProfileId && it.sourceNodeId == rebound.sourceNodeId
+        }
+        if (duplicateOther) return@submit Outcome(false, message = "该节点已作为其他附加节点存在")
+        val resolved = host.resolveAttached(profileId, listOf(rebound))
+        if (resolved.resolved.size != 1 || resolved.resolved.single().ref.paramHash != rebound.paramHash) {
+            return@submit Outcome(false, message = "目标来源节点已变化，请重新选择")
+        }
+        val finalRef = resolved.updatedRefs[refId] ?: rebound
+        val nextRefs = currentRefs.map { if (it.id == refId) finalRef else it }
+        mutateAndApply(profileId, config, false, emptySet(), "已将附加节点指向「${finalRef.cachedNodeName}」", old) { st ->
+            st.copy(profiles = st.profiles + (profileId to st.policyFor(profileId).copy(attachedNodes = nextRefs)))
+        }
+    }
+
+    /** Atomically updates an attached node's fail-closed / fallback behavior when missing (v1.7.0). */
+    suspend fun setAttachedMissingPolicy(
+        profileId: String,
+        refId: String,
+        policy: com.wisp.core.policy.AttachedMissingPolicy,
+        expectedRef: AttachedNodeRef,
+    ): Outcome = submit {
+        val config = host.loadConfig(profileId) ?: return@submit Outcome(false, message = "配置已删除或不可读")
+        val old = policyStore.current()
+        val currentRefs = old.policyFor(profileId).attachedNodes
+        val currentRef = currentRefs.firstOrNull { it.id == refId }
+            ?: return@submit Outcome(false, message = "附加节点已移除")
+        if (currentRef != expectedRef) return@submit Outcome(false, message = "附加节点已变化，请重试")
+        if (currentRef.onMissing == policy) return@submit Outcome(true)
+        val nextRefs = currentRefs.map { if (it.id == refId) it.copy(onMissing = policy) else it }
+        val desc = if (policy == com.wisp.core.policy.AttachedMissingPolicy.REJECT) "失效时拒绝连接" else "失效时回退默认代理"
+        mutateAndApply(profileId, config, false, emptySet(), "已更新附加节点策略：$desc", old) { st ->
+            st.copy(profiles = st.profiles + (profileId to st.policyFor(profileId).copy(attachedNodes = nextRefs)))
+        }
+    }
+
+    /**
+     * Removes attached reference [refId] and atomically repoints every rule and app policy referencing
+     * `NODE:ext:<refId>` to [replacementTarget] (e.g. a host node/group or `PROXY`/`DIRECT`).
+     */
+    suspend fun migrateAndRemoveAttachedNode(
+        profileId: String,
+        refId: String,
+        replacementTarget: String,
+        expectedRef: AttachedNodeRef,
+    ): Outcome = submit {
+        val config = host.loadConfig(profileId) ?: return@submit Outcome(false, message = "配置已删除或不可读")
+        val old = policyStore.current()
+        val prof = old.policyFor(profileId)
+        val currentRef = prof.attachedNodes.firstOrNull { it.id == refId }
+            ?: return@submit Outcome(false, message = "附加节点已移除")
+        if (currentRef != expectedRef) return@submit Outcome(false, message = "附加节点已变化，请重试")
+        val remainingRefs = prof.attachedNodes.filterNot { it.id == refId }
+        val attached = host.resolveAttached(profileId, remainingRefs)
+        validateTarget(config, replacementTarget, PolicyScope.PROFILE, attached)?.let {
+            return@submit Outcome(false, message = it)
+        }
+        val oldTarget = currentRef.policyTarget
+        val affectedApps = prof.appPolicies.filterValues { it == oldTarget }.keys
+        mutateAndApply(profileId, config, false, affectedApps, "已迁移并移除附加节点", old) { st ->
+            val p = st.policyFor(profileId)
+            val nextRules = p.personalRules.map { r -> if (r.target == oldTarget) r.copy(target = replacementTarget) else r }
+            val nextApps = p.appPolicies.mapValues { (_, t) -> if (t == oldTarget) replacementTarget else t }
+            st.copy(
+                profiles = st.profiles + (profileId to p.copy(
+                    attachedNodes = p.attachedNodes.filterNot { it.id == refId },
+                    personalRules = nextRules,
+                    appPolicies = nextApps,
+                )),
+            )
+        }
+    }
+
     /** Atomically updates ad-blocking toggle or custom lists (soft-reloads in live RULE mode). */
     suspend fun updateAdSettings(profileId: String?, change: (AdSettings) -> AdSettings): Outcome = submit {
         val old = policyStore.current()

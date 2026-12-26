@@ -207,6 +207,8 @@ class RunController(
         }
     }
 
+    val verificationTracker = com.wisp.app.service.health.RoutingVerificationTracker()
+
     private val gate = Mutex()
     private val picks = PickExecutor(scope)
     private var transitionJob: Job? = null
@@ -442,6 +444,64 @@ class RunController(
     private fun repositoryPolicyStore(): com.wisp.app.data.PolicyStore? =
         repository.exposePolicyStore()
 
+    /**
+     * Unified live RULE-mode hot-reload path shared by TemporaryHost, AppPolicyHost, and PolicyTransactionHost
+     * (v1.7.0 slimming: eliminates 3x duplicated reload/rollback/state-sync boilerplate).
+     */
+    private suspend fun applyRulePolicyReloadLocked(
+        epoch: Long,
+        profileId: String,
+        compileErrorTag: String,
+        failBanner: String,
+        failLogTag: String,
+        affectsAllRules: Boolean,
+        affectedPackages: Set<String> = emptySet(),
+        compileBlock: suspend (ActiveSession, String?) -> CompiledRuntime,
+        commit: suspend () -> Unit,
+    ): Int? {
+        val session = active ?: return null
+        if (sessionEpoch != epoch || session.epoch != epoch || _state.value.phase != ConnPhase.CONNECTED ||
+            session.mode != ProxyMode.RULE || session.profile.summary.id != profileId || transitionJob?.isActive == true
+        ) return null
+        val appliedScheme = session.compiled.appliedPolicy?.scheme ?: _state.value.appliedPolicy?.scheme
+        val compiled = try {
+            compileBlock(session, appliedScheme)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            logStore.add(LogStore.LEVEL_WARN, "$compileErrorTag：${Redactor.sanitize(t.message ?: "")}")
+            return null
+        }
+        return when (val ro = applyReload(session, compiled, preserveSessionMemory = true) {
+            commit()
+            check(isEpochCurrent(epoch)) { "连接已结束" }
+        }) {
+            is ReloadOutcome.Success -> {
+                if (!isEpochCurrent(epoch)) return null
+                val gen = connections.generation
+                active = session.copy(compiled = compiled, warnings = compiled.warnings)
+                _state.update {
+                    it.withAppliedRuntime(compiled).copy(
+                        error = null,
+                        rulesAppliedGen = if (affectsAllRules) gen else it.rulesAppliedGen,
+                        appPolicyAppliedGen = if (affectsAllRules) emptyMap()
+                        else it.appPolicyAppliedGen + affectedPackages.associateWith { gen },
+                    )
+                }
+                gen
+            }
+            is ReloadOutcome.FailedRestored -> {
+                _state.update { it.copy(banner = failBanner) }
+                logStore.add(LogStore.LEVEL_WARN, "$failLogTag：${Redactor.sanitize(ro.reason)}")
+                null
+            }
+            is ReloadOutcome.FailedUnrecoverable -> {
+                fullStopUnrecoverable(ro.newReason, ro.restoreReason)
+                null
+            }
+        }
+    }
+
     private inner class TemporaryHost : com.wisp.app.service.temporary.TemporaryRuleCoordinator.Host {
         override fun activeContext(): com.wisp.app.service.temporary.TemporaryRuleCoordinator.ActiveContext? {
             val s = _state.value
@@ -463,49 +523,22 @@ class RunController(
             candidatePolicy: com.wisp.core.policy.ProfilePolicy,
             commit: suspend () -> Unit,
         ): Boolean = gate.withLock {
-            val session = active ?: return@withLock false
-            if (sessionEpoch != epoch || session.epoch != epoch || _state.value.phase != ConnPhase.CONNECTED ||
-                session.mode != ProxyMode.RULE || session.profile.summary.id != profileId || transitionJob?.isActive == true
-            ) return@withLock false
-            // Preserve the runtime applied scheme (including per-network auto override) and uptime.
-            val appliedScheme = session.compiled.appliedPolicy?.scheme ?: _state.value.appliedPolicy?.scheme
-            val compiled = try {
-                session.routing.compile(
-                    repository, session.profile.config, session.profile.manifest, session.effective,
-                    session.compiled.slot.alternate(), appliedScheme = appliedScheme,
-                    policy = candidatePolicy, temporaryRules = candidateTemp,
-                )
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                logStore.add(LogStore.LEVEL_WARN, "临时规则编译失败：${Redactor.sanitize(t.message ?: "")}")
-                return@withLock false
-            }
-            when (val ro = applyReload(session, compiled, preserveSessionMemory = true) {
-                commit()
-                check(isEpochCurrent(epoch)) { "连接已结束" }
-            }) {
-                is ReloadOutcome.Success -> {
-                    if (!isEpochCurrent(epoch)) return@withLock false
-                    active = session.copy(compiled = compiled, warnings = compiled.warnings)
-                    _state.update {
-                        it.withAppliedRuntime(compiled).copy(
-                            appPolicyAppliedGen = emptyMap(), rulesAppliedGen = connections.generation,
-                            error = null,
-                        )
-                    }
-                    true
-                }
-                is ReloadOutcome.FailedRestored -> {
-                    _state.update { it.copy(banner = "临时规则应用失败，已恢复原规则") }
-                    logStore.add(LogStore.LEVEL_WARN, "临时规则应用失败，已恢复原配置：${Redactor.sanitize(ro.reason)}")
-                    false
-                }
-                is ReloadOutcome.FailedUnrecoverable -> {
-                    fullStopUnrecoverable(ro.newReason, ro.restoreReason)
-                    false
-                }
-            }
+            applyRulePolicyReloadLocked(
+                epoch = epoch,
+                profileId = profileId,
+                compileErrorTag = "临时规则编译失败",
+                failBanner = "临时规则应用失败，已恢复原规则",
+                failLogTag = "临时规则应用失败，已恢复原配置",
+                affectsAllRules = true,
+                compileBlock = { session, appliedScheme ->
+                    session.routing.compile(
+                        repository, session.profile.config, session.profile.manifest, session.effective,
+                        session.compiled.slot.alternate(), appliedScheme = appliedScheme,
+                        policy = candidatePolicy, temporaryRules = candidateTemp,
+                    )
+                },
+                commit = commit,
+            ) != null
         }
 
         override fun log(message: String, isWarning: Boolean) {
@@ -547,52 +580,24 @@ class RunController(
             affectedPackages: Set<String>,
             candidatePolicy: com.wisp.core.policy.ProfilePolicy,
             commit: suspend () -> Unit,
-        ): Int? { // Coordinator holds the session gate through validation, activation and commit.
-            val session = active ?: return null
-            if (sessionEpoch != epoch || session.epoch != epoch || _state.value.phase != ConnPhase.CONNECTED ||
-                session.mode != ProxyMode.RULE || session.profile.summary.id != profileId || transitionJob?.isActive == true
-            ) return null
-            val appliedScheme = session.compiled.appliedPolicy?.scheme ?: _state.value.appliedPolicy?.scheme
-            val activeTemp = temporaryRuleStore?.activeFor(profileId).orEmpty()
-            val compiled = try {
+        ): Int? = applyRulePolicyReloadLocked(
+            epoch = epoch,
+            profileId = profileId,
+            compileErrorTag = "应用分流编译失败",
+            failBanner = "应用分流未能生效，已保留原策略",
+            failLogTag = "应用分流应用失败，已恢复原配置",
+            affectsAllRules = false,
+            affectedPackages = affectedPackages,
+            compileBlock = { session, appliedScheme ->
+                val activeTemp = temporaryRuleStore?.activeFor(profileId).orEmpty()
                 session.routing.compile(
                     repository, session.profile.config, session.profile.manifest, session.effective,
                     session.compiled.slot.alternate(), appliedScheme = appliedScheme,
                     policy = candidatePolicy, temporaryRules = activeTemp,
                 )
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                logStore.add(LogStore.LEVEL_WARN, "应用分流编译失败：${Redactor.sanitize(t.message ?: "")}")
-                return null
-            }
-            return when (val ro = applyReload(session, compiled, preserveSessionMemory = true) {
-                commit()
-                check(isEpochCurrent(epoch)) { "连接已结束" }
-            }) {
-                is ReloadOutcome.Success -> {
-                    if (!isEpochCurrent(epoch)) return null
-                    val gen = connections.generation
-                    active = session.copy(compiled = compiled, warnings = compiled.warnings)
-                    _state.update {
-                        it.withAppliedRuntime(compiled).copy(
-                            error = null,
-                            appPolicyAppliedGen = it.appPolicyAppliedGen + affectedPackages.associateWith { gen },
-                        )
-                    }
-                    gen
-                }
-                is ReloadOutcome.FailedRestored -> {
-                    _state.update { it.copy(banner = "应用分流未能生效，已保留原策略") }
-                    logStore.add(LogStore.LEVEL_WARN, "应用分流应用失败，已恢复原配置：${Redactor.sanitize(ro.reason)}")
-                    null
-                }
-                is ReloadOutcome.FailedUnrecoverable -> {
-                    fullStopUnrecoverable(ro.newReason, ro.restoreReason)
-                    null
-                }
-            }
-        }
+            },
+            commit = commit,
+        )
 
         override fun log(message: String, isWarning: Boolean) {
             logStore.add(if (isWarning) LogStore.LEVEL_WARN else LogStore.LEVEL_INFO, message)
@@ -663,62 +668,34 @@ class RunController(
             candidateState: com.wisp.app.data.PolicyState,
             commit: suspend () -> Unit,
         ): Int? {
-            val session = active ?: return null
-            if (sessionEpoch != epoch || session.epoch != epoch || _state.value.phase != ConnPhase.CONNECTED ||
-                session.mode != ProxyMode.RULE || session.profile.summary.id != profileId || transitionJob?.isActive == true
-            ) return null
-            val appliedScheme = session.compiled.appliedPolicy?.scheme ?: _state.value.appliedPolicy?.scheme
-            val activeTemp = temporaryRuleStore?.activeFor(profileId).orEmpty()
             val previous = repository.exposePolicyStore().current()
             val affectsAll = previous.adSettings != candidateState.adSettings ||
                 previous.customRuleSets != candidateState.customRuleSets ||
                 previous.global.personalRules != candidateState.global.personalRules ||
                 previous.policyFor(profileId).personalRules != candidateState.policyFor(profileId).personalRules ||
                 previous.policyFor(profileId).attachedNodes != candidateState.policyFor(profileId).attachedNodes
-            val compiled = try {
-                session.routing.compile(
-                    repository, session.profile.config, session.profile.manifest, session.effective,
-                    session.compiled.slot.alternate(), appliedScheme = appliedScheme,
-                    policy = candidateState.policyFor(profileId),
-                    adSettings = candidateState.adSettings,
-                    temporaryRules = activeTemp,
-                    globalPolicy = candidateState.global,
-                    customRuleSets = candidateState.customRuleSets,
-                )
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                logStore.add(LogStore.LEVEL_WARN, "策略编译失败：${Redactor.sanitize(t.message ?: "")}")
-                return null
-            }
-            return when (val ro = applyReload(session, compiled, preserveSessionMemory = true) {
-                commit()
-                check(isEpochCurrent(epoch)) { "连接已结束" }
-            }) {
-                is ReloadOutcome.Success -> {
-                    if (!isEpochCurrent(epoch)) return null
-                    val gen = connections.generation
-                    active = session.copy(compiled = compiled, warnings = compiled.warnings)
-                    _state.update {
-                        it.withAppliedRuntime(compiled).copy(
-                            error = null,
-                            rulesAppliedGen = if (affectsAll) gen else it.rulesAppliedGen,
-                            appPolicyAppliedGen = if (affectsAll) emptyMap()
-                                else it.appPolicyAppliedGen + affectedPackages.associateWith { gen },
-                        )
-                    }
-                    gen
-                }
-                is ReloadOutcome.FailedRestored -> {
-                    _state.update { it.copy(banner = "策略未能生效，已保留原设置") }
-                    logStore.add(LogStore.LEVEL_WARN, "策略应用失败，已恢复原配置：${Redactor.sanitize(ro.reason)}")
-                    null
-                }
-                is ReloadOutcome.FailedUnrecoverable -> {
-                    fullStopUnrecoverable(ro.newReason, ro.restoreReason)
-                    null
-                }
-            }
+            return applyRulePolicyReloadLocked(
+                epoch = epoch,
+                profileId = profileId,
+                compileErrorTag = "策略编译失败",
+                failBanner = "策略未能生效，已保留原设置",
+                failLogTag = "策略应用失败，已恢复原配置",
+                affectsAllRules = affectsAll,
+                affectedPackages = affectedPackages,
+                compileBlock = { session, appliedScheme ->
+                    val activeTemp = temporaryRuleStore?.activeFor(profileId).orEmpty()
+                    session.routing.compile(
+                        repository, session.profile.config, session.profile.manifest, session.effective,
+                        session.compiled.slot.alternate(), appliedScheme = appliedScheme,
+                        policy = candidateState.policyFor(profileId),
+                        adSettings = candidateState.adSettings,
+                        temporaryRules = activeTemp,
+                        globalPolicy = candidateState.global,
+                        customRuleSets = candidateState.customRuleSets,
+                    )
+                },
+                commit = commit,
+            )
         }
 
         override fun log(message: String, isWarning: Boolean) {
@@ -1228,6 +1205,7 @@ class RunController(
         val svc = session?.service ?: liveService
         speedTester.endSession()
         connections.clear()
+        verificationTracker.clear()
         resetToDisconnected(pausedUntilMs = untilMs, pauseProfileName = profileName)
         logStore.add(LogStore.LEVEL_INFO, "已暂停代理 ${PauseDurations.formatRemaining(durationMs)}")
         scheduleCleanup(svc, session, keepPauseNotification = true, pauseUntilMs = untilMs, pauseProfileName = profileName)
@@ -1355,6 +1333,7 @@ class RunController(
         }
         speedTester.endSession()
         connections.clear()
+        verificationTracker.clear()
         if (!wasBusy && svc == null) return
         scheduleCleanup(svc, session)
     }
@@ -1645,68 +1624,84 @@ class RunController(
             this@RunController.fullStopUnrecoverable(newReason, restoreReason)
     }
 
-    /**
-     * Keeps all cross-profile attached node references synced when a source profile updates or is deleted (v1.6.0).
-     * Follows renamed parameter-identical nodes automatically; if the active session references this source,
-     * hot-reloads atomically so updated endpoints apply immediately or removed nodes fall back safely to defaultProxy.
-     */
-    private suspend fun onAttachedSourceProfileChanged(sourceProfileId: String) {
-        val policyStore = repository.exposePolicyStore()
-        for ((hostId, policy) in policyStore.current().profiles) {
-            if (hostId == sourceProfileId || policy.attachedNodes.none { it.sourceProfileId == sourceProfileId }) continue
-            val resolution = repository.resolveAttachedNodes(hostId, policy.attachedNodes)
-            if (resolution.updatedRefs.isNotEmpty()) {
-                runCatching { policyStore.syncUpdatedAttachedRefs(hostId, resolution.updatedRefs) }
-            }
-            val session = active ?: continue
-            if (session.profile.summary.id != hostId || session.mode != ProxyMode.RULE ||
-                _state.value.phase != ConnPhase.CONNECTED || !isEpochCurrent(session.epoch)
-            ) continue
+    val attachedNodes: com.wisp.app.service.policy.AttachedNodeCoordinator by lazy {
+        com.wisp.app.service.policy.AttachedNodeCoordinator(
+            repository = repository,
+            networkSceneStore = networkSceneStore,
+            host = object : com.wisp.app.service.policy.AttachedNodeCoordinator.Host {
+                override fun activeHostMatch(hostProfileId: String): com.wisp.app.service.policy.AttachedNodeCoordinator.ActiveAttachedHost? {
+                    val session = active ?: return null
+                    if (session.profile.summary.id != hostProfileId || session.mode != ProxyMode.RULE ||
+                        _state.value.phase != ConnPhase.CONNECTED || !isEpochCurrent(session.epoch)
+                    ) return null
+                    return com.wisp.app.service.policy.AttachedNodeCoordinator.ActiveAttachedHost(
+                        epoch = session.epoch,
+                        previousResolution = session.compiled.attachedNodes,
+                    )
+                }
 
-            // Subscription refreshes and display-name edits must not tear down unrelated connections.
-            val previous = session.compiled.attachedNodes
-            if (previous.sameRoutesAs(resolution)) {
-                if (previous != resolution) {
+                override suspend fun applyAttachedMetadataOnly(
+                    epoch: Long,
+                    resolution: com.wisp.core.policy.AttachedNodeResolution,
+                ) {
+                    val session = active ?: return
+                    if (!isEpochCurrent(epoch) || session.epoch != epoch) return
                     active = session.copy(compiled = session.compiled.copy(attachedNodes = resolution))
                     _state.update { it.copy(activeAttachedNodes = resolution) }
                 }
-                continue
-            }
-            fun syncFailed(reason: String) {
-                if (!isEpochCurrent(session.epoch)) return
-                _state.update { it.copy(policyDirty = true, banner = "附加节点未能同步，仍使用原配置，请重新加载") }
-                logStore.add(LogStore.LEVEL_WARN, "附加节点同步失败，保留原运行配置：${Redactor.sanitize(reason)}")
-            }
-            val compiled = try {
-                session.routing.compile(
-                    repository, session.profile.config, session.profile.manifest,
-                    session.effective, session.compiled.slot.alternate(),
-                    appliedScheme = session.compiled.appliedPolicy?.scheme ?: session.routing.scheme,
-                )
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (e: Exception) {
-                syncFailed(e.message.orEmpty())
-                continue
-            }
-            when (val ro = applyReload(session, compiled, preserveSessionMemory = true)) {
-                ReloadOutcome.Success -> {
-                    if (!isEpochCurrent(session.epoch)) continue
-                    active = session.copy(compiled = compiled, warnings = compiled.warnings)
-                    _state.update {
-                        it.withAppliedRuntime(compiled).copy(
-                            appPolicyAppliedGen = emptyMap(), rulesAppliedGen = connections.generation,
-                        )
+
+                override suspend fun reloadForAttachedChange(epoch: Long): com.wisp.app.service.policy.AttachedNodeCoordinator.ReloadResult {
+                    val session = active ?: return com.wisp.app.service.policy.AttachedNodeCoordinator.ReloadResult.Stale
+                    if (!isEpochCurrent(epoch) || session.epoch != epoch) {
+                        return com.wisp.app.service.policy.AttachedNodeCoordinator.ReloadResult.Stale
                     }
-                    val notice = _state.value.missingAttachedNotice
-                    logStore.add(if (notice != null) LogStore.LEVEL_WARN else LogStore.LEVEL_INFO,
-                        notice ?: "已同步更新附加节点配置")
+                    val compiled = session.routing.compile(
+                        repository, session.profile.config, session.profile.manifest,
+                        session.effective, session.compiled.slot.alternate(),
+                        appliedScheme = session.compiled.appliedPolicy?.scheme ?: session.routing.scheme,
+                    )
+                    return when (val ro = applyReload(session, compiled, preserveSessionMemory = true)) {
+                        ReloadOutcome.Success -> {
+                            if (!isEpochCurrent(session.epoch)) {
+                                com.wisp.app.service.policy.AttachedNodeCoordinator.ReloadResult.Stale
+                            } else {
+                                active = session.copy(compiled = compiled, warnings = compiled.warnings)
+                                _state.update {
+                                    it.withAppliedRuntime(compiled).copy(
+                                        appPolicyAppliedGen = emptyMap(),
+                                        rulesAppliedGen = connections.generation,
+                                    )
+                                }
+                                com.wisp.app.service.policy.AttachedNodeCoordinator.ReloadResult.Applied(
+                                    _state.value.missingAttachedNotice,
+                                )
+                            }
+                        }
+                        is ReloadOutcome.FailedRestored ->
+                            com.wisp.app.service.policy.AttachedNodeCoordinator.ReloadResult.FailedRestored(ro.reason)
+                        is ReloadOutcome.FailedUnrecoverable ->
+                            com.wisp.app.service.policy.AttachedNodeCoordinator.ReloadResult.FailedUnrecoverable(ro.newReason, ro.restoreReason)
+                    }
                 }
-                is ReloadOutcome.FailedRestored -> syncFailed(ro.reason)
-                is ReloadOutcome.FailedUnrecoverable -> fullStopUnrecoverable(ro.newReason, ro.restoreReason)
-            }
-        }
+
+                override fun onSyncFailed(epoch: Long, reason: String) {
+                    if (!isEpochCurrent(epoch)) return
+                    _state.update { it.copy(policyDirty = true, banner = "附加节点未能同步，仍使用原配置，请重新加载") }
+                    logStore.add(LogStore.LEVEL_WARN, "附加节点同步失败，保留原运行配置：${Redactor.sanitize(reason)}")
+                }
+
+                override suspend fun onSyncUnrecoverable(newReason: String, restoreReason: String) =
+                    fullStopUnrecoverable(newReason, restoreReason)
+
+                override fun log(message: String, isWarning: Boolean) {
+                    logStore.add(if (isWarning) LogStore.LEVEL_WARN else LogStore.LEVEL_INFO, message)
+                }
+            },
+        )
     }
+
+    private suspend fun onAttachedSourceProfileChanged(sourceProfileId: String) =
+        attachedNodes.onSourceProfileChanged(sourceProfileId)
 
     suspend fun evaluateAllReminders() = profileMaintenance.evaluateAllReminders()
     suspend fun runAutoUpdate(profileId: String) = profileMaintenance.runAutoUpdate(profileId)
@@ -1990,6 +1985,7 @@ class RunController(
         session.timeoutJob?.cancel()
         speedTester.endSession()
         connections.clear()
+        verificationTracker.clear()
         resetToDisconnected(
             error = UiError("", "系统已撤销 VPN 授权", "连接已停止；再次连接时系统会重新询问授权。"),
         )
@@ -2008,6 +2004,7 @@ class RunController(
         session.timeoutJob?.cancel()
         speedTester.endSession()
         connections.clear()
+        verificationTracker.clear()
         resetToDisconnected(error = ErrorCatalog.describe(Codes.E_CORE_001, "VPN 服务被系统停止"))
         logStore.add(LogStore.LEVEL_WARN, "VPN 服务被系统停止，连接已断开")
         cleanupJob?.join()
@@ -2299,6 +2296,7 @@ class RunController(
         session.timeoutJob?.cancel()
         speedTester.endSession()
         connections.clear()
+        verificationTracker.clear()
         resetToDisconnected(error = ErrorCatalog.describe(Codes.E_CORE_005))
         logStore.add(LogStore.LEVEL_ERROR, "连接超时（E-CORE-005）：15 秒内未完成就绪")
         val svc = session.service ?: liveService
@@ -2323,6 +2321,7 @@ class RunController(
         }
         speedTester.endSession()
         connections.clear()
+        verificationTracker.clear()
         if (!stale) {
             resetToDisconnected(error = error)
         }
@@ -2706,6 +2705,7 @@ class RunController(
         session?.timeoutJob?.cancel()
         speedTester.endSession()
         connections.clear()
+        verificationTracker.clear()
         runCatching { bridge.stopClient() }
         runCatching { bridge.closeService() }
         runCatching { bridge.closeServer() }

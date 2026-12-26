@@ -195,7 +195,13 @@ object PolicyQuery {
                 }
             }
             if (matched) {
-                if (entry.fallback) conditions += "「${entry.source}」的目标已不存在，已回退到默认代理"
+                if (entry.fallback) {
+                    conditions += if (entry.target == PolicyTarget.REJECT) {
+                        "「${entry.source}」指向的附加节点已失效，已按防泄漏策略拒绝连接"
+                    } else {
+                        "「${entry.source}」的目标已不存在，已回退到默认代理"
+                    }
+                }
                 return finish(entry.target, entry.source, conditions, evalConfig)
             }
         }

@@ -234,9 +234,12 @@ fun SettingsScreen(
                 },
             )
             InsetDivider(start = 52.dp)
+            val updateState by graph.updateCoordinator.state.collectAsStateWithLifecycle()
+            val availVer = updateState.availableRelease?.versionName
             WispRow(
                 title = "关于",
-                value = BuildConfig.VERSION_NAME,
+                value = if (availVer != null) "有新版本 v$availVer" else BuildConfig.VERSION_NAME,
+                valueColor = if (availVer != null) c.accent else c.mid,
                 leading = { RowSymbol(WispIcons.Globe, tint = c.mid) },
                 onClick = { showAbout = true },
             )

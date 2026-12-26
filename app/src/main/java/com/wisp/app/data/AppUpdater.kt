@@ -38,6 +38,50 @@ import javax.net.SocketFactory
 const val WISP_GITHUB_REPO = "wispway/wisp"
 const val WISP_GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/$WISP_GITHUB_REPO/releases/latest"
 
+/**
+ * Pluggable update feed configuration (v1.7.0):
+ * - Today: queries GitHub Releases directly (`primaryUrl = WISP_GITHUB_LATEST_RELEASE_API`).
+ * - Future self-hosted server / admin backend: set `primaryUrl` to your server's JSON manifest
+ *   endpoint and keep `fallbackUrl = WISP_GITHUB_LATEST_RELEASE_API` for zero-downtime fallback.
+ */
+data class UpdateEndpointConfig(
+    val primaryUrl: String = WISP_GITHUB_LATEST_RELEASE_API,
+    val fallbackUrl: String? = null,
+) {
+    fun orderedUrls(): List<String> = listOfNotNull(
+        primaryUrl.trim().takeIf { it.startsWith("https://") || it.startsWith("http://") },
+        fallbackUrl?.trim()?.takeIf { it.startsWith("https://") || it.startsWith("http://") },
+    ).distinct()
+}
+
+@Serializable
+data class ServerUpdatePackage(
+    val abi: String = "",
+    val name: String = "",
+    val url: String = "",
+    val size: Long = 0L,
+    val sha256: String? = null,
+    val checksumUrl: String? = null,
+)
+
+/**
+ * Canonical self-hosted / admin-server update manifest schema (v1.7.0).
+ * Recognized automatically alongside GitHub Releases JSON by [AppUpdateLogic.parseFeedResponse].
+ */
+@Serializable
+data class ServerUpdateManifest(
+    val version: String = "",
+    val tag: String? = null,
+    val title: String? = null,
+    val notes: List<String> = emptyList(),
+    val notesMarkdown: String? = null,
+    val releaseUrl: String? = null,
+    val publishedAt: String? = null,
+    val minSupportedVersion: String? = null,
+    val forceUpdate: Boolean = false,
+    val packages: List<ServerUpdatePackage> = emptyList(),
+)
+
 @Serializable
 data class GitHubAsset(
     val name: String = "",
@@ -70,7 +114,27 @@ data class UpdateReleaseInfo(
     val apkSizeBytes: Long,
     val checksumUrl: String?,
     val inlineSha256: String?,
-)
+    /** Minimum version allowed to stay without forced upgrade (server manifest or `<!-- wisp-min-version: x.y.z -->`). */
+    val minSupportedVersion: String? = null,
+    /** Server-side explicit force flag (also gated on matching package availability so users are never deadlocked). */
+    val forceUpdateFlag: Boolean = false,
+) {
+    /**
+     * Returns true only when this release requires mandatory upgrade for [currentVersion] AND
+     * actually provides an installable APK for this device (never locks out a user with no valid package).
+     */
+    fun isForceRequiredFor(currentVersion: String): Boolean {
+        if (apkUrl.isNullOrBlank()) return false
+        if (forceUpdateFlag) return true
+        val minVer = minSupportedVersion?.takeIf { it.isNotBlank() } ?: return false
+        return AppUpdateLogic.isNewerVersion(minVer, currentVersion)
+    }
+}
+
+/** Minimal interface for [AppUpdateCoordinator] so active/manual update flows are fully JVM-testable. */
+interface AppUpdateClient {
+    suspend fun checkLatest(currentVersion: String = BuildConfig.VERSION_NAME): UpdateCheckResult
+}
 
 sealed interface UpdateCheckResult {
     data class Available(val release: UpdateReleaseInfo) : UpdateCheckResult
@@ -178,6 +242,15 @@ object AppUpdateLogic {
         return (if (hasFile) named else unnamed).singleOrNull()
     }
 
+    private val htmlCommentRegex = Regex("""<!--[\s\S]*?-->""")
+    private val minVersionDirectiveRegex = Regex(
+        """<!--\s*(?:wisp-min-version\s*:\s*|wisp-update\s*:\s*[^>]*min-version\s*=\s*)v?(\d+(?:\.\d+){1,3})\b[^>]*-->""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val forceFlagDirectiveRegex = Regex(
+        """<!--\s*wisp-update\s*:\s*[^>]*force\s*=\s*true\b[^>]*-->""",
+        RegexOption.IGNORE_CASE,
+    )
     private val markdownLinkRegex = Regex("""\[([^\]]+)\]\([^)]+\)""")
     private val markdownEmphasisRegex = Regex("""(\*\*|__|`)""")
     private val technicalSectionHeading = Regex(
@@ -187,18 +260,25 @@ object AppUpdateLogic {
     private val anyHeadingRegex = Regex("""^#{1,6}\s+(.+)$""")
     private val bulletPrefixRegex = Regex("""^[-*•·]\s+""")
 
+    /** Extracts invisible `<!-- wisp-min-version: x.y.z -->` directive from GitHub Release Markdown. */
+    fun parseMinSupportedVersion(notes: String): String? =
+        minVersionDirectiveRegex.find(notes)?.groupValues?.getOrNull(1)
+            ?.let(::normalizeVersion)
+            ?.takeIf { parseVersionParts(it).isNotEmpty() }
+
     /**
      * Converts raw GitHub Release Markdown into concise, human-readable bullet points
-     * for the compact in-app update dialog — strips Markdown tokens, technical install/hash
-     * sections, APK filenames, and 64-char SHA-256 digests.
+     * for the compact in-app update dialog — strips HTML comments, Markdown tokens,
+     * technical install/hash sections, APK filenames, and 64-char SHA-256 digests.
      */
     fun formatDisplayNotes(raw: String, maxItems: Int = 8): List<String> {
         if (raw.isBlank() || maxItems <= 0) return emptyList()
+        val stripped = htmlCommentRegex.replace(raw, "")
         val bullets = mutableListOf<String>()
         val prose = mutableListOf<String>()
         var inTechnicalSection = false
 
-        for (rawLine in raw.lineSequence()) {
+        for (rawLine in stripped.lineSequence()) {
             val line = rawLine.trim()
             if (line.isEmpty() || line.startsWith("---") || line.startsWith("***")) continue
             if (technicalSectionHeading.matches(line)) {
@@ -238,6 +318,69 @@ object AppUpdateLogic {
         else -> null
     }
 
+    /**
+     * Unified parser supporting both future self-hosted [ServerUpdateManifest] JSON and
+     * standard GitHub Releases JSON (`/releases/latest`) with identical verification contracts.
+     */
+    fun parseFeedResponse(
+        rawJson: String,
+        supportedAbis: List<String> = listOf("arm64-v8a"),
+    ): UpdateReleaseInfo? = parseServerManifest(rawJson, supportedAbis) ?: parseRelease(rawJson, supportedAbis)
+
+    fun parseServerManifest(
+        rawJson: String,
+        supportedAbis: List<String> = listOf("arm64-v8a"),
+    ): UpdateReleaseInfo? {
+        val m = runCatching { json.decodeFromString(ServerUpdateManifest.serializer(), rawJson) }.getOrNull() ?: return null
+        val ver = normalizeVersion(m.version)
+        if (ver.isBlank() || parseVersionParts(ver).isEmpty()) return null
+        val validPackages = m.packages.filter {
+            it.url.startsWith("https://") && (it.name.isBlank() || it.name.endsWith(".apk", true))
+        }
+        val selected = selectServerPackage(validPackages, supportedAbis)
+        val sha = selected?.sha256?.trim()?.lowercase()?.takeIf { sha256Regex.matches(it) }
+        if (selected?.sha256 != null && sha == null) return null
+        val notes = when {
+            m.notes.isNotEmpty() -> m.notes.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n") { "- $it" }
+            else -> m.notesMarkdown.orEmpty().trim()
+        }
+        val tag = m.tag?.trim()?.takeIf { it.isNotEmpty() } ?: "v$ver"
+        val minVer = m.minSupportedVersion?.let(::normalizeVersion)?.takeIf { parseVersionParts(it).isNotEmpty() }
+        return UpdateReleaseInfo(
+            tag = tag,
+            versionName = ver,
+            title = m.title?.trim()?.takeIf { it.isNotEmpty() } ?: "Wisp $tag",
+            notes = notes,
+            htmlUrl = m.releaseUrl?.takeIf { it.startsWith("https://") }
+                ?: "https://github.com/$WISP_GITHUB_REPO/releases",
+            publishedAt = m.publishedAt.orEmpty(),
+            apkName = selected?.name?.takeIf { it.isNotBlank() } ?: selected?.url?.substringAfterLast('/'),
+            apkUrl = selected?.url,
+            apkSizeBytes = selected?.size ?: 0L,
+            checksumUrl = selected?.checksumUrl?.takeIf { it.startsWith("https://") },
+            inlineSha256 = sha,
+            minSupportedVersion = minVer,
+            forceUpdateFlag = m.forceUpdate,
+        )
+    }
+
+    private fun selectServerPackage(
+        packages: List<ServerUpdatePackage>,
+        supportedAbis: List<String>,
+    ): ServerUpdatePackage? {
+        if (packages.isEmpty()) return null
+        for (abi in supportedAbis) {
+            val norm = abi.trim().lowercase()
+            packages.firstOrNull { it.abi.trim().equals(norm, ignoreCase = true) }?.let { return it }
+            val rx = abiTagRegexes[norm] ?: continue
+            packages.firstOrNull { rx.containsMatchIn(it.name) || rx.containsMatchIn(it.url) }?.let { return it }
+        }
+        return packages.firstOrNull {
+            it.abi.equals("universal", ignoreCase = true) ||
+                (it.abi.isBlank() && !anyKnownAbi.containsMatchIn(it.name))
+        }
+    }
+
     fun parseRelease(
         rawJson: String,
         supportedAbis: List<String> = listOf("arm64-v8a"),
@@ -251,6 +394,8 @@ object AppUpdateLogic {
         val notes = rel.body.orEmpty().trim()
         val digest = apk?.digest?.takeIf { it.startsWith("sha256:", true) }?.substringAfter(':')
         if (digest != null && !sha256Regex.matches(digest)) return null
+        val minSupported = parseMinSupportedVersion(notes)
+        val forceFlag = forceFlagDirectiveRegex.containsMatchIn(notes)
         return UpdateReleaseInfo(
             tag = rel.tagName.trim(),
             versionName = ver,
@@ -263,6 +408,8 @@ object AppUpdateLogic {
             apkSizeBytes = apk?.size ?: 0L,
             checksumUrl = checksum?.downloadUrl,
             inlineSha256 = digest?.lowercase() ?: parseSha256(notes, apk?.name),
+            minSupportedVersion = minSupported,
+            forceUpdateFlag = forceFlag,
         )
     }
 }
@@ -402,8 +549,8 @@ class AppUpdater(
     private val context: Context,
     private val probeTransport: ProbeTransport? = null,
     private val activeProxyNodeId: () -> String? = { null },
-    private val latestReleaseApiUrl: String = WISP_GITHUB_LATEST_RELEASE_API,
-) {
+    private val endpoints: UpdateEndpointConfig = UpdateEndpointConfig(),
+) : AppUpdateClient {
     private val directClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
@@ -444,14 +591,24 @@ class AppUpdater(
         return block(client, false)
     }
 
-    suspend fun checkLatest(currentVersion: String = BuildConfig.VERSION_NAME): UpdateCheckResult = withContext(Dispatchers.IO) {
+    override suspend fun checkLatest(currentVersion: String): UpdateCheckResult = withContext(Dispatchers.IO) {
+        val urls = endpoints.orderedUrls()
+        if (urls.isEmpty()) return@withContext UpdateCheckResult.Error("未配置更新源地址")
         val hasProxy = probeTransport != null && !activeProxyNodeId().isNullOrBlank()
-        val first = checkLatestOnce(currentVersion, allowProxy = hasProxy)
-        if (hasProxy && first is CheckAttempt.RetryableError) {
-            val fallback = checkLatestOnce(currentVersion, allowProxy = false)
-            return@withContext fallback.toResult()
+        var lastError: UpdateCheckResult.Error = UpdateCheckResult.Error("无法连接更新服务，请检查网络或代理后重试")
+        for (url in urls) {
+            val first = checkLatestOnce(url, currentVersion, allowProxy = hasProxy)
+            val attempt = if (hasProxy && first is CheckAttempt.RetryableError) {
+                checkLatestOnce(url, currentVersion, allowProxy = false)
+            } else {
+                first
+            }
+            when (val res = attempt.toResult()) {
+                is UpdateCheckResult.Available, is UpdateCheckResult.UpToDate -> return@withContext res
+                is UpdateCheckResult.Error -> lastError = res
+            }
         }
-        first.toResult()
+        lastError
     }
 
     private sealed interface CheckAttempt {
@@ -463,12 +620,12 @@ class AppUpdater(
         }
     }
 
-    private suspend fun checkLatestOnce(currentVersion: String, allowProxy: Boolean): CheckAttempt {
+    private suspend fun checkLatestOnce(url: String, currentVersion: String, allowProxy: Boolean): CheckAttempt {
         return try {
             withUpdateClient(connectTimeoutSec = 12, readTimeoutSec = 20, allowProxy = allowProxy) { client, _ ->
                 val req = Request.Builder()
-                    .url(latestReleaseApiUrl)
-                    .header("Accept", "application/vnd.github+json")
+                    .url(url)
+                    .header("Accept", "application/vnd.github+json, application/json")
                     .header("User-Agent", "Wisp/$currentVersion")
                     .build()
                 client.newCall(req).execute().use { resp ->
@@ -482,7 +639,7 @@ class AppUpdater(
                     }
                     val body = resp.body?.string().orEmpty()
                     val deviceAbis = Build.SUPPORTED_ABIS?.toList().orEmpty()
-                    val info = AppUpdateLogic.parseRelease(body, deviceAbis)
+                    val info = AppUpdateLogic.parseFeedResponse(body, deviceAbis)
                         ?: return@withUpdateClient CheckAttempt.Done(UpdateCheckResult.Error("无法读取正式版本信息，请稍后重试"))
                     val res = if (AppUpdateLogic.isNewerVersion(info.versionName, currentVersion)) {
                         UpdateCheckResult.Available(info)
@@ -495,7 +652,7 @@ class AppUpdater(
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Exception) {
-            CheckAttempt.RetryableError("无法连接 GitHub，请检查网络或代理后重试")
+            CheckAttempt.RetryableError("无法连接更新服务，请检查网络或代理后重试")
         }
     }
 

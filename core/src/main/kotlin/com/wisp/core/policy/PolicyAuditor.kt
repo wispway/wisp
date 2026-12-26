@@ -57,7 +57,12 @@ object PolicyAuditor {
             val tag = raw.removePrefix("NODE:")
             val missingAttached = attachedNodes.missing.firstOrNull { it.outboundTag == tag }
             if (missingAttached != null) {
-                return "附加节点「${missingAttached.label}」已失效（${missingAttached.reason}），当前安全回退默认代理"
+                val tail = if (missingAttached.ref.onMissing == AttachedMissingPolicy.REJECT) {
+                    "当前已按防泄漏策略拒绝连接"
+                } else {
+                    "当前安全回退默认代理"
+                }
+                return "附加节点「${missingAttached.label}」已失效（${missingAttached.reason}），$tail"
             }
             return if (isApp) "应用指定的节点或策略组已不存在，当前回退默认代理"
             else "指向的节点或策略组已不存在，当前回退默认代理"

@@ -284,6 +284,16 @@ fun WispApp(graph: AppGraph) {
             }
 
             SheetHost(sheetStack, sheetController)
+
+            val updateState by graph.updateCoordinator.state.collectAsStateWithLifecycle()
+            updateState.dialogRelease?.let { release ->
+                com.wisp.app.feature.settings.AppUpdateDialog(
+                    graph = graph,
+                    release = release,
+                    forceUpdate = updateState.forceDialog,
+                    onDismiss = { graph.updateCoordinator.dismissDialog() },
+                )
+            }
         }
     }
 }

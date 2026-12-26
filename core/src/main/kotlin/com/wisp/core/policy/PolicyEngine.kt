@@ -140,7 +140,19 @@ object PolicyEngine {
                 value == Targets.REJECT -> PolicyTarget.REJECT
                 value.startsWith("NODE:") -> {
                     val id = value.removePrefix("NODE:")
-                    if (config.nodes.any { it.id == id }) PolicyTarget.node(id) else return fallback()
+                    if (config.nodes.any { it.id == id }) PolicyTarget.node(id)
+                    else {
+                        val missingRef = policy.attachedNodes.firstOrNull { it.outboundTag == id }
+                        if (missingRef?.onMissing == AttachedMissingPolicy.REJECT) {
+                            val label = missingRef.cachedNodeName.ifBlank { missingRef.sourceNodeId }
+                            warnings += Diagnostic(
+                                Codes.W_POLICY_TARGET_FALLBACK, "policy.${source.take(40)}",
+                                "附加节点「$label」已失效，规则「$source」已按防泄漏策略拒绝连接",
+                            )
+                            return Resolved(PolicyTarget.REJECT, true)
+                        }
+                        return fallback()
+                    }
                 }
                 value.startsWith("GROUP:") -> {
                     val id = value.removePrefix("GROUP:")

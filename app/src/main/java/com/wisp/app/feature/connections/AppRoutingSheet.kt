@@ -265,6 +265,19 @@ internal fun AppRoutingSheet(
             busy = false
             if (res.ok) {
                 picking = false
+                val appliedGen = res.appliedGeneration
+                if (appliedGen != null) {
+                    val expectedRaw = raw ?: "FOLLOW"
+                    val expectedLbl = if (raw == null) "跟随规则" else com.wisp.app.feature.proxy.policyTargetLabel(displayConfig, raw, attachedRefs)
+                    graph.controller.verificationTracker.watchApp(
+                        profileId = targetProfileId,
+                        packageName = packageName,
+                        appLabel = identity.label,
+                        expectedRawTarget = expectedRaw,
+                        expectedLabel = expectedLbl,
+                        appliedGen = appliedGen,
+                    )
+                }
             } else {
                 opError = res.message ?: "修改失败"
             }

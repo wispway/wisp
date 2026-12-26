@@ -152,11 +152,16 @@ internal fun RunState.withAppliedRuntime(runtime: CompiledRuntime): RunState = c
 
 private fun formatMissingAttachedNotice(res: AttachedNodeResolution): String? {
     if (res.missing.isEmpty()) return null
-    val first = res.missing.first()
-    return if (res.missing.size == 1) {
-        "附加节点「${first.label}」已失效（${first.reason}），相关规则已安全回退默认代理"
-    } else {
-        "${res.missing.size} 个附加节点已失效，相关规则已安全回退默认代理"
+    val rejectCount = res.missing.count { it.ref.onMissing == com.wisp.core.policy.AttachedMissingPolicy.REJECT }
+    if (res.missing.size == 1) {
+        val first = res.missing.first()
+        val tail = if (rejectCount == 1) "相关流量已按防泄漏策略拒绝" else "相关规则已安全回退默认代理"
+        return "附加节点「${first.label}」已失效（${first.reason}），$tail"
+    }
+    return when {
+        rejectCount == res.missing.size -> "${res.missing.size} 个附加节点已失效，相关流量已按防泄漏策略拒绝"
+        rejectCount > 0 -> "${res.missing.size} 个附加节点已失效（含 $rejectCount 个防泄漏节点已拒绝连接）"
+        else -> "${res.missing.size} 个附加节点已失效，相关规则已安全回退默认代理"
     }
 }
 

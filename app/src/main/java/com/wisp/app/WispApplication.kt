@@ -34,6 +34,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -110,6 +111,16 @@ class AppGraph(val app: Application) {
         probeTransport = probeTransport,
         activeProxyNodeId = { controller.activeProxyForDiagnostics()?.nodeId },
     )
+    val updateCoordinator = com.wisp.app.service.update.AppUpdateCoordinator(
+        scope = scope,
+        client = updater,
+        prefs = object : com.wisp.app.service.update.UpdatePreferencePort {
+            override suspend fun lastCheckedAtMs(): Long = settingsStore.current().lastUpdateCheckAtMs
+            override suspend fun dismissedVersion(): String? = settingsStore.current().dismissedUpdateVersion
+            override suspend fun recordCheckedAt(atMs: Long) { settingsStore.recordUpdateChecked(atMs) }
+            override suspend fun setDismissedVersion(versionName: String) { settingsStore.dismissUpdateVersion(versionName) }
+        },
+    )
     /** Cross-profile manual connectivity test over the isolated `:probe` process (PRD §3.7 A). */
     val connectivityTester = ConnectivityTester(
         scope = scope,
@@ -165,6 +176,9 @@ class AppGraph(val app: Application) {
                         .onFailure { logStore.add(LogStore.LEVEL_WARN, "自动更新计划恢复失败") }
                 }
                 runCatching { controller.evaluateAllReminders() }
+                updateCoordinator.start(
+                    vpnConnectedFlow = controller.state.map { it.phase == com.wisp.app.service.ConnPhase.CONNECTED },
+                )
             } catch (t: Throwable) {
                 Log.w("Wisp", "init failed: ${t.javaClass.simpleName}")
                 logStore.add(LogStore.LEVEL_ERROR, "启动初始化失败：${t.message ?: t.javaClass.simpleName}")

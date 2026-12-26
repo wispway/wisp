@@ -77,6 +77,7 @@ import com.wisp.app.ui.SheetHint
 import com.wisp.app.ui.SheetPanel
 import com.wisp.app.ui.SheetRow
 import com.wisp.app.ui.SheetSpec
+import com.wisp.app.ui.StatusDot
 import com.wisp.app.ui.StatusPill
 import com.wisp.app.ui.StatusTone
 import com.wisp.app.ui.WispAlert
@@ -463,6 +464,12 @@ private fun LiveConnectionsLazyPage(
         }
     }
 
+    val verificationWatch by graph.controller.verificationTracker.watch.collectAsStateWithLifecycle()
+    val verificationSummary = remember(verificationWatch, allActive, recentClosed, cfg, profileId) {
+        val watch = verificationWatch?.takeIf { it.profileId == profileId } ?: return@remember null
+        com.wisp.app.service.health.RoutingVerificationEvaluator.evaluate(watch, allActive, recentClosed, cfg)
+    }
+
     WispLazyPage(
         title = "连接",
         actions = {
@@ -483,6 +490,110 @@ private fun LiveConnectionsLazyPage(
                 },
                 modifier = Modifier.padding(bottom = 8.dp),
             )
+            if (viewMode != 2 && verificationSummary != null) {
+                val summary = verificationSummary
+                val tone = when (summary.status) {
+                    com.wisp.app.service.health.VerificationStatus.VERIFIED,
+                    com.wisp.app.service.health.VerificationStatus.WAITING -> StatusTone.ACCENT
+                    com.wisp.app.service.health.VerificationStatus.STALE_REMAINING,
+                    com.wisp.app.service.health.VerificationStatus.MISMATCHED -> StatusTone.WARN
+                }
+                val hasActionChip = summary.stalePreEdit.isNotEmpty() ||
+                    summary.status == com.wisp.app.service.health.VerificationStatus.MISMATCHED ||
+                    (summary.watch.kind == com.wisp.app.service.health.VerificationScopeKind.DOMAIN &&
+                        summary.status == com.wisp.app.service.health.VerificationStatus.WAITING &&
+                        profileId != null)
+                Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 8.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            StatusDot(tone = tone, size = 7.dp)
+                            Spacer(Modifier.width(9.dp))
+                            Text(
+                                text = summary.headline,
+                                style = WispType.bodyStrong,
+                                color = c.ink,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (summary.status == com.wisp.app.service.health.VerificationStatus.VERIFIED) "完成" else "关闭",
+                                style = WispType.caption,
+                                color = c.accent,
+                                modifier = Modifier
+                                    .clickable { graph.controller.verificationTracker.clear() }
+                                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                            )
+                        }
+                        summary.detail?.let { det ->
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = det,
+                                style = WispType.caption,
+                                color = c.mid,
+                                modifier = Modifier.padding(start = 16.dp),
+                            )
+                        }
+                        if (hasActionChip) {
+                            Spacer(Modifier.height(9.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(start = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (summary.stalePreEdit.isNotEmpty()) {
+                                    ChoiceChip(
+                                        text = "断开旧连接（${summary.stalePreEdit.size}）",
+                                        selected = true,
+                                        onClick = {
+                                            graph.controller.closeConnections(summary.stalePreEdit, summary.watch.displayName)
+                                        },
+                                    )
+                                }
+                                if (summary.status == com.wisp.app.service.health.VerificationStatus.MISMATCHED) {
+                                    ChoiceChip(
+                                        text = "查看原因",
+                                        selected = false,
+                                        onClick = {
+                                            if (summary.watch.kind == com.wisp.app.service.health.VerificationScopeKind.APP) {
+                                                openAppSheet(summary.watch.targetKey)
+                                            } else if (profileId != null) {
+                                                sheets.open(SheetSpec("verify-diag-${summary.watch.targetKey}") { ctl ->
+                                                    com.wisp.app.feature.settings.SiteDiagnosisSheet(
+                                                        graph = graph,
+                                                        profileId = profileId,
+                                                        initialHost = summary.watch.targetKey,
+                                                        appPackage = null,
+                                                        controller = ctl,
+                                                    )
+                                                })
+                                            }
+                                        },
+                                    )
+                                } else if (summary.watch.kind == com.wisp.app.service.health.VerificationScopeKind.DOMAIN &&
+                                    summary.status == com.wisp.app.service.health.VerificationStatus.WAITING &&
+                                    profileId != null
+                                ) {
+                                    ChoiceChip(
+                                        text = "立即实测",
+                                        selected = true,
+                                        onClick = {
+                                            sheets.open(SheetSpec("verify-diag-${summary.watch.targetKey}") { ctl ->
+                                                com.wisp.app.feature.settings.SiteDiagnosisSheet(
+                                                    graph = graph,
+                                                    profileId = profileId,
+                                                    initialHost = summary.watch.targetKey,
+                                                    appPackage = null,
+                                                    controller = ctl,
+                                                )
+                                            })
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if (viewMode != 2) {
                 Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(

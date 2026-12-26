@@ -78,10 +78,15 @@ object Compiler {
         val config = com.wisp.core.policy.AttachedNodeResolver.injectOutbounds(config, attachedNodes)
         val warnings = mutableListOf<Diagnostic>()
         for (missing in attachedNodes.missing) {
+            val tail = if (missing.ref.onMissing == com.wisp.core.policy.AttachedMissingPolicy.REJECT) {
+                "相关规则已按防泄漏策略拒绝连接"
+            } else {
+                "相关规则已安全回退默认代理"
+            }
             warnings += Diagnostic(
                 Codes.W_POLICY_TARGET_FALLBACK,
                 "policy.attached.${missing.ref.id}",
-                "附加节点「${missing.label}」已失效（${missing.reason}），相关规则已安全回退默认代理",
+                "附加节点「${missing.label}」已失效（${missing.reason}），$tail",
             )
         }
         val ruleMode = mode == ProxyMode.RULE

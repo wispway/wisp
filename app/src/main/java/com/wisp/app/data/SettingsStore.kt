@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -46,6 +47,9 @@ data class AppSettings(
     val allowLan: Boolean = false,
     val mixedPort: Int = 7890,
     val customHosts: Map<String, String> = emptyMap(),
+    /** v1.7.0: active update check cooldown & once-per-version dismissal (no user toggle needed). */
+    val lastUpdateCheckAtMs: Long = 0L,
+    val dismissedUpdateVersion: String? = null,
 ) {
     companion object {
         const val MODE_RULE = "rule"
@@ -102,6 +106,8 @@ class SettingsStore(context: Context) : SettingsPort {
         val allowLan = booleanPreferencesKey("allow_lan")
         val mixedPort = intPreferencesKey("mixed_port")
         val customHosts = stringPreferencesKey("custom_hosts")
+        val lastUpdateCheckAtMs = longPreferencesKey("last_update_check_at_ms")
+        val dismissedUpdateVersion = stringPreferencesKey("dismissed_update_version")
     }
 
     private fun validSchemeOrNull(value: String?): String? =
@@ -149,6 +155,8 @@ class SettingsStore(context: Context) : SettingsPort {
             customHosts = runCatching {
                 json.decodeFromString<Map<String, String>>(p[Keys.customHosts] ?: "{}")
             }.getOrDefault(emptyMap()).filter { it.key.isNotBlank() && it.value.isNotBlank() },
+            lastUpdateCheckAtMs = p[Keys.lastUpdateCheckAtMs] ?: 0L,
+            dismissedUpdateVersion = p[Keys.dismissedUpdateVersion]?.takeIf { it.isNotBlank() },
         )
     }
 
@@ -268,5 +276,14 @@ class SettingsStore(context: Context) : SettingsPort {
 
     suspend fun setStartNotice(text: String?) = appContext.wispDataStore.edit {
         if (text.isNullOrBlank()) it.remove(Keys.startNotice) else it[Keys.startNotice] = text
+    }
+
+    suspend fun recordUpdateChecked(atMs: Long) = appContext.wispDataStore.edit {
+        it[Keys.lastUpdateCheckAtMs] = atMs
+    }
+
+    suspend fun dismissUpdateVersion(versionName: String?) = appContext.wispDataStore.edit {
+        if (versionName.isNullOrBlank()) it.remove(Keys.dismissedUpdateVersion)
+        else it[Keys.dismissedUpdateVersion] = versionName.trim()
     }
 }

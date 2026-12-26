@@ -209,6 +209,22 @@ fun NodeDetailSheet(
         }
     }
 
+    val referencingHosts = remember(profileId, live) {
+        graph.controller.attachedNodes.referencingHosts(profileId, live)
+    }
+    if (referencingHosts.isNotEmpty()) {
+        Spacer(Modifier.height(12.dp))
+        SheetPanel {
+            SheetRow(
+                title = "被其他配置引用",
+                value = if (referencingHosts.size == 1) referencingHosts.first()
+                else "${referencingHosts.size} 个配置",
+                valueColor = c.accent,
+                subtitle = if (referencingHosts.size > 1) referencingHosts.joinToString(" · ") else "作为跨配置附加节点",
+            )
+        }
+    }
+
     if (shareLink != null) {
         Spacer(Modifier.height(12.dp))
         SheetPanel {

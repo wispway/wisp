@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -332,9 +334,15 @@ private fun NetworkSceneEditorSheet(
     var saving by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf(false) }
 
+    val policyState by graph.policyStore.state.collectAsStateWithLifecycle()
+    val attachedRefs = remember(config?.id, policyState) {
+        config?.id?.let { policyState.policyFor(it).attachedNodes }.orEmpty()
+    }
+
     if (pickingApp) {
         SceneAppOverridePicker(
             existing = appOverrides,
+            attachedRefs = attachedRefs,
             onAdd = { pkg, target ->
                 appOverrides = appOverrides + (pkg to target)
                 pickingApp = false
@@ -470,7 +478,12 @@ private fun NetworkSceneEditorSheet(
                 val lbl = when (tgt) {
                     Targets.DIRECT -> "直连"
                     PolicyTargets.PROXY -> "代理"
-                    else -> tgt
+                    else -> {
+                        val extTag = tgt.removePrefix("NODE:")
+                        attachedRefs.firstOrNull { it.outboundTag == extTag }?.let { r ->
+                            r.cachedNodeName.ifBlank { r.sourceNodeId }
+                        } ?: tgt
+                    }
                 }
                 SheetRow(
                     title = pkg,
@@ -542,6 +555,7 @@ private fun NetworkSceneEditorSheet(
 @Composable
 private fun SceneAppOverridePicker(
     existing: Map<String, String>,
+    attachedRefs: List<com.wisp.core.policy.AttachedNodeRef> = emptyList(),
     onAdd: (String, String) -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -559,9 +573,23 @@ private fun SceneAppOverridePicker(
         Text("选择场景应用", style = WispType.sheetTitle, color = c.ink, modifier = Modifier.weight(1f))
         RowAction("返回", onClick = onCancel)
     }
-    Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(bottom = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         ChoiceChip("在该场景直连", target == Targets.DIRECT, onClick = { target = Targets.DIRECT })
         ChoiceChip("在该场景代理", target == PolicyTargets.PROXY, onClick = { target = PolicyTargets.PROXY })
+        attachedRefs.forEach { ref ->
+            val label = ref.cachedNodeName.ifBlank { ref.sourceNodeId }
+            ChoiceChip(
+                text = label,
+                selected = target == ref.policyTarget,
+                onClick = { target = ref.policyTarget },
+            )
+        }
     }
     WispSearchField(value = query, onValueChange = { query = it }, placeholder = "搜索应用名称或包名", modifier = Modifier.padding(bottom = 10.dp))
     val list = apps

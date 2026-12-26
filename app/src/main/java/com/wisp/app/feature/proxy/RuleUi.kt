@@ -37,6 +37,7 @@ import com.wisp.app.ui.SheetHeader
 import com.wisp.app.ui.SheetHint
 import com.wisp.app.ui.SheetPanel
 import com.wisp.app.ui.SheetRow
+import com.wisp.app.ui.SheetSpec
 import com.wisp.app.ui.ToggleRow
 import com.wisp.app.ui.WispAlert
 import com.wisp.app.ui.WispIcons
@@ -285,7 +286,13 @@ fun PersonalRuleSheet(
     val targetRequiresProfile = !PolicyTargets.isGlobalAllowed(target)
     val effectiveScope = if (targetRequiresProfile) PolicyScope.PROFILE else ruleScope
 
-    fun saveRule(destination: PolicyScope, promote: Boolean = false) {
+    val state by graph.controller.state.collectAsStateWithLifecycle()
+    val liveRuleConnected = state.phase == com.wisp.app.service.ConnPhase.CONNECTED &&
+        state.runningProfileId == profileId &&
+        (state.activeMode ?: state.mode) == com.wisp.core.compile.ProxyMode.RULE
+    val isDomainRule = type == RuleTypes.DOMAIN || type == RuleTypes.DOMAIN_SUFFIX
+
+    fun saveRule(destination: PolicyScope, promote: Boolean = false, diagnoseAfter: Boolean = false) {
         if (busy) return
         val normalized = normalizeRuleValue(type, value)
         if (normalized == null) {
@@ -314,7 +321,33 @@ fun PersonalRuleSheet(
                 first = promote,
             )
             busy = false
-            if (res.ok) controller.close() else error = res.message ?: "保存失败，请重试"
+            if (res.ok) {
+                val appliedGen = res.appliedGeneration
+                if (appliedGen != null && enabled && isDomainRule) {
+                    graph.controller.verificationTracker.watchDomain(
+                        profileId = profileId,
+                        domain = normalized,
+                        expectedRawTarget = target,
+                        expectedLabel = policyTargetLabel(config, target, attachedRefs),
+                        appliedGen = appliedGen,
+                    )
+                }
+                if (diagnoseAfter && enabled && isDomainRule) {
+                    controller.replace(SheetSpec("site-diag-after-rule-$normalized") { ctl ->
+                        com.wisp.app.feature.settings.SiteDiagnosisSheet(
+                            graph = graph,
+                            profileId = profileId,
+                            initialHost = normalized,
+                            appPackage = null,
+                            controller = ctl,
+                        )
+                    })
+                } else {
+                    controller.close()
+                }
+            } else {
+                error = res.message ?: "保存失败，请重试"
+            }
         }
     }
 
@@ -482,6 +515,18 @@ fun PersonalRuleSheet(
             saveRule(effectiveScope)
         },
     )
+    if (liveRuleConnected && isDomainRule && enabled) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            RowAction(
+                text = "保存并实测该网站",
+                enabled = !busy,
+                onClick = { saveRule(effectiveScope, diagnoseAfter = true) },
+            )
+        }
+    }
     if (targetRequiresProfile) {
         SheetHint("绑定节点或策略组的规则仅在当前配置生效", top = 2)
     }
