@@ -22,7 +22,7 @@ internal fun PolicyState.repairAll(
         val next = draft.repairOne(config.id, issue)
         check(next != draft)
         draft = next
-        issues = PolicyAuditor.audit(config, draft.policyFor(config.id), draft.global, attached)
+        issues = PolicyAuditor.audit(config, draft.policyFor(config.id), draft.global, attached, draft.customGroups, draft.proxyChains)
     }
 }
 

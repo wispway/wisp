@@ -38,29 +38,43 @@ object PolicyTargets {
     const val PROXY = "PROXY"
     fun node(id: String): String = "NODE:$id"
     fun group(id: String): String = "GROUP:$id"
+    fun chain(id: String): String = "CHAIN:$id"
     fun isValid(value: String): Boolean =
         value == com.wisp.core.model.Targets.DIRECT || value == com.wisp.core.model.Targets.REJECT ||
-            value == PROXY || value.startsWith("NODE:") || value.startsWith("GROUP:")
+            value == PROXY || value.startsWith("NODE:") || value.startsWith("GROUP:") || value.startsWith("CHAIN:")
 
     fun isCustomGroup(value: String): Boolean =
         value.startsWith("GROUP:${CustomGroupResolver.GROUP_ID_PREFIX}") ||
             value.startsWith(CustomGroupResolver.GROUP_ID_PREFIX)
 
-    /** Targets allowed in the cross-profile GLOBAL tier (abstract targets + autonomous cross-profile custom groups). */
+    fun isChain(value: String): Boolean =
+        value.startsWith("CHAIN:${ProxyChainResolver.CHAIN_ID_PREFIX}") ||
+            value.startsWith(ProxyChainResolver.CHAIN_ID_PREFIX)
+
+    /** Targets allowed in the cross-profile GLOBAL tier (abstract targets + autonomous cross-profile groups & chains). */
     fun isGlobalAllowed(value: String): Boolean =
         value == com.wisp.core.model.Targets.DIRECT || value == com.wisp.core.model.Targets.REJECT ||
-            value == PROXY || isCustomGroup(value)
+            value == PROXY || isCustomGroup(value) || isChain(value)
 }
 
 @Serializable
 data class PersonalRule(
     val id: String,
-    /** DOMAIN / DOMAIN_SUFFIX / DOMAIN_KEYWORD / IP_CIDR / IP_CIDR6 */
+    /** DOMAIN / DOMAIN_SUFFIX / DOMAIN_KEYWORD / IP_CIDR / IP_CIDR6 / COMPOSITE */
     val type: String,
     val value: String,
     val target: String,
     val enabled: Boolean = true,
-)
+    /** Optional display name for composite rules (v1.11.0). */
+    val name: String? = null,
+    /** Logical condition tree when type == COMPOSITE (v1.11.0). */
+    val composite: RuleConditionGroup? = null,
+) {
+    val isComposite: Boolean get() = type == com.wisp.core.model.RuleTypes.COMPOSITE && composite != null
+    fun displayTitle(ruleSetName: (String) -> String = { it }, appName: (String) -> String = { it }): String =
+        if (isComposite) name?.trim()?.takeIf { it.isNotEmpty() } ?: CompositeRuleHelper.summarize(composite!!, ruleSetName, appName)
+        else value
+}
 
 /** Global ad blocking preferences; profile rules and app exceptions stay per profile. */
 @Serializable

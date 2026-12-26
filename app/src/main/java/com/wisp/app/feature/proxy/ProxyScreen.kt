@@ -199,11 +199,13 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
         })
     }
 
-    val showGroupsTab = remember(config.groups, config.nodes.size, index.profiles.size, graph.policyStore.state.collectAsStateWithLifecycle().value.customGroups.size) {
+    val policyUiState by graph.policyStore.state.collectAsStateWithLifecycle()
+    val showGroupsTab = remember(config.groups, config.nodes.size, index.profiles.size, policyUiState.customGroups.size, policyUiState.proxyChains.size) {
         shouldShowGroupsTab(config) ||
             index.profiles.size > 1 ||
             config.nodes.size > 1 ||
-            graph.policyStore.current().customGroups.isNotEmpty()
+            policyUiState.customGroups.isNotEmpty() ||
+            policyUiState.proxyChains.isNotEmpty()
     }
     val tabs = remember(showGroupsTab) {
         buildList {
@@ -623,9 +625,10 @@ private fun GroupsSection(graph: AppGraph, config: WispConfig, state: RunState, 
     val policyState by graph.policyStore.state.collectAsStateWithLifecycle()
 
     CustomGroupsSection(graph = graph, config = config, state = state, sheets = sheets)
+    ProxyChainsSection(graph = graph, config = config, state = state, sheets = sheets)
 
     if (groups.isEmpty()) {
-        if (policyState.customGroups.isEmpty()) {
+        if (policyState.customGroups.isEmpty() && policyState.proxyChains.isEmpty()) {
             HintText("当前配置没有自带策略组，可在上方新建自定义策略组")
         }
         return

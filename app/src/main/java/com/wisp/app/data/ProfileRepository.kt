@@ -64,6 +64,7 @@ data class CompiledRuntime(
     val appliedPolicy: EffectivePolicy?,
     val attachedNodes: com.wisp.core.policy.AttachedNodeResolution = com.wisp.core.policy.AttachedNodeResolution(),
     val customGroups: com.wisp.core.policy.CustomGroupResolution = com.wisp.core.policy.CustomGroupResolution(),
+    val proxyChains: com.wisp.core.policy.ProxyChainResolution = com.wisp.core.policy.ProxyChainResolution(),
 )
 
 internal fun List<Diagnostic>.resourceWarnings(): List<Diagnostic> = filter {
@@ -307,13 +308,19 @@ class ProfileRepository(
     suspend fun loadAllSourceConfigs(): Pair<Map<String, WispConfig>, Map<String, String>> =
         withContext(Dispatchers.IO) { loadAllSourceConfigsSync() }
 
-    /** Resolves autonomous cross-subscription custom strategy groups live from disk and test metrics. */
-    fun resolveCustomGroupsSync(
+    /**
+     * Resolves cross-subscription custom strategy groups and two-hop proxy chains in one deterministic
+     * 3-phase cycle-free pass (groups -> chains -> group.chainIds attachment).
+     */
+    fun resolveOrchestrationSync(
         hostProfileId: String,
         hostConfig: WispConfig,
-        defs: List<com.wisp.core.policy.CustomGroupDef> = policyStore.customGroups(),
-    ): com.wisp.core.policy.CustomGroupResolution {
-        if (defs.isEmpty()) return com.wisp.core.policy.CustomGroupResolution()
+        groupDefs: List<com.wisp.core.policy.CustomGroupDef> = policyStore.customGroups(),
+        chainDefs: List<com.wisp.core.policy.ProxyChainDef> = policyStore.proxyChains(),
+    ): Pair<com.wisp.core.policy.CustomGroupResolution, com.wisp.core.policy.ProxyChainResolution> {
+        if (groupDefs.isEmpty() && chainDefs.isEmpty()) {
+            return com.wisp.core.policy.CustomGroupResolution() to com.wisp.core.policy.ProxyChainResolution()
+        }
         val (sourceConfigs, sourceNames) = loadAllSourceConfigsSync()
         val perfByKey = nodeTestStore?.allSnapshots().orEmpty()
         val histLat = LinkedHashMap<String, Int>()
@@ -327,17 +334,48 @@ class ProfileRepository(
                 }
             }
         }
-        return com.wisp.core.policy.CustomGroupResolver.resolve(
+        val rawGroups = if (groupDefs.isEmpty()) com.wisp.core.policy.CustomGroupResolution()
+        else com.wisp.core.policy.CustomGroupResolver.resolve(
             hostProfileId = hostProfileId,
             hostConfig = hostConfig,
-            customGroups = defs,
+            customGroups = groupDefs,
             sourceConfigs = sourceConfigs,
             sourceNames = sourceNames,
             perfByKey = perfByKey,
             historyLatencyByKey = histLat,
             historySuccessRateByKey = histRate,
         )
+        val chains = if (chainDefs.isEmpty()) com.wisp.core.policy.ProxyChainResolution()
+        else com.wisp.core.policy.ProxyChainResolver.resolve(
+            hostProfileId = hostProfileId,
+            hostConfig = hostConfig,
+            chains = chainDefs,
+            customGroups = rawGroups,
+            sourceConfigs = sourceConfigs,
+            sourceNames = sourceNames,
+            testSnapshots = perfByKey,
+        )
+        val finalGroups = com.wisp.core.policy.CustomGroupResolver.attachChains(
+            rawGroups, chains, hostConfig.defaultProxy,
+        )
+        return finalGroups to chains
     }
+
+    suspend fun resolveOrchestration(
+        hostProfileId: String,
+        hostConfig: WispConfig,
+        groupDefs: List<com.wisp.core.policy.CustomGroupDef> = policyStore.customGroups(),
+        chainDefs: List<com.wisp.core.policy.ProxyChainDef> = policyStore.proxyChains(),
+    ): Pair<com.wisp.core.policy.CustomGroupResolution, com.wisp.core.policy.ProxyChainResolution> =
+        withContext(Dispatchers.IO) { resolveOrchestrationSync(hostProfileId, hostConfig, groupDefs, chainDefs) }
+
+    /** Resolves autonomous cross-subscription custom strategy groups live from disk and test metrics. */
+    fun resolveCustomGroupsSync(
+        hostProfileId: String,
+        hostConfig: WispConfig,
+        defs: List<com.wisp.core.policy.CustomGroupDef> = policyStore.customGroups(),
+    ): com.wisp.core.policy.CustomGroupResolution =
+        resolveOrchestrationSync(hostProfileId, hostConfig, defs, policyStore.proxyChains()).first
 
     suspend fun resolveCustomGroups(
         hostProfileId: String,
@@ -345,6 +383,15 @@ class ProfileRepository(
         defs: List<com.wisp.core.policy.CustomGroupDef> = policyStore.customGroups(),
     ): com.wisp.core.policy.CustomGroupResolution = withContext(Dispatchers.IO) {
         resolveCustomGroupsSync(hostProfileId, hostConfig, defs)
+    }
+
+    suspend fun resolveProxyChains(
+        hostProfileId: String,
+        hostConfig: WispConfig,
+        chainDefs: List<com.wisp.core.policy.ProxyChainDef> = policyStore.proxyChains(),
+        groupDefs: List<com.wisp.core.policy.CustomGroupDef> = policyStore.customGroups(),
+    ): com.wisp.core.policy.ProxyChainResolution = withContext(Dispatchers.IO) {
+        resolveOrchestrationSync(hostProfileId, hostConfig, groupDefs, chainDefs).second
     }
 
     /** Finds an existing profile whose node parameter fingerprints exactly match [incomingHashes]. */
@@ -1219,7 +1266,9 @@ class ProfileRepository(
         val attachedResolution = resolveAttachedNodesSync(config.id, effectivePolicy.attachedNodes)
         val effectiveScheme = scheme ?: _index.value.profiles.firstOrNull { it.id == config.id }?.scheme
         val appliedConfig = config.withNodePrefs(nodePrefs.prefsFor(config.id).remapPrefs(remappedNodeIds))
-        val customGroupsResolution = resolveCustomGroupsSync(config.id, appliedConfig, bindings.customGroups)
+        val (customGroupsResolution, proxyChainsResolution) = resolveOrchestrationSync(
+            config.id, appliedConfig, bindings.customGroups, bindings.proxyChains,
+        )
         val result: CompileResult = Compiler.compile(
             config = appliedConfig,
             mode = mode,
@@ -1245,10 +1294,11 @@ class ProfileRepository(
             customGroups = customGroupsResolution,
             servicePolicies = bindings.activeServicePolicies(config.id),
             serviceCatalog = com.wisp.core.policy.BundledServiceCatalog.data,
+            proxyChains = proxyChainsResolution,
         )
         CompiledRuntime(
             appliedConfig, slot, result.configJson, result.ruleSetFiles,
-            result.warnings, result.appliedPolicy, attachedResolution, customGroupsResolution,
+            result.warnings, result.appliedPolicy, attachedResolution, customGroupsResolution, proxyChainsResolution,
         )
     }
 

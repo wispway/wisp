@@ -11,7 +11,13 @@ internal fun restoreRules(
 ): List<PersonalRule> {
     val changes = incoming.filter { it.scope == scope }.sortedBy { it.originalIndex }
     fun materialize(item: PlannedRuleItem) = PersonalRule(
-        item.localId ?: idFactory(), item.type, item.value, item.target, item.enabled,
+        id = item.localId ?: idFactory(),
+        type = item.type,
+        value = item.value,
+        target = item.target,
+        enabled = item.enabled,
+        name = item.name,
+        composite = item.composite,
     )
     if (replace) return changes.map(::materialize)
     if (changes.isEmpty()) return local

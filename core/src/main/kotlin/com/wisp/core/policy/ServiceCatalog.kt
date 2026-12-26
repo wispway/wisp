@@ -17,7 +17,15 @@ data class ServiceDefinition(
     val domainSuffixes: List<String> = emptyList(),
     val ipCidrs: List<String> = emptyList(),
     val androidPackages: List<String> = emptyList(),
-)
+) {
+    /** Recommended smart-group preference preset when creating a dedicated group for this service. */
+    fun recommendedSmartPreference(): String = when (category) {
+        "AI 服务", "开发与办公" -> SmartPreference.RELIABILITY
+        "影音娱乐" -> SmartPreference.THROUGHPUT
+        "社交通讯" -> SmartPreference.LOW_LATENCY
+        else -> SmartPreference.BALANCED
+    }
+}
 
 @Serializable
 data class ServiceCatalogData(

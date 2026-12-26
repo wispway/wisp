@@ -3,19 +3,28 @@ package com.wisp.core.policy
 import com.wisp.core.model.WispConfig
 
 /** Imported names are not necessarily labels: unnamed links fall back to server:port. */
-internal class PolicyExportHints(config: WispConfig?) {
+internal class PolicyExportHints(
+    config: WispConfig?,
+    extraConfigs: Collection<WispConfig> = emptyList(),
+    customGroups: List<CustomGroupDef> = emptyList(),
+    proxyChains: List<ProxyChainDef> = emptyList(),
+) {
     private val names = buildMap {
         config?.nodes?.forEach { put(PolicyTargets.node(it.id), it.name) }
         config?.groups?.forEach { put(PolicyTargets.group(it.id), it.name) }
+        customGroups.forEach { put(PolicyTargets.group(it.id), it.name) }
+        proxyChains.forEach { put(PolicyTargets.chain(it.id), it.name) }
     }
     private val privateValues = buildSet {
-        config?.nodes?.forEach { node ->
-            add(node.server)
-            node.params.password?.let(::add)
-            node.params.uuid?.let(::add)
-            node.params.obfs?.password?.let(::add)
+        (listOfNotNull(config) + extraConfigs).forEach { cfg ->
+            cfg.nodes.forEach { node ->
+                add(node.server)
+                node.params.password?.let(::add)
+                node.params.uuid?.let(::add)
+                node.params.obfs?.password?.let(::add)
+            }
+            cfg.source.url?.let(::add)
         }
-        config?.source?.url?.let(::add)
     }.filter(String::isNotBlank)
     private val generated = Regex("(?:NODE:n|GROUP:g)_[0-9a-f]{16}(?:_[0-9]+)?")
     private val safeBinding = Regex("(?:NODE:n|GROUP:g)_[a-zA-Z0-9_-]+")

@@ -19,6 +19,7 @@ sealed interface PolicyCondition {
     data class RuleSet(val id: String) : PolicyCondition
     data class CustomRuleSetRef(val id: String, val name: String, val format: String, val behavior: String) : PolicyCondition
     data class ServiceRuleRef(val rules: EffectiveServiceRules) : PolicyCondition
+    data class Composite(val group: RuleConditionGroup, val isPersonal: Boolean, val summary: String) : PolicyCondition
     data class AppPackage(val packageName: String) : PolicyCondition
     data object LocalNetwork : PolicyCondition {
         // Deliberately exclude carrier NAT, documentation ranges and Fake-IP space.
@@ -31,7 +32,7 @@ sealed interface PolicyCondition {
     data object BundledDomesticIps : PolicyCondition
 }
 
-enum class PolicyTargetKind { DIRECT, REJECT, DEFAULT_PROXY, NODE, GROUP }
+enum class PolicyTargetKind { DIRECT, REJECT, DEFAULT_PROXY, NODE, GROUP, CHAIN }
 
 data class PolicyTarget(val kind: PolicyTargetKind, val tag: String? = null) {
     companion object {
@@ -40,6 +41,7 @@ data class PolicyTarget(val kind: PolicyTargetKind, val tag: String? = null) {
         val PROXY = PolicyTarget(PolicyTargetKind.DEFAULT_PROXY)
         fun node(id: String) = PolicyTarget(PolicyTargetKind.NODE, id)
         fun group(id: String) = PolicyTarget(PolicyTargetKind.GROUP, id)
+        fun chain(id: String) = PolicyTarget(PolicyTargetKind.CHAIN, id)
     }
 }
 
@@ -105,6 +107,7 @@ object PolicyEngine {
         sceneName: String? = null,
         servicePolicies: List<ServicePolicy> = emptyList(),
         serviceCatalog: ServiceCatalogData = BundledServiceCatalog.data,
+        proxyChains: ProxyChainResolution = ProxyChainResolution(),
     ): EffectivePolicy {
         val normalizedScheme = Scheme.normalize(scheme)
         val warnings = mutableListOf<Diagnostic>()
@@ -161,6 +164,22 @@ object PolicyEngine {
                     val id = value.removePrefix("GROUP:")
                     if (config.groups.any { it.id == id }) PolicyTarget.group(id) else return fallback()
                 }
+                value.startsWith("CHAIN:") -> {
+                    val id = value.removePrefix("CHAIN:")
+                    val rc = proxyChains.byId(id)
+                    when {
+                        rc != null && rc.available && (config.nodes.any { it.id == id } || config.groups.any { it.id == id }) ->
+                            PolicyTarget.chain(id)
+                        rc != null && !rc.available && rc.def.onMissing == AttachedMissingPolicy.REJECT -> {
+                            warnings += Diagnostic(
+                                Codes.W_POLICY_TARGET_FALLBACK, "policy.${source.take(40)}",
+                                "链式代理「${rc.def.name}」不可用，规则「$source」已按防泄漏策略拒绝连接",
+                            )
+                            return Resolved(PolicyTarget.REJECT, true)
+                        }
+                        else -> return fallback()
+                    }
+                }
                 config.nodes.any { it.id == value } -> PolicyTarget.node(value)
                 config.groups.any { it.id == value } -> PolicyTarget.group(value)
                 else -> return fallback()
@@ -212,18 +231,40 @@ object PolicyEngine {
         }
 
         // 1. Personal rules: profile overrides first, then cross-profile global rules, top to bottom.
+        val ruleSetNamesById = customRuleSets.associate { it.id to it.name }
+        val globalRuleSetIds = customRuleSets.filter { it.profileId == null }.mapTo(HashSet()) { it.id }
         fun emitPersonalRules(rules: List<PersonalRule>, scope: PolicyScope) {
             rules.forEach { rule ->
                 if (!rule.enabled) return@forEach
                 val prefix = if (scope == PolicyScope.GLOBAL) "通用规则" else "个人规则"
-                val source = "$prefix「${rule.value}」"
-                val condition = personalCondition(rule)
+                val title = rule.displayTitle(ruleSetName = { ruleSetNamesById[it] ?: it })
+                val source = "$prefix「$title」"
+                val condition = personalCondition(rule, ruleSetNamesById)
                 if (condition == null) {
                     warnings += Diagnostic(
                         Codes.W_POLICY_TARGET_FALLBACK, "policy.personal.${rule.id}",
                         "$source 的类型或匹配值无效，已跳过",
                     )
                     return@forEach
+                }
+                if (condition is PolicyCondition.Composite) {
+                    if (CompositeRuleHelper.containsAppPredicate(condition.group) && !appRoutingSupported) {
+                        warnings += Diagnostic(
+                            Codes.W_POLICY_TARGET_FALLBACK, "policy.personal.${rule.id}",
+                            "当前系统版本不支持组合规则「$title」中的应用条件，已跳过",
+                        )
+                        return@forEach
+                    }
+                    if (scope == PolicyScope.GLOBAL) {
+                        val refIds = CompositeRuleHelper.referencedRuleSetIds(condition.group)
+                        if (refIds.any { it !in globalRuleSetIds }) {
+                            warnings += Diagnostic(
+                                Codes.W_POLICY_TARGET_FALLBACK, "policy.personal.${rule.id}",
+                                "$source 引用了配置专属规则集，无法作为通用规则生效，已跳过",
+                            )
+                            return@forEach
+                        }
+                    }
                 }
                 if (scope == PolicyScope.GLOBAL && !PolicyTargets.isGlobalAllowed(rule.target)) {
                     warnings += Diagnostic(
@@ -448,7 +489,14 @@ object PolicyEngine {
         )
     }
 
-    fun personalCondition(rule: PersonalRule): PolicyCondition? {
+    fun personalCondition(rule: PersonalRule, ruleSetNames: Map<String, String> = emptyMap()): PolicyCondition? {
+        if (rule.type == RuleTypes.COMPOSITE) {
+            val raw = rule.composite ?: return null
+            val norm = CompositeRuleHelper.normalize(raw) ?: return null
+            val summary = rule.name?.trim()?.takeIf { it.isNotEmpty() }
+                ?: CompositeRuleHelper.summarize(norm, ruleSetName = { ruleSetNames[it] ?: it })
+            return PolicyCondition.Composite(norm, isPersonal = true, summary = summary)
+        }
         val value = rule.value.trim()
         if (value.isEmpty()) return null
         return when (rule.type) {
@@ -461,6 +509,12 @@ object PolicyEngine {
     }
 
     private fun configRuleCondition(rule: Rule): PolicyCondition? {
+        if (rule.type == RuleTypes.COMPOSITE) {
+            val raw = rule.composite ?: return null
+            val norm = CompositeRuleHelper.normalize(raw) ?: return null
+            val summary = rule.value?.trim()?.takeIf { it.isNotEmpty() } ?: CompositeRuleHelper.summarize(norm)
+            return PolicyCondition.Composite(norm, isPersonal = false, summary = summary)
+        }
         val value = rule.value?.trim().orEmpty()
         return when (rule.type) {
             RuleTypes.DOMAIN -> PolicyCondition.DomainExact(normalizeDomain(value))
@@ -485,6 +539,7 @@ object PolicyEngine {
         RuleTypes.GEOIP -> "GEOIP ${rule.value.orEmpty()}"
         RuleTypes.GEOSITE -> "GEOSITE ${rule.value.orEmpty()}"
         RuleTypes.RULE_SET -> "规则集 ${rule.value.orEmpty()}"
+        RuleTypes.COMPOSITE -> "组合条件 ${rule.value ?: rule.composite?.let { CompositeRuleHelper.summarize(it) }.orEmpty()}"
         RuleTypes.MATCH -> "其他流量"
         else -> rule.type
     }
@@ -496,6 +551,9 @@ object PolicyEngine {
         PolicyTargetKind.DEFAULT_PROXY -> config.defaultProxy
         PolicyTargetKind.NODE -> target.tag?.takeIf { id -> config.nodes.any { it.id == id } } ?: config.defaultProxy
         PolicyTargetKind.GROUP -> target.tag?.takeIf { id -> config.groups.any { it.id == id } } ?: config.defaultProxy
+        PolicyTargetKind.CHAIN -> target.tag?.takeIf { id ->
+            config.nodes.any { it.id == id } || config.groups.any { it.id == id }
+        } ?: config.defaultProxy
     }
 
     fun targetLabel(config: WispConfig?, target: PolicyTarget): String = when (target.kind) {
@@ -510,6 +568,9 @@ object PolicyEngine {
         }
         PolicyTargetKind.NODE -> config?.nodes?.firstOrNull { it.id == target.tag }?.name ?: (target.tag ?: "未知节点")
         PolicyTargetKind.GROUP -> config?.groups?.firstOrNull { it.id == target.tag }?.name ?: (target.tag ?: "未知策略组")
+        PolicyTargetKind.CHAIN -> config?.groups?.firstOrNull { it.id == target.tag }?.name
+            ?: config?.nodes?.firstOrNull { it.id == target.tag }?.name
+            ?: (target.tag ?: "未知链路")
     }
 
     fun targetForRaw(config: WispConfig, raw: String?): PolicyTarget {
@@ -525,6 +586,10 @@ object PolicyEngine {
             value.startsWith("GROUP:") -> {
                 val id = value.removePrefix("GROUP:")
                 if (config.groups.any { it.id == id }) PolicyTarget.group(id) else PolicyTarget.PROXY
+            }
+            value.startsWith("CHAIN:") -> {
+                val id = value.removePrefix("CHAIN:")
+                if (config.nodes.any { it.id == id } || config.groups.any { it.id == id }) PolicyTarget.chain(id) else PolicyTarget.PROXY
             }
             config.nodes.any { it.id == value } -> PolicyTarget.node(value)
             config.groups.any { it.id == value } -> PolicyTarget.group(value)

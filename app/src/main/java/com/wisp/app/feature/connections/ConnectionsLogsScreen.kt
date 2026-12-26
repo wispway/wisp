@@ -276,8 +276,16 @@ private fun LiveConnectionsLazyPage(
     val policyState by graph.policyStore.state.collectAsStateWithLifecycle()
     val tempItems by graph.temporaryRuleStore.items.collectAsStateWithLifecycle()
     val rawCfg = config?.takeIf { it.id == state.runningProfileId }
-    val cfg = remember(rawCfg, state.activeAttachedNodes) {
-        rawCfg?.let { com.wisp.core.policy.AttachedNodeResolver.injectOutbounds(it, state.activeAttachedNodes) }
+    val cfg = remember(rawCfg, state.activeAttachedNodes, state.activeCustomGroups, state.activeProxyChains) {
+        rawCfg?.let {
+            com.wisp.core.policy.ProxyChainResolver.injectOutbounds(
+                com.wisp.core.policy.CustomGroupResolver.injectOutbounds(
+                    com.wisp.core.policy.AttachedNodeResolver.injectOutbounds(it, state.activeAttachedNodes),
+                    state.activeCustomGroups,
+                ),
+                state.activeProxyChains,
+            )
+        }
     }
     val profileId = state.runningProfileId ?: index.currentId
     val activeTempByPkg = remember(tempItems, profileId) {

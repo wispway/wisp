@@ -717,6 +717,6 @@ private fun connMatchesExpectedTarget(
         // A node can belong to multiple groups. Neither group membership nor today's selection
         // proves a particular group handled this request; use the recorded path only.
         PolicyTargetKind.DEFAULT_PROXY -> config?.defaultProxy?.let { it in tags } == true
-        PolicyTargetKind.NODE, PolicyTargetKind.GROUP -> expected.tag?.let { it in tags } == true
+        PolicyTargetKind.NODE, PolicyTargetKind.GROUP, PolicyTargetKind.CHAIN -> expected.tag?.let { it in tags } == true
     }
 }

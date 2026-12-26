@@ -77,16 +77,23 @@ object Compiler {
         customGroups: com.wisp.core.policy.CustomGroupResolution = com.wisp.core.policy.CustomGroupResolution(),
         servicePolicies: List<com.wisp.core.policy.ServicePolicy> = emptyList(),
         serviceCatalog: com.wisp.core.policy.ServiceCatalogData = com.wisp.core.policy.BundledServiceCatalog.data,
+        proxyChains: com.wisp.core.policy.ProxyChainResolution = com.wisp.core.policy.ProxyChainResolution(),
     ): CompileResult {
         require(mode != ProxyMode.DIRECT) { "direct mode does not compile a config" }
-        val config = com.wisp.core.policy.CustomGroupResolver.injectOutbounds(
-            com.wisp.core.policy.AttachedNodeResolver.injectOutbounds(config, attachedNodes),
-            customGroups,
+        val config = com.wisp.core.policy.ProxyChainResolver.injectOutbounds(
+            com.wisp.core.policy.CustomGroupResolver.injectOutbounds(
+                com.wisp.core.policy.AttachedNodeResolver.injectOutbounds(config, attachedNodes),
+                customGroups,
+            ),
+            proxyChains,
         )
         val effectiveSelections = com.wisp.core.policy.CustomGroupResolver.defaultSelections(customGroups) + selections
         val warnings = mutableListOf<Diagnostic>()
         for (warnMsg in customGroups.warnings) {
             warnings += Diagnostic(Codes.W_POLICY_TARGET_FALLBACK, "policy.custom_groups", warnMsg)
+        }
+        for (warnMsg in proxyChains.warnings) {
+            warnings += Diagnostic(Codes.W_POLICY_TARGET_FALLBACK, "policy.proxy_chains", warnMsg)
         }
         for (missing in attachedNodes.missing) {
             val tail = if (missing.ref.onMissing == com.wisp.core.policy.AttachedMissingPolicy.REJECT) {
@@ -145,7 +152,7 @@ object Compiler {
             PolicyEngine.build(
                 config, scheme, policy, adSettings, policyData, settings.appRoutingSupported,
                 temporaryRules, globalPolicy, customRuleSets, sceneAppOverrides, sceneName,
-                servicePolicies, serviceCatalog,
+                servicePolicies, serviceCatalog, proxyChains,
             ).also { warnings += it.warnings }
         } else null
         var useDomesticDomainsSet = false
@@ -285,14 +292,41 @@ object Compiler {
                         declaredServiceSets[svcTag] = cond.rules
                         mapOf("rule_set" to listOf(svcTag))
                     }
+                    is PolicyCondition.Composite -> {
+                        // Handled below via structured logical/default JSON emitter
+                        emptyMap()
+                    }
                 }
                 val target = PolicyEngine.outboundTag(entry.target, config) ?: config.defaultProxy
-                val ruleJson = policyRuleJson(fields, target, entry.port)
+                val ruleJson = if (cond is PolicyCondition.Composite) {
+                    val missingRs = declareCompositeRuleSets(
+                        group = cond.group,
+                        isPersonal = cond.isPersonal,
+                        customRuleSets = customRuleSets,
+                        resources = resources,
+                        convertedCustomSets = convertedCustomSets,
+                        convertedRuleSets = convertedRuleSets,
+                        declaredCustomBinary = declaredCustomBinary,
+                        declaredCustomSource = declaredCustomSource,
+                        declaredRuleSets = declaredRuleSets,
+                    )
+                    if (missingRs != null) {
+                        warnings += Diagnostic(
+                            Codes.W_COMPILE_RESOURCE_MISSING, policyWhere(entry),
+                            "组合规则「${cond.summary}」引用的规则集「$missingRs」不可用，已跳过",
+                        )
+                        continue
+                    }
+                    compileCompositeRuleJson(cond.group, cond.isPersonal, target)
+                } else {
+                    policyRuleJson(fields, target, entry.port)
+                }
                 val matchesIp = when (cond) {
                     is PolicyCondition.IpCidr, is PolicyCondition.GeoIp -> true
                     is PolicyCondition.RuleSet -> convertedRuleSets[cond.id]?.matchesIp == true
                     is PolicyCondition.CustomRuleSetRef -> cond.format == "srs" || convertedCustomSets[cond.id]?.matchesIp == true
                     is PolicyCondition.ServiceRuleRef -> cond.rules.ipCidrs.isNotEmpty()
+                    is PolicyCondition.Composite -> com.wisp.core.policy.CompositeRuleHelper.containsIpPredicate(cond.group)
                     else -> false
                 }
                 // Kernel Lookup follows DNS rules but excludes Fake-IP. Place it before the first
@@ -387,14 +421,15 @@ object Compiler {
         for (node in config.nodes) outbounds += compileNode(node)
         for (group in config.groups) outbounds += compileGroup(group, config, settings, effectiveSelections)
         // Internal probe selectors: one hidden selector per concurrent probe slot so a manual
-        // speed test can target a single node without changing the user's selection.
+        // speed test can target a single node (or proxy chain) without changing user selection.
+        val probeTargets = (config.nodes.map { it.id } + proxyChains.exitGroups.map { it.id }).distinct()
         val probeSecret = settings.probeSecret.ifBlank { "wisp-local-probe" }
         for (slot in 0 until ProbeSpec.SLOT_COUNT) {
             outbounds += buildJsonObject {
                 put("type", "selector")
                 put("tag", ProbeSpec.selectorTag(slot))
-                putJsonArray("outbounds") { config.nodes.forEach { add(JsonPrimitive(it.id)) } }
-                config.nodes.firstOrNull()?.let { put("default", it.id) }
+                putJsonArray("outbounds") { probeTargets.forEach { add(JsonPrimitive(it)) } }
+                probeTargets.firstOrNull()?.let { put("default", it) }
             }
         }
 
@@ -552,12 +587,113 @@ object Compiler {
         }.toString()
     }
 
+    private fun declareCompositeRuleSets(
+        group: com.wisp.core.policy.RuleConditionGroup,
+        isPersonal: Boolean,
+        customRuleSets: List<com.wisp.core.policy.CustomRuleSet>,
+        resources: ResourceSnapshot,
+        convertedCustomSets: Map<String, RuleSetConverter.Converted>,
+        convertedRuleSets: Map<String, RuleSetConverter.Converted>,
+        declaredCustomBinary: MutableSet<String>,
+        declaredCustomSource: MutableSet<String>,
+        declaredRuleSets: MutableSet<String>,
+    ): String? {
+        val ids = com.wisp.core.policy.CompositeRuleHelper.referencedRuleSetIds(group)
+        for (id in ids) {
+            if (isPersonal) {
+                val crs = customRuleSets.firstOrNull { it.id == id } ?: return id
+                if (crs.format == "srs") {
+                    if (id !in resources.customRuleSetBinary) return crs.name
+                    declaredCustomBinary += id
+                } else {
+                    if (id !in convertedCustomSets) return crs.name
+                    declaredCustomSource += id
+                }
+            } else {
+                if (id !in convertedRuleSets) return id
+                declaredRuleSets += id
+            }
+        }
+        return null
+    }
+
+    private fun compileCompositeRuleJson(
+        group: com.wisp.core.policy.RuleConditionGroup,
+        isPersonal: Boolean,
+        target: String,
+    ): JsonObject {
+        val body = compileConditionGroupBody(group, isPersonal)
+        return buildJsonObject {
+            body.forEach { (k, v) -> put(k, v) }
+            if (target == Targets.REJECT) {
+                put("action", "reject")
+            } else {
+                put("action", "route")
+                put("outbound", if (target == Targets.DIRECT) Reserved.DIRECT_OUTBOUND else target)
+            }
+        }
+    }
+
+    private fun compileConditionGroupBody(
+        group: com.wisp.core.policy.RuleConditionGroup,
+        isPersonal: Boolean,
+    ): JsonObject {
+        // Single atomic predicate without group-level invert can emit flat sing-box default rule fields.
+        if (group.subgroups.isEmpty() && group.predicates.size == 1 && !group.invert) {
+            return compilePredicateJson(group.predicates.single(), isPersonal)
+        }
+        return buildJsonObject {
+            put("type", "logical")
+            put("mode", if (group.mode == com.wisp.core.policy.LogicalMode.OR) "or" else "and")
+            if (group.invert) put("invert", true)
+            putJsonArray("rules") {
+                group.predicates.forEach { add(compilePredicateJson(it, isPersonal)) }
+                group.subgroups.forEach { add(compileConditionGroupBody(it, isPersonal)) }
+            }
+        }
+    }
+
+    private fun compilePredicateJson(
+        p: com.wisp.core.policy.RulePredicate,
+        isPersonal: Boolean,
+    ): JsonObject = buildJsonObject {
+        when (p.kind) {
+            com.wisp.core.policy.RulePredicateKind.DOMAIN -> putJsonArray("domain") { add(JsonPrimitive(p.value)) }
+            com.wisp.core.policy.RulePredicateKind.DOMAIN_SUFFIX -> putJsonArray("domain_suffix") { add(JsonPrimitive(p.value)) }
+            com.wisp.core.policy.RulePredicateKind.DOMAIN_KEYWORD -> putJsonArray("domain_keyword") { add(JsonPrimitive(p.value)) }
+            com.wisp.core.policy.RulePredicateKind.IP_CIDR -> putJsonArray("ip_cidr") { add(JsonPrimitive(p.value)) }
+            com.wisp.core.policy.RulePredicateKind.PORT -> {
+                if (com.wisp.core.policy.CompositeRuleHelper.isPortRangeSpec(p.value)) {
+                    putJsonArray("port_range") { add(JsonPrimitive(p.value)) }
+                } else {
+                    putJsonArray("port") { add(JsonPrimitive(p.value.toInt())) }
+                }
+            }
+            com.wisp.core.policy.RulePredicateKind.NETWORK -> putJsonArray("network") { add(JsonPrimitive(p.value)) }
+            com.wisp.core.policy.RulePredicateKind.PROTOCOL -> putJsonArray("protocol") { add(JsonPrimitive(p.value)) }
+            com.wisp.core.policy.RulePredicateKind.PACKAGE_NAME -> putJsonArray("package_name") { add(JsonPrimitive(p.value)) }
+            com.wisp.core.policy.RulePredicateKind.RULE_SET -> {
+                val tag = if (isPersonal) "$CUSTOM_RULESET_TAG_PREFIX${p.value}" else p.value
+                putJsonArray("rule_set") { add(JsonPrimitive(tag)) }
+            }
+        }
+        if (p.invert) put("invert", true)
+    }
+
     internal fun compileNode(node: Node, tag: String = node.id): JsonObject = buildJsonObject {
         put("type", node.type)
         put("tag", tag)
         put("server", node.server)
         put("server_port", node.port)
-        put("domain_resolver", DNS_DIRECT)
+        val detourTag = node.detour?.takeIf { it.isNotBlank() }
+        if (detourTag != null) {
+            put("detour", detourTag)
+            if (node.type in setOf(NodeTypes.HYSTERIA2, NodeTypes.TUIC)) {
+                put("domain_resolver", DNS_DIRECT)
+            }
+        } else {
+            put("domain_resolver", DNS_DIRECT)
+        }
         val p = node.params
         when (node.type) {
             NodeTypes.SHADOWSOCKS -> {

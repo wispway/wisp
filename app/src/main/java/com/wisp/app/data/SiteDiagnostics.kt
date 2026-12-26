@@ -66,6 +66,7 @@ data class SiteDiagnosisContext(
     val attachedNodes: com.wisp.core.policy.AttachedNodeResolution = com.wisp.core.policy.AttachedNodeResolution(),
     val customGroups: com.wisp.core.policy.CustomGroupResolution = com.wisp.core.policy.CustomGroupResolution(),
     val servicePolicies: List<com.wisp.core.policy.ServicePolicy> = emptyList(),
+    val proxyChains: com.wisp.core.policy.ProxyChainResolution = com.wisp.core.policy.ProxyChainResolution(),
 )
 
 data class SiteDiagnosisReport(
@@ -92,6 +93,7 @@ data class SiteDiagnosisReport(
     val canEditRule: Boolean = false,
     val proxyLatencyMs: Int? = null,
     val measuredAtMs: Long = System.currentTimeMillis(),
+    val topology: com.wisp.core.policy.RouteTopology? = null,
 )
 
 /**
@@ -160,7 +162,7 @@ object SiteDiagnostics {
         val groupsById = config.groups.associateBy { it.id }
         val startId = when (target.kind) {
             PolicyTargetKind.DEFAULT_PROXY -> config.defaultProxy
-            PolicyTargetKind.GROUP, PolicyTargetKind.NODE -> target.tag
+            PolicyTargetKind.GROUP, PolicyTargetKind.NODE, PolicyTargetKind.CHAIN -> target.tag
             else -> null
         } ?: return ResolvedTargetChain(emptyList(), null, null)
 
@@ -225,9 +227,12 @@ object SiteDiagnostics {
         val address = parseIpAddress(host)
         val isIp = address != null
 
-        val evalConfig = com.wisp.core.policy.CustomGroupResolver.injectOutbounds(
-            com.wisp.core.policy.AttachedNodeResolver.injectOutbounds(ctx.config, ctx.attachedNodes),
-            ctx.customGroups,
+        val evalConfig = com.wisp.core.policy.ProxyChainResolver.injectOutbounds(
+            com.wisp.core.policy.CustomGroupResolver.injectOutbounds(
+                com.wisp.core.policy.AttachedNodeResolver.injectOutbounds(ctx.config, ctx.attachedNodes),
+                ctx.customGroups,
+            ),
+            ctx.proxyChains,
         )
 
         // 1. Exact route evaluation (live applied policy or next-launch policy)
@@ -248,6 +253,7 @@ object SiteDiagnostics {
             attachedNodes = ctx.attachedNodes,
             customGroups = ctx.customGroups,
             servicePolicies = ctx.servicePolicies,
+            proxyChains = ctx.proxyChains,
         )
         // GLOBAL and out-of-scope apps can bypass the rule engine's Fake-IP guard.
         if (!queryResult.ok || (address != null && ctx.effectiveSettings.fakeIp && PolicyQuery.isFakeIp(address))) {
@@ -266,6 +272,16 @@ object SiteDiagnostics {
         val target = requireNotNull(queryResult.target)
         val targetLabel = queryResult.targetLabel.ifBlank { "未知" }
         val ruleSource = queryResult.source.ifBlank { "默认分流" }
+        val kernelMap = ctx.kernelGroups.associate { it.tag to it.selected }
+        val topology = com.wisp.core.policy.RouteTopologyResolver.resolve(
+            config = com.wisp.core.policy.AttachedNodeResolver.injectOutbounds(ctx.config, ctx.attachedNodes),
+            target = target,
+            customGroups = ctx.customGroups,
+            proxyChains = ctx.proxyChains,
+            kernelSelected = kernelMap,
+            savedSelections = ctx.selections,
+            requireLive = ctx.liveSession,
+        )
         val chain = resolveTargetChain(evalConfig, target, ctx.kernelGroups, ctx.selections)
         val isDirect = chain.isDirect
         val isReject = target.kind == PolicyTargetKind.REJECT
@@ -279,7 +295,9 @@ object SiteDiagnostics {
         }
         val routeDetail = buildString {
             append(if (queryResult.conditional) "参考命中：$ruleSource" else "命中：$ruleSource")
-            if (chain.path.size > 1) {
+            if (topology.hops.size > 1) {
+                append("\n路径：${topology.compactSummary()}")
+            } else if (chain.path.size > 1) {
                 append("\n链路：${chain.path.joinToString(" → ")}")
             }
         }
@@ -559,6 +577,7 @@ object SiteDiagnostics {
             failureReason = failureReason,
             overallStatus = overall,
             conditions = queryResult.conditions,
+            topology = topology,
         )
     }
 

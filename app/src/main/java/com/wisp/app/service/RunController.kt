@@ -417,7 +417,7 @@ class RunController(
                 strategyProvider = { store.current() },
                 probe = probe,
                 host = GroupSelectionHost(),
-                smartScore = { member, delay, service ->
+                smartScoreWithPref = { member, delay, service, pref ->
                     val pid = member.sourceProfileId
                     val nid = member.sourceNodeId
                     val snapshot = nodeTestStore?.snapshot(pid, nid) ?: com.wisp.core.policy.NodePerformanceSnapshot(pid, nid)
@@ -425,7 +425,7 @@ class RunController(
                     val status = service?.let { snapshot.serviceResults[it] }
                     if (status != null && status != com.wisp.core.policy.ServiceProbeStatus.REACHABLE) null
                     else com.wisp.core.policy.SmartNodeScorer.score(
-                        snapshot.copy(avgLatencyMs = delay), quality?.medianLatencyMs, quality?.successRate, service,
+                        snapshot.copy(avgLatencyMs = delay), quality?.medianLatencyMs, quality?.successRate, service, pref,
                     )
                 },
             )
@@ -445,6 +445,7 @@ class RunController(
                 mode = session.mode,
                 config = session.compiled.appliedConfig,
                 customGroups = session.compiled.customGroups,
+                proxyChains = session.compiled.proxyChains,
                 kernelGroups = s.groups,
                 selections = session.selections,
             )
@@ -463,8 +464,20 @@ class RunController(
                 val ok = selectConfirmedLocked(epoch, groupId, nodeId)
                 if (ok) {
                     val name = custom.members.firstOrNull { it.outboundTag == nodeId }?.node?.name
+                        ?: session.compiled.proxyChains.byId(nodeId)?.def?.name
                         ?: session.compiled.customGroups.byId(nodeId)?.def?.name ?: nodeId
                     logStore.add(LogStore.LEVEL_INFO, "策略组自动切换：${custom.def.name} → $name")
+                }
+                return@withLock ok
+            }
+            val chain = session.compiled.proxyChains.byId(groupId)
+            if (chain != null && chain.available && chain.exitGroup != null) {
+                val eg = chain.exitGroup!!
+                if (eg.type != GroupType.SELECT || nodeId !in eg.members) return@withLock false
+                val ok = selectConfirmedLocked(epoch, groupId, nodeId)
+                if (ok) {
+                    val name = chain.exitNodes.firstOrNull { it.outboundTag == nodeId }?.node?.name ?: nodeId
+                    logStore.add(LogStore.LEVEL_INFO, "链式落地自动切换：${chain.def.name} → $name")
                 }
                 return@withLock ok
             }
@@ -833,8 +846,9 @@ class RunController(
         groupSelectionCoordinator?.let { gc ->
             gc.start()
             scope.launch {
-                _state.map { s -> Triple(s.phase, active?.epoch, s.activeCustomGroups) }
-                    .distinctUntilChanged().collect { (phase, _, _) ->
+                _state.map { s -> listOf(s.phase, active?.epoch, s.activeCustomGroups, s.activeProxyChains) }
+                    .distinctUntilChanged().collect { snap ->
+                        val phase = snap[0] as ConnPhase
                         if (phase == ConnPhase.CONNECTED) {
                             gc.notifySessionChanged()
                         } else {
@@ -1243,6 +1257,7 @@ class RunController(
             appliedPolicy = s.appliedPolicy ?: session.compiled.appliedPolicy,
             attachedNodes = session.compiled.attachedNodes,
             customGroups = session.compiled.customGroups,
+            proxyChains = session.compiled.proxyChains,
         )
     }
 
@@ -1261,6 +1276,7 @@ class RunController(
         val appliedPolicy: com.wisp.core.policy.EffectivePolicy?,
         val attachedNodes: com.wisp.core.policy.AttachedNodeResolution = com.wisp.core.policy.AttachedNodeResolution(),
         val customGroups: com.wisp.core.policy.CustomGroupResolution = com.wisp.core.policy.CustomGroupResolution(),
+        val proxyChains: com.wisp.core.policy.ProxyChainResolution = com.wisp.core.policy.ProxyChainResolution(),
     )
 
     /** Node currently carrying proxied traffic, used only when the user runs diagnostics. */
@@ -1852,6 +1868,7 @@ class RunController(
             },
             activeGroup = { active?.compiled?.customGroups?.byId(it) },
             currentSelection = { id -> _state.value.groups.firstOrNull { it.tag == id }?.selected },
+            activeChain = { active?.compiled?.proxyChains?.byId(it) },
         )
 
     private suspend fun selectConfirmedLocked(epoch: Long, groupId: String, member: String): Boolean {

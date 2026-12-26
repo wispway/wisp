@@ -110,11 +110,14 @@ internal suspend fun AppGraph.runSiteDiagnosis(
             attachedNodes = live.attachedNodes,
             customGroups = controller.state.value.activeCustomGroups,
             servicePolicies = policyState.activeServicePolicies(targetProfileId),
+            proxyChains = controller.state.value.activeProxyChains,
         )
     } else {
         val preview = controller.computePreviewFor(targetProfileId) ?: return null
         val bindings = policyState.remapNodeIds(targetProfileId, preview.remappedNodeIds)
-        val previewCustomGroups = repository.resolveCustomGroups(preview.profileId, preview.config, bindings.customGroups)
+        val (previewCustomGroups, previewChains) = repository.resolveOrchestration(
+            preview.profileId, preview.config, bindings.customGroups, bindings.proxyChains,
+        )
         SiteDiagnosisContext(
             profileId = preview.profileId,
             config = preview.config,
@@ -137,6 +140,7 @@ internal suspend fun AppGraph.runSiteDiagnosis(
             attachedNodes = preview.attachedNodes,
             customGroups = previewCustomGroups,
             servicePolicies = bindings.activeServicePolicies(targetProfileId),
+            proxyChains = previewChains,
         )
     }
 
@@ -504,6 +508,10 @@ private fun SiteDiagnosisReportBody(
     Spacer(Modifier.height(10.dp))
 
     StepLine(report.routeStep)
+    report.topology?.takeIf { it.hops.size > 1 }?.let { topo ->
+        Spacer(Modifier.height(8.dp))
+        com.wisp.app.feature.proxy.TopologyTrail(topology = topo, showHeader = true)
+    }
     Spacer(Modifier.height(8.dp))
     StepLine(report.dnsStep)
     Spacer(Modifier.height(8.dp))

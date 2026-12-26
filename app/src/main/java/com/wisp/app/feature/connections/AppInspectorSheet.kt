@@ -171,8 +171,16 @@ fun AppInspectorSheet(
     }
 
     val labels = remember(identity) { mapOf(pkg to identity.label) }
-    val displayConfig = remember(cfg, state.activeAttachedNodes) {
-        cfg?.let { com.wisp.core.policy.AttachedNodeResolver.injectOutbounds(it, state.activeAttachedNodes) }
+    val displayConfig = remember(cfg, state.activeAttachedNodes, state.activeCustomGroups, state.activeProxyChains) {
+        cfg?.let {
+            com.wisp.core.policy.ProxyChainResolver.injectOutbounds(
+                com.wisp.core.policy.CustomGroupResolver.injectOutbounds(
+                    com.wisp.core.policy.AttachedNodeResolver.injectOutbounds(it, state.activeAttachedNodes),
+                    state.activeCustomGroups,
+                ),
+                state.activeProxyChains,
+            )
+        }
     }
     val report = remember(tick, displayConfig, state.appliedPolicy, activeMode, labels, customRuleSetNames, collector) {
         collector.buildReport(displayConfig, state.appliedPolicy, activeMode, labels, customRuleSetNames)

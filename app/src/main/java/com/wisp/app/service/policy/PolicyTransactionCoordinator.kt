@@ -186,6 +186,10 @@ class PolicyTransactionCoordinator(
             null -> emptyList()
         }.firstOrNull { it.id == rule.id }
         if (fromScope != null && previous == null) return@submit Outcome(false, message = "规则已变化，请重新打开")
+        if (rule.type == com.wisp.core.model.RuleTypes.COMPOSITE) {
+            val comp = rule.composite ?: return@submit Outcome(false, message = "组合规则缺少匹配条件")
+            com.wisp.core.policy.CompositeRuleHelper.validate(comp)?.let { return@submit Outcome(false, message = it) }
+        }
         if (effectiveScope != PolicyScope.PROFILE || rule.enabled || previous?.target != rule.target) {
             val attached = host.resolveAttached(profileId, old.policyFor(profileId).attachedNodes)
             validateTarget(config, rule.target, effectiveScope, attached)?.let { return@submit Outcome(false, message = it) }
@@ -283,7 +287,7 @@ class PolicyTransactionCoordinator(
         val profile = old.policyFor(profileId)
         val attached = host.resolveAttached(profileId, profile.attachedNodes)
         val next = withContext(Dispatchers.Default) {
-            val current = PolicyAuditor.audit(config, profile, old.global, attached)
+            val current = PolicyAuditor.audit(config, profile, old.global, attached, old.customGroups, old.proxyChains)
             if (all && current != displayed) return@withContext null
             if (all) old.repairAll(config, current, attached)
             else displayed.single().takeIf { it in current && it.fixAction != null }?.let { old.repairOne(profileId, it) }
@@ -565,8 +569,16 @@ class PolicyTransactionCoordinator(
                     currentProfile = targetProfileId?.let { old.policyFor(it) },
                     currentAdSettings = old.adSettings,
                     decisions = decisions,
+                    currentCustomGroups = old.customGroups,
+                    currentServicePolicies = old.servicePolicies,
+                    currentProxyChains = old.proxyChains,
                     idFactory = { "pr_" + UUID.randomUUID().toString().replace("-", "").take(10) },
                 )
+
+                val candidateGroupIds = (applied.nextCustomGroups ?: old.customGroups)
+                    .filter { it.enabled }.mapTo(HashSet()) { it.id }
+                val candidateChainIds = (applied.nextProxyChains ?: old.proxyChains)
+                    .filter { it.enabled }.mapTo(HashSet()) { it.id }
 
                 // Re-validate every global & profile target defensively before committing.
                 for (r in applied.nextGlobal.personalRules) {
@@ -586,14 +598,14 @@ class PolicyTransactionCoordinator(
                     for (r in nextProf.personalRules) {
                         val prev = prevRulesById[r.id]
                         if (prev == r) continue
-                        validateTarget(targetConfig, r.target, PolicyScope.PROFILE, attached)?.let {
+                        validateTarget(targetConfig, r.target, PolicyScope.PROFILE, attached, candidateGroupIds, candidateChainIds)?.let {
                             return@withLock ImportOutcome(false, message = "规则「${r.value}」：$it")
                         }
                     }
                     val prevApps = old.policyFor(targetConfig.id).appPolicies
                     for ((pkg, tgt) in nextProf.appPolicies) {
                         if (tgt == APP_FOLLOW || prevApps[pkg] == tgt) continue
-                        validateTarget(targetConfig, tgt, PolicyScope.PROFILE, attached)?.let {
+                        validateTarget(targetConfig, tgt, PolicyScope.PROFILE, attached, candidateGroupIds, candidateChainIds)?.let {
                             return@withLock ImportOutcome(false, message = "应用分流「$pkg」：$it")
                         }
                     }
@@ -607,11 +619,13 @@ class PolicyTransactionCoordinator(
                 val nextProfiles = if (nextProf != null && targetProfileId != null && nextProf != old.policyFor(targetProfileId)) {
                     old.profiles + (targetProfileId to nextProf)
                 } else old.profiles
-                val nextState = PolicyState(
+                val nextState = old.copy(
                     global = applied.nextGlobal,
                     profiles = nextProfiles,
                     adSettings = applied.nextAdSettings,
-                    customRuleSets = old.customRuleSets,
+                    customGroups = applied.nextCustomGroups ?: old.customGroups,
+                    servicePolicies = applied.nextServicePolicies ?: old.servicePolicies,
+                    proxyChains = applied.nextProxyChains ?: old.proxyChains,
                 )
                 if (nextState == old) {
                     return@withLock ImportOutcome(true, appliedLive = false, summary = applied.summary)
@@ -621,6 +635,9 @@ class PolicyTransactionCoordinator(
                 val affectsRunning = ctx != null && ctx.isRuleMode && (
                     nextState.global != old.global ||
                         nextState.adSettings != old.adSettings ||
+                        nextState.customGroups != old.customGroups ||
+                        nextState.servicePolicies != old.servicePolicies ||
+                        nextState.proxyChains != old.proxyChains ||
                         nextState.policyFor(ctx.profileId) != old.policyFor(ctx.profileId)
                     )
                 if (!affectsRunning) {
@@ -737,10 +754,12 @@ class PolicyTransactionCoordinator(
         target: String,
         scope: PolicyScope,
         attached: AttachedNodeResolution = AttachedNodeResolution(),
+        activeCustomGroupIds: Set<String>? = null,
+        activeChainIds: Set<String>? = null,
     ): String? {
         if (!PolicyTargets.isValid(target)) return "分流目标无效"
         if (scope == PolicyScope.GLOBAL && !PolicyTargets.isGlobalAllowed(target)) {
-            return "通用规则仅支持直连、默认代理、拒绝或自建策略组"
+            return "通用规则仅支持直连、默认代理、拒绝、自建策略组或链式代理"
         }
         return when {
             target == Targets.DIRECT || target == Targets.REJECT || target == PolicyTargets.PROXY -> null
@@ -752,8 +771,13 @@ class PolicyTransactionCoordinator(
             target.startsWith("GROUP:") -> {
                 val id = target.removePrefix("GROUP:")
                 val valid = config.groups.any { it.id == id } ||
-                    policyStore.customGroups().any { it.enabled && it.id == id }
+                    (activeCustomGroupIds?.contains(id) ?: policyStore.customGroups().any { it.enabled && it.id == id })
                 if (valid) null else "所选策略组已不存在，请重新选择"
+            }
+            target.startsWith("CHAIN:") -> {
+                val id = target.removePrefix("CHAIN:")
+                val valid = activeChainIds?.contains(id) ?: policyStore.proxyChains().any { it.enabled && it.id == id }
+                if (valid) null else "所选链式代理已不存在，请重新选择"
             }
             else -> "分流目标无效"
         }

@@ -43,8 +43,9 @@ class ImportSafetyRegressionTest {
     @Test
     fun unsupportedPredicatesNeverTurnIntoUnconditionalDomainOrIpRoutes() {
         for ((key, value) in listOf(
-            "port" to "443", "protocol" to "[\"tls\"]", "invert" to "true", "network" to "\"udp\"",
-            "source_ip_cidr" to "\"10.0.0.0/8\"", "rule_set" to "\"private\"", "unknown_filter" to "{}",
+            "source_ip_cidr" to "\"10.0.0.0/8\"", "rule_set" to "\"private\"",
+            "wifi_ssid" to "\"Home\"", "auth_user" to "\"alice\"",
+            "process_path" to "\"/usr/bin/curl\"", "unknown_filter" to "{}",
         )) {
             val route = """{"rules":[
                 {"domain":"allowed.test","outbound":"edge"},
@@ -57,7 +58,9 @@ class ImportSafetyRegressionTest {
     @Test
     fun invalidActionsMatchersAndTargetsFailInsteadOfFallingThrough() {
         for ((rule, field) in listOf(
-            """{"type":"logical","rules":[],"outbound":"edge"}""" to ".type",
+            """{"type":"logical","rules":[],"outbound":"edge"}""" to ".mode",
+            """{"type":"logical","mode":"and","rules":[],"outbound":"edge"}""" to ".rules",
+            """{"type":"logical","mode":"xor","rules":[{"domain":"a.test"}],"outbound":"edge"}""" to ".mode",
             """{"action":"route-options","domain":"a.test","outbound":"edge"}""" to ".action",
             """{"action":"reject","domain":"a.test","outbound":"edge"}""" to ".outbound",
             """{"domain":"a.test"}""" to ".outbound",
@@ -65,6 +68,9 @@ class ImportSafetyRegressionTest {
             """{"domain":["a.test",null],"outbound":"edge"}""" to ".domain",
             """{"domain_suffix":".demo.test","outbound":"edge"}""" to ".domain_suffix",
             """{"ip_cidr":["10.0.0.0/8","bad"],"outbound":"edge"}""" to ".ip_cidr",
+            """{"port":99999,"outbound":"edge"}""" to ".port",
+            """{"network":"icmp","outbound":"edge"}""" to ".network",
+            """{"protocol":"unknown_proto","outbound":"edge"}""" to ".protocol",
             """{"outbound":"edge"}""" to "",
             "null" to "",
         )) {

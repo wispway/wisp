@@ -29,6 +29,60 @@ data class PolicyBackupRule(
     val enabled: Boolean = true,
     /** Read-only display hint for NODE:/GROUP: targets; NEVER used for matching. */
     val targetHint: String? = null,
+    /** Optional display title for COMPOSITE rules (v3). */
+    val name: String? = null,
+    /** Logical condition tree when type == COMPOSITE (v3). */
+    val composite: RuleConditionGroup? = null,
+)
+
+/** Credential-free backup of an autonomous cross-subscription custom strategy group (v3). */
+@Serializable
+data class PolicyBackupCustomGroup(
+    val id: String,
+    val name: String,
+    val icon: String = CustomGroupIcon.GLOBE,
+    val strategy: String = CustomGroupStrategy.SMART,
+    val smartPreference: String = SmartPreference.BALANCED,
+    val order: Int = 0,
+    val dynamicEnabled: Boolean = true,
+    val filter: CustomNodeFilter = CustomNodeFilter(),
+    val nestedGroupIds: List<String> = emptyList(),
+    val chainIds: List<String> = emptyList(),
+    val probeServiceId: String? = null,
+    val enabled: Boolean = true,
+)
+
+/** Credential-free backup of a global service-level routing policy (v3). */
+@Serializable
+data class PolicyBackupServicePolicy(
+    val serviceId: String,
+    val target: String,
+    val customAddDomains: List<String> = emptyList(),
+    val disabledDefaultDomains: List<String> = emptyList(),
+    val includeApps: Boolean = true,
+    val pinnedOnHome: Boolean = false,
+    val targetHint: String? = null,
+)
+
+/** Zero-credential hop descriptor inside a v3 proxy chain backup (NEVER stores host/port/password). */
+@Serializable
+data class PolicyBackupChainHop(
+    val kind: String,
+    val groupId: String? = null,
+    /** SHA-256 fingerprint of node parameters; matched ONLY on exact unique local hit, never by name. */
+    val nodeParamHash: String? = null,
+    val labelHint: String? = null,
+)
+
+@Serializable
+data class PolicyBackupChain(
+    val id: String,
+    val name: String,
+    val front: PolicyBackupChainHop,
+    val exit: PolicyBackupChainHop,
+    val onMissing: AttachedMissingPolicy = AttachedMissingPolicy.FALLBACK_DEFAULT,
+    val enabled: Boolean = true,
+    val order: Int = 0,
 )
 
 @Serializable
@@ -84,12 +138,19 @@ data class PolicyBackup(
     val adSettings: AdSettings? = null,
     val portable: PolicyPortableSection? = null,
     val platformApps: PolicyPlatformAppsSection? = null,
+    // v3 orchestration fields (optional, fully backward-compatible with v1/v2).
+    val customGroups: List<PolicyBackupCustomGroup>? = null,
+    val servicePolicies: List<PolicyBackupServicePolicy>? = null,
+    val proxyChains: List<PolicyBackupChain>? = null,
 ) {
     val totalItemCount: Int
         get() = globalRules.orEmpty().size + globalApps.orEmpty().size +
             (profileSection?.personalRules?.size ?: 0) +
             (profileSection?.appPolicies?.size ?: 0) +
-            (if (adSettings != null) 1 else 0)
+            (if (adSettings != null) 1 else 0) +
+            customGroups.orEmpty().size +
+            servicePolicies.orEmpty().size +
+            proxyChains.orEmpty().size
 }
 
 sealed interface PolicyParseResult {
@@ -119,6 +180,8 @@ data class PlannedRuleItem(
     val targetHint: String? = null,
     val originalIndex: Int = 0,
     val localId: String? = null,
+    val name: String? = null,
+    val composite: RuleConditionGroup? = null,
 )
 
 data class PlannedAppItem(
@@ -185,6 +248,10 @@ data class PolicyImportPlan(
     val skippedAppsBecauseUnsupported: Int,
     val appRoutingSupported: Boolean,
     val duplicateRules: List<PlannedRuleItem>,
+    val readyCustomGroups: List<CustomGroupDef> = emptyList(),
+    val readyServicePolicies: List<ServicePolicy> = emptyList(),
+    val readyProxyChains: List<ProxyChainDef> = emptyList(),
+    val unresolvedProxyChains: List<PolicyBackupChain> = emptyList(),
 ) {
     val unsafeReplacement: Boolean get() = mode == PolicyImportMode.REPLACE && skippedInvalidCount > 0
 
@@ -194,6 +261,9 @@ data class PolicyImportPlan(
             conflicts.isNotEmpty() ||
             missingTargets.isNotEmpty() ||
             uninstalledApps.isNotEmpty() ||
+            readyCustomGroups.isNotEmpty() ||
+            readyServicePolicies.isNotEmpty() ||
+            readyProxyChains.isNotEmpty() ||
             (adSummary != null && (mode == PolicyImportMode.REPLACE || adSummary.hasChanges))
 }
 
@@ -218,8 +288,15 @@ data class PolicyImportSummary(
     val skippedUnresolved: Int,
     val keptUninstalledApps: Int,
     val removedItems: Int,
+    val appliedCustomGroups: Int = 0,
+    val appliedServicePolicies: Int = 0,
+    val appliedProxyChains: Int = 0,
+    val skippedUnresolvedChains: Int = 0,
 ) {
-    val totalApplied: Int get() = appliedRules + appliedApps + removedItems + if (appliedAdSettings) 1 else 0
+    val totalApplied: Int
+        get() = appliedRules + appliedApps + removedItems +
+            appliedCustomGroups + appliedServicePolicies + appliedProxyChains +
+            if (appliedAdSettings) 1 else 0
 }
 
 data class PolicyImportApplication(
@@ -229,11 +306,14 @@ data class PolicyImportApplication(
     val affectedPackages: Set<String>,
     val newlyAssignedInstalledPackages: Set<String>,
     val summary: PolicyImportSummary,
+    val nextCustomGroups: List<CustomGroupDef>? = null,
+    val nextServicePolicies: Map<String, ServicePolicy>? = null,
+    val nextProxyChains: List<ProxyChainDef>? = null,
 )
 
 object PolicyTransfer {
     const val FORMAT = "wisp-policy"
-    const val VERSION = 2
+    const val VERSION = 3
     const val MIN_SUPPORTED_VERSION = 1
     const val PLATFORM_ANDROID = "android"
     const val PLATFORM_WINDOWS = "windows"
@@ -241,6 +321,9 @@ object PolicyTransfer {
     const val MAX_RULES_PER_TIER = 2000
     const val MAX_APPS_PER_TIER = 2000
     const val MAX_AD_DOMAINS = 10000
+    const val MAX_CUSTOM_GROUPS = 200
+    const val MAX_SERVICE_POLICIES = 200
+    const val MAX_PROXY_CHAINS = 100
 
     private val DOMAIN_RE = Regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
     private val PACKAGE_RE = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$")
@@ -278,7 +361,12 @@ object PolicyTransfer {
         includeProfile: Boolean = false,
         exportedAtMs: Long = 0L,
         appVersion: String? = null,
+        customGroups: List<CustomGroupDef> = emptyList(),
+        servicePolicies: Map<String, ServicePolicy> = emptyMap(),
+        proxyChains: List<ProxyChainDef> = emptyList(),
+        allSourceConfigs: Collection<WispConfig> = emptyList(),
     ): PolicyBackup {
+        val hints = PolicyExportHints(profileConfig, allSourceConfigs, customGroups, proxyChains)
         val gRules = globalPolicy.personalRules
             .filter { PolicyTargets.isGlobalAllowed(it.target) }
             .map { r ->
@@ -287,6 +375,9 @@ object PolicyTransfer {
                     value = r.value.trim(),
                     target = r.target.trim(),
                     enabled = r.enabled,
+                    targetHint = hints.targetName(r.target),
+                    name = r.name?.trim()?.takeIf { it.isNotEmpty() },
+                    composite = if (r.type == RuleTypes.COMPOSITE) r.composite else null,
                 )
             }
         val gApps = globalPolicy.appPolicies.entries
@@ -297,13 +388,13 @@ object PolicyTransfer {
                     packageName = pkg.trim(),
                     target = tgt.trim(),
                     appLabelHint = appLabels[pkg]?.takeIf { it.isNotBlank() && it != pkg },
+                    targetHint = hints.targetName(tgt),
                 )
             }
 
         val profSection = if (includeProfile && profilePolicy != null &&
             (profilePolicy.personalRules.isNotEmpty() || profilePolicy.appPolicies.isNotEmpty())
         ) {
-            val hints = PolicyExportHints(profileConfig)
             val pRules = profilePolicy.personalRules.map { r ->
                 PolicyBackupRule(
                     type = canonicalRuleType(r.type),
@@ -311,6 +402,8 @@ object PolicyTransfer {
                     target = hints.target(r.target.trim()),
                     enabled = r.enabled,
                     targetHint = hints.targetName(r.target),
+                    name = r.name?.trim()?.takeIf { it.isNotEmpty() },
+                    composite = if (r.type == RuleTypes.COMPOSITE) r.composite else null,
                 )
             }
             val pApps = profilePolicy.appPolicies.entries
@@ -337,6 +430,68 @@ object PolicyTransfer {
             blockDomains = adSettings.blockDomains.map(::normalizeDomain).filter { DOMAIN_RE.matches(it) }.distinct(),
         )
 
+        val backupGroups = customGroups.takeIf { it.isNotEmpty() }?.map { g ->
+            PolicyBackupCustomGroup(
+                id = g.id,
+                name = g.name.trim(),
+                icon = g.icon,
+                strategy = CustomGroupStrategy.normalize(g.strategy),
+                smartPreference = SmartPreference.normalize(g.smartPreference),
+                order = g.order,
+                dynamicEnabled = g.dynamicEnabled,
+                // Strip profile-local subscription IDs so restored groups never point to dead UUIDs.
+                filter = g.filter.copy(sourceProfileIds = emptyList()),
+                nestedGroupIds = g.nestedGroupIds.filter { CustomGroupResolver.isCustomGroupId(it) }.distinct(),
+                chainIds = g.chainIds.filter { ProxyChainResolver.isChainId(it) }.distinct(),
+                probeServiceId = g.probeServiceId?.trim()?.takeIf { it.isNotEmpty() },
+                enabled = g.enabled,
+            )
+        }
+
+        val backupServices = servicePolicies.values
+            .filter { !it.isActive || PolicyTargets.isGlobalAllowed(it.target) }
+            .sortedBy { it.serviceId }
+            .takeIf { it.isNotEmpty() }
+            ?.map { sp ->
+                PolicyBackupServicePolicy(
+                    serviceId = sp.serviceId,
+                    target = sp.target,
+                    customAddDomains = sp.customAddDomains,
+                    disabledDefaultDomains = sp.disabledDefaultDomains,
+                    includeApps = sp.includeApps,
+                    pinnedOnHome = sp.pinnedOnHome,
+                    targetHint = hints.targetName(sp.target),
+                )
+            }
+
+        fun exportHop(hop: ChainHop): PolicyBackupChainHop = when (hop.kind) {
+            ChainHopKind.CUSTOM_GROUP -> PolicyBackupChainHop(
+                kind = ChainHopKind.CUSTOM_GROUP,
+                groupId = hop.groupId,
+                labelHint = hints.displayName(hop.cachedLabel),
+            )
+            ChainHopKind.NODE -> PolicyBackupChainHop(
+                kind = ChainHopKind.NODE,
+                nodeParamHash = hop.node?.paramHash?.takeIf { it.isNotBlank() },
+                labelHint = hints.displayName(hop.node?.cachedNodeName?.ifBlank { hop.cachedLabel }),
+            )
+            else -> PolicyBackupChainHop(
+                kind = hop.kind,
+                labelHint = hints.displayName(hop.cachedLabel),
+            )
+        }
+        val backupChains = proxyChains.takeIf { it.isNotEmpty() }?.map { ch ->
+            PolicyBackupChain(
+                id = ch.id,
+                name = ch.name.trim(),
+                front = exportHop(ch.front),
+                exit = exportHop(ch.exit),
+                onMissing = ch.onMissing,
+                enabled = ch.enabled,
+                order = ch.order,
+            )
+        }
+
         return PolicyBackup(
             format = FORMAT,
             version = VERSION,
@@ -355,6 +510,9 @@ object PolicyTransfer {
                 androidGlobal = gApps,
                 androidProfile = profSection?.appPolicies,
             ),
+            customGroups = backupGroups,
+            servicePolicies = backupServices,
+            proxyChains = backupChains,
         )
     }
 
@@ -364,7 +522,10 @@ object PolicyTransfer {
             backup.globalApps.orEmpty().size <= MAX_APPS_PER_TIER &&
             backup.profileSection?.appPolicies.orEmpty().size <= MAX_APPS_PER_TIER &&
             backup.adSettings?.blockDomains.orEmpty().size <= MAX_AD_DOMAINS &&
-            backup.adSettings?.allowDomains.orEmpty().size <= MAX_AD_DOMAINS
+            backup.adSettings?.allowDomains.orEmpty().size <= MAX_AD_DOMAINS &&
+            backup.customGroups.orEmpty().size <= MAX_CUSTOM_GROUPS &&
+            backup.servicePolicies.orEmpty().size <= MAX_SERVICE_POLICIES &&
+            backup.proxyChains.orEmpty().size <= MAX_PROXY_CHAINS
 
     fun encode(backup: PolicyBackup): String {
         require(withinLimits(backup)) { "策略条目过多，超出可恢复数量" }
@@ -434,7 +595,8 @@ object PolicyTransfer {
         } else rawBackup
 
         if (backup.globalRules == null && backup.globalApps == null && backup.profileSection?.personalRules == null &&
-            backup.profileSection?.appPolicies == null && backup.adSettings == null
+            backup.profileSection?.appPolicies == null && backup.adSettings == null &&
+            backup.customGroups == null && backup.servicePolicies == null && backup.proxyChains == null
         ) return PolicyParseResult.Error("备份缺少个人策略内容")
         val adObj = (obj["adSettings"] as? JsonObject)
             ?: ((obj["portable"] as? JsonObject)?.get("adSettings") as? JsonObject)
@@ -465,6 +627,10 @@ object PolicyTransfer {
         mode: PolicyImportMode,
         localAppLabels: Map<String, String> = emptyMap(),
         excludedPackage: String? = null,
+        currentCustomGroups: List<CustomGroupDef> = emptyList(),
+        currentServicePolicies: Map<String, ServicePolicy> = emptyMap(),
+        currentProxyChains: List<ProxyChainDef> = emptyList(),
+        allLocalConfigs: Map<String, WispConfig> = emptyMap(),
     ): PolicyImportPlan {
         val readyRules = mutableListOf<PlannedRuleItem>()
         val duplicateRules = mutableListOf<PlannedRuleItem>()
@@ -472,17 +638,166 @@ object PolicyTransfer {
         val conflicts = mutableListOf<PlannedConflictItem>()
         val missingTargets = mutableListOf<PlannedMissingTargetItem>()
         val uninstalledApps = mutableListOf<PlannedAppItem>()
+        val readyCustomGroups = mutableListOf<CustomGroupDef>()
+        val readyServicePolicies = mutableListOf<ServicePolicy>()
+        val readyProxyChains = mutableListOf<ProxyChainDef>()
+        val unresolvedProxyChains = mutableListOf<PolicyBackupChain>()
         var duplicateCount = 0
         var invalidCount = 0
         var skippedUnsupportedApps = 0
 
+        // v3: Plan custom groups first so rules, services, and chains can see restored group IDs.
+        val localGroupById = currentCustomGroups.associateBy { it.id }
+        val seenGroupIds = HashSet<String>()
+        for (bg in backup.customGroups.orEmpty()) {
+            if (!CustomGroupResolver.isCustomGroupId(bg.id) || bg.name.isBlank()) {
+                invalidCount++
+                continue
+            }
+            if (!seenGroupIds.add(bg.id)) {
+                duplicateCount++
+                continue
+            }
+            val def = CustomGroupDef(
+                id = bg.id,
+                name = bg.name.trim(),
+                icon = bg.icon,
+                strategy = CustomGroupStrategy.normalize(bg.strategy),
+                smartPreference = SmartPreference.normalize(bg.smartPreference),
+                order = bg.order,
+                dynamicEnabled = bg.dynamicEnabled,
+                filter = bg.filter.copy(sourceProfileIds = emptyList()),
+                nestedGroupIds = bg.nestedGroupIds.filter { CustomGroupResolver.isCustomGroupId(it) }.distinct(),
+                chainIds = bg.chainIds.filter { ProxyChainResolver.isChainId(it) }.distinct(),
+                probeServiceId = bg.probeServiceId?.takeIf { it.isNotBlank() },
+                enabled = bg.enabled,
+            )
+            if (mode == PolicyImportMode.MERGE && localGroupById[def.id] != null) {
+                duplicateCount++
+            } else {
+                readyCustomGroups += def
+            }
+        }
+        val availableGroupIds = buildSet {
+            if (mode == PolicyImportMode.MERGE || backup.customGroups == null) {
+                currentCustomGroups.filter { it.enabled }.forEach { add(it.id) }
+            }
+            readyCustomGroups.filter { it.enabled }.forEach { add(it.id) }
+        }
+
+        // v3: Plan proxy chains (exact paramHash match for concrete nodes; never match by display name).
+        val configsById = buildMap<String, WispConfig> {
+            targetConfig?.let { put(it.id, it) }
+            allLocalConfigs.forEach { (k, v) -> put(k, v) }
+        }
+        val nodesByParamHash: Map<String, List<Pair<String, com.wisp.core.model.Node>>> = buildMap {
+            val acc = LinkedHashMap<String, MutableList<Pair<String, com.wisp.core.model.Node>>>()
+            configsById.forEach { (pid, cfg) ->
+                cfg.nodes.forEach { n ->
+                    val h = AttachedNodeResolver.nodeParamHash(n)
+                    acc.getOrPut(h) { mutableListOf() } += pid to n
+                }
+            }
+            putAll(acc)
+        }
+        fun resolveBackupHop(hop: PolicyBackupChainHop): ChainHop? = when (hop.kind) {
+            ChainHopKind.CUSTOM_GROUP -> {
+                val gid = hop.groupId?.takeIf { it in availableGroupIds } ?: return null
+                ChainHop(kind = ChainHopKind.CUSTOM_GROUP, groupId = gid, cachedLabel = hop.labelHint.orEmpty())
+            }
+            ChainHopKind.NODE -> {
+                val hash = hop.nodeParamHash?.takeIf { it.isNotBlank() } ?: return null
+                val matches = nodesByParamHash[hash].orEmpty()
+                val (pid, node) = matches.singleOrNull() ?: return null
+                val srcName = configsById[pid]?.name.orEmpty()
+                ChainHop(
+                    kind = ChainHopKind.NODE,
+                    node = CustomNodeRef(pid, node.id, hash, node.name, srcName),
+                    cachedLabel = node.name,
+                    cachedSourceName = srcName,
+                )
+            }
+            else -> null
+        }
+        val localChainById = currentProxyChains.associateBy { it.id }
+        val seenChainIds = HashSet<String>()
+        for (bc in backup.proxyChains.orEmpty()) {
+            if (!ProxyChainResolver.isChainId(bc.id) || bc.name.isBlank()) {
+                invalidCount++
+                continue
+            }
+            if (!seenChainIds.add(bc.id)) {
+                duplicateCount++
+                continue
+            }
+            val front = resolveBackupHop(bc.front)
+            val exit = resolveBackupHop(bc.exit)
+            if (front == null || exit == null) {
+                unresolvedProxyChains += bc
+                continue
+            }
+            val def = ProxyChainDef(
+                id = bc.id,
+                name = bc.name.trim(),
+                front = front,
+                exit = exit,
+                onMissing = bc.onMissing,
+                enabled = bc.enabled,
+                order = bc.order,
+            )
+            if (mode == PolicyImportMode.MERGE && localChainById[def.id] != null) {
+                duplicateCount++
+            } else {
+                readyProxyChains += def
+            }
+        }
+        val availableChainIds = buildSet {
+            if (mode == PolicyImportMode.MERGE || backup.proxyChains == null) {
+                currentProxyChains.filter { it.enabled }.forEach { add(it.id) }
+            }
+            readyProxyChains.filter { it.enabled }.forEach { add(it.id) }
+        }
+
+        // v3: Plan global service policies
+        val seenSvcIds = HashSet<String>()
+        for (bs in backup.servicePolicies.orEmpty()) {
+            val sid = bs.serviceId.trim()
+            val tgt = bs.target.trim()
+            if (sid.isEmpty() || (tgt != SERVICE_FOLLOW && !PolicyTargets.isValid(tgt))) {
+                invalidCount++
+                continue
+            }
+            if (!seenSvcIds.add(sid)) {
+                duplicateCount++
+                continue
+            }
+            val targetOk = tgt == SERVICE_FOLLOW || isTargetAvailable(
+                PolicyScope.GLOBAL, tgt, targetConfig, allowFollow = false,
+                customGroupIds = availableGroupIds, chainIds = availableChainIds,
+            )
+            if (!targetOk) continue
+            val sp = ServicePolicy(
+                serviceId = sid,
+                target = tgt,
+                customAddDomains = bs.customAddDomains,
+                disabledDefaultDomains = bs.disabledDefaultDomains,
+                includeApps = bs.includeApps,
+                pinnedOnHome = bs.pinnedOnHome,
+            )
+            if (mode == PolicyImportMode.MERGE && currentServicePolicies[sid] == sp) {
+                duplicateCount++
+            } else {
+                readyServicePolicies += sp
+            }
+        }
+
         fun planRules(scope: PolicyScope, incoming: List<PolicyBackupRule>, localRules: List<PersonalRule>) {
-            val localByKey = localRules.groupBy { ruleCanonicalKey(it.type, it.value) }
+            val localByKey = localRules.groupBy { ruleCanonicalKey(it.type, it.value, it.composite) }
             val matched = HashSet<String>()
             val seenBackupKeys = HashSet<Triple<Pair<String, String>, String, Boolean>>()
             // Reserve exact matches before assigning conflicts: a paused variant must not
             // consume the active local rule that matches a later entry in the same file.
-            val normalizedKeys = incoming.map { normalizeRule(it.type, it.value) }
+            val normalizedKeys = incoming.map { normalizeRule(it.type, it.value, it.composite) }
             val identities = incoming.indices.mapNotNullTo(HashSet()) { i ->
                 normalizedKeys[i]?.let { Triple(it, incoming[i].target.trim(), incoming[i].enabled) }
             }
@@ -493,6 +808,7 @@ object PolicyTransfer {
                     return@forEachIndexed
                 }
                 val (normType, normVal) = normalized
+                val normComposite = if (normType == RuleTypes.COMPOSITE) raw.composite?.let { CompositeRuleHelper.normalize(it) } else null
                 val target = raw.target.trim()
                 val key = normalized
                 if (!seenBackupKeys.add(Triple(key, target, raw.enabled))) {
@@ -504,25 +820,34 @@ object PolicyTransfer {
                     ?: candidates.firstOrNull { it.id !in matched && Triple(key, it.target, it.enabled) !in identities }
                 if (existing != null) matched += existing.id
                 val itemId = "rule-${scope.name.lowercase()}-$idx"
+                val displayVal = if (normType == RuleTypes.COMPOSITE) {
+                    raw.name?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: normComposite?.let { CompositeRuleHelper.summarize(it) } ?: raw.value
+                } else normVal
                 val planned = PlannedRuleItem(
                     id = itemId,
                     scope = scope,
                     type = normType,
-                    value = normVal,
+                    value = if (normType == RuleTypes.COMPOSITE) displayVal else normVal,
                     target = target,
                     enabled = raw.enabled,
                     targetHint = raw.targetHint,
                     originalIndex = idx,
                     localId = existing?.id,
+                    name = raw.name?.trim()?.takeIf { it.isNotEmpty() },
+                    composite = normComposite,
                 )
 
-                val targetValid = isTargetAvailable(scope, target, targetConfig, allowFollow = false)
+                val targetValid = isTargetAvailable(
+                    scope, target, targetConfig, allowFollow = false,
+                    customGroupIds = availableGroupIds, chainIds = availableChainIds,
+                )
                 if (!targetValid) {
                     missingTargets += PlannedMissingTargetItem(
                         id = itemId,
                         kind = PolicyItemKind.PERSONAL_RULE,
                         scope = scope,
-                        title = normVal,
+                        title = displayVal,
                         originalTarget = target,
                         targetHint = raw.targetHint,
                         allowProfileRepick = scope == PolicyScope.PROFILE && targetConfig != null,
@@ -541,7 +866,7 @@ object PolicyTransfer {
                             id = itemId,
                             kind = PolicyItemKind.PERSONAL_RULE,
                             scope = scope,
-                            title = normVal,
+                            title = displayVal,
                             subtitle = ruleTypeLabel(normType),
                             localSummary = formatRuleState(targetConfig, existing.target, existing.enabled),
                             backupSummary = formatRuleState(targetConfig, target, raw.enabled),
@@ -588,7 +913,10 @@ object PolicyTransfer {
                     existingLocalTarget = localApps[pkg],
                 )
 
-                val targetValid = isTargetAvailable(scope, target, targetConfig, allowFollow = scope == PolicyScope.PROFILE)
+                val targetValid = isTargetAvailable(
+                    scope, target, targetConfig, allowFollow = scope == PolicyScope.PROFILE,
+                    customGroupIds = availableGroupIds, chainIds = availableChainIds,
+                )
                 if (!targetValid) {
                     missingTargets += PlannedMissingTargetItem(
                         id = itemId,
@@ -694,6 +1022,10 @@ object PolicyTransfer {
             skippedAppsBecauseUnsupported = skippedUnsupportedApps,
             appRoutingSupported = appRoutingSupported,
             duplicateRules = duplicateRules,
+            readyCustomGroups = readyCustomGroups,
+            readyServicePolicies = readyServicePolicies,
+            readyProxyChains = readyProxyChains,
+            unresolvedProxyChains = unresolvedProxyChains,
         )
     }
 
@@ -707,6 +1039,28 @@ object PolicyTransfer {
         currentProfile: ProfilePolicy?,
         currentAdSettings: AdSettings,
         decisions: PolicyImportDecisions,
+        idFactory: () -> String,
+    ): PolicyImportApplication = applyPlan(
+        plan = plan,
+        currentGlobal = currentGlobal,
+        currentProfile = currentProfile,
+        currentAdSettings = currentAdSettings,
+        decisions = decisions,
+        currentCustomGroups = emptyList(),
+        currentServicePolicies = emptyMap(),
+        currentProxyChains = emptyList(),
+        idFactory = idFactory,
+    )
+
+    fun applyPlan(
+        plan: PolicyImportPlan,
+        currentGlobal: ProfilePolicy,
+        currentProfile: ProfilePolicy?,
+        currentAdSettings: AdSettings,
+        decisions: PolicyImportDecisions,
+        currentCustomGroups: List<CustomGroupDef>,
+        currentServicePolicies: Map<String, ServicePolicy>,
+        currentProxyChains: List<ProxyChainDef>,
         idFactory: () -> String,
     ): PolicyImportApplication {
         val includeProfile = decisions.includeProfileSection && plan.targetProfileId != null && plan.backup.profileSection != null
@@ -813,6 +1167,33 @@ object PolicyTransfer {
             }
         } else currentAdSettings
 
+        // v3: Orchestration layers (custom groups, service policies, proxy chains)
+        val nextCustomGroups: List<CustomGroupDef>? = if (plan.backup.customGroups != null) {
+            if (replacing) plan.readyCustomGroups.mapIndexed { i, g -> g.copy(order = i) }
+            else {
+                val merged = LinkedHashMap<String, CustomGroupDef>()
+                currentCustomGroups.forEach { merged[it.id] = it }
+                plan.readyCustomGroups.forEach { if (it.id !in merged) merged[it.id] = it }
+                merged.values.mapIndexed { i, g -> g.copy(order = i) }
+            }
+        } else null
+
+        val nextProxyChains: List<ProxyChainDef>? = if (plan.backup.proxyChains != null) {
+            if (replacing) plan.readyProxyChains.mapIndexed { i, ch -> ch.copy(order = i) }
+            else {
+                val merged = LinkedHashMap<String, ProxyChainDef>()
+                currentProxyChains.forEach { merged[it.id] = it }
+                plan.readyProxyChains.forEach { if (it.id !in merged) merged[it.id] = it }
+                merged.values.mapIndexed { i, ch -> ch.copy(order = i) }
+            }
+        } else null
+
+        val nextServicePolicies: Map<String, ServicePolicy>? = if (plan.backup.servicePolicies != null) {
+            val base = if (replacing) LinkedHashMap() else LinkedHashMap(currentServicePolicies)
+            plan.readyServicePolicies.forEach { base[it.serviceId] = it }
+            base
+        } else null
+
         return PolicyImportApplication(
             nextGlobal = ProfilePolicy(personalRules = nextGlobalRules, appPolicies = nextGlobalApps),
             nextProfile = if (includeProfile) {
@@ -822,6 +1203,9 @@ object PolicyTransfer {
             nextAdSettings = nextAd,
             affectedPackages = affectedPackages,
             newlyAssignedInstalledPackages = newlyAssignedInstalled,
+            nextCustomGroups = nextCustomGroups,
+            nextServicePolicies = nextServicePolicies,
+            nextProxyChains = nextProxyChains,
             summary = PolicyImportSummary(
                 appliedRules = pendingRules.size,
                 removedItems = removedCount,
@@ -830,6 +1214,10 @@ object PolicyTransfer {
                 skippedDuplicates = plan.duplicateCount,
                 skippedUnresolved = skippedUnresolved,
                 keptUninstalledApps = keptUninstalled,
+                appliedCustomGroups = plan.readyCustomGroups.size,
+                appliedServicePolicies = plan.readyServicePolicies.size,
+                appliedProxyChains = plan.readyProxyChains.size,
+                skippedUnresolvedChains = plan.unresolvedProxyChains.size,
             ),
         )
     }
@@ -837,8 +1225,16 @@ object PolicyTransfer {
     internal fun canonicalRuleType(type: String): String =
         if (type == RuleTypes.IP_CIDR6) RuleTypes.IP_CIDR else type.trim()
 
-    internal fun normalizeRule(type: String, rawValue: String): Pair<String, String>? {
+    internal fun normalizeRule(
+        type: String,
+        rawValue: String,
+        composite: RuleConditionGroup? = null,
+    ): Pair<String, String>? {
         val t = canonicalRuleType(type)
+        if (t == RuleTypes.COMPOSITE) {
+            val norm = composite?.let { CompositeRuleHelper.normalize(it) } ?: return null
+            return t to CompositeRuleHelper.canonicalSignature(norm)
+        }
         val v = rawValue.trim()
         if (v.isEmpty()) return null
         return when (t) {
@@ -863,8 +1259,11 @@ object PolicyTransfer {
         }
     }
 
-    private fun ruleCanonicalKey(type: String, rawValue: String): Pair<String, String>? =
-        normalizeRule(type, rawValue)
+    private fun ruleCanonicalKey(
+        type: String,
+        rawValue: String,
+        composite: RuleConditionGroup? = null,
+    ): Pair<String, String>? = normalizeRule(type, rawValue, composite)
 
     internal fun isValidPackageName(pkg: String): Boolean =
         pkg.length in 3..255 && PACKAGE_RE.matches(pkg)
@@ -874,8 +1273,18 @@ object PolicyTransfer {
         target: String,
         config: WispConfig?,
         allowFollow: Boolean,
+        customGroupIds: Set<String> = emptySet(),
+        chainIds: Set<String> = emptySet(),
     ): Boolean {
         if (allowFollow && target == APP_FOLLOW) return true
+        if (PolicyTargets.isCustomGroup(target)) {
+            val gid = target.removePrefix("GROUP:")
+            return gid in customGroupIds || config?.groups?.any { it.id == gid } == true
+        }
+        if (PolicyTargets.isChain(target)) {
+            val cid = target.removePrefix("CHAIN:")
+            return cid in chainIds
+        }
         if (PolicyTargets.isGlobalAllowed(target)) return true
         if (scope == PolicyScope.GLOBAL) return false
         if (config == null) return false
@@ -891,6 +1300,7 @@ object PolicyTransfer {
         RuleTypes.DOMAIN_SUFFIX -> "域名及子域名"
         RuleTypes.DOMAIN_KEYWORD -> "关键词"
         RuleTypes.IP_CIDR -> "IP / 网段"
+        RuleTypes.COMPOSITE -> "组合规则"
         else -> type
     }
 

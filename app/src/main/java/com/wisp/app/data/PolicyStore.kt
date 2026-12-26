@@ -3,8 +3,11 @@ package com.wisp.app.data
 import com.wisp.core.model.WispJson
 import com.wisp.core.policy.APP_FOLLOW
 import com.wisp.core.policy.AdSettings
+import com.wisp.core.policy.ChainHop
+import com.wisp.core.policy.ChainHopKind
 import com.wisp.core.policy.CustomGroupDef
 import com.wisp.core.policy.CustomRuleSet
+import com.wisp.core.policy.ProxyChainDef
 import com.wisp.core.policy.ServicePolicy
 import com.wisp.core.policy.PersonalRule
 import com.wisp.core.policy.PolicyScope
@@ -35,6 +38,8 @@ data class PolicyState(
     val servicePolicies: Map<String, ServicePolicy> = emptyMap(),
     /** Local node/group IDs are meaningful only inside the owning profile. */
     val profileServices: Map<String, Map<String, ServicePolicy>> = emptyMap(),
+    /** v1.11.0: user-authored two-hop visual proxy chains (`pc_*`). */
+    val proxyChains: List<ProxyChainDef> = emptyList(),
 ) {
     fun policyFor(profileId: String): ProfilePolicy = profiles[profileId] ?: ProfilePolicy()
 
@@ -93,6 +98,32 @@ data class PolicyState(
         return copy(customGroups = remaining, servicePolicies = nextServices)
     }
 
+    internal fun withChain(def: ProxyChainDef): PolicyState {
+        val list = proxyChains.toMutableList()
+        val idx = list.indexOfFirst { it.id == def.id }
+        if (idx >= 0) list[idx] = def else list += def.copy(order = list.size)
+        return copy(proxyChains = list)
+    }
+
+    internal fun withoutChain(chainId: String): PolicyState {
+        if (proxyChains.none { it.id == chainId }) return this
+        val targetRef = PolicyTargets.chain(chainId)
+        val remaining = proxyChains
+            .filterNot { it.id == chainId }
+            .mapIndexed { idx, c -> c.copy(order = idx) }
+        val nextGroups = customGroups.map { g ->
+            if (chainId !in g.chainIds && g.selectedMemberTag != chainId) g
+            else g.copy(
+                chainIds = g.chainIds.filterNot { it == chainId },
+                selectedMemberTag = g.selectedMemberTag?.takeUnless { it == chainId },
+            )
+        }
+        val nextServices = servicePolicies.mapValues { (_, sp) ->
+            if (sp.target == targetRef || sp.target == chainId) sp.copy(target = com.wisp.core.policy.SERVICE_FOLLOW) else sp
+        }
+        return copy(proxyChains = remaining, customGroups = nextGroups, servicePolicies = nextServices)
+    }
+
     fun customRuleSetsFor(profileId: String): List<CustomRuleSet> =
         customRuleSets.filter { it.profileId == null || it.profileId == profileId }
 
@@ -118,6 +149,15 @@ data class PolicyState(
                 if (ref?.sourceProfileId != profileId) group else group.copy(
                     selectedNode = ref.copy(sourceNodeId = remap[ref.sourceNodeId] ?: ref.sourceNodeId),
                 )
+            },
+            proxyChains = proxyChains.map { chain ->
+                fun remapHop(hop: ChainHop): ChainHop {
+                    val ref = hop.node
+                    return if (hop.kind == ChainHopKind.NODE && ref?.sourceProfileId == profileId) {
+                        hop.copy(node = ref.copy(sourceNodeId = remap[ref.sourceNodeId] ?: ref.sourceNodeId))
+                    } else hop
+                }
+                chain.copy(front = remapHop(chain.front), exit = remapHop(chain.exit))
             },
             customRuleSets = customRuleSets.map {
                 if (it.profileId == profileId) it.copy(target = target(it.target)) else it
@@ -184,11 +224,17 @@ class PolicyStore(filesDir: File) {
 
     fun customGroups(): List<CustomGroupDef> = _state.value.customGroups
 
+    fun proxyChains(): List<ProxyChainDef> = _state.value.proxyChains
+
     fun servicePolicies(): Map<String, ServicePolicy> = _state.value.servicePolicies
 
     suspend fun upsertCustomGroup(def: CustomGroupDef): Boolean = mutate { it.withGroup(def) }
 
     suspend fun deleteCustomGroup(groupId: String): Boolean = mutate { it.withoutGroup(groupId) }
+
+    suspend fun upsertProxyChain(def: ProxyChainDef): Boolean = mutate { it.withChain(def) }
+
+    suspend fun deleteProxyChain(chainId: String): Boolean = mutate { it.withoutChain(chainId) }
 
     suspend fun reorderCustomGroups(orderedIds: List<String>): Boolean = mutate { st ->
         val byId = st.customGroups.associateBy { it.id }

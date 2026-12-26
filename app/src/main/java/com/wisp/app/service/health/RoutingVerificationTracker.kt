@@ -185,6 +185,7 @@ object RoutingVerificationEvaluator {
         raw == PolicyTargets.PROXY -> PolicyTarget.PROXY
         raw.startsWith("NODE:") -> PolicyTarget.node(raw.removePrefix("NODE:"))
         raw.startsWith("GROUP:") -> PolicyTarget.group(raw.removePrefix("GROUP:"))
+        raw.startsWith("CHAIN:") -> PolicyTarget.chain(raw.removePrefix("CHAIN:"))
         else -> null
     }
 
@@ -205,6 +206,7 @@ object RoutingVerificationEvaluator {
             }
             PolicyTargetKind.NODE -> exit.kind == 1 && (conn.outbound == expected.tag || expected.tag in conn.chain)
             PolicyTargetKind.GROUP -> exit.kind == 1 && (conn.outbound == expected.tag || expected.tag in conn.chain)
+            PolicyTargetKind.CHAIN -> exit.kind == 1 && (conn.outbound == expected.tag || expected.tag in conn.chain)
         }
     }
 }

@@ -11,6 +11,8 @@ data class PolicyQueryInput(
     val host: String,
     val appPackage: String? = null,
     val port: Int? = null,
+    val network: String? = null,
+    val protocol: String? = null,
 )
 
 data class PolicyQueryResult(
@@ -50,11 +52,15 @@ object PolicyQuery {
         customGroups: CustomGroupResolution = CustomGroupResolution(),
         servicePolicies: List<ServicePolicy> = emptyList(),
         serviceCatalog: ServiceCatalogData = BundledServiceCatalog.data,
+        proxyChains: ProxyChainResolution = ProxyChainResolution(),
     ): PolicyQueryResult {
         val baseConfig = config ?: return PolicyQueryResult(error = "没有可用配置")
-        val evalConfig = CustomGroupResolver.injectOutbounds(
-            AttachedNodeResolver.injectOutbounds(baseConfig, attachedNodes),
-            customGroups,
+        val evalConfig = ProxyChainResolver.injectOutbounds(
+            CustomGroupResolver.injectOutbounds(
+                AttachedNodeResolver.injectOutbounds(baseConfig, attachedNodes),
+                customGroups,
+            ),
+            proxyChains,
         )
         val raw = normalizeQueryHost(input.host) ?: return PolicyQueryResult(error = "请输入域名或 IP")
         val ip = parseIpAddress(raw)
@@ -68,14 +74,20 @@ object PolicyQuery {
         }
 
         val notes = mutableListOf<String>()
-        fun finish(target: PolicyTarget, source: String, conditions: List<String>, cfg: WispConfig = evalConfig) =
-            PolicyQueryResult(
+        fun finish(target: PolicyTarget, source: String, conditions: List<String>, cfg: WispConfig = evalConfig): PolicyQueryResult {
+            val lbl = if (target.kind == PolicyTargetKind.CHAIN) {
+                proxyChains.byId(target.tag.orEmpty())?.def?.name ?: PolicyEngine.targetLabel(cfg, target)
+            } else {
+                PolicyEngine.targetLabel(cfg, target)
+            }
+            return PolicyQueryResult(
                 target = target,
-                targetLabel = PolicyEngine.targetLabel(cfg, target),
+                targetLabel = lbl,
                 source = source,
                 conditions = (conditions + notes).distinct(),
                 conditional = conditions.isNotEmpty(),
             )
+        }
 
         if (mode == ProxyMode.DIRECT) {
             return finish(PolicyTarget.DIRECT, "直连模式（未启用 VPN）", emptyList())
@@ -97,8 +109,10 @@ object PolicyQuery {
         val effective = appliedPolicy ?: PolicyEngine.build(
             evalConfig, scheme, policy, adSettings, data, settings.appRoutingSupported,
             temporaryRules, globalPolicy, customRuleSets, sceneAppOverrides, sceneName,
-            servicePolicies, serviceCatalog,
+            servicePolicies, serviceCatalog, proxyChains,
         )
+        val ruleSetNames = customRuleSets.associate { it.id to it.name } +
+            evalConfig.ruleSets.associate { it.id to it.name }
 
         // 1. Ad layer: allow list only skips this layer; then custom reject, then built-in reject.
         val ad = effective.adFilter
@@ -181,6 +195,29 @@ object PolicyQuery {
                     }
                     if (!matched && !isIp && cond.rules.ipCidrs.isNotEmpty() && resolved) {
                         conditions += "实际解析若命中「${entry.source}」的 IP 段将按该服务分流"
+                    }
+                }
+                is PolicyCondition.Composite -> {
+                    val evalCtx = CompositeEvalContext(
+                        isIp = isIp,
+                        domain = domain,
+                        ip = ip,
+                        appPackage = app,
+                        port = input.port,
+                        network = input.network,
+                        protocol = input.protocol,
+                        appRoutingSupported = settings.appRoutingSupported,
+                        ruleSetNames = ruleSetNames,
+                    )
+                    val (state, unkNotes) = CompositeRuleHelper.evaluate(cond.group, evalCtx)
+                    when (state) {
+                        TriState.TRUE -> matched = true
+                        TriState.FALSE -> matched = false
+                        TriState.UNKNOWN -> {
+                            if (CompositeRuleHelper.containsIpPredicate(cond.group) && !isIp) resolved = true
+                            conditions += unkNotes.map { "「${entry.source}」$it" }
+                            continue
+                        }
                     }
                 }
                 PolicyCondition.LocalNetwork -> {

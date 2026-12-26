@@ -8,6 +8,7 @@ import com.wisp.core.policy.PolicyQuery
 import com.wisp.core.policy.PolicyQueryInput
 import com.wisp.core.policy.PolicyTarget
 import com.wisp.core.policy.PolicyTargets
+import com.wisp.core.policy.ProxyChainResolver
 import com.wisp.core.policy.SERVICE_FOLLOW
 import com.wisp.core.policy.ServiceDefinition
 
@@ -34,6 +35,7 @@ internal fun resolveServiceProbe(
             sceneAppOverrides = ctx.sceneAppOverrides, sceneName = ctx.sceneName,
             attachedNodes = ctx.attachedNodes, customGroups = ctx.customGroups,
             servicePolicies = policies.activeServicePolicies(ctx.profileId),
+            proxyChains = ctx.proxyChains,
         ).target
         draft == SERVICE_FOLLOW -> return ServiceProbeRoute.Skip("保存后可按实际规则检测")
         draft == Targets.REJECT -> PolicyTarget.REJECT
@@ -41,15 +43,31 @@ internal fun resolveServiceProbe(
         draft == PolicyTargets.PROXY -> PolicyTarget.PROXY
         draft.startsWith("NODE:") -> PolicyTarget.node(draft.substringAfter(':'))
         draft.startsWith("GROUP:") -> PolicyTarget.group(draft.substringAfter(':'))
+        draft.startsWith("CHAIN:") -> PolicyTarget.chain(draft.substringAfter(':'))
         else -> null
     }
     if (target == PolicyTarget.REJECT) return ServiceProbeRoute.Skip("规则拒绝访问，未发送请求")
-    val config = CustomGroupResolver.injectOutbounds(
-        AttachedNodeResolver.injectOutbounds(ctx.config, ctx.attachedNodes), ctx.customGroups,
+    val config = ProxyChainResolver.injectOutbounds(
+        CustomGroupResolver.injectOutbounds(
+            AttachedNodeResolver.injectOutbounds(ctx.config, ctx.attachedNodes), ctx.customGroups,
+        ),
+        ctx.proxyChains,
     )
     val chain = SiteDiagnostics.resolveTargetChain(config, target, ctx.kernelGroups, ctx.selections, requireLive = true)
     if (chain.isDirect) return ServiceProbeRoute.Direct
     val tag = chain.leafNodeId ?: return ServiceProbeRoute.Skip("暂时无法确认出口，请稍后重试")
+    val chainExit = ctx.proxyChains.chains.asSequence().flatMap { ch ->
+        ch.exitNodes.asSequence().map { ch to it }
+    }.firstOrNull { (_, ex) -> ex.outboundTag == tag }
+    if (chainExit != null) {
+        val (rc, ex) = chainExit
+        return ServiceProbeRoute.Node(
+            profileId = ex.sourceProfileId,
+            nodeId = ex.sourceNodeId,
+            tag = tag,
+            label = "${rc.def.name} · ${ex.node.name}",
+        )
+    }
     val member = ctx.customGroups.groups.asSequence().flatMap { it.members }.firstOrNull { it.outboundTag == tag }
     val attached = ctx.attachedNodes.resolved.firstOrNull { it.outboundTag == tag }?.ref
     return ServiceProbeRoute.Node(

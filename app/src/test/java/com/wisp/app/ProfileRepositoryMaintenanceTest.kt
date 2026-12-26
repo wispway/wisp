@@ -526,8 +526,8 @@ class ProfileRepositoryMaintenanceTest {
             }
             assertEquals(Codes.E_SUB_HTML, reason("<html><body>not config</body></html>").code)
             assertEquals(Codes.E_SUB_004, reason("").code)
-            val route = reason("""{"outbounds":[{"tag":"P","type":"socks","server":"gw.demo.test","server_port":1080}],"route":{"rules":[{"domain":"shop.demo.test","port":443,"outbound":"P"}]}}""")
-            assertTrue(route.message, route.message.contains("port"))
+            val route = reason("""{"outbounds":[{"tag":"P","type":"socks","server":"gw.demo.test","server_port":1080}],"route":{"rules":[{"domain":"shop.demo.test","source_ip_cidr":"10.0.0.0/8","outbound":"P"}]}}""")
+            assertTrue(route.message, route.message.contains("source_ip_cidr"))
             repo.updateProfileOptions(id, excludeKeywords = listOf("01"))
             assertEquals(Codes.E_SUB_FILTERED, reason(yaml()).code)
             assertEquals(first.revision, repo.loadProfile(id)!!.summary.revision)

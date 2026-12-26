@@ -44,9 +44,11 @@ object PolicyAuditor {
         globalPolicy: ProfilePolicy,
         attachedNodes: AttachedNodeResolution = AttachedNodeResolution(),
         customGroups: List<CustomGroupDef> = emptyList(),
+        proxyChains: List<ProxyChainDef> = emptyList(),
     ): List<PolicyAuditIssue> {
         val evalConfig = AttachedNodeResolver.injectOutbounds(config, attachedNodes)
         val activeCustomGroupIds = customGroups.filter { it.enabled }.mapTo(HashSet()) { it.id }
+        val activeChainIds = proxyChains.filter { it.enabled }.mapTo(HashSet()) { it.id }
         val issues = mutableListOf<PolicyAuditIssue>()
 
         fun targetMissing(raw: String): Boolean = when {
@@ -55,6 +57,7 @@ object PolicyAuditor {
                 val id = raw.removePrefix("GROUP:")
                 evalConfig.groups.none { it.id == id } && id !in activeCustomGroupIds
             }
+            raw.startsWith("CHAIN:") -> raw.removePrefix("CHAIN:") !in activeChainIds
             else -> false
         }
 
@@ -81,7 +84,7 @@ object PolicyAuditor {
                     kind = AuditIssueKind.INVALID_TARGET,
                     scope = PolicyScope.PROFILE,
                     ruleId = rule.id,
-                    title = rule.value,
+                    title = rule.displayTitle(),
                     reason = missingReason(rule.target, isApp = false),
                     fixAction = AuditFixAction.REPOINT_DEFAULT_PROXY,
                     fixLabel = "改为默认代理",
@@ -89,28 +92,30 @@ object PolicyAuditor {
             }
         }
         for (rule in globalPolicy.personalRules) {
-            if (PolicyTargets.isCustomGroup(rule.target) && targetMissing(rule.target)) {
+            if ((PolicyTargets.isCustomGroup(rule.target) || PolicyTargets.isChain(rule.target)) && targetMissing(rule.target)) {
                 issues += PolicyAuditIssue(
                     id = "inv-grule-${rule.id}",
                     kind = AuditIssueKind.INVALID_TARGET,
                     scope = PolicyScope.GLOBAL,
                     ruleId = rule.id,
-                    title = rule.value,
-                    reason = "指向的自定义策略组已删除或停用，当前回退默认代理",
+                    title = rule.displayTitle(),
+                    reason = if (PolicyTargets.isChain(rule.target)) "指向的链式代理已删除或停用，当前回退默认代理"
+                    else "指向的自定义策略组已删除或停用，当前回退默认代理",
                     fixAction = AuditFixAction.REPOINT_DEFAULT_PROXY,
                     fixLabel = "改为默认代理",
                 )
             }
         }
         for ((pkg, target) in globalPolicy.appPolicies.entries.sortedBy { it.key }) {
-            if (PolicyTargets.isCustomGroup(target) && targetMissing(target)) {
+            if ((PolicyTargets.isCustomGroup(target) || PolicyTargets.isChain(target)) && targetMissing(target)) {
                 issues += PolicyAuditIssue(
                     id = "inv-gapp-$pkg",
                     kind = AuditIssueKind.INVALID_TARGET,
                     scope = PolicyScope.GLOBAL,
                     packageName = pkg,
                     title = pkg,
-                    reason = "应用指向的自定义策略组已删除或停用，当前回退默认代理",
+                    reason = if (PolicyTargets.isChain(target)) "应用指向的链式代理已删除或停用，当前回退默认代理"
+                    else "应用指向的自定义策略组已删除或停用，当前回退默认代理",
                     fixAction = AuditFixAction.REPOINT_DEFAULT_PROXY,
                     fixLabel = "改为默认代理",
                 )
@@ -262,6 +267,8 @@ object PolicyAuditor {
             RuleTypes.DOMAIN, RuleTypes.DOMAIN_SUFFIX -> normalizeDomain(rule.value)
             RuleTypes.DOMAIN_KEYWORD -> rule.value.trim().lowercase()
             RuleTypes.IP_CIDR, RuleTypes.IP_CIDR6 -> IpPrefix.parse(rule.value)?.text ?: rule.value.trim().lowercase()
+            RuleTypes.COMPOSITE -> rule.composite?.let { CompositeRuleHelper.normalize(it) }
+                ?.let { CompositeRuleHelper.canonicalSignature(it) } ?: rule.value.trim().lowercase()
             else -> rule.value.trim().lowercase()
         }
         val ip = if (rule.type == RuleTypes.IP_CIDR || rule.type == RuleTypes.IP_CIDR6) IpPrefix.parse(rule.value) else null
@@ -277,6 +284,7 @@ object PolicyAuditor {
     // Removing the higher-priority copy is safe only when no intervening rule can redirect it.
     // A resolved domain can also match an IP rule; two partial keywords may coexist in a host.
     private fun mayOverlap(a: ScopedRule, b: ScopedRule): Boolean = when {
+        a.rule.type == RuleTypes.COMPOSITE || b.rule.type == RuleTypes.COMPOSITE -> true
         a.ip != null && b.ip != null -> a.ip.subsumes(b.ip) || b.ip.subsumes(a.ip)
         a.ip != null || b.ip != null -> true
         a.rule.type == RuleTypes.DOMAIN -> isExactDuplicate(a, b) || strictlySubsumes(b, a)
@@ -286,6 +294,7 @@ object PolicyAuditor {
     }
 
     private fun strictlySubsumes(earlier: ScopedRule, later: ScopedRule): Boolean {
+        if (earlier.rule.type == RuleTypes.COMPOSITE || later.rule.type == RuleTypes.COMPOSITE) return false
         return when (earlier.rule.type) {
             RuleTypes.DOMAIN_SUFFIX -> when (later.rule.type) {
                 RuleTypes.DOMAIN -> later.normValue == earlier.normValue || later.normValue.endsWith(".${earlier.normValue}")

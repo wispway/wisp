@@ -201,7 +201,7 @@ class V160AttachedNodesAndPortabilityTest {
             adSettings = ads,
             appVersion = "1.6.0",
         )
-        assertEquals(2, backup.version)
+        assertEquals(PolicyTransfer.VERSION, backup.version)
         assertEquals(PolicyTransfer.PLATFORM_ANDROID, backup.platform)
         assertEquals(1, backup.portable?.globalRules?.size)
         assertEquals(1, backup.platformApps?.androidGlobal?.size)

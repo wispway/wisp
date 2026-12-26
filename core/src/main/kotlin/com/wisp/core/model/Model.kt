@@ -45,6 +45,8 @@ data class Node(
     val params: NodeParams = NodeParams(),
     val tls: TlsConfig? = null,
     val transport: Transport? = null,
+    /** Ephemeral sing-box outbound tag for chained proxy detour compilation (v1.11.0). */
+    val detour: String? = null,
 )
 
 @Serializable
@@ -139,6 +141,7 @@ data class Rule(
     val value: String? = null,
     val target: String = "",
     @SerialName("no_resolve") val noResolve: Boolean? = null,
+    val composite: com.wisp.core.policy.RuleConditionGroup? = null,
 )
 
 @Serializable
@@ -158,10 +161,11 @@ object RuleTypes {
     const val GEOSITE = "GEOSITE"
     const val RULE_SET = "RULE_SET"
     const val PACKAGE_NAME = "PACKAGE_NAME"
+    const val COMPOSITE = "COMPOSITE"
     const val MATCH = "MATCH"
     val ALL = setOf(
         DOMAIN, DOMAIN_SUFFIX, DOMAIN_KEYWORD, IP_CIDR, IP_CIDR6,
-        GEOIP, GEOSITE, RULE_SET, MATCH,
+        GEOIP, GEOSITE, RULE_SET, COMPOSITE, MATCH,
     )
     val IP_TYPES = setOf(IP_CIDR, IP_CIDR6, GEOIP)
 }

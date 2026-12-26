@@ -132,9 +132,9 @@ fun RulesSection(
 
     val attachedRefs = policy.attachedNodes
     val attachedRes = rememberAttachedResolution(graph, profileId, attachedRefs)
-    val auditIssues = remember(config, policy, globalPolicy, attachedRes, policyState.customGroups) {
+    val auditIssues = remember(config, policy, globalPolicy, attachedRes, policyState.customGroups, policyState.proxyChains) {
         if (attachedRes == null) emptyList()
-        else PolicyAuditor.audit(config, policy, globalPolicy, attachedRes, policyState.customGroups)
+        else PolicyAuditor.audit(config, policy, globalPolicy, attachedRes, policyState.customGroups, policyState.proxyChains)
     }
     val auditSummary = remember(auditIssues) { PolicyAuditor.summaryText(auditIssues) }
 
@@ -378,7 +378,7 @@ fun RulesSection(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
                                         Text(
-                                            rule.value,
+                                            rule.displayTitle(),
                                             style = WispType.body,
                                             color = if (rule.enabled) c.ink else c.mid,
                                             maxLines = 1,
@@ -394,9 +394,9 @@ fun RulesSection(
                                     Text(
                                         buildString {
                                             append(personalTypeLabel(rule.type))
-                                            append(" · ")
-                                            append(policyTargetLabel(config, rule.target, policy.attachedNodes, policyState.customGroups))
-                                            if (!rule.enabled) append(" · 已停用")
+                                            append("  ")
+                                            append(policyTargetLabel(config, rule.target, policy.attachedNodes, policyState.customGroups, policyState.proxyChains))
+                                            if (!rule.enabled) append("  已停用")
                                         },
                                         style = WispType.caption,
                                         color = if (rule.enabled) c.mid else c.quiet,
@@ -438,7 +438,7 @@ fun RulesSection(
                         WispRow(
                             title = label,
                             subtitle = if (label != pkg) pkg else null,
-                            value = policyTargetLabel(config, target, policy.attachedNodes, policyState.customGroups),
+                            value = policyTargetLabel(config, target, policy.attachedNodes, policyState.customGroups, policyState.proxyChains),
                             valueColor = c.accent,
                             trailing = if (appScope != null) {
                                 {
@@ -577,18 +577,24 @@ private fun PolicyQueryPanel(
     val sceneName = if (live) state.activeSceneName else preview?.sceneName
     val attachedRes = if (live) state.activeAttachedNodes else preview?.attachedNodes ?: attachedResolution
     val customGroupDefs = policyStateForQuery.customGroups
-    var queryCustomGroups by remember(profileId, evalConfig, customGroupDefs, live, state.activeCustomGroups) {
-        mutableStateOf(if (live) state.activeCustomGroups else com.wisp.core.policy.CustomGroupResolution())
+    val proxyChainDefs = policyStateForQuery.proxyChains
+    var queryOrch by remember(profileId, evalConfig, customGroupDefs, proxyChainDefs, live, state.activeCustomGroups, state.activeProxyChains) {
+        mutableStateOf(
+            if (live) state.activeCustomGroups to state.activeProxyChains
+            else com.wisp.core.policy.CustomGroupResolution() to com.wisp.core.policy.ProxyChainResolution(),
+        )
     }
-    LaunchedEffect(profileId, evalConfig, customGroupDefs, live) {
+    LaunchedEffect(profileId, evalConfig, customGroupDefs, proxyChainDefs, live) {
         if (!live) {
-            queryCustomGroups = graph.repository.resolveCustomGroups(profileId, evalConfig, customGroupDefs)
+            queryOrch = graph.repository.resolveOrchestration(profileId, evalConfig, customGroupDefs, proxyChainDefs)
         }
     }
+    val queryCustomGroups = queryOrch.first
+    val queryProxyChains = queryOrch.second
     val activeServicePolicies = bindings.activeServicePolicies(profileId)
     val result = remember(
         evalConfig, evalScheme, evalMode, queryPolicy, globalPolicy, ads, customSets, eff, query, queryApp,
-        applied, activeTemp, sceneAppOverrides, sceneName, attachedRes, queryCustomGroups, activeServicePolicies,
+        applied, activeTemp, sceneAppOverrides, sceneName, attachedRes, queryCustomGroups, queryProxyChains, activeServicePolicies,
     ) {
         if (query.isBlank()) null
         else PolicyQuery.evaluate(
@@ -608,6 +614,7 @@ private fun PolicyQueryPanel(
             attachedNodes = attachedRes,
             customGroups = queryCustomGroups,
             servicePolicies = activeServicePolicies,
+            proxyChains = queryProxyChains,
         )
     }
 

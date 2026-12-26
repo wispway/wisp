@@ -141,6 +141,7 @@ fun PolicyTransferScreen(
             if (attachProfile) addAll(activeProfilePolicy.appPolicies.keys)
         }.distinct()
         val labels = graph.appLabels.resolve(pkgs)
+        val allConfigs = graph.repository.loadAllSourceConfigs().first.values
         return try {
             withContext(Dispatchers.Default) {
                 val backup = PolicyTransfer.exportBackup(
@@ -152,6 +153,10 @@ fun PolicyTransferScreen(
                     includeProfile = attachProfile,
                     exportedAtMs = System.currentTimeMillis(),
                     appVersion = BuildConfig.VERSION_NAME,
+                    customGroups = snapshot.customGroups,
+                    servicePolicies = snapshot.servicePolicies,
+                    proxyChains = snapshot.proxyChains,
+                    allSourceConfigs = allConfigs,
                 )
                 PolicyTransfer.encode(backup)
             }
@@ -183,19 +188,23 @@ fun PolicyTransferScreen(
                                 val parts = buildList {
                                     if (summary.appliedRules > 0) add("${summary.appliedRules} 条规则")
                                     if (summary.appliedApps > 0) add("${summary.appliedApps} 项应用分流")
+                                    if (summary.appliedCustomGroups > 0) add("${summary.appliedCustomGroups} 个策略组")
+                                    if (summary.appliedServicePolicies > 0) add("${summary.appliedServicePolicies} 项服务分流")
+                                    if (summary.appliedProxyChains > 0) add("${summary.appliedProxyChains} 条链式代理")
                                     if (summary.appliedAdSettings) add("广告拦截设置")
                                 }
                                 val mainLine = if (parts.isEmpty()) {
                                     if (summary.removedItems > 0) "已移除 ${summary.removedItems} 项旧策略" else "已完成检查，无新增变更"
                                 } else {
-                                    "已恢复 ${parts.joinToString(" · ")}"
+                                    "已恢复 ${parts.joinToString("  ")}"
                                 }
                                 val sub = buildList {
                                     if (parts.isNotEmpty() && summary.removedItems > 0) add("移除 ${summary.removedItems} 项旧策略")
                                     if (summary.skippedDuplicates > 0) add("跳过 ${summary.skippedDuplicates} 项重复")
+                                    if (summary.skippedUnresolvedChains > 0) add("${summary.skippedUnresolvedChains} 条链路节点未匹配已跳过")
                                     if (summary.keptUninstalledApps > 0) add("预留 ${summary.keptUninstalledApps} 个未安装应用")
                                     if (auditCount > 0) add("规则页有 $auditCount 项优先级提示")
-                                }.joinToString(" · ").takeIf { it.isNotEmpty() }
+                                }.joinToString("  ").takeIf { it.isNotEmpty() }
                                 statusNotice = mainLine to sub
                             },
                         )
@@ -269,13 +278,19 @@ fun PolicyTransferScreen(
         GroupTitle("导出备份", top = 2.dp)
         val globalRulesCount = policyState.global.personalRules.size
         val globalAppsCount = policyState.global.appPolicies.size
+        val groupsCount = policyState.customGroups.size
+        val servicesCount = policyState.servicePolicies.size
+        val chainsCount = policyState.proxyChains.size
         val adCustomCount = policyState.adSettings.blockDomains.size + policyState.adSettings.allowDomains.size
         val summaryText = buildList {
-            add("通用规则 $globalRulesCount")
+            add("规则 $globalRulesCount")
             add("应用 $globalAppsCount")
+            if (groupsCount > 0) add("策略组 $groupsCount")
+            if (servicesCount > 0) add("服务 $servicesCount")
+            if (chainsCount > 0) add("链路 $chainsCount")
             add(if (policyState.adSettings.enabled) "广告拦截开" else "广告拦截关")
             if (adCustomCount > 0) add("名单 $adCustomCount")
-        }.joinToString(" · ")
+        }.joinToString("  ")
 
         Panel(padding = PaddingValues(0.dp)) {
             WispRow(
@@ -422,8 +437,10 @@ internal fun PolicyImportPreviewSheet(
     var appCheckFailed by remember { mutableStateOf(false) }
     var installedPackages by remember { mutableStateOf<Set<String>>(emptySet()) }
     var localAppLabels by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var allLocalConfigs by remember { mutableStateOf<Map<String, WispConfig>>(emptyMap()) }
 
     LaunchedEffect(backup) {
+        allLocalConfigs = graph.repository.loadAllSourceConfigs().first
         val packages = backup.globalApps.orEmpty() + backup.profileSection?.appPolicies.orEmpty()
         if (appRoutingSupported && packages.isNotEmpty()) {
             val requested = packages.mapTo(HashSet()) { it.packageName.trim() }
@@ -474,7 +491,7 @@ internal fun PolicyImportPreviewSheet(
     }
 
     val plan = remember(
-        backup, originalState, shownConfig, installedPackages, localAppLabels, mode, appRoutingSupported, includeProfile,
+        backup, originalState, shownConfig, installedPackages, localAppLabels, allLocalConfigs, mode, appRoutingSupported, includeProfile,
     ) {
         PolicyTransfer.planImport(
             backup = if (includeProfile) backup else backup.copy(profileSection = null),
@@ -487,6 +504,10 @@ internal fun PolicyImportPreviewSheet(
             mode = mode,
             localAppLabels = localAppLabels,
             excludedPackage = context.packageName,
+            currentCustomGroups = originalState.customGroups,
+            currentServicePolicies = originalState.servicePolicies,
+            currentProxyChains = originalState.proxyChains,
+            allLocalConfigs = allLocalConfigs,
         )
     }
 
@@ -512,6 +533,9 @@ internal fun PolicyImportPreviewSheet(
             currentProfile = targetProfileId?.let { originalState.policyFor(it) },
             currentAdSettings = originalState.adSettings,
             decisions = decisions,
+            currentCustomGroups = originalState.customGroups,
+            currentServicePolicies = originalState.servicePolicies,
+            currentProxyChains = originalState.proxyChains,
             idFactory = { "preview_${++idx}" },
         )
     }
@@ -533,7 +557,8 @@ internal fun PolicyImportPreviewSheet(
     // ---- 1. Overview card ----
     val visibleReadyRules = plan.readyRules
     val visibleReadyApps = plan.readyApps
-    val readyTotal = visibleReadyRules.size + visibleReadyApps.size
+    val readyTotal = visibleReadyRules.size + visibleReadyApps.size +
+        plan.readyCustomGroups.size + plan.readyServicePolicies.size + plan.readyProxyChains.size
 
     SheetPanel {
         SheetRow(
@@ -598,6 +623,22 @@ internal fun PolicyImportPreviewSheet(
                     onChange = { includeAds = it },
                 )
             } else SheetRow(title = "广告拦截", value = adValue)
+        }
+
+        if (plan.readyCustomGroups.isNotEmpty() || plan.readyServicePolicies.isNotEmpty() || plan.readyProxyChains.isNotEmpty()) {
+            InsetDivider(16.dp)
+            val orchSummary = buildList {
+                if (plan.readyCustomGroups.isNotEmpty()) add("策略组 ${plan.readyCustomGroups.size}")
+                if (plan.readyServicePolicies.isNotEmpty()) add("服务 ${plan.readyServicePolicies.size}")
+                if (plan.readyProxyChains.isNotEmpty()) add("链路 ${plan.readyProxyChains.size}")
+            }.joinToString("  ")
+            SheetRow(title = "路由编排", value = orchSummary)
+        }
+        if (plan.unresolvedProxyChains.isNotEmpty()) {
+            InsetDivider(16.dp)
+            IssueRow(
+                text = "${plan.unresolvedProxyChains.size} 条链式代理在本机未匹配到相同节点，已自动跳过",
+            )
         }
 
         if (plan.duplicateCount > 0) {
@@ -886,7 +927,7 @@ internal fun PolicyImportPreviewSheet(
                         shownConfig?.let {
                             val policy = after.policyFor(it.id)
                             val resolved = graph.repository.resolveAttachedNodes(it.id, policy.attachedNodes)
-                            PolicyAuditor.audit(it, policy, after.global, resolved, after.customGroups).size
+                            PolicyAuditor.audit(it, policy, after.global, resolved, after.customGroups, after.proxyChains).size
                         } ?: 0
                     }
                     controller.close()

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -108,7 +109,7 @@ internal fun ServicesSection(
                     val sp = services[def.id]
                     val active = sp?.isActive == true
                     val targetText = if (active) {
-                        policyTargetLabel(config, sp!!.target, attachedRefs, policyState.customGroups)
+                        policyTargetLabel(config, sp!!.target, attachedRefs, policyState.customGroups, policyState.proxyChains)
                     } else "跟随规则"
                     WispRow(
                         title = def.name,
@@ -168,14 +169,41 @@ internal fun ServiceDetailSheet(
 
     val attachedRefs = policyState.policyFor(profileId).attachedNodes
     val attachedRes = rememberAttachedResolution(graph, profileId, attachedRefs) ?: AttachedNodeResolution()
-    val options = remember(config, attachedRes, policyState.customGroups) {
+    val options = remember(config, attachedRes, policyState.customGroups, policyState.proxyChains) {
         policyTargetOptions(
             config = config,
             includeFollow = true,
             includeReject = true,
             attachedNodes = attachedRes,
             customGroups = policyState.customGroups,
+            proxyChains = policyState.proxyChains,
         )
+    }
+    var previewOrch by remember(profileId) {
+        mutableStateOf(com.wisp.core.policy.CustomGroupResolution() to com.wisp.core.policy.ProxyChainResolution())
+    }
+    LaunchedEffect(config, policyState.customGroups, policyState.proxyChains, connected) {
+        if (!connected) {
+            previewOrch = graph.repository.resolveOrchestration(profileId, config, policyState.customGroups, policyState.proxyChains)
+        }
+    }
+    val effectiveGroupsRes = if (connected) live.activeCustomGroups else previewOrch.first
+    val effectiveChainsRes = if (connected) live.activeProxyChains else previewOrch.second
+    val serviceTopology = remember(config, target, effectiveGroupsRes, effectiveChainsRes, live.groups, connected, def.name) {
+        if (target == SERVICE_FOLLOW || (!PolicyTargets.isCustomGroup(target) && !PolicyTargets.isChain(target))) null
+        else {
+            val pt = if (PolicyTargets.isChain(target)) com.wisp.core.policy.PolicyTarget.chain(target.removePrefix("CHAIN:"))
+            else com.wisp.core.policy.PolicyTarget.group(target.removePrefix("GROUP:"))
+            com.wisp.core.policy.RouteTopologyResolver.resolve(
+                config = config,
+                target = pt,
+                customGroups = effectiveGroupsRes,
+                proxyChains = effectiveChainsRes,
+                kernelSelected = if (connected) live.groups.associate { it.tag to it.selected } else emptyMap(),
+                requireLive = connected,
+                originLabel = def.name,
+            )
+        }
     }
 
     val effectivePreview = remember(def, target, includeApps, customAddText, disabledDefaults) {
@@ -229,10 +257,16 @@ internal fun ServiceDetailSheet(
         SheetRow(
             title = "使用线路",
             subtitle = if (target == SERVICE_FOLLOW || PolicyTargets.isGlobalAllowed(target)) "通用设置" else "仅当前配置",
-            value = policyTargetLabel(config, target, attachedRefs, policyState.customGroups),
+            value = policyTargetLabel(config, target, attachedRefs, policyState.customGroups, policyState.proxyChains),
             trailing = { com.wisp.app.ui.Chevron() },
             onClick = { showTargetPicker = true },
         )
+        serviceTopology?.takeIf { it.hops.size > 1 }?.let { topo ->
+            InsetDivider(16.dp)
+            androidx.compose.foundation.layout.Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                TopologyTrail(topology = topo, showHeader = true)
+            }
+        }
         if (def.androidPackages.isNotEmpty()) {
             InsetDivider(16.dp)
             ToggleRow(

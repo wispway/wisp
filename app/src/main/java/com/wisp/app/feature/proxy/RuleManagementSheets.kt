@@ -87,8 +87,8 @@ fun PolicyAuditSheet(
         SheetPanel { WispLoadingRow("正在核对附加节点…") }
         return
     }
-    val issues = remember(config, profilePolicy, globalPolicy, attached, policyState.customGroups) {
-        PolicyAuditor.audit(config, profilePolicy, globalPolicy, attached, policyState.customGroups)
+    val issues = remember(config, profilePolicy, globalPolicy, attached, policyState.customGroups, policyState.proxyChains) {
+        PolicyAuditor.audit(config, profilePolicy, globalPolicy, attached, policyState.customGroups, policyState.proxyChains)
     }
 
     val pkgs = remember(issues) { issues.mapNotNull { it.packageName }.distinct() }
@@ -378,7 +378,7 @@ fun RuleManageSheet(
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
-                                rule.value,
+                                rule.displayTitle(),
                                 style = WispType.body,
                                 color = if (rule.enabled) c.ink else c.mid,
                                 maxLines = 1,
@@ -388,9 +388,9 @@ fun RuleManageSheet(
                             Text(
                                 buildString {
                                     append(personalTypeLabel(rule.type))
-                                    append(" · ")
-                                    append(policyTargetLabel(config, rule.target, attachedRefs, policyState.customGroups))
-                                    if (!rule.enabled) append(" · 已停用")
+                                    append("  ")
+                                    append(policyTargetLabel(config, rule.target, attachedRefs, policyState.customGroups, policyState.proxyChains))
+                                    if (!rule.enabled) append("  已停用")
                                 },
                                 style = WispType.caption,
                                 color = if (rule.enabled) c.mid else c.quiet,

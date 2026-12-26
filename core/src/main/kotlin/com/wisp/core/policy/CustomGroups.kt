@@ -32,6 +32,35 @@ object CustomGroupStrategy {
     }
 }
 
+/** Honest weighting presets for SMART custom strategy groups (v1.11.0). */
+object SmartPreference {
+    const val BALANCED = "balanced"
+    const val RELIABILITY = "reliability"
+    const val LOW_LATENCY = "low_latency"
+    const val THROUGHPUT = "throughput"
+
+    val ALL = listOf(BALANCED, RELIABILITY, LOW_LATENCY, THROUGHPUT)
+
+    fun normalize(raw: String?): String = when (raw?.trim()?.lowercase()) {
+        BALANCED, RELIABILITY, LOW_LATENCY, THROUGHPUT -> raw.trim().lowercase()
+        else -> BALANCED
+    }
+
+    fun label(pref: String): String = when (normalize(pref)) {
+        RELIABILITY -> "稳定可用"
+        LOW_LATENCY -> "低延迟"
+        THROUGHPUT -> "带宽优先"
+        else -> "均衡"
+    }
+
+    fun shortHint(pref: String): String = when (normalize(pref)) {
+        RELIABILITY -> "侧重服务可达率与低丢包，适合 AI 与办公"
+        LOW_LATENCY -> "侧重低延迟与低抖动，适合日常与通讯"
+        THROUGHPUT -> "侧重已测得的下载带宽，适合影音与下载"
+        else -> "综合延迟、稳定性与服务可用性"
+    }
+}
+
 /** Curated monochrome vector icon IDs (no noisy emoji wall). */
 object CustomGroupIcon {
     const val GLOBE = "globe"
@@ -146,10 +175,14 @@ data class CustomGroupDef(
     val manualMembers: List<CustomNodeRef> = emptyList(),
     /** Other `cg_*` group IDs nested inside this group (cycle-checked at resolve time). */
     val nestedGroupIds: List<String> = emptyList(),
+    /** Optional `pc_*` proxy chain IDs included as members of this group (v1.11.0, cycle-checked). */
+    val chainIds: List<String> = emptyList(),
     /** Explicit member outbound tag selected when [strategy] is MANUAL (or user override). */
     val selectedMemberTag: String? = null,
     /** Optional serviceId used to rank members by real reachability + latency + stability. */
     val probeServiceId: String? = null,
+    /** Weighting preference when [strategy] == SMART (v1.11.0). */
+    val smartPreference: String = SmartPreference.BALANCED,
     val enabled: Boolean = true,
     /** Node identity is independent of the current host. Tags are only stable for nested groups. */
     val selectedNode: CustomNodeRef? = null,
@@ -176,6 +209,7 @@ data class ResolvedCustomGroup(
     val nestedGroupIds: List<String>,
     val recommendedTag: String?,
     val emptyFallback: Boolean = false,
+    val chainMemberIds: List<String> = emptyList(),
 ) {
     val effectiveNodeCount: Int get() = members.size
 }
@@ -197,65 +231,125 @@ object SmartNodeScorer {
         historicalLatencyMs: Int?,
         historicalSuccessRate: Float?,
         preferredServiceId: String?,
+        preference: String = SmartPreference.BALANCED,
     ): Double {
+        val pref = SmartPreference.normalize(preference)
         var points = 50.0
 
-        // 1. Latency score (lower is better; up to +30 / -25)
+        // 1. Latency score (weighted by preference)
         val latency = perf?.avgLatencyMs ?: historicalLatencyMs
         if (latency != null && latency > 0) {
-            points += when {
-                latency <= 60 -> 30.0
-                latency <= 120 -> 24.0
-                latency <= 220 -> 16.0
-                latency <= 350 -> 8.0
-                latency <= 600 -> 0.0
-                else -> -12.0
+            points += when (pref) {
+                SmartPreference.LOW_LATENCY -> when {
+                    latency <= 45 -> 36.0
+                    latency <= 90 -> 28.0
+                    latency <= 160 -> 18.0
+                    latency <= 260 -> 6.0
+                    latency <= 450 -> -6.0
+                    else -> -20.0
+                }
+                SmartPreference.RELIABILITY -> when {
+                    latency <= 80 -> 18.0
+                    latency <= 180 -> 15.0
+                    latency <= 320 -> 10.0
+                    latency <= 550 -> 2.0
+                    else -> -10.0
+                }
+                SmartPreference.THROUGHPUT -> when {
+                    latency <= 80 -> 20.0
+                    latency <= 180 -> 16.0
+                    latency <= 320 -> 10.0
+                    latency <= 600 -> 2.0
+                    else -> -10.0
+                }
+                else -> when {
+                    latency <= 60 -> 30.0
+                    latency <= 120 -> 24.0
+                    latency <= 220 -> 16.0
+                    latency <= 350 -> 8.0
+                    latency <= 600 -> 0.0
+                    else -> -12.0
+                }
             }
         }
 
         // 2. Jitter & loss penalty
         val jitter = perf?.jitterMs
         if (jitter != null) {
-            points -= when {
+            val jitterMul = when (pref) {
+                SmartPreference.LOW_LATENCY -> 1.35
+                SmartPreference.RELIABILITY -> 1.25
+                else -> 1.0
+            }
+            val basePen = when {
                 jitter <= 15 -> 0.0
                 jitter <= 40 -> 4.0
                 jitter <= 90 -> 10.0
                 else -> 18.0
             }
+            points -= basePen * jitterMul
         }
         val loss = perf?.lossPercent ?: 0
         if (loss > 0) {
-            points -= (loss * 0.45)
+            val lossMul = if (pref == SmartPreference.RELIABILITY) 0.7 else 0.45
+            points -= (loss * lossMul)
         }
 
         // 3. Historical success rate bonus/penalty
         if (historicalSuccessRate != null) {
-            points += ((historicalSuccessRate - 0.5f) * 20.0)
+            val rateWeight = if (pref == SmartPreference.RELIABILITY) 34.0 else 20.0
+            points += ((historicalSuccessRate - 0.5f) * rateWeight)
         }
 
-        // 4. Optional measured download speed bonus (up to +10)
+        // 4. Optional measured download speed bonus (only when genuinely measured)
         val mbps = perf?.downloadMbps
         if (mbps != null && mbps > 0.0) {
-            points += when {
-                mbps >= 100.0 -> 10.0
-                mbps >= 40.0 -> 7.0
-                mbps >= 15.0 -> 4.0
-                else -> 1.0
+            points += when (pref) {
+                SmartPreference.THROUGHPUT -> when {
+                    mbps >= 100.0 -> 28.0
+                    mbps >= 50.0 -> 22.0
+                    mbps >= 20.0 -> 14.0
+                    mbps >= 8.0 -> 7.0
+                    else -> 2.0
+                }
+                SmartPreference.LOW_LATENCY -> when {
+                    mbps >= 80.0 -> 6.0
+                    mbps >= 25.0 -> 3.0
+                    else -> 0.0
+                }
+                else -> when {
+                    mbps >= 100.0 -> 10.0
+                    mbps >= 40.0 -> 7.0
+                    mbps >= 15.0 -> 4.0
+                    else -> 1.0
+                }
             }
         }
 
         // 5. Service reachability boost/penalty
         val svcId = preferredServiceId?.takeIf { it.isNotBlank() }
         if (svcId != null && perf != null) {
+            val reachBonus = if (pref == SmartPreference.RELIABILITY) 26.0 else 18.0
+            val restrictPen = if (pref == SmartPreference.RELIABILITY) 40.0 else 30.0
+            val unreachPen = if (pref == SmartPreference.RELIABILITY) 52.0 else 45.0
             when (perf.serviceResults[svcId]) {
-                ServiceProbeStatus.REACHABLE -> points += 18.0
-                ServiceProbeStatus.RESTRICTED -> points -= 30.0
-                ServiceProbeStatus.UNREACHABLE -> points -= 45.0
+                ServiceProbeStatus.REACHABLE -> points += reachBonus
+                ServiceProbeStatus.RESTRICTED -> points -= restrictPen
+                ServiceProbeStatus.UNREACHABLE -> points -= unreachPen
                 null -> Unit
             }
         }
 
         return points.coerceIn(0.0, 100.0)
+    }
+
+    /** True if at least one member has an actual measured download throughput sample. */
+    fun hasThroughputData(
+        members: List<ResolvedCustomMember>,
+        perfByKey: Map<String, NodePerformanceSnapshot>,
+    ): Boolean = members.any { m ->
+        val mbps = perfByKey["${m.sourceProfileId}|${m.sourceNodeId}"]?.downloadMbps
+        mbps != null && mbps > 0.0
     }
 }
 
@@ -467,6 +561,7 @@ object CustomGroupResolver {
                 historicalLatencyMs = historyLatencyByKey[perfKey],
                 historicalSuccessRate = historySuccessRateByKey[perfKey],
                 preferredServiceId = serviceKey,
+                preference = def.smartPreference,
             )
             results += ResolvedCustomMember(
                 sourceProfileId = pid,
@@ -550,6 +645,82 @@ object CustomGroupResolver {
             existingEdges[cur]?.forEach { stack.addLast(it) }
         }
         return false
+    }
+
+    /**
+     * Phase-2 chain attachment (v1.11.0): attaches available `pc_*` proxy chains listed in
+     * [CustomGroupDef.chainIds] into resolved custom groups while strictly blocking any transitive
+     * `group -> chain -> group` cycle.
+     */
+    fun attachChains(
+        resolution: CustomGroupResolution,
+        chains: ProxyChainResolution,
+        hostDefaultProxy: String,
+    ): CustomGroupResolution {
+        if (resolution.isEmpty || chains.isEmpty) return resolution
+        if (resolution.groups.none { it.def.chainIds.isNotEmpty() }) return resolution
+
+        val availableChains = chains.chains.filter { it.available }.associateBy { it.def.id }
+        // Build directed dependency graph: group -> nested groups, chain -> groups it uses
+        val groupToGroups = resolution.groups.associate { it.def.id to it.nestedGroupIds }
+        fun chainReachesGroup(chainId: String, targetGroupId: String): Boolean {
+            val def = availableChains[chainId]?.def ?: return false
+            val stack = ArrayDeque<String>()
+            val seen = HashSet<String>()
+            ProxyChainResolver.referencedGroupIds(def).forEach { stack.addLast(it) }
+            while (stack.isNotEmpty()) {
+                val cur = stack.removeLast()
+                if (cur == targetGroupId) return true
+                if (!seen.add(cur)) continue
+                groupToGroups[cur]?.forEach { stack.addLast(it) }
+            }
+            return false
+        }
+
+        val warnings = resolution.warnings.toMutableList()
+        val updated = resolution.groups.map { rg ->
+            val wanted = rg.def.chainIds.distinct()
+            if (wanted.isEmpty()) return@map rg
+            val attached = mutableListOf<String>()
+            for (cid in wanted) {
+                if (cid !in availableChains) continue
+                if (chainReachesGroup(cid, rg.def.id)) {
+                    warnings += "策略组「${rg.def.name}」与链式代理存在循环引用，已跳过该链路"
+                    continue
+                }
+                attached += cid
+            }
+            if (attached.isEmpty()) return@map rg
+
+            val baseTags = if (rg.emptyFallback) emptyList() else rg.compiledGroup.members
+            val combined = (attached + baseTags).distinct()
+            val strategy = CustomGroupStrategy.normalize(rg.def.strategy)
+            val recommended = when (strategy) {
+                CustomGroupStrategy.MANUAL -> {
+                    val saved = rg.def.selectedMemberTag
+                    if (saved != null && saved in attached) saved
+                    else rg.recommendedTag?.takeIf { it in combined && !rg.emptyFallback } ?: combined.first()
+                }
+                CustomGroupStrategy.FALLBACK -> combined.first()
+                else -> combined.first()
+            }
+            // Groups containing chains compile as SELECT so Runtime/User can choose cleanly.
+            val compiled = rg.compiledGroup.copy(
+                type = GroupType.SELECT,
+                members = combined,
+            )
+            // Remove stale empty-fallback warning if chains made the group non-empty.
+            if (rg.emptyFallback) {
+                warnings.removeAll { it.contains("自定义策略组「${rg.def.name}」当前未匹配到节点") }
+            }
+            rg.copy(
+                compiledGroup = compiled,
+                recommendedTag = recommended,
+                emptyFallback = false,
+                chainMemberIds = attached,
+            )
+        }
+        return resolution.copy(groups = updated, warnings = warnings.distinct())
     }
 
     /**

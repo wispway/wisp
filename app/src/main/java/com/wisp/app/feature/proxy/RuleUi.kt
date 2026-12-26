@@ -107,6 +107,7 @@ fun personalTypeLabel(type: String): String = when (type) {
     RuleTypes.DOMAIN_SUFFIX -> "域名及子域名"
     RuleTypes.DOMAIN_KEYWORD -> "关键词"
     RuleTypes.IP_CIDR, RuleTypes.IP_CIDR6 -> "IP / 网段"
+    RuleTypes.COMPOSITE -> "组合条件"
     else -> type
 }
 
@@ -167,8 +168,15 @@ fun policyTargetLabel(
     raw: String,
     attachedNodes: List<AttachedNodeRef> = emptyList(),
     customGroups: List<com.wisp.core.policy.CustomGroupDef> = emptyList(),
+    proxyChains: List<com.wisp.core.policy.ProxyChainDef> = emptyList(),
 ): String {
     if (raw == APP_FOLLOW || raw == com.wisp.core.policy.SERVICE_FOLLOW) return "跟随规则"
+    if (PolicyTargets.isChain(raw)) {
+        val id = raw.removePrefix("CHAIN:")
+        proxyChains.firstOrNull { it.id == id }?.let { return it.name }
+        config?.groups?.firstOrNull { it.id == id }?.let { return it.name }
+        config?.nodes?.firstOrNull { it.id == id }?.let { return it.name }
+    }
     if (PolicyTargets.isCustomGroup(raw)) {
         val id = raw.removePrefix("GROUP:")
         customGroups.firstOrNull { it.id == id }?.let { return it.name }
@@ -205,6 +213,7 @@ fun policyTargetOptions(
     includeReject: Boolean,
     attachedNodes: AttachedNodeResolution = AttachedNodeResolution(),
     customGroups: List<com.wisp.core.policy.CustomGroupDef> = emptyList(),
+    proxyChains: List<com.wisp.core.policy.ProxyChainDef> = emptyList(),
 ): List<TargetOption> {
     val out = mutableListOf<TargetOption>()
     if (includeFollow) out += TargetOption("FOLLOW", "跟随规则", "按方案与其他规则决定")
@@ -213,6 +222,13 @@ fun policyTargetOptions(
     })
     out += TargetOption("DIRECT", "直连")
     if (includeReject) out += TargetOption("REJECT", "拒绝")
+    proxyChains.filter { it.enabled }.sortedWith(compareBy({ it.order }, { it.name })).forEach { ch ->
+        out += TargetOption(
+            raw = ch.policyTarget,
+            label = ch.name,
+            sub = "链式代理  ${ch.front.cachedLabel.ifBlank { "前置" }} → ${ch.exit.cachedLabel.ifBlank { "落地" }}",
+        )
+    }
     customGroups.filter { it.enabled }.sortedWith(compareBy({ it.order }, { it.name })).forEach { cg ->
         out += TargetOption(
             raw = cg.policyTarget,
@@ -230,13 +246,18 @@ fun policyTargetOptions(
     config?.nodes?.forEach { node ->
         // A connection detail may already carry the injected display view.
         if (!AttachedNodeResolver.isAttachedOutboundTag(node.id) &&
-            !com.wisp.core.policy.CustomGroupResolver.isCrossNodeTag(node.id)
+            !com.wisp.core.policy.CustomGroupResolver.isCrossNodeTag(node.id) &&
+            !com.wisp.core.policy.ProxyChainResolver.isChainId(node.id) &&
+            !node.id.startsWith(com.wisp.core.policy.ProxyChainResolver.CHAIN_EXIT_NODE_PREFIX) &&
+            !node.id.startsWith(com.wisp.core.policy.ProxyChainResolver.CHAIN_FRONT_NODE_PREFIX)
         ) {
             out += TargetOption(PolicyTargets.node(node.id), node.name, nodeProtocolLabel(node))
         }
     }
     config?.groups?.forEach { group ->
-        if (!com.wisp.core.policy.CustomGroupResolver.isCustomGroupId(group.id)) {
+        if (!com.wisp.core.policy.CustomGroupResolver.isCustomGroupId(group.id) &&
+            !com.wisp.core.policy.ProxyChainResolver.isChainId(group.id)
+        ) {
             out += TargetOption(PolicyTargets.group(group.id), group.name, "策略组")
         }
     }
@@ -288,6 +309,12 @@ fun PersonalRuleSheet(
     var value by rememberSaveable(profileId, existingId, prefill?.type, prefill?.value) {
         mutableStateOf(existing?.value ?: prefill?.value.orEmpty())
     }
+    var compositeName by rememberSaveable(profileId, existingId) {
+        mutableStateOf(existing?.name.orEmpty())
+    }
+    var compositeGroup by remember(profileId, existingId) {
+        mutableStateOf(existing?.composite ?: com.wisp.core.policy.RuleConditionGroup())
+    }
     var target by rememberSaveable(profileId, existingId) { mutableStateOf(existing?.target ?: PolicyTargets.PROXY) }
     var enabled by rememberSaveable(profileId, existingId) { mutableStateOf(existing?.enabled ?: true) }
     var picking by rememberSaveable { mutableStateOf(false) }
@@ -298,11 +325,17 @@ fun PersonalRuleSheet(
 
     val attachedRefs = policyState.policyFor(profileId).attachedNodes
     val attachedRes = rememberAttachedResolution(graph, profileId, attachedRefs) ?: AttachedNodeResolution()
-    val options = remember(config, attachedRes, policyState.customGroups) {
+    val options = remember(config, attachedRes, policyState.customGroups, policyState.proxyChains) {
         policyTargetOptions(
             config, includeFollow = false, includeReject = true,
             attachedNodes = attachedRes, customGroups = policyState.customGroups,
+            proxyChains = policyState.proxyChains,
         )
+    }
+    val availableRuleSets = remember(policyState.customRuleSets, profileId, ruleScope) {
+        policyState.customRuleSets.filter {
+            it.enabled && (if (ruleScope == PolicyScope.GLOBAL) it.profileId == null else (it.profileId == null || it.profileId == profileId))
+        }
     }
     val targetRequiresProfile = !PolicyTargets.isGlobalAllowed(target)
     val effectiveScope = if (targetRequiresProfile) PolicyScope.PROFILE else ruleScope
@@ -315,25 +348,52 @@ fun PersonalRuleSheet(
 
     fun saveRule(destination: PolicyScope, promote: Boolean = false, diagnoseAfter: Boolean = false) {
         if (busy) return
-        val normalized = normalizeRuleValue(type, value)
-        if (normalized == null) {
-            error = when (type) {
-                RuleTypes.IP_CIDR, RuleTypes.IP_CIDR6 -> "请输入有效 IP 或 CIDR 网段，如 1.2.3.4 或 10.0.0.0/8"
-                RuleTypes.DOMAIN_KEYWORD -> "关键词不能为空或包含空格"
-                else -> "请输入有效域名，如 example.com"
+        val rule: PersonalRule
+        var normalizedDomainForWatch: String? = null
+        if (type == RuleTypes.COMPOSITE) {
+            val validationErr = com.wisp.core.policy.CompositeRuleHelper.validate(compositeGroup)
+            if (validationErr != null) {
+                error = validationErr
+                return
             }
-            return
-        }
-        if (!PolicyTargets.isValid(target)) return
-        busy = true
-        scope.launch {
-            val rule = PersonalRule(
+            val normComp = com.wisp.core.policy.CompositeRuleHelper.normalize(compositeGroup) ?: run {
+                error = "组合条件无效"
+                return
+            }
+            val rsNames = availableRuleSets.associate { it.id to it.name }
+            val cleanName = compositeName.trim().takeIf { it.isNotEmpty() }
+            val summary = cleanName ?: com.wisp.core.policy.CompositeRuleHelper.summarize(normComp, ruleSetName = { rsNames[it] ?: it })
+            rule = PersonalRule(
+                id = existing?.id ?: ("pr_" + UUID.randomUUID().toString().replace("-", "").take(10)),
+                type = RuleTypes.COMPOSITE,
+                value = summary,
+                target = target,
+                enabled = enabled,
+                name = cleanName,
+                composite = normComp,
+            )
+        } else {
+            val normalized = normalizeRuleValue(type, value)
+            if (normalized == null) {
+                error = when (type) {
+                    RuleTypes.IP_CIDR, RuleTypes.IP_CIDR6 -> "请输入有效 IP 或 CIDR 网段，如 1.2.3.4 或 10.0.0.0/8"
+                    RuleTypes.DOMAIN_KEYWORD -> "关键词不能为空或包含空格"
+                    else -> "请输入有效域名，如 example.com"
+                }
+                return
+            }
+            normalizedDomainForWatch = normalized
+            rule = PersonalRule(
                 id = existing?.id ?: ("pr_" + UUID.randomUUID().toString().replace("-", "").take(10)),
                 type = type,
                 value = normalized,
                 target = target,
                 enabled = enabled,
             )
+        }
+        if (!PolicyTargets.isValid(target)) return
+        busy = true
+        scope.launch {
             val res = graph.controller.policyCoordinator.upsertPersonalRule(
                 profileId = profileId,
                 rule = rule,
@@ -344,22 +404,22 @@ fun PersonalRuleSheet(
             busy = false
             if (res.ok) {
                 val appliedGen = res.appliedGeneration
-                if (appliedGen != null && enabled && isDomainRule) {
+                if (appliedGen != null && enabled && isDomainRule && normalizedDomainForWatch != null) {
                     graph.controller.verificationTracker.watchDomain(
                         profileId = profileId,
-                        domain = normalized,
+                        domain = normalizedDomainForWatch,
                         ruleType = rule.type,
                         expectedRawTarget = target,
-                        expectedLabel = policyTargetLabel(config, target, attachedRefs, policyState.customGroups),
+                        expectedLabel = policyTargetLabel(config, target, attachedRefs, policyState.customGroups, policyState.proxyChains),
                         appliedGen = appliedGen,
                     )
                 }
-                if (diagnoseAfter && enabled && isDomainRule) {
-                    controller.replace(SheetSpec("site-diag-after-rule-$normalized") { ctl ->
+                if (diagnoseAfter && enabled && isDomainRule && normalizedDomainForWatch != null) {
+                    controller.replace(SheetSpec("site-diag-after-rule-$normalizedDomainForWatch") { ctl ->
                         com.wisp.app.feature.settings.SiteDiagnosisSheet(
                             graph = graph,
                             profileId = profileId,
-                            initialHost = normalized,
+                            initialHost = normalizedDomainForWatch,
                             appPackage = null,
                             controller = ctl,
                         )
@@ -400,6 +460,7 @@ fun PersonalRuleSheet(
             RuleTypes.DOMAIN_SUFFIX to "域名及子域名",
             RuleTypes.DOMAIN_KEYWORD to "关键词",
             RuleTypes.IP_CIDR to "IP / 网段",
+            RuleTypes.COMPOSITE to "高级组合条件",
         )
         Row(
             modifier = Modifier
@@ -439,21 +500,33 @@ fun PersonalRuleSheet(
             }
         }
         InsetDivider(16.dp)
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-            WispTextField(
-                value = value,
-                onValueChange = { value = it; error = null },
-                label = when (type) {
-                    RuleTypes.DOMAIN -> "精确域名"
-                    RuleTypes.DOMAIN_SUFFIX -> "域名与其子域名"
-                    RuleTypes.DOMAIN_KEYWORD -> "域名关键词"
-                    else -> "IP 或 CIDR 网段"
-                },
-                placeholder = ruleValueHint(type),
+        if (type == RuleTypes.COMPOSITE) {
+            CompositeRuleBuilderSection(
+                ruleName = compositeName,
+                onRuleNameChange = { compositeName = it },
+                group = compositeGroup,
+                onGroupChange = { compositeGroup = it },
+                availableRuleSets = availableRuleSets,
+                error = error,
+                onClearError = { error = null },
             )
-            error?.let {
-                Spacer(Modifier.height(6.dp))
-                Text(it, style = WispType.caption, color = c.red)
+        } else {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                WispTextField(
+                    value = value,
+                    onValueChange = { value = it; error = null },
+                    label = when (type) {
+                        RuleTypes.DOMAIN -> "精确域名"
+                        RuleTypes.DOMAIN_SUFFIX -> "域名与其子域名"
+                        RuleTypes.DOMAIN_KEYWORD -> "域名关键词"
+                        else -> "IP 或 CIDR 网段"
+                    },
+                    placeholder = ruleValueHint(type),
+                )
+                error?.let {
+                    Spacer(Modifier.height(6.dp))
+                    Text(it, style = WispType.caption, color = c.red)
+                }
             }
         }
         InsetDivider(16.dp)
@@ -467,7 +540,7 @@ fun PersonalRuleSheet(
         ) {
             Text("去向", style = WispType.body, color = c.ink, modifier = Modifier.weight(1f))
             Text(
-                policyTargetLabel(config, target, attachedRefs, policyState.customGroups),
+                policyTargetLabel(config, target, attachedRefs, policyState.customGroups, policyState.proxyChains),
                 style = WispType.value,
                 color = c.accent,
                 maxLines = 1,

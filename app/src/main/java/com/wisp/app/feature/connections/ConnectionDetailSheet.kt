@@ -230,6 +230,26 @@ internal fun FlowSheet(
             title = "实际出口",
             trailing = { StatusPill(route, exitTone) },
         )
+        val hitChainId = remember(current.chain, state.activeProxyChains) {
+            current.chain.firstOrNull { tag -> state.activeProxyChains.byId(tag) != null }
+        }
+        val connTopo = remember(config, hitChainId, state.activeCustomGroups, state.activeProxyChains, state.groups) {
+            if (config == null || hitChainId == null) null
+            else com.wisp.core.policy.RouteTopologyResolver.resolve(
+                config = config,
+                target = com.wisp.core.policy.PolicyTarget.chain(hitChainId),
+                customGroups = state.activeCustomGroups,
+                proxyChains = state.activeProxyChains,
+                kernelSelected = state.groups.associate { it.tag to it.selected },
+                requireLive = true,
+            )
+        }
+        if (connTopo != null && connTopo.hops.size > 1) {
+            InsetDivider(16.dp)
+            androidx.compose.foundation.layout.Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                com.wisp.app.feature.proxy.TopologyTrail(topology = connTopo, showHeader = true)
+            }
+        }
         InsetDivider(16.dp)
         SheetRow(title = "命中原因", value = reason.summary)
         InsetDivider(16.dp)

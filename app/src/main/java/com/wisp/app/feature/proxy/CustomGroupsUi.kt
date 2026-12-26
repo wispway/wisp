@@ -79,8 +79,11 @@ import com.wisp.core.policy.CustomGroupResolver
 import com.wisp.core.policy.CustomGroupStrategy
 import com.wisp.core.policy.CustomNodeFilter
 import com.wisp.core.policy.NodeRegion
+import com.wisp.core.policy.ProxyChainDef
 import com.wisp.core.policy.ResolvedCustomGroup
 import com.wisp.core.policy.ServiceProbeStatus
+import com.wisp.core.policy.SmartNodeScorer
+import com.wisp.core.policy.SmartPreference
 import kotlinx.coroutines.launch
 
 /** Maps curated monochrome icon IDs to Wisp's unified 24dp vector icon family. */
@@ -130,8 +133,8 @@ internal fun CustomGroupsSection(
     }
     val connected = state.phase == ConnPhase.CONNECTED && state.runningProfileId == config.id
     var preview by remember(config.id) { mutableStateOf(CustomGroupResolution()) }
-    LaunchedEffect(config, defs, index, testState, connected) {
-        if (!connected) preview = graph.repository.resolveCustomGroups(config.id, config, defs)
+    LaunchedEffect(config, defs, policyState.proxyChains, index, testState, connected) {
+        if (!connected) preview = graph.repository.resolveOrchestration(config.id, config, defs, policyState.proxyChains).first
     }
     val resolution = if (connected) state.activeCustomGroups else preview
     var expandedId by rememberSaveable(config.id) { mutableStateOf<String?>(null) }
@@ -188,6 +191,7 @@ internal fun CustomGroupsSection(
             val kernelGroup = state.groups.firstOrNull { it.tag == def.id }
             val activeTag = if (connected) kernelGroup?.selected else rg.recommendedTag
             val activeMemberName = rg.members.firstOrNull { it.outboundTag == activeTag }?.node?.name
+                ?: policyState.proxyChains.firstOrNull { it.id == activeTag }?.name
                 ?: resolvedList.firstOrNull { it.def.id == activeTag }?.def?.name
                 ?: if (rg.emptyFallback) "默认代理" else "未选择"
 
@@ -250,6 +254,7 @@ internal fun CustomGroupsSection(
                     graph = graph,
                     resolved = rg,
                     allResolved = resolvedList,
+                    proxyChains = policyState.proxyChains,
                     activeTag = activeTag,
                     connected = connected,
                     probing = probingGroupId == def.id,
@@ -315,6 +320,7 @@ private fun ExpandedCustomGroupCard(
     graph: AppGraph,
     resolved: ResolvedCustomGroup,
     allResolved: List<ResolvedCustomGroup>,
+    proxyChains: List<ProxyChainDef>,
     activeTag: String?,
     connected: Boolean,
     probing: Boolean,
@@ -327,6 +333,10 @@ private fun ExpandedCustomGroupCard(
     val c = LocalWispColors.current
     val def = resolved.def
     val svcId = def.probeServiceId ?: def.filter.requireServiceId
+    val isSmartThroughput = CustomGroupStrategy.normalize(def.strategy) == CustomGroupStrategy.SMART &&
+        SmartPreference.normalize(def.smartPreference) == SmartPreference.THROUGHPUT
+    val missingThroughput = isSmartThroughput && resolved.members.isNotEmpty() &&
+        !SmartNodeScorer.hasThroughputData(resolved.members, testSnapshots)
 
     Panel(padding = PaddingValues(0.dp)) {
         Column(Modifier.fillMaxWidth().padding(14.dp)) {
@@ -348,9 +358,13 @@ private fun ExpandedCustomGroupCard(
                     }
                     Spacer(Modifier.height(2.dp))
                     val isAutoKernel = resolved.compiledGroup.type == com.wisp.core.model.GroupType.URL_TEST
+                    val prefTag = if (CustomGroupStrategy.normalize(def.strategy) == CustomGroupStrategy.SMART &&
+                        SmartPreference.normalize(def.smartPreference) != SmartPreference.BALANCED
+                    ) "  ${SmartPreference.label(def.smartPreference)}" else ""
+                    val chainTag = if (resolved.chainMemberIds.isNotEmpty()) "  含 ${resolved.chainMemberIds.size} 条链路" else ""
                     Text(
                         if (isAutoKernel) "${resolved.effectiveNodeCount} 个节点  内核自动测速择优"
-                        else "${resolved.effectiveNodeCount} 个动态匹配节点",
+                        else "${resolved.effectiveNodeCount} 个节点$chainTag$prefTag",
                         style = WispType.caption,
                         color = c.mid,
                     )
@@ -368,16 +382,41 @@ private fun ExpandedCustomGroupCard(
                 IconTool(WispIcons.ChevronUp, "收起策略组", onClick = onCollapse, tint = c.mid)
             }
 
+            if (missingThroughput) {
+                Spacer(Modifier.height(8.dp))
+                Text("暂无下载测速数据，当前按延迟与稳定性排序", style = WispType.caption, color = c.mid)
+            }
             if (resolved.emptyFallback) {
                 Spacer(Modifier.height(10.dp))
                 Text("当前筛选条件未匹配到节点，已安全回退默认代理", style = WispType.caption, color = c.warn)
             } else {
                 Spacer(Modifier.height(12.dp))
                 var limit by remember(def.id) { mutableIntStateOf(24) }
+                val chainItems = resolved.chainMemberIds.mapNotNull { cid -> proxyChains.firstOrNull { it.id == cid } }
                 val nestedItems = resolved.nestedGroupIds.mapNotNull { nid -> allResolved.firstOrNull { it.def.id == nid } }
                 val memberTiles = resolved.members.take(limit)
                 val rows = memberTiles.chunked(2)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (chainItems.isNotEmpty()) {
+                        chainItems.chunked(2).forEach { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                pair.forEach { ch ->
+                                    SurgeNodeTile(
+                                        name = ch.name,
+                                        tag = "链式代理",
+                                        selected = activeTag == ch.id,
+                                        nested = true,
+                                        onClick = { onSelectMember(ch.id) },
+                                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                                    )
+                                }
+                                if (pair.size == 1) Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
                     if (nestedItems.isNotEmpty()) {
                         nestedItems.chunked(2).forEach { pair ->
                             Row(
@@ -461,6 +500,10 @@ internal fun CustomGroupEditorSheet(
     var name by rememberSaveable(existing?.id) { mutableStateOf(existing?.name.orEmpty()) }
     var icon by rememberSaveable(existing?.id) { mutableStateOf(existing?.icon ?: CustomGroupIcon.GLOBE) }
     var strategy by rememberSaveable(existing?.id) { mutableStateOf(existing?.strategy ?: CustomGroupStrategy.SMART) }
+    var smartPreference by rememberSaveable(existing?.id) {
+        mutableStateOf(SmartPreference.normalize(existing?.smartPreference))
+    }
+    var userPickedPref by rememberSaveable(existing?.id) { mutableStateOf(existing != null) }
     var dynamic by remember(existing?.id) { mutableStateOf(existing?.dynamicEnabled ?: true) }
     var selectedSources by remember(existing?.id) { mutableStateOf(existing?.filter?.sourceProfileIds.orEmpty()) }
     var selectedRegions by remember(existing?.id) { mutableStateOf(existing?.filter?.regions.orEmpty()) }
@@ -470,6 +513,7 @@ internal fun CustomGroupEditorSheet(
     var regexText by rememberSaveable(existing?.id) { mutableStateOf(existing?.filter?.nameRegex.orEmpty()) }
     var probeServiceId by rememberSaveable(existing?.id) { mutableStateOf(existing?.probeServiceId ?: existing?.filter?.requireServiceId.orEmpty()) }
     var nestedIds by remember(existing?.id) { mutableStateOf(existing?.nestedGroupIds.orEmpty()) }
+    var chainIds by remember(existing?.id) { mutableStateOf(existing?.chainIds.orEmpty()) }
     var busy by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -483,8 +527,8 @@ internal fun CustomGroupEditorSheet(
         raw.split('\n', ',', '，', ';', '；').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
 
     val draftDef = remember(
-        existing, name, icon, strategy, dynamic, selectedSources, selectedRegions, selectedProtocols,
-        includeText, excludeText, regexText, probeServiceId, nestedIds,
+        existing, name, icon, strategy, smartPreference, dynamic, selectedSources, selectedRegions, selectedProtocols,
+        includeText, excludeText, regexText, probeServiceId, nestedIds, chainIds,
     ) {
         val cleanSvc = probeServiceId.trim().takeIf { it.isNotEmpty() }
         CustomGroupDef(
@@ -492,6 +536,7 @@ internal fun CustomGroupEditorSheet(
             name = name.trim().ifBlank { "未命名策略组" },
             icon = icon,
             strategy = strategy,
+            smartPreference = smartPreference,
             order = existing?.order ?: policyState.customGroups.size,
             dynamicEnabled = dynamic,
             filter = CustomNodeFilter(
@@ -505,6 +550,7 @@ internal fun CustomGroupEditorSheet(
             ),
             manualMembers = existing?.manualMembers.orEmpty(),
             nestedGroupIds = nestedIds,
+            chainIds = chainIds,
             selectedMemberTag = existing?.selectedMemberTag,
             selectedNode = existing?.selectedNode,
             probeServiceId = cleanSvc,
@@ -545,6 +591,22 @@ internal fun CustomGroupEditorSheet(
         selectedIndex = strategies.indexOf(strategy).coerceAtLeast(0),
         onSelect = { strategy = strategies[it] },
     )
+
+    if (CustomGroupStrategy.normalize(strategy) == CustomGroupStrategy.SMART) {
+        Spacer(Modifier.height(10.dp))
+        GroupTitle("选路侧重", top = 0.dp, bottom = 6.dp)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SmartPreference.ALL.forEach { pref ->
+                ChoiceChip(
+                    text = SmartPreference.label(pref),
+                    selected = smartPreference == pref,
+                    onClick = { smartPreference = pref; userPickedPref = true },
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(SmartPreference.shortHint(smartPreference), style = WispType.caption, color = c.mid)
+    }
 
     Spacer(Modifier.height(12.dp))
     GroupTitle("图标", top = 0.dp, bottom = 6.dp)
@@ -669,8 +731,32 @@ internal fun CustomGroupEditorSheet(
             ChoiceChip(
                 text = svc.name,
                 selected = probeServiceId == svc.id,
-                onClick = { probeServiceId = if (probeServiceId == svc.id) "" else svc.id },
+                onClick = {
+                    val nextId = if (probeServiceId == svc.id) "" else svc.id
+                    probeServiceId = nextId
+                    if (nextId.isNotEmpty() && !userPickedPref) {
+                        smartPreference = svc.recommendedSmartPreference()
+                    }
+                },
             )
+        }
+    }
+
+    val activeChains = remember(policyState.proxyChains) {
+        policyState.proxyChains.filter { it.enabled }
+    }
+    if (activeChains.isNotEmpty()) {
+        Spacer(Modifier.height(12.dp))
+        GroupTitle("包含链式代理", top = 0.dp, bottom = 6.dp)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            activeChains.forEach { ch ->
+                val on = ch.id in chainIds
+                ChoiceChip(
+                    text = ch.name,
+                    selected = on,
+                    onClick = { chainIds = if (on) chainIds - ch.id else chainIds + ch.id },
+                )
+            }
         }
     }
 

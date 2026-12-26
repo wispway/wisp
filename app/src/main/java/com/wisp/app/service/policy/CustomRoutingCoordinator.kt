@@ -5,9 +5,12 @@ import com.wisp.app.data.PolicyState
 import com.wisp.app.data.PolicyStore
 import com.wisp.app.data.Redactor
 import com.wisp.core.model.GroupType
+import com.wisp.core.policy.ChainHopKind
 import com.wisp.core.policy.CustomGroupDef
 import com.wisp.core.policy.CustomGroupStrategy
+import com.wisp.core.policy.ProxyChainDef
 import com.wisp.core.policy.ResolvedCustomGroup
+import com.wisp.core.policy.ResolvedProxyChain
 import com.wisp.core.policy.ServicePolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -25,6 +28,7 @@ class CustomRoutingCoordinator(
     private val reloadLocked: suspend (PolicyState, suspend () -> Unit) -> Boolean,
     private val activeGroup: (String) -> ResolvedCustomGroup?,
     private val currentSelection: (String) -> String?,
+    private val activeChain: (String) -> ResolvedProxyChain? = { null },
 ) {
     private suspend fun change(transform: (PolicyState) -> PolicyState): Boolean = gate.withLock {
         val old = policyStore.current()
@@ -54,9 +58,25 @@ class CustomRoutingCoordinator(
 
     suspend fun saveCustomGroup(def: CustomGroupDef) = change { it.withGroup(def) }
     suspend fun deleteCustomGroup(groupId: String) = change { it.withoutGroup(groupId) }
+    suspend fun saveProxyChain(def: ProxyChainDef) = change { it.withChain(def) }
+    suspend fun deleteProxyChain(chainId: String) = change { it.withoutChain(chainId) }
     suspend fun reorderCustomGroups(orderedIds: List<String>) = gate.withLock { policyStore.reorderCustomGroups(orderedIds) }
     suspend fun saveServicePolicy(profileId: String, policy: ServicePolicy) = change { it.withService(profileId, policy) }
     suspend fun resetServicePolicy(profileId: String, serviceId: String) = change { it.resetService(profileId, serviceId) }
+
+    suspend fun selectChainExitMember(chain: ResolvedProxyChain, memberTag: String): Boolean = gate.withLock {
+        if (!isConnected()) return@withLock false
+        val live = activeChain(chain.def.id) ?: return@withLock false
+        val eg = live.exitGroup ?: return@withLock false
+        if (!live.available || eg.type != GroupType.SELECT || memberTag !in eg.members || live != chain) {
+            return@withLock false
+        }
+        withContext(NonCancellable) {
+            runCatching { selectConfirmed(eg.id, memberTag) }
+                .onFailure { logStore.add(LogStore.LEVEL_WARN, "链式落地切换失败：${Redactor.sanitize(it.message.orEmpty())}") }
+                .getOrDefault(false)
+        }
+    }
 
     suspend fun selectCustomGroupMember(group: ResolvedCustomGroup, memberTag: String): Boolean = gate.withLock {
         val old = policyStore.current()
@@ -93,13 +113,21 @@ class CustomRoutingCoordinator(
         check(gate.isLocked)
         if (!isConnected()) return
         val state = policyStore.current()
-        val affected = state.customGroups.any { g ->
+        val affectedGroups = state.customGroups.any { g ->
             g.enabled && ((g.dynamicEnabled && (g.filter.sourceProfileIds.isEmpty() || sourceProfileId in g.filter.sourceProfileIds)) ||
                 g.manualMembers.any { it.sourceProfileId == sourceProfileId } ||
                 (deleted && activeGroup(g.id)?.members?.any { it.sourceProfileId == sourceProfileId } == true))
         }
-        if (affected && !reloadLocked(state) {}) {
-            logStore.add(LogStore.LEVEL_WARN, "订阅已变更，策略组未能同步，请重新连接")
+        val affectedChains = state.proxyChains.any { ch ->
+            ch.enabled && (
+                (ch.front.kind == ChainHopKind.NODE && ch.front.node?.sourceProfileId == sourceProfileId) ||
+                    (ch.exit.kind == ChainHopKind.NODE && ch.exit.node?.sourceProfileId == sourceProfileId) ||
+                    (ch.front.kind == ChainHopKind.PROFILE_GROUP && ch.front.profileId == sourceProfileId) ||
+                    (deleted && activeChain(ch.id)?.exitNodes?.any { it.sourceProfileId == sourceProfileId } == true)
+                )
+        }
+        if ((affectedGroups || affectedChains) && !reloadLocked(state) {}) {
+            logStore.add(LogStore.LEVEL_WARN, "订阅已变更，策略组与链式代理未能同步，请重新连接")
         }
     }
 }

@@ -461,7 +461,7 @@ fun HomeScreen(
                     if (idx > 0) InsetDivider(start = 52.dp)
                     val targetLbl = if (sp.isActive) {
                         com.wisp.app.feature.proxy.policyTargetLabel(
-                            config, sp.target, attachedRefs, policyState.customGroups,
+                            config, sp.target, attachedRefs, policyState.customGroups, policyState.proxyChains,
                         )
                     } else "跟随规则"
                     WispRow(

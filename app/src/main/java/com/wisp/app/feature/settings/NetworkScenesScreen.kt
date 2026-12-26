@@ -344,6 +344,7 @@ private fun NetworkSceneEditorSheet(
             existing = appOverrides,
             attachedRefs = attachedRefs,
             customGroups = policyState.customGroups.filter { it.enabled },
+            proxyChains = policyState.proxyChains.filter { it.enabled },
             onAdd = { pkg, target ->
                 appOverrides = appOverrides + (pkg to target)
                 pickingApp = false
@@ -483,6 +484,10 @@ private fun NetworkSceneEditorSheet(
                         val gid = tgt.removePrefix("GROUP:")
                         policyState.customGroups.firstOrNull { it.id == gid }?.name ?: tgt
                     }
+                    PolicyTargets.isChain(tgt) -> {
+                        val cid = tgt.removePrefix("CHAIN:")
+                        policyState.proxyChains.firstOrNull { it.id == cid }?.name ?: tgt
+                    }
                     else -> {
                         val extTag = tgt.removePrefix("NODE:")
                         attachedRefs.firstOrNull { it.outboundTag == extTag }?.let { r ->
@@ -562,6 +567,7 @@ private fun SceneAppOverridePicker(
     existing: Map<String, String>,
     attachedRefs: List<com.wisp.core.policy.AttachedNodeRef> = emptyList(),
     customGroups: List<com.wisp.core.policy.CustomGroupDef> = emptyList(),
+    proxyChains: List<com.wisp.core.policy.ProxyChainDef> = emptyList(),
     onAdd: (String, String) -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -588,6 +594,14 @@ private fun SceneAppOverridePicker(
     ) {
         ChoiceChip("在该场景直连", target == Targets.DIRECT, onClick = { target = Targets.DIRECT })
         ChoiceChip("在该场景代理", target == PolicyTargets.PROXY, onClick = { target = PolicyTargets.PROXY })
+        proxyChains.forEach { ch ->
+            val raw = PolicyTargets.chain(ch.id)
+            ChoiceChip(
+                text = ch.name,
+                selected = target == raw,
+                onClick = { target = raw },
+            )
+        }
         customGroups.forEach { cg ->
             val raw = PolicyTargets.group(cg.id)
             ChoiceChip(
