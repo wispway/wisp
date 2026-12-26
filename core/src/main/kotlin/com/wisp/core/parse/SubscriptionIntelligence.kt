@@ -41,6 +41,41 @@ data class SubscriptionInlineMeta(
     val updateIntervalHours: Int? = null,
 )
 
+@Serializable
+data class NodeRenameRule(
+    val pattern: String,
+    val replacement: String = "",
+    val isRegex: Boolean = false,
+) {
+    companion object {
+        /**
+         * Parses user-entered lines of the form `pattern => replacement` (or bare `pattern` to strip it).
+         * Prefix `re:` enables regular-expression matching.
+         */
+        fun parseLines(raw: String): List<NodeRenameRule> = raw.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .mapNotNull { line ->
+                val sepIdx = line.indexOf("=>")
+                val left = (if (sepIdx >= 0) line.substring(0, sepIdx) else line).trim()
+                val right = if (sepIdx >= 0) line.substring(sepIdx + 2).trim() else ""
+                if (left.isEmpty()) return@mapNotNull null
+                val isRegex = left.startsWith("re:", ignoreCase = true)
+                val pat = if (isRegex) left.substring(3).trim() else left
+                if (pat.isEmpty()) return@mapNotNull null
+                if (isRegex && runCatching { Regex(pat) }.isFailure) return@mapNotNull null
+                NodeRenameRule(pattern = pat, replacement = right, isRegex = isRegex)
+            }
+            .distinct()
+            .toList()
+
+        fun formatLines(rules: List<NodeRenameRule>): String = rules.joinToString("\n") { r ->
+            val lhs = if (r.isRegex) "re:${r.pattern}" else r.pattern
+            if (r.replacement.isEmpty()) "$lhs => " else "$lhs => ${r.replacement}"
+        }
+    }
+}
+
 data class NodeFilterResult(
     val nodes: List<Node>,
     val groups: List<Group>,
@@ -83,6 +118,31 @@ object SubscriptionIntelligence {
     private val dummyPasswords = setOf("0", "none", "null", "dummy")
     private val allSameHexUuid = Regex("""^([0-9a-f])\1{7}-\1{4}-\1{4}-\1{4}-\1{12}$""", RegexOption.IGNORE_CASE)
     private val urlPattern = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
+    private val infoNodeNamePattern = Regex(
+        """(剩余流量|流量剩余|已用流量|套餐到期|到期时间|过期时间|有效期限|距离下次重置|下次重置|最新官网|官方网址|官网地址|防失联|失联地址|更新订阅|重新订阅|订阅更新|通知群|电报群|TG群|客服|traffic\s*[:：]|expire[sd]?\s*[:：]|remaining\s*[:：]|reset\s+in)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    fun isLikelyInfoNodeName(name: String): Boolean {
+        val clean = name.trim()
+        if (clean.isEmpty()) return false
+        return infoNodeNamePattern.containsMatchIn(clean)
+    }
+
+    fun applyRenameRules(name: String, rules: List<NodeRenameRule>): String {
+        if (rules.isEmpty()) return name
+        var cur = name
+        for (rule in rules) {
+            if (rule.pattern.isEmpty()) continue
+            cur = if (rule.isRegex) {
+                runCatching { Regex(rule.pattern).replace(cur, rule.replacement) }.getOrDefault(cur)
+            } else {
+                cur.replace(rule.pattern, rule.replacement)
+            }
+        }
+        val cleaned = cur.replace(Regex("""\s{2,}"""), " ").trim()
+        return cleaned.ifEmpty { name }
+    }
 
     /**
      * Returns true when [node] inside a remote subscription (`sourceUrl != null`) is structurally
@@ -137,23 +197,40 @@ object SubscriptionIntelligence {
 
     /**
      * Separates structurally non-proxy placeholder nodes (preserving their names verbatim as
-     * [SubscriptionNotice] entries) and applies optional user-defined [excludeKeywords].
+     * [SubscriptionNotice] entries) and applies optional user-defined [excludeKeywords],
+     * [excludeRegex], [stripInfoNodes], and [renameRules].
      */
     fun extractPlaceholderNodesAndFilter(
         nodes: List<Node>,
         groups: List<Group>,
         sourceUrl: String?,
         excludeKeywords: List<String> = emptyList(),
+        stripInfoNodes: Boolean = false,
+        excludeRegex: String? = null,
+        renameRules: List<NodeRenameRule> = emptyList(),
     ): NodeFilterResult {
         val cleanKeywords = excludeKeywords.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        val compiledExcludeRegex = excludeRegex?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            runCatching { Regex(it, RegexOption.IGNORE_CASE) }.getOrNull()
+        }
         val keptNodes = ArrayList<Node>(nodes.size)
         val notices = ArrayList<SubscriptionNotice>()
         val removedIds = HashSet<String>()
         var placeholderRemoved = 0
         var keywordFiltered = 0
+        var renamedAny = false
 
         for (node in nodes) {
             if (isStructuralPlaceholderNode(node, sourceUrl)) {
+                val text = cleanNoticeText(node.name)
+                if (text.isNotEmpty()) {
+                    notices += SubscriptionNotice(text, SubscriptionNotice.SOURCE_NODE)
+                }
+                removedIds += node.id
+                placeholderRemoved++
+                continue
+            }
+            if (stripInfoNodes && !sourceUrl.isNullOrBlank() && isLikelyInfoNodeName(node.name)) {
                 val text = cleanNoticeText(node.name)
                 if (text.isNotEmpty()) {
                     notices += SubscriptionNotice(text, SubscriptionNotice.SOURCE_NODE)
@@ -170,13 +247,24 @@ object SubscriptionIntelligence {
                     continue
                 }
             }
-            keptNodes += node
+            if (compiledExcludeRegex != null && compiledExcludeRegex.containsMatchIn(node.name)) {
+                removedIds += node.id
+                keywordFiltered++
+                continue
+            }
+            val finalName = applyRenameRules(node.name, renameRules)
+            if (finalName != node.name) {
+                renamedAny = true
+                keptNodes += node.copy(name = finalName)
+            } else {
+                keptNodes += node
+            }
         }
 
-        if (removedIds.isEmpty()) {
+        if (removedIds.isEmpty() && !renamedAny) {
             return NodeFilterResult(nodes, groups, emptyList(), 0, 0)
         }
-        val cleanedGroups = groups.map { g ->
+        val cleanedGroups = if (removedIds.isEmpty()) groups else groups.map { g ->
             g.copy(members = g.members.filterNot { it in removedIds })
         }
         return NodeFilterResult(

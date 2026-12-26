@@ -30,8 +30,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -328,6 +330,59 @@ internal fun FlowSheet(
             if (isLiveRule && runProfileId != null && chosenExact != null) {
                 Spacer(Modifier.height(6.dp))
                 TemporaryRuleListPanel(graph, runProfileId, config, onlyValue = chosenExact, showTitle = false)
+            }
+            // 1-tap permanent rule shortcuts for the observed domain/IP (v2.2.0)
+            if (draft != null && runProfileId != null) {
+                val quickScope = rememberCoroutineScope()
+                var quickRuleBusy by remember { mutableStateOf(false) }
+                var quickRuleStatus by remember { mutableStateOf<String?>(null) }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    listOf(
+                        Targets.DIRECT to "永久直连",
+                        PolicyTargets.PROXY to "永久代理",
+                        Targets.REJECT to "永久屏蔽",
+                    ).forEach { (tgt, lbl) ->
+                        ChoiceChip(
+                            text = lbl,
+                            selected = false,
+                            enabled = !quickRuleBusy,
+                            onClick = {
+                                quickRuleBusy = true
+                                quickRuleStatus = null
+                                quickScope.launch {
+                                    val existing = policyState.global.personalRules.firstOrNull {
+                                        it.type == draft.type && it.value.equals(draft.value, ignoreCase = true)
+                                    }
+                                    val newRule = existing?.copy(target = tgt, enabled = true)
+                                        ?: com.wisp.core.policy.PersonalRule(
+                                            id = java.util.UUID.randomUUID().toString(),
+                                            type = draft.type,
+                                            value = draft.value,
+                                            target = tgt,
+                                            enabled = true,
+                                        )
+                                    val out = graph.controller.policyCoordinator.upsertPersonalRule(
+                                        profileId = runProfileId,
+                                        rule = newRule,
+                                        scope = PolicyScope.GLOBAL,
+                                        first = true,
+                                    )
+                                    quickRuleBusy = false
+                                    quickRuleStatus = if (out.ok) "已添加${lbl}：${draft.value}" else (out.message ?: "添加失败")
+                                }
+                            },
+                        )
+                    }
+                }
+                quickRuleStatus?.let { msg ->
+                    Spacer(Modifier.height(5.dp))
+                    Text(msg, style = WispType.caption, color = c.accent, modifier = Modifier.padding(start = 4.dp))
+                }
             }
         }
     }

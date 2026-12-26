@@ -315,29 +315,31 @@ private fun AppearanceSheet(
         }
     }
 
-    com.wisp.app.ui.GroupTitle("首页卡片显示", top = 14.dp, bottom = 6.dp)
-    val cards = listOf(
-        AppSettings.CARD_HERO_EGRESS to "首页出口信息",
-        AppSettings.CARD_PROFILE to "当前配置",
-        AppSettings.CARD_CONNECTIVITY to "连通性测试",
-        AppSettings.CARD_USAGE to "今日用量",
-        AppSettings.CARD_PINNED_SERVICES to "首页快捷服务",
-        AppSettings.CARD_LAST_SESSION to "上次会话",
-    )
+    com.wisp.app.ui.GroupTitle("首页布局", top = 14.dp, bottom = 6.dp)
     SheetPanel {
-        cards.forEachIndexed { idx, (key, label) ->
-            if (idx > 0) InsetDivider(16.dp)
-            val visible = key !in liveSettings.hiddenDashboardCards
-            ToggleRow(
-                title = label,
-                checked = visible,
-                onChange = { show ->
-                    val next = if (show) liveSettings.hiddenDashboardCards - key
-                    else liveSettings.hiddenDashboardCards + key
-                    scope.launch { graph.settingsStore.setHiddenDashboardCards(next) }
-                },
-            )
-        }
+        SheetRow(
+            title = "编排首页卡片",
+            trailing = { com.wisp.app.ui.Chevron() },
+            onClick = {
+                controller.open(SheetSpec("dashboard-layout-editor") { ctl ->
+                    com.wisp.app.feature.home.DashboardLayoutSheet(
+                        graph = graph,
+                        settings = liveSettings,
+                        controller = ctl,
+                    )
+                })
+            },
+        )
+        InsetDivider(16.dp)
+        ToggleRow(
+            title = "首页出口信息",
+            checked = AppSettings.CARD_HERO_EGRESS !in liveSettings.hiddenDashboardCards,
+            onChange = { show ->
+                val next = if (show) liveSettings.hiddenDashboardCards - AppSettings.CARD_HERO_EGRESS
+                else liveSettings.hiddenDashboardCards + AppSettings.CARD_HERO_EGRESS
+                scope.launch { graph.settingsStore.setHiddenDashboardCards(next) }
+            },
+        )
     }
 
     com.wisp.app.ui.GroupTitle("代理列表视图", top = 14.dp, bottom = 6.dp)

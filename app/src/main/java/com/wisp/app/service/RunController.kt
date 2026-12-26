@@ -1002,6 +1002,9 @@ class RunController(
                 val nodeName = resolveActualNode(s) ?: cfg?.let {
                     DefaultProxyResolver.view(it, s.groups, widgetSelections).label
                 }
+                val activeSummary = repository.index.value.profiles.firstOrNull {
+                    it.id == (s.runningProfileId ?: repository.index.value.currentId)
+                }
                 com.wisp.app.widget.WidgetPresentation.build(
                     state = s,
                     profileName = s.runningProfileName ?: cfg?.name,
@@ -1010,6 +1013,7 @@ class RunController(
                     upBytesPerSec = upRate,
                     today = if (offline) usageStore.snapshot().day else com.wisp.app.data.UsageAmount(),
                     consentRequired = offline && runCatching { VpnService.prepare(app) != null }.getOrDefault(true),
+                    userinfo = activeSummary?.userinfo,
                 )
             }
         }
@@ -2115,7 +2119,28 @@ class RunController(
         excludeKeywords: List<String>? = null,
         userAgentMode: String? = null,
         clearUserAgentMode: Boolean = false,
-    ): Boolean = repository.updateProfileOptions(profileId, excludeKeywords, userAgentMode, clearUserAgentMode)
+        fetchProxyMode: String? = null,
+        clearFetchProxyMode: Boolean = false,
+        customUserAgent: String? = null,
+        clearCustomUserAgent: Boolean = false,
+        stripInfoNodes: Boolean? = null,
+        excludeRegex: String? = null,
+        clearExcludeRegex: Boolean = false,
+        renameRules: List<com.wisp.core.parse.NodeRenameRule>? = null,
+    ): Boolean = repository.updateProfileOptions(
+        profileId = profileId,
+        excludeKeywords = excludeKeywords,
+        userAgentMode = userAgentMode,
+        clearUserAgentMode = clearUserAgentMode,
+        fetchProxyMode = fetchProxyMode,
+        clearFetchProxyMode = clearFetchProxyMode,
+        customUserAgent = customUserAgent,
+        clearCustomUserAgent = clearCustomUserAgent,
+        stripInfoNodes = stripInfoNodes,
+        excludeRegex = excludeRegex,
+        clearExcludeRegex = clearExcludeRegex,
+        renameRules = renameRules,
+    )
 
     // Parameter comparison can involve hundreds of nodes. Keep it off the UI thread.
     private suspend fun reconcileUpdate(next: WispConfig, settings: AppSettings, previous: WispConfig?) =

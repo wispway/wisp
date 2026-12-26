@@ -63,6 +63,10 @@ data class AppSettings(
     val accentTheme: String = ACCENT_BLUE,
     val compactNodeList: Boolean = false,
     val hiddenDashboardCards: Set<String> = emptySet(),
+    /** v2.2.0: customizable dashboard module ordering and routing service visibility. */
+    val dashboardCardOrder: List<String> = DEFAULT_DASHBOARD_ORDER,
+    val hiddenServiceCategories: Set<String> = emptySet(),
+    val hiddenServiceIds: Set<String> = emptySet(),
 ) {
     companion object {
         const val MODE_RULE = "rule"
@@ -85,6 +89,31 @@ data class AppSettings(
         const val CARD_PINNED_SERVICES = "pinned_services"
         const val CARD_LAST_SESSION = "last_session"
         const val CARD_HERO_EGRESS = "hero_egress"
+        /** v2.2.0 reorderable Dashboard modules */
+        const val MODULE_SPEED = "speed"
+        const val MODULE_OUTBOUND = "outbound"
+        const val MODULE_BENTO_PRIMARY = "bento_primary"
+        const val MODULE_BENTO_SECONDARY = "bento_secondary"
+        const val MODULE_SERVICE_PROBES = "service_probes"
+        const val MODULE_LAN_SHARE = "lan_share"
+        const val MODULE_PINNED_SERVICES = CARD_PINNED_SERVICES
+        val DEFAULT_DASHBOARD_ORDER = listOf(
+            MODULE_SPEED,
+            MODULE_OUTBOUND,
+            MODULE_BENTO_PRIMARY,
+            MODULE_BENTO_SECONDARY,
+            MODULE_SERVICE_PROBES,
+            MODULE_LAN_SHARE,
+            MODULE_PINNED_SERVICES,
+        )
+
+        fun normalizeDashboardOrder(raw: List<String>?): List<String> {
+            val valid = DEFAULT_DASHBOARD_ORDER.toSet()
+            val out = LinkedHashSet<String>()
+            raw.orEmpty().forEach { key -> if (key in valid) out.add(key) }
+            DEFAULT_DASHBOARD_ORDER.forEach { out.add(it) }
+            return out.toList()
+        }
         val LOG_LEVELS = listOf("trace", "debug", "info", "warn", "error")
         val DIRECT_DNS_PRESETS = listOf(
             "阿里 DNS" to "223.5.5.5",
@@ -148,6 +177,9 @@ class SettingsStore(context: Context) : SettingsPort {
         val accentTheme = stringPreferencesKey("accent_theme")
         val compactNodeList = booleanPreferencesKey("compact_node_list")
         val hiddenDashboardCards = stringSetPreferencesKey("hidden_dashboard_cards")
+        val dashboardCardOrder = stringPreferencesKey("dashboard_card_order")
+        val hiddenServiceCategories = stringSetPreferencesKey("hidden_service_categories")
+        val hiddenServiceIds = stringSetPreferencesKey("hidden_service_ids")
     }
 
     private fun validSchemeOrNull(value: String?): String? =
@@ -206,6 +238,11 @@ class SettingsStore(context: Context) : SettingsPort {
             accentTheme = p[Keys.accentTheme]?.takeIf { k -> AppSettings.ACCENT_THEMES.any { it.first == k } } ?: AppSettings.ACCENT_BLUE,
             compactNodeList = p[Keys.compactNodeList] ?: false,
             hiddenDashboardCards = p[Keys.hiddenDashboardCards] ?: emptySet(),
+            dashboardCardOrder = AppSettings.normalizeDashboardOrder(
+                p[Keys.dashboardCardOrder]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() },
+            ),
+            hiddenServiceCategories = p[Keys.hiddenServiceCategories] ?: emptySet(),
+            hiddenServiceIds = p[Keys.hiddenServiceIds] ?: emptySet(),
         )
     }
 
@@ -292,6 +329,18 @@ class SettingsStore(context: Context) : SettingsPort {
 
     suspend fun setHiddenDashboardCards(hidden: Set<String>) = appContext.wispDataStore.edit {
         it[Keys.hiddenDashboardCards] = hidden
+    }
+
+    suspend fun setDashboardCardOrder(order: List<String>) = appContext.wispDataStore.edit {
+        it[Keys.dashboardCardOrder] = AppSettings.normalizeDashboardOrder(order).joinToString(",")
+    }
+
+    suspend fun setHiddenServiceCategories(hidden: Set<String>) = appContext.wispDataStore.edit {
+        it[Keys.hiddenServiceCategories] = hidden
+    }
+
+    suspend fun setHiddenServiceIds(hidden: Set<String>) = appContext.wispDataStore.edit {
+        it[Keys.hiddenServiceIds] = hidden
     }
 
     suspend fun setBootConnect(enabled: Boolean) = appContext.wispDataStore.edit { it[Keys.bootConnect] = enabled }

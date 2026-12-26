@@ -41,6 +41,9 @@ object Normalizer {
             groups = inputGroups,
             sourceUrl = ctx.source.url,
             excludeKeywords = ctx.excludeKeywords,
+            stripInfoNodes = ctx.stripInfoNodes,
+            excludeRegex = ctx.excludeRegex,
+            renameRules = ctx.renameRules,
         )
         val inlineNotices = buildList {
             addAll(filtered.notices)

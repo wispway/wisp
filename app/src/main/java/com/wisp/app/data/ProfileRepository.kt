@@ -457,6 +457,9 @@ class ProfileRepository(
         baseRevision: String? = null,
         applyIfPending: Boolean = false,
         excludeKeywords: List<String> = emptyList(),
+        stripInfoNodes: Boolean = false,
+        excludeRegex: String? = null,
+        renameRules: List<com.wisp.core.parse.NodeRenameRule> = emptyList(),
         contentType: String? = null,
         headerAnnounce: String? = null,
         headerWebUrl: String? = null,
@@ -473,7 +476,11 @@ class ProfileRepository(
         }
         val now = Instant.now().toString()
         val outcome = ProfileParser.parse(
-            text, profileId, name, now, sourceUrl, providers, excludeKeywords = excludeKeywords,
+            text, profileId, name, now, sourceUrl, providers,
+            excludeKeywords = excludeKeywords,
+            stripInfoNodes = stripInfoNodes,
+            excludeRegex = excludeRegex,
+            renameRules = renameRules,
         )
         val effectiveUserinfo = userinfo ?: outcome.inlineMeta?.userinfoHeader?.let(SubscriptionUserinfo::parse)
         val effectiveRefreshUserinfo = refreshUserinfo || outcome.inlineMeta?.userinfoHeader != null
@@ -700,6 +707,9 @@ class ProfileRepository(
         baseRevision: String? = null,
         applyIfPending: Boolean = false,
         excludeKeywords: List<String> = emptyList(),
+        stripInfoNodes: Boolean = false,
+        excludeRegex: String? = null,
+        renameRules: List<com.wisp.core.parse.NodeRenameRule> = emptyList(),
         contentType: String? = null,
         headerAnnounce: String? = null,
         headerWebUrl: String? = null,
@@ -712,6 +722,9 @@ class ProfileRepository(
                 previousConfig, fetchedAt, userinfo, refreshUserinfo, fixedScheme, preserveScheme,
                 currentManifest, pendingConfig, pendingManifest, baseRevision, applyIfPending,
                 excludeKeywords = excludeKeywords,
+                stripInfoNodes = stripInfoNodes,
+                excludeRegex = excludeRegex,
+                renameRules = renameRules,
                 contentType = contentType,
                 headerAnnounce = headerAnnounce,
                 headerWebUrl = headerWebUrl,
@@ -755,7 +768,12 @@ class ProfileRepository(
                     listOf(error(Codes.E_SUB_005, "subscription", "该配置没有订阅地址，请重新选择文件或粘贴内容")),
                 )
             try {
-                val response = http.fetchSubscriptionWithHeader(url, summary.userAgentMode)
+                val response = http.fetchSubscriptionWithHeader(
+                    url = url,
+                    uaMode = summary.userAgentMode,
+                    customUa = summary.customUserAgent,
+                    fetchProxyMode = summary.fetchProxyMode,
+                )
                 text = response.text
                 fetchedAt = Instant.now().toString()
                 refreshUserinfo = true
@@ -808,6 +826,9 @@ class ProfileRepository(
             applyIfPending = applyIfPending && pending?.requiresConfirmation != true,
             baseRevision = summary.revision,
             excludeKeywords = summary.excludeKeywords,
+            stripInfoNodes = summary.stripInfoNodes,
+            excludeRegex = summary.excludeRegex,
+            renameRules = summary.renameRules,
             contentType = contentType,
             headerAnnounce = headerAnnounce,
             headerWebUrl = headerWebUrl,
@@ -885,6 +906,11 @@ class ProfileRepository(
                 webPageUrl = webPageUrl,
                 excludeKeywords = existing?.excludeKeywords.orEmpty(),
                 userAgentMode = existing?.userAgentMode,
+                fetchProxyMode = existing?.fetchProxyMode,
+                customUserAgent = existing?.customUserAgent,
+                stripInfoNodes = existing?.stripInfoNodes ?: false,
+                excludeRegex = existing?.excludeRegex,
+                renameRules = existing?.renameRules.orEmpty(),
                 suggestedIntervalHours = if (prepared.resourceRetry) existing?.suggestedIntervalHours else prepared.suggestedIntervalHours,
             )
             val others = index.profiles.filter { it.id != prepared.profileId }
@@ -1025,21 +1051,36 @@ class ProfileRepository(
         }
     }
 
-    /** Updates per-profile exclusion keywords and subscription request format mode (v1.9.0). */
+    /** Updates per-profile exclusion keywords, preprocessing rules, UA and proxy fetch mode (v2.2.0). */
     suspend fun updateProfileOptions(
         profileId: String,
         excludeKeywords: List<String>? = null,
         userAgentMode: String? = null,
         clearUserAgentMode: Boolean = false,
+        fetchProxyMode: String? = null,
+        clearFetchProxyMode: Boolean = false,
+        customUserAgent: String? = null,
+        clearCustomUserAgent: Boolean = false,
+        stripInfoNodes: Boolean? = null,
+        excludeRegex: String? = null,
+        clearExcludeRegex: Boolean = false,
+        renameRules: List<com.wisp.core.parse.NodeRenameRule>? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             val index = store.readIndex()
             if (index.profiles.none { it.id == profileId }) return@withLock false
             val cleanedKeywords = excludeKeywords?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct()
+            val cleanedUa = customUserAgent?.replace(Regex("[\\r\\n]"), " ")?.trim()?.take(180)?.takeIf { it.isNotEmpty() }
+            val cleanedRegex = excludeRegex?.trim()?.takeIf { it.isNotEmpty() }
             val updated = index.profiles.map { p ->
                 if (p.id != profileId) p else p.copy(
                     excludeKeywords = cleanedKeywords ?: p.excludeKeywords,
                     userAgentMode = if (clearUserAgentMode) null else (userAgentMode ?: p.userAgentMode),
+                    fetchProxyMode = if (clearFetchProxyMode) null else (fetchProxyMode ?: p.fetchProxyMode),
+                    customUserAgent = if (clearCustomUserAgent) null else (cleanedUa ?: p.customUserAgent),
+                    stripInfoNodes = stripInfoNodes ?: p.stripInfoNodes,
+                    excludeRegex = if (clearExcludeRegex) null else (cleanedRegex ?: p.excludeRegex),
+                    renameRules = renameRules ?: p.renameRules,
                 )
             }
             store.writeIndex(index.copy(profiles = updated))

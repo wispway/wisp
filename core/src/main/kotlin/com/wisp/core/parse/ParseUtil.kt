@@ -14,6 +14,9 @@ data class ImportContext(
     val source: ProfileSource,
     val externalProviders: Map<String, String> = emptyMap(),
     val excludeKeywords: List<String> = emptyList(),
+    val stripInfoNodes: Boolean = false,
+    val excludeRegex: String? = null,
+    val renameRules: List<NodeRenameRule> = emptyList(),
 )
 
 data class RawLink(

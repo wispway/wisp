@@ -5,9 +5,9 @@
     android:layout_height="match_parent"
     android:background="@drawable/widget_card_bg"
     android:orientation="vertical"
-    android:padding="15dp">
+    android:padding="14dp">
 
-    <!-- Top bar: status + active node + primary toggle -->
+    <!-- Top row: status + node + primary toggle -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -28,15 +28,15 @@
 
                 <ImageView
                     android:id="@+id/widget_dot"
-                    android:layout_width="8dp"
-                    android:layout_height="8dp"
+                    android:layout_width="7dp"
+                    android:layout_height="7dp"
                     android:src="@drawable/widget_dot_muted" />
 
                 <TextView
                     android:id="@+id/widget_status"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="7dp"
+                    android:layout_marginStart="6dp"
                     android:ellipsize="end"
                     android:maxLines="1"
                     android:text="未连接"
@@ -54,7 +54,7 @@
                 android:maxLines="1"
                 android:text="Wisp"
                 android:textColor="@color/widget_mid"
-                android:textSize="12sp" />
+                android:textSize="11.5sp" />
         </LinearLayout>
 
         <TextView
@@ -64,73 +64,112 @@
             android:layout_marginStart="10dp"
             android:background="@drawable/widget_pill_accent"
             android:gravity="center"
-            android:minWidth="74dp"
+            android:minWidth="72dp"
             android:paddingStart="14dp"
             android:paddingEnd="14dp"
             android:text="启动"
             android:textColor="@color/widget_on_accent"
-            android:textSize="13sp"
+            android:textSize="12.5sp"
             android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- Middle telemetry row: live download / upload rates -->
+    <!-- Middle recessed rate tiles (matches Wisp 2.1 dual speed cards) -->
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_marginTop="10dp"
-        android:layout_weight="1"
-        android:gravity="center_vertical"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="9dp"
         android:orientation="horizontal">
 
         <TextView
             android:id="@+id/widget_down_rate"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
+            android:layout_height="30dp"
             android:layout_weight="1"
+            android:background="@drawable/widget_tile_bg"
             android:ellipsize="end"
+            android:gravity="center_vertical"
             android:maxLines="1"
+            android:paddingStart="10dp"
+            android:paddingEnd="8dp"
             android:text="↓ 0 B/s"
             android:textColor="@color/widget_accent"
-            android:textSize="14sp"
+            android:textSize="12.5sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/widget_up_rate"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
+            android:layout_height="30dp"
+            android:layout_marginStart="8dp"
             android:layout_weight="1"
+            android:background="@drawable/widget_tile_bg"
             android:ellipsize="end"
+            android:gravity="center_vertical"
             android:maxLines="1"
+            android:paddingStart="10dp"
+            android:paddingEnd="8dp"
             android:text="↑ 0 B/s"
             android:textColor="@color/widget_amber"
-            android:textSize="14sp"
+            android:textSize="12.5sp"
             android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Optional subscription quota progress strip (v2.2.0) -->
+    <LinearLayout
+        android:id="@+id/widget_quota_container"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="7dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <ProgressBar
+            android:id="@+id/widget_quota_bar"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="0dp"
+            android:layout_height="4dp"
+            android:layout_weight="1"
+            android:max="100"
+            android:progress="72"
+            android:progressDrawable="@drawable/widget_quota_progress" />
+
+        <TextView
+            android:id="@+id/widget_quota_label"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:maxLines="1"
+            android:textColor="@color/widget_mid"
+            android:textSize="10.5sp" />
     </LinearLayout>
 
     <!-- Bottom quick action pills -->
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
+        android:layout_height="0dp"
         android:layout_marginTop="8dp"
+        android:layout_weight="1"
+        android:gravity="bottom"
         android:orientation="horizontal">
 
         <TextView
             android:id="@+id/widget_mode_btn"
             android:layout_width="0dp"
-            android:layout_height="32dp"
+            android:layout_height="30dp"
             android:layout_weight="1"
             android:background="@drawable/widget_pill_soft"
             android:gravity="center"
             android:maxLines="1"
             android:text="规则模式"
             android:textColor="@color/widget_accent"
-            android:textSize="12sp"
+            android:textSize="11.5sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/widget_pause_btn"
             android:layout_width="0dp"
-            android:layout_height="32dp"
+            android:layout_height="30dp"
             android:layout_marginStart="8dp"
             android:layout_weight="1"
             android:background="@drawable/widget_pill_neutral"
@@ -138,7 +177,7 @@
             android:maxLines="1"
             android:text="暂停 15 分"
             android:textColor="@color/widget_ink"
-            android:textSize="12sp"
+            android:textSize="11.5sp"
             android:textStyle="bold" />
     </LinearLayout>
 </LinearLayout>

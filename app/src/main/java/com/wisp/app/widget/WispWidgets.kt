@@ -7,10 +7,13 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.VpnService
+import android.view.View
 import android.widget.RemoteViews
 import com.wisp.app.R
 import com.wisp.app.WispApplication
+import com.wisp.app.data.SubscriptionUserinfo
 import com.wisp.app.data.TrafficHistory
+import com.wisp.app.ui.formatTrafficAmount
 import com.wisp.app.service.ConnPhase
 import com.wisp.app.service.ConnectionHealth
 import com.wisp.app.service.Origin
@@ -39,9 +42,12 @@ data class WidgetSnapshot(
     val downRateText: String,
     val upRateText: String,
     val modeLabel: String,
+    val modeShortLabel: String = "规则",
     val pauseLabel: String,
     val canPauseOrResume: Boolean,
     val needsSetup: Boolean,
+    val quotaRemainingPercent: Int? = null,
+    val quotaLabel: String? = null,
 )
 
 object WidgetPresentation {
@@ -53,6 +59,7 @@ object WidgetPresentation {
         upBytesPerSec: Long?,
         today: UsageAmount = UsageAmount(),
         consentRequired: Boolean = false,
+        userinfo: SubscriptionUserinfo? = null,
     ): WidgetSnapshot {
         val live = state.phase == ConnPhase.CONNECTED
         val busy = state.phase == ConnPhase.CONNECTING
@@ -109,10 +116,24 @@ object WidgetPresentation {
             ProxyMode.DIRECT -> "直连模式"
             ProxyMode.RULE -> "规则模式"
         }
+        val modeShortLabel = when (effectiveMode) {
+            ProxyMode.GLOBAL -> "全局"
+            ProxyMode.DIRECT -> "直连"
+            ProxyMode.RULE -> "规则"
+        }
         val pauseLabel = when {
             paused -> "取消暂停"
             live -> "暂停 15 分"
             else -> "打开应用"
+        }
+        val quotaPct: Int?
+        val quotaText: String?
+        if (userinfo?.hasQuota == true && userinfo.total != null && userinfo.total > 0L && userinfo.remainingBytes != null) {
+            quotaPct = ((userinfo.remainingBytes!!.toDouble() / userinfo.total.toDouble()) * 100.0).toInt().coerceIn(0, 100)
+            quotaText = "余 ${formatTrafficAmount(userinfo.remainingBytes!!)}"
+        } else {
+            quotaPct = null
+            quotaText = null
         }
         return WidgetSnapshot(
             statusText = status,
@@ -123,9 +144,12 @@ object WidgetPresentation {
             downRateText = downStr,
             upRateText = upStr,
             modeLabel = modeLabel,
+            modeShortLabel = modeShortLabel,
             pauseLabel = pauseLabel,
             canPauseOrResume = live || paused,
             needsSetup = needsSetup,
+            quotaRemainingPercent = quotaPct,
+            quotaLabel = quotaText,
         )
     }
 }
@@ -153,6 +177,7 @@ object WispWidgetUpdater {
     internal fun buildSmallViews(context: Context, snap: WidgetSnapshot): RemoteViews {
         val rv = RemoteViews(context.packageName, R.layout.widget_wisp_small)
         rv.setImageViewResource(R.id.widget_dot, dotRes(snap.dotTone))
+        rv.setTextViewText(R.id.widget_small_mode, snap.modeShortLabel)
         rv.setTextViewText(R.id.widget_status, snap.statusText)
         rv.setTextViewText(R.id.widget_subtitle, snap.subtitleText)
         rv.setTextViewText(R.id.widget_toggle_btn, snap.toggleLabel)
@@ -191,6 +216,13 @@ object WispWidgetUpdater {
         )
         rv.setTextViewText(R.id.widget_down_rate, snap.downRateText)
         rv.setTextViewText(R.id.widget_up_rate, snap.upRateText)
+        if (snap.quotaRemainingPercent != null && !snap.quotaLabel.isNullOrBlank()) {
+            rv.setViewVisibility(R.id.widget_quota_container, View.VISIBLE)
+            rv.setProgressBar(R.id.widget_quota_bar, 100, snap.quotaRemainingPercent, false)
+            rv.setTextViewText(R.id.widget_quota_label, snap.quotaLabel)
+        } else {
+            rv.setViewVisibility(R.id.widget_quota_container, View.GONE)
+        }
         rv.setTextViewText(R.id.widget_mode_btn, snap.modeLabel)
         rv.setTextViewText(R.id.widget_pause_btn, snap.pauseLabel)
 

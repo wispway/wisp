@@ -81,6 +81,7 @@ fun ServicesSection(
     graph: AppGraph,
     config: WispConfig,
     profileId: String,
+    settings: com.wisp.app.data.AppSettings,
     sheets: SheetController,
 ) {
     val c = LocalWispColors.current
@@ -96,7 +97,7 @@ fun ServicesSection(
     val customCount = remember(services) { services.values.count { it.isActive } }
     val pinnedCount = remember(services) { services.values.count { it.pinnedOnHome } }
     var query by rememberSaveable(profileId) { mutableStateOf("") }
-    var filterMode by rememberSaveable(profileId) { mutableIntStateOf(0) } // 0 全部, 1 已自定义, 2 已钉选
+    var filterMode by rememberSaveable(profileId) { mutableIntStateOf(0) } // 0 全部, 1 自定义, 2 已钉选
 
     Column(Modifier.fillMaxWidth()) {
         WispSearchField(
@@ -111,7 +112,7 @@ fun ServicesSection(
         ) {
             ChoiceChip("全部", selected = filterMode == 0, onClick = { filterMode = 0 })
             ChoiceChip(
-                text = if (customCount > 0) "已自定义 $customCount" else "已自定义",
+                text = if (customCount > 0) "自定义 $customCount" else "自定义",
                 selected = filterMode == 1,
                 onClick = { filterMode = 1 },
             )
@@ -127,8 +128,10 @@ fun ServicesSection(
         val categories = catalog.categories()
         var shownAny = false
         categories.forEach { cat ->
+            if (q.isEmpty() && filterMode == 0 && cat in settings.hiddenServiceCategories) return@forEach
             val items = catalog.inCategory(cat).filter { def ->
                 val sp = services[def.id]
+                val passVisibility = q.isNotEmpty() || filterMode != 0 || def.id !in settings.hiddenServiceIds
                 val passFilter = when (filterMode) {
                     1 -> sp?.isActive == true
                     2 -> sp?.pinnedOnHome == true
@@ -139,7 +142,7 @@ fun ServicesSection(
                     def.id.lowercase().contains(q) ||
                     def.domainSuffixes.any { it.contains(q) } ||
                     def.domains.any { it.contains(q) }
-                passFilter && passQuery
+                passVisibility && passFilter && passQuery
             }
             if (items.isEmpty()) return@forEach
             shownAny = true
@@ -222,19 +225,137 @@ fun ServicesSection(
             }
         }
         if (!shownAny) {
+            val allHidden = q.isEmpty() && filterMode == 0 &&
+                (settings.hiddenServiceCategories.isNotEmpty() || settings.hiddenServiceIds.isNotEmpty())
             Panel(padding = PaddingValues(0.dp)) {
-                Text(
-                    when (filterMode) {
-                        1 -> "暂未自定义任何服务分流"
-                        2 -> "暂未钉选任何服务到首页"
-                        else -> "未找到匹配的服务"
-                    },
-                    style = WispType.label,
-                    color = c.mid,
-                    modifier = Modifier.padding(16.dp),
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        when {
+                            allHidden -> "当前已隐藏所有服务分组"
+                            filterMode == 1 -> "暂未自定义任何服务分流"
+                            filterMode == 2 -> "暂未钉选任何服务到首页"
+                            else -> "未找到匹配的服务"
+                        },
+                        style = WispType.label,
+                        color = c.mid,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (allHidden) {
+                        RowAction("编辑显示", onClick = {
+                            sheets.open(SheetSpec("service-visibility") { ctl ->
+                                ServiceVisibilitySheet(graph = graph, settings = settings, controller = ctl)
+                            })
+                        })
+                    }
+                }
             }
         }
+    }
+}
+
+/**
+ * Customizable visibility sheet for `分流 → 服务` (v2.2.0):
+ * Lets users toggle entire service categories (AI 服务, 影音流媒体, etc.) or individual service cards.
+ */
+@Composable
+fun ServiceVisibilitySheet(
+    graph: AppGraph,
+    settings: com.wisp.app.data.AppSettings,
+    controller: SheetController,
+) {
+    val c = LocalWispColors.current
+    val scope = rememberCoroutineScope()
+    val liveSettings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = settings)
+    val policyDataState by graph.policyDataUpdater.state.collectAsStateWithLifecycle()
+    val catalog = remember(policyDataState.version, policyDataState.servicesCount) {
+        BundledServiceCatalog.data
+    }
+    val categories = remember(catalog) { catalog.categories() }
+    var expandedCat by remember { mutableStateOf<String?>(null) }
+
+    SheetHeader(title = "显示服务", controller = controller)
+
+    GroupTitle("服务分组", top = 0.dp, bottom = 6.dp)
+    SheetPanel {
+        categories.forEachIndexed { idx, cat ->
+            if (idx > 0) InsetDivider(16.dp)
+            val catItems = remember(catalog, cat) { catalog.inCategory(cat) }
+            val catVisible = cat !in liveSettings.hiddenServiceCategories
+            val visibleItemCount = catItems.count { it.id !in liveSettings.hiddenServiceIds }
+            val isExpanded = expandedCat == cat
+            Column(Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .rowPressFeedback(onClick = { expandedCat = if (isExpanded) null else cat })
+                        .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(cat, style = WispType.bodyStrong, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            if (catVisible) "已显示 $visibleItemCount/${catItems.size} 项" else "已隐藏",
+                            style = WispType.caption,
+                            color = c.mid,
+                        )
+                    }
+                    Icon(
+                        if (isExpanded) WispIcons.ChevronUp else WispIcons.ChevronDown,
+                        contentDescription = if (isExpanded) "收起" else "展开",
+                        tint = c.mid,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(androidx.compose.foundation.shape.CircleShape)
+                            .rowPressFeedback(
+                                onClick = {
+                                    val next = if (!catVisible) liveSettings.hiddenServiceCategories - cat
+                                    else liveSettings.hiddenServiceCategories + cat
+                                    scope.launch { graph.settingsStore.setHiddenServiceCategories(next) }
+                                },
+                                role = androidx.compose.ui.semantics.Role.Switch,
+                                checked = catVisible,
+                                stateDescription = if (catVisible) "已显示" else "已隐藏",
+                            )
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                    ) {
+                        com.wisp.app.ui.WispToggle(checked = catVisible)
+                    }
+                }
+                if (isExpanded && catVisible) {
+                    catItems.forEach { def ->
+                        InsetDivider(28.dp)
+                        val itemVisible = def.id !in liveSettings.hiddenServiceIds
+                        ToggleRow(
+                            title = def.name,
+                            checked = itemVisible,
+                            onChange = { show ->
+                                val next = if (show) liveSettings.hiddenServiceIds - def.id
+                                else liveSettings.hiddenServiceIds + def.id
+                                scope.launch { graph.settingsStore.setHiddenServiceIds(next) }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (liveSettings.hiddenServiceCategories.isNotEmpty() || liveSettings.hiddenServiceIds.isNotEmpty()) {
+        LaterButton(
+            text = "恢复全部显示",
+            onClick = {
+                scope.launch {
+                    graph.settingsStore.setHiddenServiceCategories(emptySet())
+                    graph.settingsStore.setHiddenServiceIds(emptySet())
+                }
+            },
+        )
     }
 }
 

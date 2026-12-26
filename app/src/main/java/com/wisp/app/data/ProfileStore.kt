@@ -47,6 +47,16 @@ data class ProfileSummary(
     val excludeKeywords: List<String> = emptyList(),
     /** v1.9.0: optional per-subscription request mode (`clash` full vs `base64` raw links). */
     val userAgentMode: String? = null,
+    /** v2.2.0: per-subscription fetch path (`null`/`auto`, `proxy`, `direct`). */
+    val fetchProxyMode: String? = null,
+    /** v2.2.0: optional custom HTTP User-Agent string overriding preset `userAgentMode`. */
+    val customUserAgent: String? = null,
+    /** v2.2.0: filter airport status/traffic/expiry pseudo-nodes by name and preserve as notices. */
+    val stripInfoNodes: Boolean = false,
+    /** v2.2.0: optional regular expression excluding matching node names on refresh. */
+    val excludeRegex: String? = null,
+    /** v2.2.0: ordered node display-name replacement rules applied on refresh. */
+    val renameRules: List<com.wisp.core.parse.NodeRenameRule> = emptyList(),
     /** Provider advice only, never changes the user's update schedule. */
     val suggestedIntervalHours: Int? = null,
 )

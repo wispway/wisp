@@ -1,0 +1,554 @@
+package com.wisp.app.feature.home
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.wisp.app.AppGraph
+import com.wisp.app.data.AppSettings
+import com.wisp.app.data.LanAddressResolver
+import com.wisp.app.data.ProbeOutcome
+import com.wisp.app.feature.proxy.generateQrBitmap
+import com.wisp.app.ui.GroupTitle
+import com.wisp.app.ui.IconTool
+import com.wisp.app.ui.InsetDivider
+import com.wisp.app.ui.LaterButton
+import com.wisp.app.ui.LocalWispColors
+import com.wisp.app.ui.Panel
+import com.wisp.app.ui.RowAction
+import com.wisp.app.ui.SheetController
+import com.wisp.app.ui.SheetHeader
+import com.wisp.app.ui.SheetPanel
+import com.wisp.app.ui.SheetRow
+import com.wisp.app.ui.SheetSpec
+import com.wisp.app.ui.SmallSpinner
+import com.wisp.app.ui.StatusDot
+import com.wisp.app.ui.StatusTone
+import com.wisp.app.ui.ToggleRow
+import com.wisp.app.ui.WispIcons
+import com.wisp.app.ui.WispLatencyBadge
+import com.wisp.app.ui.WispLoadingRow
+import com.wisp.app.ui.WispToggle
+import com.wisp.app.ui.WispType
+import com.wisp.app.ui.rowPressFeedback
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private data class QuickServiceProbe(
+    val id: String,
+    val label: String,
+    val url: String,
+    val acceptAnyHttp: Boolean = false,
+)
+
+private val QUICK_SERVICE_PROBES = listOf(
+    QuickServiceProbe("google", "Google", "https://www.gstatic.com/generate_204"),
+    QuickServiceProbe("github", "GitHub", "https://api.github.com/zen", acceptAnyHttp = true),
+    QuickServiceProbe("openai", "OpenAI", "https://api.openai.com/v1/models", acceptAnyHttp = true),
+    QuickServiceProbe("youtube", "YouTube", "https://www.youtube.com/generate_204"),
+)
+
+private sealed interface QuickProbeResult {
+    data object Idle : QuickProbeResult
+    data object Testing : QuickProbeResult
+    data class Ok(val ms: Int) : QuickProbeResult
+    data object Failed : QuickProbeResult
+}
+
+/**
+ * On-demand Service Status Mini-Card (`常用服务状态`, v2.2.0):
+ * Pure tap-to-probe through the active proxy node (or direct when in Direct mode); zero background polling.
+ */
+@Composable
+internal fun WispServiceProbesCard(
+    graph: AppGraph,
+    live: Boolean,
+    direct: Boolean,
+) {
+    val c = LocalWispColors.current
+    val scope = rememberCoroutineScope()
+    val results = remember { mutableStateMapOf<String, QuickProbeResult>() }
+    var busy by remember { mutableStateOf(false) }
+
+    fun runAll() {
+        if (busy) return
+        val nodeId = if (live && !direct) graph.controller.activeProxyForDiagnostics()?.nodeId else null
+        if (!live && !direct) return
+        busy = true
+        QUICK_SERVICE_PROBES.forEach { results[it.id] = QuickProbeResult.Testing }
+        scope.launch {
+            try {
+                coroutineScope {
+                    QUICK_SERVICE_PROBES.map { target ->
+                        async {
+                            val outcome = if (nodeId != null) {
+                                graph.nodeProbe.fetch(nodeId, target.url, timeoutMs = 4_500L, method = "HEAD", maxBodyBytes = 0)
+                            } else {
+                                graph.nodeProbe.fetchDirect(target.url, timeoutMs = 4_500L, method = "HEAD", maxBodyBytes = 0)
+                            }
+                            val res = when (outcome) {
+                                is ProbeOutcome.Ok -> {
+                                    val okStatus = if (target.acceptAnyHttp) outcome.response.status in 200..499
+                                    else outcome.response.status in 200..399
+                                    if (okStatus) QuickProbeResult.Ok(outcome.response.elapsedMs.toInt().coerceAtLeast(1))
+                                    else QuickProbeResult.Failed
+                                }
+                                is ProbeOutcome.Failed -> QuickProbeResult.Failed
+                            }
+                            results[target.id] = res
+                        }
+                    }.awaitAll()
+                }
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    Panel(padding = PaddingValues(0.dp), shape = RoundedCornerShape(22.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(WispIcons.Globe, contentDescription = null, tint = c.mid, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    "常用服务状态",
+                    style = WispType.bodyStrong.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
+                    color = c.ink,
+                    modifier = Modifier.weight(1f),
+                )
+                if (busy) {
+                    SmallSpinner(size = 14.dp, color = c.accent)
+                } else {
+                    Text(
+                        text = if (live || direct) "一键探活" else "连接后可测",
+                        style = WispType.badge,
+                        color = if (live || direct) c.accent else c.quiet,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (live || direct) c.focus else c.neutralBg)
+                            .then(if (live || direct) Modifier.rowPressFeedback(onClick = ::runAll) else Modifier)
+                            .padding(horizontal = 9.dp, vertical = 3.5.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                QUICK_SERVICE_PROBES.chunked(2).forEach { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        pair.forEach { target ->
+                            val st = results[target.id] ?: QuickProbeResult.Idle
+                            val tileShape = RoundedCornerShape(14.dp)
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(tileShape)
+                                    .background(c.tile)
+                                    .then(if (live || direct) Modifier.rowPressFeedback(onClick = ::runAll) else Modifier)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    target.label,
+                                    style = WispType.label.copy(fontWeight = FontWeight.Medium),
+                                    color = c.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                when (st) {
+                                    QuickProbeResult.Testing -> WispLatencyBadge(delayMs = null, testing = true)
+                                    is QuickProbeResult.Ok -> WispLatencyBadge(delayMs = st.ms)
+                                    QuickProbeResult.Failed -> WispLatencyBadge(delayMs = null, down = true)
+                                    QuickProbeResult.Idle -> Text("—", style = WispType.caption, color = c.quiet)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Quick LAN Proxy Sharing Card (`局域网共享`, v2.2.0):
+ * Shows live LAN IPv4:Port, direct toggle, copy action, and 1-tap QR code sheet for nearby devices.
+ */
+@Composable
+internal fun WispLanShareCard(
+    graph: AppGraph,
+    settings: AppSettings,
+    live: Boolean,
+    sheets: SheetController,
+) {
+    val c = LocalWispColors.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var lanIps by remember { mutableStateOf<List<String>>(emptyList()) }
+    var toggling by remember { mutableStateOf(false) }
+    var copied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(settings.allowLan, live) {
+        lanIps = withContext(Dispatchers.IO) { LanAddressResolver.localIpv4Addresses() }
+    }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1_400)
+            copied = false
+        }
+    }
+
+    val primaryIp = lanIps.firstOrNull()
+    val port = settings.mixedPort
+    val endpointText = primaryIp?.let { "$it:$port" } ?: "未检测到局域网 IP"
+
+    Panel(padding = PaddingValues(0.dp), shape = RoundedCornerShape(22.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(WispIcons.Wifi, contentDescription = null, tint = if (settings.allowLan) c.accent else c.mid, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    "局域网共享",
+                    style = WispType.bodyStrong.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
+                    color = c.ink,
+                    modifier = Modifier.weight(1f),
+                )
+                if (toggling) {
+                    SmallSpinner(size = 15.dp, color = c.accent)
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .rowPressFeedback(
+                                onClick = {
+                                    toggling = true
+                                    scope.launch {
+                                        graph.controller.saveNetworkSettings { it.copy(allowLan = !settings.allowLan) }
+                                        toggling = false
+                                    }
+                                },
+                                role = Role.Switch,
+                                checked = settings.allowLan,
+                                stateDescription = if (settings.allowLan) "已开启" else "已关闭",
+                            )
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                    ) {
+                        WispToggle(checked = settings.allowLan)
+                    }
+                }
+            }
+            Spacer(Modifier.height(9.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(c.tile)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        StatusDot(
+                            tone = when {
+                                settings.allowLan && live && primaryIp != null -> StatusTone.SUCCESS
+                                settings.allowLan -> StatusTone.ACCENT
+                                else -> StatusTone.NEUTRAL
+                            },
+                            size = 6.dp,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            endpointText,
+                            style = WispType.stat.copy(fontSize = 15.sp),
+                            color = if (primaryIp != null) c.ink else c.mid,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        if (settings.allowLan) "HTTP / SOCKS5 混合端口 · $port" else "开启后允许同局域网设备接入",
+                        style = WispType.caption.copy(fontSize = 11.5.sp),
+                        color = c.mid,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (primaryIp != null) {
+                    RowAction(
+                        text = if (copied) "已复制" else "复制",
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            if (runCatching { cm?.setPrimaryClip(ClipData.newPlainText("lan-proxy", endpointText)) }.isSuccess) {
+                                copied = true
+                            }
+                        },
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    IconTool(
+                        icon = WispIcons.QrCode,
+                        label = "局域网二维码",
+                        tint = c.accent,
+                        onClick = {
+                            sheets.open(SheetSpec("lan-share-qr") { ctl ->
+                                LanShareQrSheet(ip = primaryIp, port = port, controller = ctl)
+                            })
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LanShareQrSheet(
+    ip: String,
+    port: Int,
+    controller: SheetController,
+) {
+    val c = LocalWispColors.current
+    val context = LocalContext.current
+    val proxyUri = "http://$ip:$port"
+    var bitmap by remember(proxyUri) { mutableStateOf<Bitmap?>(null) }
+    var copied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(proxyUri) {
+        bitmap = withContext(Dispatchers.Default) { generateQrBitmap(proxyUri, 640) }
+    }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1_400)
+            copied = false
+        }
+    }
+
+    SheetHeader(title = "局域网代理二维码", subtitle = "$ip:$port", controller = controller)
+    SheetPanel {
+        Box(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            val bmp = bitmap
+            if (bmp == null) {
+                WispLoadingRow("正在生成二维码…")
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(216.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color.White)
+                        .border(0.5.dp, c.cardBorder, RoundedCornerShape(18.dp))
+                        .padding(14.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = "局域网代理二维码",
+                        modifier = Modifier.size(188.dp),
+                    )
+                }
+            }
+        }
+        InsetDivider(16.dp)
+        SheetRow(title = "HTTP / SOCKS5 地址", value = ip)
+        InsetDivider(16.dp)
+        SheetRow(title = "端口", value = port.toString())
+    }
+    LaterButton(
+        text = if (copied) "已复制地址" else "复制 $proxyUri",
+        onClick = {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            if (runCatching { cm?.setPrimaryClip(ClipData.newPlainText("lan-proxy-uri", proxyUri)) }.isSuccess) {
+                copied = true
+            }
+        },
+    )
+}
+
+/**
+ * Modular Dashboard Card Reorder & Visibility Editor (`编排首页卡片`, v2.2.0):
+ * Lets users reorder top-level Dashboard cards with up/down controls and toggle individual cards cleanly.
+ */
+@Composable
+fun DashboardLayoutSheet(
+    graph: AppGraph,
+    settings: AppSettings,
+    controller: SheetController,
+) {
+    val c = LocalWispColors.current
+    val scope = rememberCoroutineScope()
+    val liveSettings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = settings)
+    val order = remember(liveSettings.dashboardCardOrder) {
+        AppSettings.normalizeDashboardOrder(liveSettings.dashboardCardOrder)
+    }
+
+    val moduleLabels = remember {
+        mapOf(
+            AppSettings.MODULE_SPEED to "网络速率",
+            AppSettings.MODULE_OUTBOUND to "出站模式",
+            AppSettings.MODULE_BENTO_PRIMARY to "默认代理与配置",
+            AppSettings.MODULE_BENTO_SECONDARY to "连通性测试与今日用量",
+            AppSettings.MODULE_SERVICE_PROBES to "常用服务状态",
+            AppSettings.MODULE_LAN_SHARE to "局域网共享",
+            AppSettings.MODULE_PINNED_SERVICES to "首页快捷服务",
+        )
+    }
+
+    fun move(index: Int, delta: Int) {
+        val target = index + delta
+        if (index !in order.indices || target !in order.indices) return
+        val next = order.toMutableList()
+        val item = next.removeAt(index)
+        next.add(target, item)
+        scope.launch { graph.settingsStore.setDashboardCardOrder(next) }
+    }
+
+    SheetHeader(title = "编排首页卡片", controller = controller)
+
+    GroupTitle("模块顺序与显示", top = 0.dp, bottom = 6.dp)
+    SheetPanel {
+        order.forEachIndexed { idx, key ->
+            if (idx > 0) InsetDivider(16.dp)
+            val visible = key !in liveSettings.hiddenDashboardCards
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    moduleLabels[key] ?: key,
+                    style = WispType.bodyStrong,
+                    color = if (visible) c.ink else c.mid,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                IconTool(
+                    icon = WispIcons.Up,
+                    label = "上移",
+                    enabled = idx > 0,
+                    tint = if (idx > 0) c.mid else c.quiet.copy(alpha = 0.35f),
+                    onClick = { move(idx, -1) },
+                )
+                IconTool(
+                    icon = WispIcons.Down,
+                    label = "下移",
+                    enabled = idx < order.lastIndex,
+                    tint = if (idx < order.lastIndex) c.mid else c.quiet.copy(alpha = 0.35f),
+                    onClick = { move(idx, 1) },
+                )
+                Spacer(Modifier.width(4.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .rowPressFeedback(
+                            onClick = {
+                                val next = if (!visible) liveSettings.hiddenDashboardCards - key
+                                else liveSettings.hiddenDashboardCards + key
+                                scope.launch { graph.settingsStore.setHiddenDashboardCards(next) }
+                            },
+                            role = Role.Switch,
+                            checked = visible,
+                            stateDescription = if (visible) "已显示" else "已隐藏",
+                        )
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                ) {
+                    WispToggle(checked = visible)
+                }
+            }
+        }
+    }
+
+    GroupTitle("细节显示", top = 14.dp, bottom = 6.dp)
+    val detailToggles = listOf(
+        AppSettings.CARD_HERO_EGRESS to "首页出口信息",
+        AppSettings.CARD_PROFILE to "当前配置卡片",
+        AppSettings.CARD_CONNECTIVITY to "连通性测试卡片",
+        AppSettings.CARD_USAGE to "今日用量卡片",
+        AppSettings.CARD_LAST_SESSION to "待机上次会话",
+    )
+    SheetPanel {
+        detailToggles.forEachIndexed { idx, (key, label) ->
+            if (idx > 0) InsetDivider(16.dp)
+            val visible = key !in liveSettings.hiddenDashboardCards
+            ToggleRow(
+                title = label,
+                checked = visible,
+                onChange = { show ->
+                    val next = if (show) liveSettings.hiddenDashboardCards - key
+                    else liveSettings.hiddenDashboardCards + key
+                    scope.launch { graph.settingsStore.setHiddenDashboardCards(next) }
+                },
+            )
+        }
+    }
+
+    val isCustom = order != AppSettings.DEFAULT_DASHBOARD_ORDER || liveSettings.hiddenDashboardCards.isNotEmpty()
+    if (isCustom) {
+        LaterButton(
+            text = "恢复默认布局",
+            onClick = {
+                scope.launch {
+                    graph.settingsStore.setDashboardCardOrder(AppSettings.DEFAULT_DASHBOARD_ORDER)
+                    graph.settingsStore.setHiddenDashboardCards(emptySet())
+                }
+            },
+        )
+    }
+}

@@ -76,6 +76,9 @@ object ProfileParser {
         sourceUrl: String? = null,
         externalProviders: Map<String, String> = emptyMap(),
         excludeKeywords: List<String> = emptyList(),
+        stripInfoNodes: Boolean = false,
+        excludeRegex: String? = null,
+        renameRules: List<NodeRenameRule> = emptyList(),
     ): ParseOutcome {
         if (text.isBlank()) {
             return ParseOutcome.fail(
@@ -85,16 +88,45 @@ object ProfileParser {
         val input = text.trim().removePrefix("\uFEFF").trimStart()
         return when (detect(input)) {
             Format.WISP_JSON -> WispJsonImporter.parse(
-                input, ImportContext(profileId, name, updatedAt, ProfileSource(SourceKind.WISP, null), excludeKeywords = excludeKeywords),
+                input,
+                ImportContext(
+                    profileId, name, updatedAt, ProfileSource(SourceKind.WISP, null),
+                    excludeKeywords = excludeKeywords,
+                    stripInfoNodes = stripInfoNodes,
+                    excludeRegex = excludeRegex,
+                    renameRules = renameRules,
+                ),
             )
             Format.SING_BOX_JSON -> SingBoxJsonImporter.parse(
-                input, ImportContext(profileId, name, updatedAt, ProfileSource(SourceKind.SING_BOX, sourceUrl), excludeKeywords = excludeKeywords),
+                input,
+                ImportContext(
+                    profileId, name, updatedAt, ProfileSource(SourceKind.SING_BOX, sourceUrl),
+                    excludeKeywords = excludeKeywords,
+                    stripInfoNodes = stripInfoNodes,
+                    excludeRegex = excludeRegex,
+                    renameRules = renameRules,
+                ),
             )
             Format.CLASH_YAML -> ClashImporter.parse(
-                input, ImportContext(profileId, name, updatedAt, ProfileSource(SourceKind.CLASH, sourceUrl), externalProviders, excludeKeywords),
+                input,
+                ImportContext(
+                    profileId, name, updatedAt, ProfileSource(SourceKind.CLASH, sourceUrl),
+                    externalProviders,
+                    excludeKeywords = excludeKeywords,
+                    stripInfoNodes = stripInfoNodes,
+                    excludeRegex = excludeRegex,
+                    renameRules = renameRules,
+                ),
             )
             Format.SHARE_LINKS -> ShareLinkImporter.parse(
-                input, ImportContext(profileId, name, updatedAt, ProfileSource(SourceKind.SHARE_LINKS, sourceUrl), excludeKeywords = excludeKeywords),
+                input,
+                ImportContext(
+                    profileId, name, updatedAt, ProfileSource(SourceKind.SHARE_LINKS, sourceUrl),
+                    excludeKeywords = excludeKeywords,
+                    stripInfoNodes = stripInfoNodes,
+                    excludeRegex = excludeRegex,
+                    renameRules = renameRules,
+                ),
             )
         }
     }

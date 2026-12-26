@@ -415,163 +415,203 @@ fun HomeScreen(
                 )
             }
 
-            // ---- 2. Dual-Sparkline Network Speed Card
-            Spacer(Modifier.height(12.dp))
-            WispNetworkSpeedCard(
-                traffic = traffic,
-                todayUsage = usage.day,
-                live = live,
-                connections = connTotal,
-                onOpenActivity = { onOpenConnections(if (live) 0 else 1) },
-            )
-
-            // ---- 3. Tactile 3-Button Outbound Mode Card
-            Spacer(Modifier.height(12.dp))
-            WispOutboundModeCard(
-                activeMode = activeMode,
-                schemeBadge = if (activeMode == ProxyMode.RULE || state.activeSceneName != null || previewMatch?.sceneName != null) schemeLabel else null,
-                onSelectMode = { target ->
-                    if (target != state.mode) graph.controller.setMode(target)
-                },
-                onOpenScheme = {
-                    if (activeMode == ProxyMode.RULE && state.activeSceneName == null) {
-                        sheets.open(SheetSpec("home-scheme") { ctl ->
-                            SchemeSheet(
-                                current = currentScheme,
-                                reload = live,
-                                onSelect = { chosen ->
-                                    ctl.close()
-                                    graph.controller.setScheme(config.id, chosen)
-                                },
-                                controller = ctl,
-                            )
-                        })
-                    } else {
-                        sheets.open(SheetSpec("home-route") { ctl -> RoutingSheet(graph, config.id, ctl) })
-                    }
-                },
-            )
-
-            // ---- 4. Modular 2-Column Bento Telemetry & Control Grid
+            // ---- 2..N. Reorderable Modular Dashboard Sections (v2.2.0)
+            val orderedModules = remember(settings.dashboardCardOrder) {
+                AppSettings.normalizeDashboardOrder(settings.dashboardCardOrder)
+            }
             val showProfileCard = AppSettings.CARD_PROFILE !in hiddenCards
             val showConnCard = AppSettings.CARD_CONNECTIVITY !in hiddenCards
             val showUsageCard = AppSettings.CARD_USAGE !in hiddenCards
 
-            Spacer(Modifier.height(12.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                DefaultProxyBentoCard(
-                    label = view.label,
-                    subtitle = if (favCount > 0) "已收藏 $favCount 个" else (if (view.isAuto) "自动优选" else "默认出口"),
-                    speedState = selectedSpeed,
-                    onClick = {
-                        if (view.canQuickPick || view.singleNodeId != null) onPickDefault() else onOpenProxy(view.complex)
-                    },
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
-                )
-                if (showProfileCard) {
-                    ProfileStatusBentoCard(
-                        summary = summary,
-                        config = config,
-                        update = summary?.let { state.updates[it.id] },
-                        onClick = ::openQuickProfiles,
-                        onRefresh = { summary?.let { graph.controller.updateProfileFromUi(it.id) } },
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                    )
-                }
-            }
-
-            if (showConnCard || showUsageCard) {
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    if (showConnCard) {
-                        ConnectivityBentoCard(
-                            connectivity = connectivity,
-                            latencyVisible = live && nodeId != null,
-                            onTestAll = { graph.connectivityTester.testAll() },
-                            onOpenDetails = {
-                                sheets.open(SheetSpec("home-connectivity", scrollsOwnContent = true) { ctl ->
-                                    ConnectivityDetailSheet(graph, ctl)
-                                })
+            orderedModules.forEach { moduleKey ->
+                if (moduleKey in hiddenCards) return@forEach
+                when (moduleKey) {
+                    AppSettings.MODULE_SPEED -> {
+                        Spacer(Modifier.height(12.dp))
+                        WispNetworkSpeedCard(
+                            traffic = traffic,
+                            todayUsage = usage.day,
+                            live = live,
+                            connections = connTotal,
+                            onOpenActivity = { onOpenConnections(if (live) 0 else 2) },
+                        )
+                    }
+                    AppSettings.MODULE_OUTBOUND -> {
+                        Spacer(Modifier.height(12.dp))
+                        WispOutboundModeCard(
+                            activeMode = activeMode,
+                            schemeBadge = if (activeMode == ProxyMode.RULE || state.activeSceneName != null || previewMatch?.sceneName != null) schemeLabel else null,
+                            onSelectMode = { target ->
+                                if (target != state.mode) graph.controller.setMode(target)
                             },
-                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                            onOpenScheme = {
+                                if (activeMode == ProxyMode.RULE && state.activeSceneName == null) {
+                                    sheets.open(SheetSpec("home-scheme") { ctl ->
+                                        SchemeSheet(
+                                            current = currentScheme,
+                                            reload = live,
+                                            onSelect = { chosen ->
+                                                ctl.close()
+                                                graph.controller.setScheme(config.id, chosen)
+                                            },
+                                            controller = ctl,
+                                        )
+                                    })
+                                } else {
+                                    sheets.open(SheetSpec("home-route") { ctl -> RoutingSheet(graph, config.id, ctl) })
+                                }
+                            },
                         )
                     }
-                    if (showUsageCard) {
-                        TodayUsageBentoCard(
-                            today = usage.day,
-                            onClick = { onOpenConnections(1) },
-                            modifier = Modifier.weight(1f).fillMaxHeight(),
-                        )
-                    }
-                }
-            }
-
-            // ---- 5. Pinned Services Mini-Grid (up to 4 services)
-            if (AppSettings.CARD_PINNED_SERVICES !in hiddenCards && pinnedServices.isNotEmpty()) {
-                GroupTitle("快捷服务", top = 14.dp, bottom = 6.dp)
-                val attachedRefs = policyState.policyFor(config.id).attachedNodes
-                val rows = pinnedServices.chunked(2)
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    rows.forEach { pair ->
+                    AppSettings.MODULE_BENTO_PRIMARY -> {
+                        Spacer(Modifier.height(12.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            pair.forEach { (def, sp) ->
-                                val targetLbl = if (sp.isActive) {
-                                    com.wisp.app.feature.proxy.policyTargetLabel(
-                                        config, sp.target, attachedRefs, policyState.customGroups, policyState.proxyChains,
-                                    )
-                                } else "跟随规则"
-                                Panel(
+                            DefaultProxyBentoCard(
+                                label = view.label,
+                                subtitle = if (favCount > 0) "已收藏 $favCount 个" else (if (view.isAuto) "自动优选" else "默认出口"),
+                                speedState = selectedSpeed,
+                                onClick = {
+                                    if (view.canQuickPick || view.singleNodeId != null) onPickDefault() else onOpenProxy(view.complex)
+                                },
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                            )
+                            if (showProfileCard) {
+                                ProfileStatusBentoCard(
+                                    summary = summary,
+                                    config = config,
+                                    update = summary?.let { state.updates[it.id] },
+                                    onClick = ::openQuickProfiles,
+                                    onRefresh = { summary?.let { graph.controller.updateProfileFromUi(it.id) } },
                                     modifier = Modifier.weight(1f).fillMaxHeight(),
-                                    padding = PaddingValues(0.dp),
-                                ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .fillMaxHeight()
-                                            .rowPressFeedback(onClick = {
-                                                sheets.open(SheetSpec("home-service-${def.id}") { ctl ->
-                                                    com.wisp.app.feature.proxy.ServiceDetailSheet(
-                                                        graph = graph,
-                                                        profileId = config.id,
-                                                        config = config,
-                                                        def = def,
-                                                        controller = ctl,
-                                                    )
-                                                })
+                                )
+                            }
+                        }
+                    }
+                    AppSettings.MODULE_BENTO_SECONDARY -> {
+                        if (showConnCard || showUsageCard) {
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                if (showConnCard) {
+                                    ConnectivityBentoCard(
+                                        connectivity = connectivity,
+                                        latencyVisible = live && nodeId != null,
+                                        onTestAll = { graph.connectivityTester.testAll() },
+                                        onOpenDetails = {
+                                            sheets.open(SheetSpec("home-connectivity", scrollsOwnContent = true) { ctl ->
+                                                ConnectivityDetailSheet(graph, ctl)
                                             })
-                                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                                        verticalArrangement = Arrangement.SpaceBetween,
+                                        },
+                                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                                    )
+                                }
+                                if (showUsageCard) {
+                                    TodayUsageBentoCard(
+                                        today = usage.day,
+                                        onClick = { onOpenConnections(2) },
+                                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    AppSettings.MODULE_SERVICE_PROBES -> {
+                        Spacer(Modifier.height(12.dp))
+                        WispServiceProbesCard(graph = graph, live = live, direct = direct)
+                    }
+                    AppSettings.MODULE_LAN_SHARE -> {
+                        Spacer(Modifier.height(12.dp))
+                        WispLanShareCard(graph = graph, settings = settings, live = live, sheets = sheets)
+                    }
+                    AppSettings.MODULE_PINNED_SERVICES -> {
+                        if (pinnedServices.isNotEmpty()) {
+                            GroupTitle("快捷服务", top = 14.dp, bottom = 6.dp)
+                            val attachedRefs = policyState.policyFor(config.id).attachedNodes
+                            val rows = pinnedServices.chunked(2)
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                rows.forEach { pair ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
-                                        Text(
-                                            def.name,
-                                            style = WispType.bodyStrong,
-                                            color = c.ink,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Spacer(Modifier.height(6.dp))
-                                        Text(
-                                            targetLbl,
-                                            style = WispType.caption.copy(fontWeight = FontWeight.Medium),
-                                            color = if (sp.isActive) c.accent else c.mid,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                                        pair.forEach { (def, sp) ->
+                                            val targetLbl = if (sp.isActive) {
+                                                com.wisp.app.feature.proxy.policyTargetLabel(
+                                                    config, sp.target, attachedRefs, policyState.customGroups, policyState.proxyChains,
+                                                )
+                                            } else "跟随规则"
+                                            Panel(
+                                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                                                padding = PaddingValues(0.dp),
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .fillMaxHeight()
+                                                        .rowPressFeedback(onClick = {
+                                                            sheets.open(SheetSpec("home-service-${def.id}") { ctl ->
+                                                                com.wisp.app.feature.proxy.ServiceDetailSheet(
+                                                                    graph = graph,
+                                                                    profileId = config.id,
+                                                                    config = config,
+                                                                    def = def,
+                                                                    controller = ctl,
+                                                                )
+                                                            })
+                                                        })
+                                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                                    verticalArrangement = Arrangement.SpaceBetween,
+                                                ) {
+                                                    Text(
+                                                        def.name,
+                                                        style = WispType.bodyStrong,
+                                                        color = c.ink,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    Spacer(Modifier.height(6.dp))
+                                                    Text(
+                                                        targetLbl,
+                                                        style = WispType.caption.copy(fontWeight = FontWeight.Medium),
+                                                        color = if (sp.isActive) c.accent else c.mid,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (pair.size == 1) Spacer(Modifier.weight(1f))
                                     }
                                 }
                             }
-                            if (pair.size == 1) Spacer(Modifier.weight(1f))
                         }
                     }
+                }
+            }
+
+            // Subtle bottom dashboard layout editor button (keeps top app bar pure & uncluttered)
+            Spacer(Modifier.height(14.dp))
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(c.neutralBg)
+                        .rowPressFeedback(onClick = {
+                            sheets.open(SheetSpec("dashboard-layout-editor") { ctl ->
+                                DashboardLayoutSheet(graph = graph, settings = settings, controller = ctl)
+                            })
+                        })
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(WispIcons.Edit, contentDescription = null, tint = c.mid, modifier = Modifier.size(13.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("编排首页卡片", style = WispType.caption.copy(fontWeight = FontWeight.Medium), color = c.mid)
                 }
             }
         }
