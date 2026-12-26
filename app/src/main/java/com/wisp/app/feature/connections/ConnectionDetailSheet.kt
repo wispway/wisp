@@ -230,19 +230,8 @@ internal fun FlowSheet(
             title = "实际出口",
             trailing = { StatusPill(route, exitTone) },
         )
-        val hitChainId = remember(current.chain, state.activeProxyChains) {
-            current.chain.firstOrNull { tag -> state.activeProxyChains.byId(tag) != null }
-        }
-        val connTopo = remember(config, hitChainId, state.activeCustomGroups, state.activeProxyChains, state.groups) {
-            if (config == null || hitChainId == null) null
-            else com.wisp.core.policy.RouteTopologyResolver.resolve(
-                config = config,
-                target = com.wisp.core.policy.PolicyTarget.chain(hitChainId),
-                customGroups = state.activeCustomGroups,
-                proxyChains = state.activeProxyChains,
-                kernelSelected = state.groups.associate { it.tag to it.selected },
-                requireLive = true,
-            )
+        val connTopo = remember(config, current.outbound, current.chain, state.activeProxyChains) {
+            recordedChainTopology(config, current, state.activeProxyChains)
         }
         if (connTopo != null && connTopo.hops.size > 1) {
             InsetDivider(16.dp)

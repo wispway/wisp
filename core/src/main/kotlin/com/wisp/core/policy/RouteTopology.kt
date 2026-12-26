@@ -22,6 +22,7 @@ data class TopologyHop(
     val subLabel: String? = null,
     val isLive: Boolean = false,
     val warning: Boolean = false,
+    val outboundTag: String? = null,
 )
 
 data class RouteTopology(
@@ -99,21 +100,18 @@ object RouteTopologyResolver {
             return saved to false
         }
 
-        fun resolveLeafLabel(tag: String, seen: MutableSet<String>): Pair<String, Boolean> {
+        fun resolveRelay(tag: String, seen: MutableSet<String>): TopologyHop {
             var cur: String? = tag
-            var live = false
-            var steps = 0
-            while (cur != null && steps < 12 && seen.add(cur)) {
-                nodesById[cur]?.let { return it.name to live }
+            var live = requireLive
+            while (cur != null && seen.add(cur)) {
+                nodesById[cur]?.let { return TopologyHop(HopRole.RELAY_FRONT, it.name, isLive = live, outboundTag = it.id) }
                 val g = groupsById[cur] ?: break
                 val (next, usedLive) = pickMember(g.id, g.type, g.members)
-                if (next == null) return g.name to false
-                if (next == Targets.DIRECT) return "直连" to usedLive
+                if (next == null) return TopologyHop(HopRole.RELAY_FRONT, g.name)
                 live = usedLive
                 cur = next
-                steps++
             }
-            return (nodesById[tag]?.name ?: groupsById[tag]?.name ?: tag) to live
+            return TopologyHop(HopRole.RELAY_FRONT, groupsById[tag]?.name ?: tag)
         }
 
         val seen = HashSet<String>()
@@ -131,22 +129,19 @@ object RouteTopologyResolver {
                         isLive = false,
                         warning = true,
                     )
-                    return RouteTopology(hops, isLive = anyLive)
+                    return RouteTopology(hops, isLive = false)
                 }
                 hops += TopologyHop(HopRole.CHAIN, chain.def.name, isLive = requireLive)
                 // Expand front relay hop
-                val fTag = chain.frontTag
-                if (fTag != null) {
-                    val (frontLeafName, frontLive) = resolveLeafLabel(fTag, HashSet(seen))
-                    val sub = if (chain.frontIsGroup && frontLeafName != chain.frontLabel) chain.frontLabel else null
-                    if (frontLive) anyLive = true
-                    hops += TopologyHop(HopRole.RELAY_FRONT, frontLeafName, subLabel = sub, isLive = frontLive)
+                val front = chain.frontTag?.let { resolveRelay(it, HashSet(seen)) }
+                if (front != null) {
+                    val sub = chain.frontLabel.takeIf { chain.frontIsGroup && front.label != it }
+                    hops += front.copy(subLabel = sub)
                 }
                 // Expand landing exit hop
                 if (chain.exitIsGroup && chain.exitGroup != null) {
                     val eg = chain.exitGroup
                     val (picked, exitLive) = pickMember(eg.id, eg.type, eg.members)
-                    if (exitLive) anyLive = true
                     val pickedNode = picked?.let { tag -> chain.exitNodes.firstOrNull { it.outboundTag == tag } }
                     if (pickedNode != null) {
                         hops += TopologyHop(
@@ -155,20 +150,21 @@ object RouteTopologyResolver {
                             subLabel = chain.def.exit.cachedLabel.takeIf { it.isNotBlank() && it != pickedNode.node.name },
                             isLive = exitLive,
                         )
-                        return RouteTopology(hops, isLive = anyLive, leafNodeId = pickedNode.outboundTag, leafNodeName = pickedNode.node.name)
+                        return RouteTopology(hops, isLive = front?.isLive == true && exitLive, leafNodeId = pickedNode.outboundTag, leafNodeName = pickedNode.node.name)
                     } else {
                         hops += TopologyHop(HopRole.EXIT_NODE, chain.def.exit.cachedLabel.ifBlank { chain.def.name }, isLive = false)
-                        return RouteTopology(hops, isLive = anyLive, leafNodeId = null, leafNodeName = null)
+                        return RouteTopology(hops, isLive = false)
                     }
                 } else {
                     val exitNode = chain.exitNodes.singleOrNull()
                     if (exitNode != null) {
-                        val exitName = chain.def.exit.cachedLabel.takeIf { it.isNotBlank() } ?: exitNode.node.name
-                        hops += TopologyHop(HopRole.EXIT_NODE, exitName, isLive = anyLive || requireLive)
-                        return RouteTopology(hops, isLive = anyLive || requireLive, leafNodeId = exitNode.outboundTag, leafNodeName = exitName)
+                        val exitName = exitNode.node.name
+                        val live = front?.isLive == true
+                        hops += TopologyHop(HopRole.EXIT_NODE, exitName, isLive = live)
+                        return RouteTopology(hops, isLive = live, leafNodeId = exitNode.outboundTag, leafNodeName = exitName)
                     }
                 }
-                return RouteTopology(hops, isLive = anyLive)
+                return RouteTopology(hops, isLive = false)
             }
 
             val node = nodesById[current]
@@ -187,6 +183,6 @@ object RouteTopologyResolver {
             current = next
             depth++
         }
-        return RouteTopology(hops, isLive = anyLive)
+        return RouteTopology(hops, isLive = false)
     }
 }

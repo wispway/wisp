@@ -15,9 +15,16 @@ import com.wisp.core.model.Group
 import com.wisp.core.model.GroupType
 import com.wisp.core.model.Node
 import com.wisp.core.model.WispConfig
+import com.wisp.core.policy.ChainHop
+import com.wisp.core.policy.ChainHopKind
 import com.wisp.core.policy.CustomGroupDef
 import com.wisp.core.policy.CustomGroupResolver
 import com.wisp.core.policy.CustomGroupStrategy
+import com.wisp.core.policy.CustomNodeFilter
+import com.wisp.core.policy.CustomNodeRef
+import com.wisp.core.policy.ProxyChainDef
+import com.wisp.core.policy.ProxyChainResolver
+import com.wisp.core.policy.SmartPreference
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -467,5 +474,34 @@ class GroupSelectionTest {
         advanceTimeBy(1_500); runCurrent()
         assertEquals(listOf("a", "b", "c"), probe.calls.sorted())
         assertEquals(setOf("g", "h"), coord.uiStates.value.keys)
+    }
+
+    @Test
+    fun smartServiceExclusionAndPreferenceAlsoApplyToDetouredExits() = runTest {
+        val cfg = config(listOf(node("a"), node("b"), node("relay")), emptyList(), "relay")
+        val smart = CustomGroupDef("cg_exit", "Exit", strategy = CustomGroupStrategy.SMART,
+            filter = CustomNodeFilter(excludeKeywords = listOf("relay")), probeServiceId = "github",
+            smartPreference = SmartPreference.THROUGHPUT)
+        val resolved = CustomGroupResolver.resolve(cfg.id, cfg, listOf(smart), emptyMap())
+        val chain = ProxyChainDef("pc_ab", "AB", ChainHop(node = CustomNodeRef(cfg.id, "relay")),
+            ChainHop(ChainHopKind.CUSTOM_GROUP, groupId = smart.id))
+        val chains = ProxyChainResolver.resolve(cfg.id, cfg, listOf(chain), resolved, emptyMap())
+        val host = FakeGroupHost(GroupSelectionCoordinator.GroupSession(1L, cfg.id, ProxyMode.RULE, cfg,
+            emptyList(), emptyMap(), resolved, chains))
+        val scores = mutableListOf<String>()
+        val coord = GroupSelectionCoordinator(backgroundScope, { emptyMap() }, FakeProbeClient(), host,
+            clock = { testScheduler.currentTime }, smartScoreWithPref = { member, _, service, pref ->
+                scores += "${member.sourceNodeId}:$service:$pref"
+                if (member.sourceNodeId == "a") null else 1.0
+            })
+        coord.start()
+        coord.notifySessionChanged()
+        advanceTimeBy(2000)
+        coord.triggerImmediateCheck()
+        advanceTimeBy(2000)
+        assertEquals("b", host.kernelSelected[smart.id])
+        assertEquals(chains.chains.single().exitNodes.last().outboundTag, host.kernelSelected[chain.id])
+        assertEquals(4, scores.count { it == "b:github:throughput" })
+        coord.stop()
     }
 }

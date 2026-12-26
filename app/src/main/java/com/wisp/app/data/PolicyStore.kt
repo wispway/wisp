@@ -10,6 +10,7 @@ import com.wisp.core.policy.CustomRuleSet
 import com.wisp.core.policy.ProxyChainDef
 import com.wisp.core.policy.ServicePolicy
 import com.wisp.core.policy.PersonalRule
+import com.wisp.core.policy.PolicyImportApplication
 import com.wisp.core.policy.PolicyScope
 import com.wisp.core.policy.PolicyTargets
 import com.wisp.core.policy.ProfilePolicy
@@ -48,6 +49,21 @@ data class PolicyState(
 
     fun activeServicePolicies(profileId: String): List<ServicePolicy> =
         servicePoliciesFor(profileId).values.filter { it.isActive }.sortedBy { it.serviceId }
+
+    /** The restore preview and the transaction must compare exactly the same candidate. */
+    internal fun withImport(applied: PolicyImportApplication, profileId: String?): PolicyState {
+        val profile = applied.nextProfile
+        return copy(
+            global = applied.nextGlobal,
+            profiles = if (profile != null && profileId != null && profile != policyFor(profileId)) {
+                profiles + (profileId to profile)
+            } else profiles,
+            adSettings = applied.nextAdSettings,
+            customGroups = applied.nextCustomGroups ?: customGroups,
+            servicePolicies = applied.nextServicePolicies ?: servicePolicies,
+            proxyChains = applied.nextProxyChains ?: proxyChains,
+        )
+    }
 
     internal fun withService(profileId: String, policy: ServicePolicy): PolicyState {
         val key = policy.serviceId

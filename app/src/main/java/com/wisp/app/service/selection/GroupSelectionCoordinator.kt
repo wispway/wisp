@@ -270,7 +270,9 @@ class GroupSelectionCoordinator(
         }.associateBy { it.def.id }
         val chainExitGroups = session.proxyChains.chains.filter { ch ->
             ch.available && ch.exitIsGroup && ch.exitGroup != null &&
-                ch.exitGroup!!.type == GroupType.SELECT && ch.exitGroup!!.members.size >= 2
+                ch.exitGroup!!.type == GroupType.SELECT && ch.exitGroup!!.members.size >= 2 &&
+                ch.def.exit.groupId?.let { session.customGroups.byId(it)?.def?.strategy } in
+                    setOf(CustomGroupStrategy.SMART, CustomGroupStrategy.FALLBACK)
         }.associateBy { it.def.id }
         val managed = custom.values.map { it.compiledGroup } +
             chainExitGroups.values.mapNotNull { it.exitGroup } +
@@ -301,7 +303,17 @@ class GroupSelectionCoordinator(
         val due = managed.filter { (nextRoundAt[it.id] ?: 0L) <= now }
         if (due.isEmpty()) return
 
-        val membersByTag = session.customGroups.groups.asSequence().flatMap { it.members }.associateBy { it.outboundTag }
+        val membersByTag = session.customGroups.groups.flatMap { it.members }.associateByTo(mutableMapOf()) { it.outboundTag }
+        // Detoured clones have their own probe tags but share the source node's service and throughput data.
+        for (chain in chainExitGroups.values) {
+            val source = session.customGroups.byId(chain.def.exit.groupId.orEmpty()) ?: continue
+            for (exit in chain.exitNodes) {
+                val member = source.members.firstOrNull {
+                    it.sourceProfileId == exit.sourceProfileId && it.sourceNodeId == exit.sourceNodeId
+                } ?: continue
+                membersByTag[exit.outboundTag] = member
+            }
+        }
         val roundResults = mutableMapOf<String, Int?>()
         for (group in due) {
             if (!isSessionCurrent(gen, session.epoch, session.profileId)) return
@@ -358,7 +370,7 @@ class GroupSelectionCoordinator(
 
             roundResults.putAll(results)
             val latest = host.activeSession() ?: return
-            if (cg != null && (latest.customGroups != session.customGroups ||
+            if (managedCustom && (latest.customGroups != session.customGroups || latest.proxyChains != session.proxyChains ||
                     latest.kernelGroups.firstOrNull { it.tag == group.id }?.selected !=
                         session.kernelGroups.firstOrNull { it.tag == group.id }?.selected ||
                     leaves.any { (tag, leaf) -> latest.leaf(tag) != leaf })) {
@@ -377,7 +389,9 @@ class GroupSelectionCoordinator(
                         val latency = delays[tag] ?: continue
                         val member = membersByTag[leaf]
                         val sc = if (member != null) {
-                            smartScoreWithPref?.invoke(member, latency, service, pref) ?: smartScore(member, latency, service)
+                            // A null score means the service is unavailable, not that the scorer is missing.
+                            if (smartScoreWithPref != null) smartScoreWithPref.invoke(member, latency, service, pref)
+                            else smartScore(member, latency, service)
                         } else {
                             SmartNodeScorer.score(
                                 NodePerformanceSnapshot(session.profileId, tag, avgLatencyMs = latency),

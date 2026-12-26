@@ -460,6 +460,15 @@ object PolicyEngine {
                         )
                         continue
                     }
+                    if (!appRoutingSupported && condition is PolicyCondition.Composite &&
+                        CompositeRuleHelper.containsAppPredicate(condition.group)
+                    ) {
+                        warnings += Diagnostic(
+                            Codes.W_POLICY_TARGET_FALLBACK, "policy.original.${rule.id}",
+                            "当前系统版本不支持原配置规则「${condition.summary}」中的应用条件，已跳过",
+                        )
+                        continue
+                    }
                     val resolved = resolve(rule.target, "原配置 ${rule.type} ${rule.value.orEmpty()}".trim())
                     entries += PolicyEntry(
                         layer = PolicyLayer.ORIGINAL,

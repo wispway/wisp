@@ -108,9 +108,9 @@ internal suspend fun AppGraph.runSiteDiagnosis(
             kernelGroups = live.kernelGroups,
             appPackage = appPackage,
             attachedNodes = live.attachedNodes,
-            customGroups = controller.state.value.activeCustomGroups,
+            customGroups = live.customGroups,
             servicePolicies = policyState.activeServicePolicies(targetProfileId),
-            proxyChains = controller.state.value.activeProxyChains,
+            proxyChains = live.proxyChains,
         )
     } else {
         val preview = controller.computePreviewFor(targetProfileId) ?: return null
@@ -172,8 +172,7 @@ internal suspend fun AppGraph.runSiteDiagnosis(
     checkRouting()
     if (useLive) {
         val groups = controller.activeRoutingContext()?.kernelGroups.orEmpty()
-        val chain = SiteDiagnostics.resolveTargetChain(ctx.config, result.target, groups, ctx.selections)
-        check(chain.leafNodeId == result.resolvedNodeId && chain.isDirect == result.isDirect)
+        check(ctx.matchesRoute(result, groups))
     }
     val nodeId = result.resolvedNodeId
     val latency = result.proxyLatencyMs

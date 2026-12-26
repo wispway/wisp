@@ -67,12 +67,10 @@ import com.wisp.app.ui.WispType
 import com.wisp.app.ui.nodeProtocolLabel
 import com.wisp.app.ui.rowPressFeedback
 import com.wisp.core.model.GroupType
-import com.wisp.core.model.Node
 import com.wisp.core.model.WispConfig
 import com.wisp.core.policy.AttachedMissingPolicy
 import com.wisp.core.policy.AttachedNodeResolver
 import com.wisp.core.policy.ChainCompatSeverity
-import com.wisp.core.policy.ChainCompatibility
 import com.wisp.core.policy.ChainHop
 import com.wisp.core.policy.ChainHopKind
 import com.wisp.core.policy.CustomGroupResolution
@@ -352,59 +350,12 @@ internal fun ProxyChainEditorSheet(
     var error by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
 
-    val customGroupsRes = remember(hostConfig, policyState.customGroups, allSources) {
-        if (allSources.first.isEmpty()) CustomGroupResolution()
-        else com.wisp.core.policy.CustomGroupResolver.resolve(
-            hostConfig.id, hostConfig, policyState.customGroups, allSources.first, allSources.second,
+    val snapshots = remember(testState) { graph.nodeTestStore.allSnapshots() }
+    val customGroupsRes = remember(hostConfig, policyState.customGroups, allSources, snapshots) {
+        com.wisp.core.policy.CustomGroupResolver.resolve(
+            hostConfig.id, hostConfig, policyState.customGroups, allSources.first, allSources.second, snapshots,
         )
     }
-    val snapshots = remember(testState) { graph.nodeTestStore.allSnapshots() }
-
-    fun resolveNodesForHop(hop: ChainHop?): Pair<List<Node>, Pair<String, String>?> {
-        if (hop == null) return emptyList<Node>() to null
-        val srcMap = allSources.first + (hostConfig.id to hostConfig)
-        return when (hop.kind) {
-            ChainHopKind.NODE -> {
-                val ref = hop.node ?: return emptyList<Node>() to null
-                val n = ProxyChainResolver.resolveNodeRef(ref, srcMap)
-                listOfNotNull(n) to (ref.sourceProfileId to (n?.id ?: ref.sourceNodeId))
-            }
-            ChainHopKind.CUSTOM_GROUP -> {
-                val cg = customGroupsRes.byId(hop.groupId.orEmpty())
-                cg?.members.orEmpty().map { it.node } to null
-            }
-            ChainHopKind.PROFILE_GROUP -> {
-                val pg = if (hop.profileId == hostConfig.id) hostConfig.groups.firstOrNull { it.id == hop.groupId } else null
-                val nodes = pg?.members.orEmpty().mapNotNull { mid -> hostConfig.nodes.firstOrNull { it.id == mid } }
-                nodes to null
-            }
-            else -> emptyList<Node>() to null
-        }
-    }
-
-    val (frontNodes, frontKey) = remember(frontHop, allSources, customGroupsRes) { resolveNodesForHop(frontHop) }
-    val (exitNodes, exitKey) = remember(exitHop, allSources, customGroupsRes) { resolveNodesForHop(exitHop) }
-    val frontUdp = remember(frontHop, customGroupsRes, snapshots, hostConfig) {
-        buildMap<String, Boolean?> {
-            when (frontHop?.kind) {
-                ChainHopKind.NODE -> frontHop?.node?.let { ref ->
-                    put("${ref.sourceProfileId}|${ref.sourceNodeId}", snapshots["${ref.sourceProfileId}|${ref.sourceNodeId}"]?.udpSupported)
-                }
-                ChainHopKind.CUSTOM_GROUP -> customGroupsRes.byId(frontHop?.groupId.orEmpty())?.members?.forEach { m ->
-                    put("${m.sourceProfileId}|${m.sourceNodeId}", snapshots["${m.sourceProfileId}|${m.sourceNodeId}"]?.udpSupported)
-                }
-                ChainHopKind.PROFILE_GROUP -> hostConfig.groups.firstOrNull { it.id == frontHop?.groupId }?.members?.forEach { mid ->
-                    put("${hostConfig.id}|$mid", snapshots["${hostConfig.id}|$mid"]?.udpSupported)
-                }
-                else -> Unit
-            }
-        }
-    }
-    val compatIssues = remember(frontNodes, exitNodes, frontKey, exitKey, frontUdp) {
-        ChainCompatibility.evaluate(frontNodes, exitNodes, frontKey, exitKey, frontUdp)
-    }
-    val hasBlock = compatIssues.any { it.severity == ChainCompatSeverity.BLOCK }
-
     val draftDef = remember(existing, name, frontHop, exitHop, failClosed, enabled) {
         val f = frontHop ?: return@remember null
         val e = exitHop ?: return@remember null
@@ -418,20 +369,27 @@ internal fun ProxyChainEditorSheet(
             order = existing?.order ?: policyState.proxyChains.size,
         )
     }
-    val previewTopo = remember(draftDef, allSources, customGroupsRes, hostConfig) {
-        if (draftDef == null) null
-        else {
-            val res = ProxyChainResolver.resolve(
-                hostConfig.id, hostConfig, listOf(draftDef), customGroupsRes, allSources.first, allSources.second, snapshots,
-            )
-            RouteTopologyResolver.resolve(
-                config = hostConfig,
-                target = PolicyTarget.chain(draftDef.id),
-                customGroups = customGroupsRes,
-                proxyChains = res,
-                requireLive = false,
+    val preview = remember(draftDef, allSources, customGroupsRes, hostConfig, snapshots) {
+        draftDef?.let {
+            ProxyChainResolver.resolve(
+                hostConfig.id, hostConfig, listOf(it.copy(enabled = true)), customGroupsRes,
+                allSources.first, allSources.second, snapshots,
             )
         }
+    }
+    val resolvedDraft = preview?.chains?.singleOrNull()
+    val compatIssues = resolvedDraft?.compatIssues.orEmpty()
+    // Keep the failure policy editable even after a subscription loses one of the hops.
+    val unchangedRoute = existing?.enabled == true && existing.front == frontHop && existing.exit == exitHop
+    val hasBlock = enabled && !unchangedRoute && resolvedDraft?.available != true
+    val previewTopo = remember(preview, hostConfig, customGroupsRes) {
+        if (preview == null || resolvedDraft == null) null else RouteTopologyResolver.resolve(
+            config = hostConfig,
+            target = PolicyTarget.chain(resolvedDraft.def.id),
+            customGroups = customGroupsRes,
+            proxyChains = preview,
+            requireLive = false,
+        )
     }
 
     if (pickingRole != null) {
@@ -576,7 +534,7 @@ internal fun ProxyChainEditorSheet(
     if (confirmDelete && existing != null) {
         WispAlert(
             title = "删除链式代理",
-            message = "删除「${existing.name}」后，引用该链路的服务将恢复跟随规则，策略组与规则将自动清理",
+            message = "删除「${existing.name}」后，服务将恢复跟随规则，策略组将移除此链路，仍指向它的规则将回退默认代理",
             confirmText = "删除",
             danger = true,
             onConfirm = {

@@ -16,6 +16,10 @@ import com.wisp.core.policy.PolicyLayer
 import com.wisp.core.policy.PolicyTarget
 import com.wisp.core.policy.PolicyTargetKind
 import com.wisp.core.policy.PolicyTargets
+import com.wisp.core.policy.ProxyChainResolution
+import com.wisp.core.policy.ProxyChainResolver
+import com.wisp.core.policy.RouteTopology
+import com.wisp.core.policy.RouteTopologyResolver
 import com.wisp.core.policy.Scheme
 
 /**
@@ -49,6 +53,13 @@ fun recordedExit(config: WispConfig?, conn: ConnectionUi): RecordedExit {
     if (tags.any { it.equals("reject", ignoreCase = true) }) return RecordedExit(3, "拒绝")
     if (tags.any { it.equals("direct", ignoreCase = true) }) return RecordedExit(2, "直连")
     if (config != null) {
+        // A relay may precede the detoured exit in the event's tag list.
+        val landing = tags.firstOrNull { it.startsWith(ProxyChainResolver.CHAIN_EXIT_NODE_PREFIX) }
+            ?: tags.firstOrNull { ProxyChainResolver.isChainId(it) }
+        if (landing != null) {
+            config.nodes.firstOrNull { it.id == landing }?.let { return RecordedExit(1, it.name, it.id) }
+            return RecordedExit(0, "未知")
+        }
         for (tag in tags) {
             if (tag.isBlank()) continue
             val node = config.nodes.firstOrNull { it.id == tag } ?: continue
@@ -56,6 +67,24 @@ fun recordedExit(config: WispConfig?, conn: ConnectionUi): RecordedExit {
         }
     }
     return RecordedExit(0, "未知")
+}
+
+/** Reconstruct only selections recorded on this connection, never a later selector state. */
+internal fun recordedChainTopology(config: WispConfig?, conn: ConnectionUi, chains: ProxyChainResolution): RouteTopology? {
+    if (config == null || chains.isEmpty) return null
+    val tags = (conn.chain + conn.outbound).toSet()
+    val chain = chains.chains.singleOrNull { ch -> ch.exitNodes.any { it.outboundTag in tags } } ?: return null
+    val selected = mutableMapOf<String, String>()
+    chain.exitGroup?.let { group ->
+        selected[group.id] = group.members.singleOrNull { it in tags } ?: return null
+    }
+    for (group in config.groups) {
+        if (group.id !in tags || group.id == chain.def.id) continue
+        group.members.singleOrNull { it in tags }?.let { selected[group.id] = it }
+    }
+    return RouteTopologyResolver.resolve(
+        config, PolicyTarget.chain(chain.def.id), proxyChains = chains, kernelSelected = selected, requireLive = true,
+    )
 }
 
 internal fun outboundKind(config: WispConfig?, conn: ConnectionUi): Int = recordedExit(config, conn).kind

@@ -30,7 +30,7 @@ internal fun resolveServiceProbe(
         draft == saved -> PolicyQuery.evaluate(
             config = ctx.config, mode = ctx.mode, scheme = ctx.scheme,
             policy = policies.policyFor(ctx.profileId), adSettings = policies.adSettings,
-            settings = ctx.effectiveSettings, input = PolicyQueryInput(host = def.probeUrl, port = 443),
+            settings = ctx.effectiveSettings, input = PolicyQueryInput(host = def.probeUrl, port = 443, network = "tcp", protocol = "tls"),
             appliedPolicy = ctx.appliedPolicy, globalPolicy = policies.global,
             sceneAppOverrides = ctx.sceneAppOverrides, sceneName = ctx.sceneName,
             attachedNodes = ctx.attachedNodes, customGroups = ctx.customGroups,

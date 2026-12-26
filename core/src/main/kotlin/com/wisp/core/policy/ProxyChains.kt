@@ -4,6 +4,7 @@ import com.wisp.core.model.Group
 import com.wisp.core.model.GroupType
 import com.wisp.core.model.Node
 import com.wisp.core.model.NodeTypes
+import com.wisp.core.model.Targets
 import com.wisp.core.model.WispConfig
 import com.wisp.core.util.Hashing
 import kotlinx.serialization.Serializable
@@ -238,6 +239,8 @@ object ProxyChainResolver {
         val existingNodeTags = hostConfig.nodes.mapTo(HashSet()) { it.id } +
             customGroups.injectedNodes.map { it.id }
 
+        val hostNodes = hostConfig.nodes.associateBy { it.id }
+        val hostGroups = hostConfig.groups.associateBy { it.id }
         val injectedFrontByTag = LinkedHashMap<String, Node>()
         val detouredExitNodes = mutableListOf<Node>()
         val exitGroups = mutableListOf<Group>()
@@ -303,14 +306,35 @@ object ProxyChainResolver {
                 ChainHopKind.PROFILE_GROUP -> {
                     val pid = def.front.profileId.orEmpty()
                     val gid = def.front.groupId.orEmpty()
-                    val pg = if (pid == hostProfileId) hostConfig.groups.firstOrNull { it.id == gid } else null
+                    val pg = if (pid == hostProfileId) hostGroups[gid] else null
                     if (pg == null) {
                         frontError = if (pid != hostProfileId) "前置为其他配置的原生策略组，当前配置不可用"
                         else "前置策略组已不存在"
                     } else {
-                        val concrete = pg.members.mapNotNull { mid -> hostConfig.nodes.firstOrNull { it.id == mid } }
-                        if (concrete.isEmpty()) {
-                            frontError = "前置策略组无可用代理节点"
+                        // A selector may switch after compilation. Every reachable path must be a relay.
+                        val pending = ArrayDeque(pg.members)
+                        val visited = HashSet<String>()
+                        val concrete = mutableListOf<Node>()
+                        while (pending.isNotEmpty()) {
+                            val tag = pending.removeLast()
+                            if (!visited.add(tag)) continue
+                            val node = hostNodes[tag]
+                            val nested = hostGroups[tag]
+                            when {
+                                tag == Targets.DIRECT || tag == Targets.REJECT -> {
+                                    frontError = "前置策略组不能包含直连或拒绝连接"
+                                    break
+                                }
+                                node != null -> concrete += node
+                                nested != null -> pending.addAll(nested.members)
+                                else -> {
+                                    frontError = "前置策略组包含不可用的成员"
+                                    break
+                                }
+                            }
+                        }
+                        if (frontError != null || concrete.isEmpty()) {
+                            frontError = frontError ?: "前置策略组无可用代理节点"
                         } else {
                             frontTag = pg.id
                             frontLabel = pg.name

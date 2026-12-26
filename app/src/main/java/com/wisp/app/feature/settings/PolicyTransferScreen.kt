@@ -634,10 +634,18 @@ internal fun PolicyImportPreviewSheet(
             }.joinToString("  ")
             SheetRow(title = "路由编排", value = orchSummary)
         }
+        if (plan.incompleteGroups.isNotEmpty()) {
+            InsetDivider(16.dp)
+            IssueRow(text = "${plan.incompleteGroups.size} 个策略组有来源或节点未能匹配，请在恢复后检查成员")
+        }
+        if (plan.unresolvedServices > 0) {
+            InsetDivider(16.dp)
+            IssueRow(text = "${plan.unresolvedServices} 项服务分流的目标不可用，已跳过")
+        }
         if (plan.unresolvedProxyChains.isNotEmpty()) {
             InsetDivider(16.dp)
             IssueRow(
-                text = "${plan.unresolvedProxyChains.size} 条链式代理在本机未匹配到相同节点，已自动跳过",
+                text = "${plan.unresolvedProxyChains.size} 条链式代理未匹配到可用节点或策略组，已跳过",
             )
         }
 
@@ -890,13 +898,10 @@ internal fun PolicyImportPreviewSheet(
     if (plan.unsafeReplacement) {
         SheetHint("备份含无效条目，建议改用合并导入", top = 8)
     } else if (removed > 0) {
-        IssueRow(text = "替换将移除 $removed 项本机规则或应用分流")
+        IssueRow(text = "替换将移除 $removed 项本机策略")
     }
     val appliedCount = previewApplication.summary.totalApplied
-    val willModify = previewApplication.nextGlobal != originalState.global ||
-        previewApplication.nextAdSettings != originalState.adSettings ||
-        (previewApplication.nextProfile != null && targetProfileId != null &&
-            previewApplication.nextProfile != originalState.policyFor(targetProfileId))
+    val willModify = originalState.withImport(previewApplication, targetProfileId) != originalState
 
     PrimaryButton(
         text = when {

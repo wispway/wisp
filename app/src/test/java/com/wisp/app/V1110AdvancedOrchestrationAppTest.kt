@@ -18,6 +18,9 @@ import com.wisp.app.data.ServiceProbeRoute
 import com.wisp.app.data.SettingsPort
 import com.wisp.app.data.WispHttp
 import com.wisp.app.data.resolveServiceProbe
+import com.wisp.app.feature.connections.recordedChainTopology
+import com.wisp.app.feature.connections.recordedExit
+import com.wisp.app.service.ConnectionUi
 import com.wisp.app.service.RunController.ActiveRoutingContext
 import com.wisp.app.service.policy.CustomRoutingCoordinator
 import com.wisp.app.service.policy.PolicyTransactionCoordinator
@@ -499,5 +502,51 @@ class V1110AdvancedOrchestrationAppTest {
         assertEquals(chain.policyTarget, byId["r_chain"]?.target)
         assertEquals(PolicyTargets.group("cg_hk"), byId["r_group"]?.target)
         assertEquals(PolicyTargets.PROXY, byId["r_broken_chain"]?.target)
+    }
+
+    @Test
+    fun connectionTopologyUsesRecordedExitEvenWhenOnlyOutboundIsPresent() {
+        val relay = Node("hk", "香港", NodeTypes.TROJAN, "hk.test", 443, NodeParams(password = "a"))
+        val us = Node("us", "美国 1", NodeTypes.SOCKS, "us.test", 1080)
+        val us2 = us.copy(id = "us2", name = "美国 2", server = "us2.test")
+        val cfg = WispConfig(id = "p", name = "Test", nodes = listOf(relay, us, us2),
+            groups = listOf(Group("front", "中转", GroupType.SELECT, listOf("hk"))), defaultProxy = "front")
+        val sources = mapOf(cfg.id to cfg)
+        val group = CustomGroupDef("cg_us", "美国", filter = CustomNodeFilter(regions = listOf("美国")))
+        val groups = CustomGroupResolver.resolve(cfg.id, cfg, listOf(group), sources)
+        val dual = ProxyChainDef("pc_dual", "双组", ChainHop(ChainHopKind.PROFILE_GROUP, groupId = "front", profileId = cfg.id),
+            ChainHop(ChainHopKind.CUSTOM_GROUP, groupId = group.id))
+        val single = dual.copy(id = "pc_single", exit = ChainHop(ChainHopKind.NODE,
+            node = CustomNodeRef(cfg.id, us.id, AttachedNodeResolver.nodeParamHash(us), us.name)))
+        val chains = ProxyChainResolver.resolve(cfg.id, cfg, listOf(dual, single), groups, sources)
+        val full = ProxyChainResolver.injectOutbounds(cfg, chains)
+        val event = ConnectionUi("id", "test", "tcp", "tls", "", single.id, emptyList(), 0, 0, 0)
+        val partial = recordedChainTopology(full, event, chains)!!
+        assertEquals(us.name, partial.leafNodeName)
+        assertFalse(partial.isLive) // No record of the relay selector's pick.
+        val tag = chains.byId(dual.id)!!.exitNodes.single { it.sourceNodeId == us2.id }.outboundTag
+        val old = event.copy(outbound = dual.id, chain = listOf("front", relay.id, tag))
+        assertEquals(tag, recordedExit(full, old).nodeId)
+        assertEquals(tag, recordedChainTopology(full, old, chains)!!.leafNodeId)
+        assertTrue(recordedChainTopology(full, old, chains)!!.isLive)
+        assertEquals(tag, recordedChainTopology(full, event.copy(outbound = tag), chains)!!.leafNodeId)
+        assertEquals(null, recordedChainTopology(full, event.copy(outbound = dual.id), chains))
+    }
+
+    @Test
+    fun restorePreviewDetectsOrchestrationOnlyChangesAndCountsReplacedItems() {
+        val group = CustomGroupDef("cg_test", "Test")
+        val backup = PolicyTransfer.exportBackup(ProfilePolicy(), AdSettings(), customGroups = listOf(group))
+        val original = PolicyState()
+        val plan = PolicyTransfer.planImport(backup, ProfilePolicy(), null, AdSettings(), null, emptySet(), true, PolicyImportMode.MERGE)
+        val applied = PolicyTransfer.applyPlan(plan, ProfilePolicy(), null, AdSettings(), PolicyImportDecisions()) { "id" }
+        val restored = original.withImport(applied, null)
+        assertEquals(original.copy(customGroups = listOf(group)), restored)
+        val clear = PolicyTransfer.planImport(backup.copy(customGroups = emptyList()), ProfilePolicy(), null, AdSettings(),
+            null, emptySet(), true, PolicyImportMode.REPLACE, currentCustomGroups = restored.customGroups)
+        val removal = PolicyTransfer.applyPlan(clear, ProfilePolicy(), null, AdSettings(), PolicyImportDecisions(),
+            restored.customGroups, emptyMap(), emptyList()) { "id" }
+        assertEquals(1, removal.summary.removedItems)
+        assertEquals(original, restored.withImport(removal, null))
     }
 }

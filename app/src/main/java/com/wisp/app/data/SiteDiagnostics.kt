@@ -67,7 +67,32 @@ data class SiteDiagnosisContext(
     val customGroups: com.wisp.core.policy.CustomGroupResolution = com.wisp.core.policy.CustomGroupResolution(),
     val servicePolicies: List<com.wisp.core.policy.ServicePolicy> = emptyList(),
     val proxyChains: com.wisp.core.policy.ProxyChainResolution = com.wisp.core.policy.ProxyChainResolution(),
-)
+) {
+    internal fun resolvedRoute(target: PolicyTarget?, groups: List<CoreGroup> = kernelGroups): ResolvedTargetChain {
+        val full = com.wisp.core.policy.ProxyChainResolver.injectOutbounds(
+            com.wisp.core.policy.CustomGroupResolver.injectOutbounds(
+                com.wisp.core.policy.AttachedNodeResolver.injectOutbounds(config, attachedNodes), customGroups,
+            ), proxyChains,
+        )
+        val defaults = com.wisp.core.policy.CustomGroupResolver.defaultSelections(customGroups)
+        return SiteDiagnostics.resolveTargetChain(full, target, groups, defaults + selections)
+    }
+
+    internal fun topology(target: PolicyTarget, groups: List<CoreGroup> = kernelGroups) =
+        com.wisp.core.policy.RouteTopologyResolver.resolve(
+            config = com.wisp.core.policy.AttachedNodeResolver.injectOutbounds(config, attachedNodes),
+            target = target, customGroups = customGroups, proxyChains = proxyChains,
+            kernelSelected = groups.associate { it.tag to it.selected },
+            savedSelections = selections, requireLive = liveSession,
+        )
+
+    internal fun matchesRoute(report: SiteDiagnosisReport, groups: List<CoreGroup>): Boolean {
+        val target = report.target ?: return true
+        val chain = resolvedRoute(target, groups)
+        return chain.leafNodeId == report.resolvedNodeId && chain.isDirect == report.isDirect &&
+            topology(target, groups) == report.topology
+    }
+}
 
 data class SiteDiagnosisReport(
     val profileId: String,
@@ -227,23 +252,15 @@ object SiteDiagnostics {
         val address = parseIpAddress(host)
         val isIp = address != null
 
-        val evalConfig = com.wisp.core.policy.ProxyChainResolver.injectOutbounds(
-            com.wisp.core.policy.CustomGroupResolver.injectOutbounds(
-                com.wisp.core.policy.AttachedNodeResolver.injectOutbounds(ctx.config, ctx.attachedNodes),
-                ctx.customGroups,
-            ),
-            ctx.proxyChains,
-        )
-
         // 1. Exact route evaluation (live applied policy or next-launch policy)
         val queryResult = PolicyQuery.evaluate(
-            config = evalConfig,
+            config = ctx.config,
             mode = ctx.mode,
             scheme = ctx.scheme,
             policy = ctx.policy,
             adSettings = ctx.adSettings,
             settings = ctx.effectiveSettings,
-            input = PolicyQueryInput(host = host, appPackage = ctx.appPackage, port = 443),
+            input = PolicyQueryInput(host = host, appPackage = ctx.appPackage, port = 443, network = "tcp", protocol = "tls"),
             appliedPolicy = if (ctx.liveSession) ctx.appliedPolicy else null,
             temporaryRules = ctx.temporaryRules,
             globalPolicy = ctx.globalPolicy,
@@ -272,17 +289,8 @@ object SiteDiagnostics {
         val target = requireNotNull(queryResult.target)
         val targetLabel = queryResult.targetLabel.ifBlank { "未知" }
         val ruleSource = queryResult.source.ifBlank { "默认分流" }
-        val kernelMap = ctx.kernelGroups.associate { it.tag to it.selected }
-        val topology = com.wisp.core.policy.RouteTopologyResolver.resolve(
-            config = com.wisp.core.policy.AttachedNodeResolver.injectOutbounds(ctx.config, ctx.attachedNodes),
-            target = target,
-            customGroups = ctx.customGroups,
-            proxyChains = ctx.proxyChains,
-            kernelSelected = kernelMap,
-            savedSelections = ctx.selections,
-            requireLive = ctx.liveSession,
-        )
-        val chain = resolveTargetChain(evalConfig, target, ctx.kernelGroups, ctx.selections)
+        val topology = ctx.topology(target)
+        val chain = ctx.resolvedRoute(target)
         val isDirect = chain.isDirect
         val isReject = target.kind == PolicyTargetKind.REJECT
         val isProxy = !isDirect && !isReject

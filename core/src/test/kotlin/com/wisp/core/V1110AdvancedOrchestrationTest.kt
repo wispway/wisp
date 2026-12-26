@@ -22,6 +22,7 @@ import com.wisp.core.policy.ChainCompatibility
 import com.wisp.core.policy.ChainHop
 import com.wisp.core.policy.ChainHopKind
 import com.wisp.core.policy.CompositeRuleHelper
+import com.wisp.core.policy.ConflictResolution
 import com.wisp.core.policy.CustomGroupDef
 import com.wisp.core.policy.CustomGroupResolver
 import com.wisp.core.policy.CustomGroupStrategy
@@ -33,6 +34,7 @@ import com.wisp.core.policy.LogicalMode
 import com.wisp.core.policy.NodePerformanceSnapshot
 import com.wisp.core.policy.PersonalRule
 import com.wisp.core.policy.PolicyAuditor
+import com.wisp.core.policy.PolicyEngine
 import com.wisp.core.policy.PolicyImportDecisions
 import com.wisp.core.policy.PolicyImportMode
 import com.wisp.core.policy.PolicyParseResult
@@ -90,6 +92,22 @@ class V1110AdvancedOrchestrationTest {
             defaultProxy = "g_b",
         )
         return Triple(subA, subB, mapOf("sub_a" to subA, "sub_b" to subB))
+    }
+
+    @Test
+    fun negativePortsAreNotOpenRanges() {
+        assertNull(CompositeRuleHelper.normalizePortSpec("-80"))
+        assertNull(CompositeRuleHelper.normalizePortSpec("443-"))
+        assertEquals(":80", CompositeRuleHelper.normalizePortSpec(":80"))
+        assertEquals("443:", CompositeRuleHelper.normalizePortSpec("443:"))
+        assertEquals("8000:8080", CompositeRuleHelper.normalizePortSpec("8000-8080"))
+        val json = """{
+            "outbounds":[{"type":"http","tag":"HK","server":"hk.demo.test","server_port":8080}],
+            "route":{"rules":[{"port":-80,"action":"reject"}],"final":"HK"}
+        }"""
+        fun accepted(raw: String) = ProfileParser.parse(raw, "p_port", "Ports", "2026-12-26T00:00:00Z", null).ok
+        assertTrue(accepted(json.replace("-80", "80")))
+        assertFalse(accepted(json))
     }
 
     @Test
@@ -585,5 +603,146 @@ class V1110AdvancedOrchestrationTest {
         )
         assertEquals(0, planUnresolved.readyProxyChains.size)
         assertEquals(1, planUnresolved.unresolvedProxyChains.size)
+    }
+
+    @Test
+    fun alternatingGroupAndChainReferencesCannotCloseACycle() {
+        val (host, _, sources) = fixtureConfigs()
+        val groups = listOf(
+            CustomGroupDef("cg_a", "A", chainIds = listOf("pc_b")),
+            CustomGroupDef("cg_b", "B", chainIds = listOf("pc_a")),
+        )
+        val defs = listOf("a", "b").map { id ->
+            ProxyChainDef("pc_$id", id, ChainHop(ChainHopKind.CUSTOM_GROUP, groupId = "cg_$id"),
+                ChainHop(node = CustomNodeRef("sub_b", "us1")))
+        }
+        val raw = CustomGroupResolver.resolve(host.id, host, groups, sources)
+        val chains = ProxyChainResolver.resolve(host.id, host, defs, raw, sources)
+        val attached = CustomGroupResolver.attachChains(raw, chains, host.defaultProxy)
+        assertEquals(1, attached.groups.sumOf { it.chainMemberIds.size })
+        assertTrue(attached.warnings.any { "循环" in it })
+        assertTrue(attached.groups.all { it.members.isNotEmpty() })
+    }
+
+    @Test
+    fun nativeRelayValidatesNestedMembersInsteadOfOnlyDirectChildren() {
+        val (host, _, sources) = fixtureConfigs()
+        val cfg = host.copy(groups = host.groups + listOf(
+            Group("g_nested", "Nested", GroupType.SELECT, listOf("g_default")),
+            Group("g_mixed", "Mixed", GroupType.SELECT, listOf("hk1", "g_direct")),
+            Group("g_direct", "Direct", GroupType.SELECT, listOf(Targets.DIRECT)),
+        ))
+        fun resolve(id: String) = ProxyChainResolver.resolve(cfg.id, cfg, listOf(ProxyChainDef(
+            "pc_test", "Test", ChainHop(ChainHopKind.PROFILE_GROUP, groupId = id, profileId = cfg.id),
+            ChainHop(node = CustomNodeRef("sub_b", "us1")), onMissing = AttachedMissingPolicy.REJECT,
+        )), CustomGroupResolver.resolve(cfg.id, cfg, emptyList(), sources), sources).chains.single()
+        assertFalse(resolve("g_mixed").available)
+        assertTrue(resolve("g_nested").available)
+    }
+
+    @Test
+    fun compositeIpSetResolvesDomainsBeforeEvaluatingPersonalRule() {
+        val (host, _, _) = fixtureConfigs()
+        val set = CustomRuleSet("crs_ip", "IP", "https://example.test/ip.txt", format = "text", behavior = "ipcidr")
+        val group = RuleConditionGroup(predicates = listOf(RulePredicate(RulePredicateKind.NETWORK, "tcp")),
+            subgroups = listOf(RuleConditionGroup(predicates = listOf(RulePredicate(RulePredicateKind.RULE_SET, set.id)))))
+        val policy = ProfilePolicy(listOf(PersonalRule("r_ip", RuleTypes.COMPOSITE, "IP", Targets.REJECT, composite = group)))
+        val result = Compiler.compile(host, ProxyMode.RULE, EffectiveSettings(), scheme = Scheme.SMART,
+            policy = policy, customRuleSets = listOf(set),
+            resources = ResourceSnapshot(customRuleSetContents = mapOf(set.id to "203.0.113.0/24")))
+        val rules = Json.parseToJsonElement(result.configJson).jsonObject["route"]!!.jsonObject["rules"]!!.jsonArray
+        val resolve = rules.indexOfFirst { it.jsonObject["action"]?.jsonPrimitive?.content == "resolve" }
+        val logical = rules.indexOfFirst { it.jsonObject["type"]?.jsonPrimitive?.content == "logical" }
+        assertTrue(resolve in 0 until logical, rules.toString())
+    }
+
+    @Test
+    fun unsupportedAppRoutingSkipsInvertedOriginalPackageRule() {
+        val (host, _, _) = fixtureConfigs()
+        val group = RuleConditionGroup(predicates = listOf(RulePredicate(RulePredicateKind.PACKAGE_NAME, "com.example.app", true)))
+        val cfg = host.copy(rules = listOf(com.wisp.core.model.Rule(id = "r_app", type = RuleTypes.COMPOSITE,
+            value = "Not app", target = Targets.REJECT, composite = group)))
+        val policy = PolicyEngine.build(cfg, Scheme.ORIGINAL, appRoutingSupported = false)
+        assertTrue(policy.entries.none { it.ruleId == "r_app" })
+        assertTrue(policy.warnings.any { "应用" in it.message })
+    }
+
+    @Test
+    fun mergeRequiresAConflictDecisionBeforeChangingLocalService() {
+        val local = mapOf("chatgpt" to ServicePolicy("chatgpt", Targets.DIRECT))
+        val incoming = mapOf("chatgpt" to ServicePolicy("chatgpt", Targets.REJECT))
+        val backup = PolicyTransfer.exportBackup(ProfilePolicy(), AdSettings(), servicePolicies = incoming)
+        val plan = PolicyTransfer.planImport(backup, ProfilePolicy(), null, AdSettings(), null, emptySet(), true,
+            PolicyImportMode.MERGE, currentServicePolicies = local)
+        fun apply(decision: ConflictResolution) = PolicyTransfer.applyPlan(plan, ProfilePolicy(), null, AdSettings(),
+            PolicyImportDecisions(defaultConflict = decision), emptyList(), local, emptyList()) { "id" }
+        val kept = apply(ConflictResolution.KEEP_LOCAL)
+        assertEquals(local, kept.nextServicePolicies)
+        assertEquals(0, kept.summary.appliedServicePolicies)
+        assertEquals(1, plan.conflicts.size)
+        assertEquals(incoming, apply(ConflictResolution.USE_BACKUP).nextServicePolicies)
+    }
+
+    @Test
+    fun backupRebindsManualMembersAndSelectedNodeByUniqueFingerprint() {
+        val (host, _, sources) = fixtureConfigs()
+        val refs = host.nodes.map { CustomNodeRef(host.id, it.id, AttachedNodeResolver.nodeParamHash(it)) }
+        val manual = CustomGroupDef("cg_fixed", "Fixed", strategy = CustomGroupStrategy.MANUAL, dynamicEnabled = false,
+            manualMembers = refs, selectedNode = refs.last())
+        val encoded = PolicyTransfer.encode(PolicyTransfer.exportBackup(ProfilePolicy(), AdSettings(),
+            customGroups = listOf(manual), allSourceConfigs = sources.values))
+        assertFalse(host.id in encoded || host.nodes.first().server in encoded || "hk-pass-1" in encoded)
+        val backup = assertIs<PolicyParseResult.Ok>(PolicyTransfer.parse(encoded)).backup
+        val renamed = host.copy(id = "other", nodes = host.nodes.map { it.copy(id = "new_${it.id}") })
+        fun restore(extra: Map<String, WispConfig>) = PolicyTransfer.planImport(backup, ProfilePolicy(), null,
+            AdSettings(), renamed, emptySet(), true, PolicyImportMode.MERGE, allLocalConfigs = extra).readyCustomGroups.single()
+        val restored = restore(emptyMap())
+        assertEquals(listOf("new_hk1", "new_hk2"), restored.manualMembers.map { it.sourceNodeId })
+        assertEquals("new_hk2", restored.selectedNode?.sourceNodeId)
+        assertEquals("other", restored.selectedNode?.sourceProfileId)
+        val ambiguous = restore(sources)
+        assertTrue(ambiguous.manualMembers.isEmpty())
+        assertNull(ambiguous.selectedNode)
+    }
+
+    @Test
+    fun nativeRelayBackupRequiresAUniqueSourceAndMatchingGroup() {
+        val (host, other, sources) = fixtureConfigs()
+        val chain = ProxyChainDef("pc_native", "Native",
+            ChainHop(ChainHopKind.PROFILE_GROUP, profileId = host.id, groupId = host.defaultProxy),
+            ChainHop(node = CustomNodeRef(other.id, "us1")))
+        val encoded = PolicyTransfer.encode(PolicyTransfer.exportBackup(ProfilePolicy(), AdSettings(),
+            proxyChains = listOf(chain), allSourceConfigs = sources.values))
+        assertFalse(host.id in encoded || host.defaultProxy in encoded || "hk-pass-1" in encoded)
+        val backup = assertIs<PolicyParseResult.Ok>(PolicyTransfer.parse(encoded)).backup
+        fun restore(cfg: WispConfig, duplicate: Boolean = false) = PolicyTransfer.planImport(backup, ProfilePolicy(), null,
+            AdSettings(), cfg, emptySet(), true, PolicyImportMode.REPLACE,
+            allLocalConfigs = if (duplicate) sources else mapOf(other.id to other))
+        val renamed = host.copy(id = "new-source")
+        val restored = restore(renamed).readyProxyChains.single()
+        assertEquals(renamed.id, restored.front.profileId)
+        assertEquals(host.defaultProxy, restored.front.groupId)
+        assertEquals(1, restore(renamed, duplicate = true).unresolvedProxyChains.size)
+        val changed = renamed.copy(groups = listOf(host.groups.single().copy(members = listOf("hk2"))))
+        assertEquals(1, restore(changed).unresolvedProxyChains.size)
+    }
+
+    @Test
+    fun restoreNeverBroadensASourceRestrictedGroupToAllSubscriptions() {
+        val (host, other, sources) = fixtureConfigs()
+        val group = CustomGroupDef("cg_only", "Only A", filter = CustomNodeFilter(sourceProfileIds = listOf(host.id)))
+        val encoded = PolicyTransfer.encode(PolicyTransfer.exportBackup(ProfilePolicy(), AdSettings(), customGroups = listOf(group),
+            allSourceConfigs = sources.values))
+        assertFalse(host.id in encoded)
+        val backup = assertIs<PolicyParseResult.Ok>(PolicyTransfer.parse(encoded)).backup
+        val renamed = host.copy(id = "renamed", nodes = host.nodes.reversed())
+        fun plan(cfg: WispConfig) = PolicyTransfer.planImport(backup, ProfilePolicy(), null, AdSettings(), cfg, emptySet(),
+            true, PolicyImportMode.MERGE, allLocalConfigs = mapOf(other.id to other))
+        val matched = plan(renamed).readyCustomGroups.single()
+        assertEquals(listOf("renamed"), matched.filter.sourceProfileIds)
+        assertTrue(matched.dynamicEnabled)
+        val missing = plan(other)
+        assertFalse(missing.readyCustomGroups.single().dynamicEnabled)
+        assertEquals(listOf(group.name), missing.incompleteGroups)
     }
 }

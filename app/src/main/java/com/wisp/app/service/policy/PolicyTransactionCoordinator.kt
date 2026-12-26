@@ -616,17 +616,7 @@ class PolicyTransactionCoordinator(
                     }
                 }
 
-                val nextProfiles = if (nextProf != null && targetProfileId != null && nextProf != old.policyFor(targetProfileId)) {
-                    old.profiles + (targetProfileId to nextProf)
-                } else old.profiles
-                val nextState = old.copy(
-                    global = applied.nextGlobal,
-                    profiles = nextProfiles,
-                    adSettings = applied.nextAdSettings,
-                    customGroups = applied.nextCustomGroups ?: old.customGroups,
-                    servicePolicies = applied.nextServicePolicies ?: old.servicePolicies,
-                    proxyChains = applied.nextProxyChains ?: old.proxyChains,
-                )
+                val nextState = old.withImport(applied, targetProfileId)
                 if (nextState == old) {
                     return@withLock ImportOutcome(true, appliedLive = false, summary = applied.summary)
                 }

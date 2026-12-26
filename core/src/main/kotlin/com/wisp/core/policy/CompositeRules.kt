@@ -103,7 +103,12 @@ object CompositeRuleHelper {
 
     /** Formats a normalized sing-box port or port_range value, returning null if invalid. */
     fun normalizePortSpec(raw: String): String? {
-        val s = raw.trim().replace('-', ':')
+        val input = raw.trim()
+        // A negative port must not become an open range (e.g. -80 -> :80).
+        val s = if ('-' in input) {
+            if (!input.matches(Regex("[0-9]+-[0-9]+"))) return null
+            input.replace('-', ':')
+        } else input
         val range = parsePortRange(s) ?: return null
         return if (range.first == range.last && ':' !in s) range.first.toString()
         else if (':' !in s) range.first.toString()

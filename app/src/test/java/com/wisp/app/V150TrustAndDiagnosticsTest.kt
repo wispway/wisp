@@ -32,7 +32,16 @@ import com.wisp.core.model.RuleTypes
 import com.wisp.core.model.Targets
 import com.wisp.core.model.WispConfig
 import com.wisp.core.policy.AdSettings
+import com.wisp.core.policy.ChainHop
+import com.wisp.core.policy.ChainHopKind
+import com.wisp.core.policy.CustomGroupResolution
+import com.wisp.core.policy.CustomNodeRef
 import com.wisp.core.policy.PersonalRule
+import com.wisp.core.policy.ProxyChainDef
+import com.wisp.core.policy.ProxyChainResolver
+import com.wisp.core.policy.RuleConditionGroup
+import com.wisp.core.policy.RulePredicate
+import com.wisp.core.policy.RulePredicateKind
 import com.wisp.core.policy.PolicyTargetKind
 import com.wisp.core.policy.PolicyTargets
 import com.wisp.core.policy.ProfilePolicy
@@ -456,5 +465,27 @@ class V150TrustAndDiagnosticsTest {
         )
         // Pinned n_us first, then live-ok POOR n_hk1 (tier 1), then historically stable n_jp (70ms) before n_hk2 (120ms)
         assertEquals(listOf("n_us", "n_hk1", "n_jp", "n_hk2"), sorted.map { it.id })
+    }
+
+    @Test
+    fun httpsDiagnosisUsesTcpTlsAndChecksBothHopsOfTheLiveChain() = runBlocking {
+        val cfg = sampleConfig()
+        val def = ProxyChainDef("pc_test", "Test", ChainHop(ChainHopKind.PROFILE_GROUP, groupId = "g_auto", profileId = cfg.id),
+            ChainHop(node = CustomNodeRef(cfg.id, "n_us")))
+        val chains = ProxyChainResolver.resolve(cfg.id, cfg, listOf(def), CustomGroupResolution(), emptyMap())
+        val condition = RuleConditionGroup(predicates = listOf(RulePredicate(RulePredicateKind.NETWORK, "tcp"),
+            RulePredicate(RulePredicateKind.PROTOCOL, "tls")))
+        val ctx = diagnosisContext().copy(proxyChains = chains, policy = ProfilePolicy(listOf(
+            PersonalRule("r_tls", RuleTypes.COMPOSITE, "TLS", def.policyTarget, composite = condition))),
+            kernelGroups = listOf(CoreGroup("g_auto", GroupType.URL_TEST, false, "n_hk1", false, emptyList())))
+        val result = SiteDiagnostics.diagnose("example.test", ctx, dnsResolver = { SiteDnsResult(emptyList(), 1) },
+            directProbe = { _, _ -> error("no direct") }, proxyProbe = { _, _, _ ->
+                ProbeOutcome.Ok(ProbeHttpResponse(200, emptyMap(), "", 20))
+            })!!
+        assertEquals(def.id, result.resolvedNodeId)
+        assertTrue(result.topology!!.isLive)
+        assertTrue(ctx.matchesRoute(result, ctx.kernelGroups))
+        assertFalse(ctx.matchesRoute(result, listOf(ctx.kernelGroups.single().copy(selected = "n_hk2"))))
+        assertFalse(ctx.topology(requireNotNull(result.target), emptyList()).isLive)
     }
 }

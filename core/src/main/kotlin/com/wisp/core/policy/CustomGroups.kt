@@ -661,20 +661,11 @@ object CustomGroupResolver {
         if (resolution.groups.none { it.def.chainIds.isNotEmpty() }) return resolution
 
         val availableChains = chains.chains.filter { it.available }.associateBy { it.def.id }
-        // Build directed dependency graph: group -> nested groups, chain -> groups it uses
-        val groupToGroups = resolution.groups.associate { it.def.id to it.nestedGroupIds }
-        fun chainReachesGroup(chainId: String, targetGroupId: String): Boolean {
-            val def = availableChains[chainId]?.def ?: return false
-            val stack = ArrayDeque<String>()
-            val seen = HashSet<String>()
-            ProxyChainResolver.referencedGroupIds(def).forEach { stack.addLast(it) }
-            while (stack.isNotEmpty()) {
-                val cur = stack.removeLast()
-                if (cur == targetGroupId) return true
-                if (!seen.add(cur)) continue
-                groupToGroups[cur]?.forEach { stack.addLast(it) }
-            }
-            return false
+        // Include each accepted group -> chain edge before checking the next one. Otherwise
+        // two individually valid inclusions can close a group -> chain -> group -> chain loop.
+        val dependencies = resolution.groups.associate { it.def.id to it.nestedGroupIds }.toMutableMap()
+        for ((id, chain) in availableChains) {
+            dependencies[id] = ProxyChainResolver.referencedGroupIds(chain.def).toList()
         }
 
         val warnings = resolution.warnings.toMutableList()
@@ -684,13 +675,14 @@ object CustomGroupResolver {
             val attached = mutableListOf<String>()
             for (cid in wanted) {
                 if (cid !in availableChains) continue
-                if (chainReachesGroup(cid, rg.def.id)) {
+                if (wouldCreateCycle(rg.def.id, cid, dependencies)) {
                     warnings += "策略组「${rg.def.name}」与链式代理存在循环引用，已跳过该链路"
                     continue
                 }
                 attached += cid
             }
             if (attached.isEmpty()) return@map rg
+            dependencies[rg.def.id] = rg.nestedGroupIds + attached
 
             val baseTags = if (rg.emptyFallback) emptyList() else rg.compiledGroup.members
             val combined = (attached + baseTags).distinct()

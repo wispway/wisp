@@ -326,7 +326,11 @@ object Compiler {
                     is PolicyCondition.RuleSet -> convertedRuleSets[cond.id]?.matchesIp == true
                     is PolicyCondition.CustomRuleSetRef -> cond.format == "srs" || convertedCustomSets[cond.id]?.matchesIp == true
                     is PolicyCondition.ServiceRuleRef -> cond.rules.ipCidrs.isNotEmpty()
-                    is PolicyCondition.Composite -> com.wisp.core.policy.CompositeRuleHelper.containsIpPredicate(cond.group)
+                    is PolicyCondition.Composite -> com.wisp.core.policy.CompositeRuleHelper.containsIpPredicate(cond.group) ||
+                        com.wisp.core.policy.CompositeRuleHelper.referencedRuleSetIds(cond.group).any { id ->
+                            if (cond.isPersonal) id in declaredCustomBinary || convertedCustomSets[id]?.matchesIp == true
+                            else convertedRuleSets[id]?.matchesIp == true
+                        }
                     else -> false
                 }
                 // Kernel Lookup follows DNS rules but excludes Fake-IP. Place it before the first
