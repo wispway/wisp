@@ -128,20 +128,16 @@ internal fun CustomGroupsSection(
     val defs = remember(policyState.customGroups) {
         policyState.customGroups.sortedWith(compareBy<CustomGroupDef> { it.order }.thenBy { it.name })
     }
-    var resolution by remember(config.id, defs, index, testState) {
-        mutableStateOf(
-            if (state.phase == ConnPhase.CONNECTED && state.runningProfileId == config.id && !state.activeCustomGroups.isEmpty) {
-                state.activeCustomGroups
-            } else CustomGroupResolution(),
-        )
+    val connected = state.phase == ConnPhase.CONNECTED && state.runningProfileId == config.id
+    var preview by remember(config.id) { mutableStateOf(CustomGroupResolution()) }
+    LaunchedEffect(config, defs, index, testState, connected) {
+        if (!connected) preview = graph.repository.resolveCustomGroups(config.id, config, defs)
     }
-    LaunchedEffect(config.id, defs, index, testState) {
-        resolution = graph.repository.resolveCustomGroups(config.id, config, defs)
-    }
-
+    val resolution = if (connected) state.activeCustomGroups else preview
     var expandedId by rememberSaveable(config.id) { mutableStateOf<String?>(null) }
     var probingGroupId by remember { mutableStateOf<String?>(null) }
-    val connected = state.phase == ConnPhase.CONNECTED && state.runningProfileId == config.id
+    val offsets = remember(config.id) { mutableMapOf<String, Int>() }
+    var feedback by remember(expandedId, connected) { mutableStateOf<String?>(null) }
 
     Row(
         modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
@@ -187,14 +183,10 @@ internal fun CustomGroupsSection(
     ) {
         val resolvedList = resolution.groups
         resolvedList.forEach { rg ->
-            val def = rg.def
+            val def = defs.firstOrNull { it.id == rg.def.id } ?: rg.def
             val isExpanded = expandedId == def.id
             val kernelGroup = state.groups.firstOrNull { it.tag == def.id }
-            val activeTag = if (connected && !kernelGroup?.selected.isNullOrBlank()) {
-                kernelGroup?.selected
-            } else {
-                def.selectedMemberTag?.takeIf { it in rg.compiledGroup.members } ?: rg.recommendedTag
-            }
+            val activeTag = if (connected) kernelGroup?.selected else rg.recommendedTag
             val activeMemberName = rg.members.firstOrNull { it.outboundTag == activeTag }?.node?.name
                 ?: resolvedList.firstOrNull { it.def.id == activeTag }?.def?.name
                 ?: if (rg.emptyFallback) "默认代理" else "未选择"
@@ -261,7 +253,7 @@ internal fun CustomGroupsSection(
                     activeTag = activeTag,
                     connected = connected,
                     probing = probingGroupId == def.id,
-                    testSnapshots = testState.snapshots,
+                    testSnapshots = remember(testState) { graph.nodeTestStore.allSnapshots() },
                     onCollapse = { expandedId = null },
                     onEdit = {
                         sheets.open(SheetSpec("custom-group-edit-${def.id}") { ctl ->
@@ -269,7 +261,14 @@ internal fun CustomGroupsSection(
                         })
                     },
                     onSelectMember = { tag ->
-                        scope.launch { graph.controller.customRouting.selectCustomGroupMember(def.id, tag) }
+                        feedback = null
+                        if (!connected && def.strategy != CustomGroupStrategy.MANUAL) {
+                            feedback = "连接后可临时切换，长期固定请使用手动策略"
+                        } else scope.launch {
+                            if (!graph.controller.customRouting.selectCustomGroupMember(rg, tag)) {
+                                feedback = "未能切换，请检查当前线路后重试"
+                            }
+                        }
                     },
                     onBatchProbe = {
                         if (!connected || probingGroupId != null || rg.members.isEmpty()) return@ExpandedCustomGroupCard
@@ -277,27 +276,35 @@ internal fun CustomGroupsSection(
                         scope.launch {
                             try {
                                 val svcList = listOfNotNull(def.probeServiceId ?: def.filter.requireServiceId)
-                                for (m in rg.members.take(12)) {
+                                val epoch = graph.controller.activeRoutingContext()?.epoch ?: return@launch
+                                fun stillActive(): Boolean {
+                                    val current = graph.controller.state.value
+                                    return current.runningProfileId == config.id && current.activeCustomGroups.byId(def.id) == rg &&
+                                        graph.controller.activeRoutingContext()?.epoch == epoch
+                                }
+                                val start = offsets[def.id] ?: 0
+                                for (i in 0 until minOf(12, rg.members.size)) {
+                                    if (!stillActive()) return@launch
+                                    val idx = (start + i) % rg.members.size
+                                    val m = rg.members[idx]
+                                    offsets[def.id] = idx + 1
                                     graph.nodeDiagnosticsEngine.runLightweightProbe(
                                         profileId = m.sourceProfileId,
                                         nodeId = m.sourceNodeId,
                                         outboundTag = m.outboundTag,
                                         serviceIds = svcList,
                                         checkExitAndStack = false,
+                                        stillCurrent = ::stillActive,
                                     )
                                 }
-                                if (CustomGroupStrategy.normalize(def.strategy) == CustomGroupStrategy.SMART) {
-                                    val fresh = graph.repository.resolveCustomGroups(config.id, config, defs)
-                                    fresh.byId(def.id)?.recommendedTag?.let { best ->
-                                        graph.controller.customRouting.selectCustomGroupMember(def.id, best)
-                                    }
-                                }
+                                if (stillActive()) graph.controller.groupSelectionCoordinator?.triggerImmediateCheck()
                             } finally {
                                 probingGroupId = null
                             }
                         }
                     },
                 )
+                feedback?.let { Text(it, style = WispType.caption, color = c.warn) }
             }
         }
     }
@@ -454,6 +461,7 @@ internal fun CustomGroupEditorSheet(
     var name by rememberSaveable(existing?.id) { mutableStateOf(existing?.name.orEmpty()) }
     var icon by rememberSaveable(existing?.id) { mutableStateOf(existing?.icon ?: CustomGroupIcon.GLOBE) }
     var strategy by rememberSaveable(existing?.id) { mutableStateOf(existing?.strategy ?: CustomGroupStrategy.SMART) }
+    var dynamic by remember(existing?.id) { mutableStateOf(existing?.dynamicEnabled ?: true) }
     var selectedSources by remember(existing?.id) { mutableStateOf(existing?.filter?.sourceProfileIds.orEmpty()) }
     var selectedRegions by remember(existing?.id) { mutableStateOf(existing?.filter?.regions.orEmpty()) }
     var selectedProtocols by remember(existing?.id) { mutableStateOf(existing?.filter?.protocols.orEmpty()) }
@@ -475,7 +483,7 @@ internal fun CustomGroupEditorSheet(
         raw.split('\n', ',', '，', ';', '；').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
 
     val draftDef = remember(
-        existing, name, icon, strategy, selectedSources, selectedRegions, selectedProtocols,
+        existing, name, icon, strategy, dynamic, selectedSources, selectedRegions, selectedProtocols,
         includeText, excludeText, regexText, probeServiceId, nestedIds,
     ) {
         val cleanSvc = probeServiceId.trim().takeIf { it.isNotEmpty() }
@@ -485,7 +493,7 @@ internal fun CustomGroupEditorSheet(
             icon = icon,
             strategy = strategy,
             order = existing?.order ?: policyState.customGroups.size,
-            dynamicEnabled = true,
+            dynamicEnabled = dynamic,
             filter = CustomNodeFilter(
                 sourceProfileIds = selectedSources,
                 regions = selectedRegions,
@@ -498,13 +506,15 @@ internal fun CustomGroupEditorSheet(
             manualMembers = existing?.manualMembers.orEmpty(),
             nestedGroupIds = nestedIds,
             selectedMemberTag = existing?.selectedMemberTag,
+            selectedNode = existing?.selectedNode,
             probeServiceId = cleanSvc,
         )
     }
 
-    val previewMatches = remember(draftDef, allSources, testState.snapshots) {
+    val snapshots = remember(testState) { graph.nodeTestStore.allSnapshots() }
+    val previewMatches = remember(draftDef, allSources, snapshots) {
         if (allSources.first.isEmpty()) emptyList()
-        else CustomGroupResolver.previewMatches(hostConfig.id, draftDef, allSources.first, allSources.second, testState.snapshots)
+        else CustomGroupResolver.previewMatches(hostConfig.id, draftDef, allSources.first, allSources.second, snapshots)
     }
     val previewSourceCount = remember(previewMatches) { previewMatches.map { it.sourceProfileId }.distinct().size }
     val regexInvalid = remember(regexText) {
@@ -558,14 +568,15 @@ internal fun CustomGroupEditorSheet(
         }
     }
 
-    if (index.profiles.size > 1) {
+    if (index.profiles.size > 1 || !dynamic || existing?.dynamicEnabled == false) {
         Spacer(Modifier.height(12.dp))
         GroupTitle("节点来源", top = 0.dp, bottom = 6.dp)
+        if (!dynamic) Text("未选择订阅，暂不自动添加节点", style = WispType.caption, color = c.mid)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             ChoiceChip(
                 text = "全部订阅",
-                selected = selectedSources.isEmpty(),
-                onClick = { selectedSources = emptyList() },
+                selected = dynamic && selectedSources.isEmpty(),
+                onClick = { dynamic = true; selectedSources = emptyList() },
             )
             index.profiles.forEach { p ->
                 val on = p.id in selectedSources
@@ -573,6 +584,7 @@ internal fun CustomGroupEditorSheet(
                     text = p.name,
                     selected = on,
                     onClick = {
+                        dynamic = true
                         selectedSources = if (on) selectedSources - p.id else selectedSources + p.id
                     },
                 )
@@ -708,7 +720,7 @@ internal fun CustomGroupEditorSheet(
     if (existing != null) {
         LaterButton(
             text = "删除此策略组",
-            onClick = { confirmDelete = true },
+            onClick = { if (!busy) confirmDelete = true },
             modifier = Modifier.padding(top = 4.dp),
         )
     }
@@ -724,9 +736,9 @@ internal fun CustomGroupEditorSheet(
                 confirmDelete = false
                 busy = true
                 scope.launch {
-                    graph.controller.customRouting.deleteCustomGroup(existing.id)
+                    val ok = graph.controller.customRouting.deleteCustomGroup(existing.id)
                     busy = false
-                    controller.close()
+                    if (ok) controller.close() else error = "删除失败，请重试"
                 }
             },
             onDismiss = { confirmDelete = false },

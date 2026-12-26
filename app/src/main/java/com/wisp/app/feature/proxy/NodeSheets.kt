@@ -145,7 +145,7 @@ fun NodeDetailSheet(
         SheetRow(title = "端口", value = live.port.toString())
     }
 
-    val diagSnap = testState.snapshots["$profileId|$nodeId"]
+    val diagSnap = remember(testState, profileId, nodeId) { graph.nodeTestStore.snapshot(profileId, nodeId) }
     val diagSummary = remember(diagSnap) {
         when {
             diagSnap?.downloadMbps != null && diagSnap.avgLatencyMs != null ->

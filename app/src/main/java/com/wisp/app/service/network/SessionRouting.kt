@@ -134,11 +134,13 @@ internal data class SessionRouting(
         temporaryRules: List<TemporaryException>? = null, adSettings: AdSettings? = null,
         globalPolicy: ProfilePolicy? = null, customRuleSets: List<CustomRuleSet>? = null,
         remappedNodeIds: Map<String, String> = emptyMap(),
+        candidateState: com.wisp.app.data.PolicyState? = null,
     ) = repository.compileRuntime(
         config, manifest, mode, effectiveSettingsFor(settings), selections, slot, scheme = appliedScheme ?: scheme,
         policy = policy, temporaryRules = temporaryRules, adSettings = adSettings,
         globalPolicy = globalPolicy, customRuleSets = customRuleSets,
         sceneAppOverrides = plan.appOverrides, sceneName = plan.sceneName, remappedNodeIds = remappedNodeIds,
+        candidateState = candidateState,
     )
 
     companion object {

@@ -100,8 +100,8 @@ fun HomeScreen(
     val serviceCatalog = remember(policyDataState.version, policyDataState.servicesCount) {
         com.wisp.core.policy.BundledServiceCatalog.data
     }
-    val pinnedServices = remember(policyState.servicePolicies, serviceCatalog) {
-        policyState.servicePolicies.values
+    val pinnedServices = remember(policyState.servicePolicies, policyState.profileServices, config?.id, serviceCatalog) {
+        policyState.servicePoliciesFor(config?.id.orEmpty()).values
             .filter { it.pinnedOnHome }
             .mapNotNull { sp -> serviceCatalog.byId(sp.serviceId)?.let { def -> def to sp } }
             .take(2)
@@ -476,7 +476,6 @@ fun HomeScreen(
                                     profileId = config.id,
                                     config = config,
                                     def = def,
-                                    state = state,
                                     controller = ctl,
                                 )
                             })

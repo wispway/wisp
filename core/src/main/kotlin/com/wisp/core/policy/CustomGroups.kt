@@ -85,6 +85,13 @@ data class NodePerformanceSnapshot(
     val exitAsn: String? = null,
     /** serviceId (or custom host) -> honest reachability outcome. */
     val serviceResults: Map<String, ServiceProbeStatus> = emptyMap(),
+    /** Independent sample times; older snapshots fall back to testedAtMs. */
+    val serviceTestedAt: Map<String, Long> = emptyMap(),
+    val latencyAt: Long? = null,
+    val downloadAt: Long? = null,
+    val udpAt: Long? = null,
+    val exitAt: Long? = null,
+    val stackAt: Long? = null,
 )
 
 /** Explicit manual node member reference (tracks renames via paramHash). */
@@ -144,6 +151,8 @@ data class CustomGroupDef(
     /** Optional serviceId used to rank members by real reachability + latency + stability. */
     val probeServiceId: String? = null,
     val enabled: Boolean = true,
+    /** Node identity is independent of the current host. Tags are only stable for nested groups. */
+    val selectedNode: CustomNodeRef? = null,
 ) {
     val policyTarget: String get() = PolicyTargets.group(id)
 }
@@ -156,7 +165,9 @@ data class ResolvedCustomMember(
     val node: Node,
     val fromHostProfile: Boolean,
     val score: Double = 50.0,
-)
+) {
+    fun reference() = CustomNodeRef(sourceProfileId, sourceNodeId, AttachedNodeResolver.nodeParamHash(node))
+}
 
 data class ResolvedCustomGroup(
     val def: CustomGroupDef,
@@ -358,7 +369,8 @@ object CustomGroupResolver {
                 )
             } else {
                 val recommended = when (strategy) {
-                    CustomGroupStrategy.MANUAL -> def.selectedMemberTag?.takeIf { it in allMemberTags } ?: allMemberTags.first()
+                    CustomGroupStrategy.FALLBACK -> allMemberTags.first()
+                    CustomGroupStrategy.MANUAL -> manualTag(def, members, nested) ?: allMemberTags.first()
                     else -> members.firstOrNull()?.outboundTag ?: allMemberTags.first()
                 }
                 // Compile pure latency groups with >= 2 concrete nodes (and no nested groups) to native sing-box urltest;
@@ -392,6 +404,23 @@ object CustomGroupResolver {
             injectedNodes = injectedByTag.values.toList(),
             warnings = warnings.distinct(),
         )
+    }
+
+    private fun manualTag(def: CustomGroupDef, members: List<ResolvedCustomMember>, nested: List<String>): String? {
+        val ref = def.selectedNode
+        if (ref != null) {
+            val source = members.filter { it.sourceProfileId == ref.sourceProfileId }
+            val exact = source.firstOrNull { it.sourceNodeId == ref.sourceNodeId }
+            if (ref.paramHash.isBlank()) return exact?.outboundTag
+            if (exact != null && AttachedNodeResolver.nodeParamHash(exact.node) == ref.paramHash) return exact.outboundTag
+            return source.singleOrNull { AttachedNodeResolver.nodeParamHash(it.node) == ref.paramHash }?.outboundTag
+        }
+        val old = def.selectedMemberTag ?: return null
+        if (old in nested) return old
+        // Pre-release records stored a host-relative ID or a cross-profile tag.
+        return members.singleOrNull {
+            if (isCrossNodeTag(old)) crossNodeTag(it.sourceProfileId, it.sourceNodeId) == old else it.sourceNodeId == old
+        }?.outboundTag
     }
 
     /** Lightweight live preview of matched nodes for the Group Editor UI. */

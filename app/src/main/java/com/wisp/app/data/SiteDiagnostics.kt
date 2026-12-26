@@ -148,6 +148,7 @@ object SiteDiagnostics {
         target: PolicyTarget?,
         kernelGroups: List<CoreGroup>,
         selections: Map<String, String>,
+        requireLive: Boolean = false,
     ): ResolvedTargetChain {
         if (target == null) return ResolvedTargetChain(emptyList(), null, null)
         when (target.kind) {
@@ -176,8 +177,10 @@ object SiteDiagnostics {
             val group = groupsById[current] ?: break
             path += group.name
             val kg = kernelGroups.firstOrNull { it.tag == group.id }
-            val kernelPick = kg?.selected?.takeIf { it in group.members }
-            val next = if (group.type == GroupType.URL_TEST) {
+            val kernelPick = kg?.selected?.let {
+                if (it == com.wisp.core.model.Reserved.DIRECT_OUTBOUND) com.wisp.core.model.Targets.DIRECT else it
+            }?.takeIf { it in group.members }
+            val next = if (requireLive || group.type == GroupType.URL_TEST) {
                 kernelPick
             } else {
                 kernelPick ?: selections[group.id]?.takeIf { it in group.members } ?: group.members.firstOrNull()

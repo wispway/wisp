@@ -585,7 +585,7 @@ private fun PolicyQueryPanel(
             queryCustomGroups = graph.repository.resolveCustomGroups(profileId, evalConfig, customGroupDefs)
         }
     }
-    val activeServicePolicies = bindings.activeServicePolicies()
+    val activeServicePolicies = bindings.activeServicePolicies(profileId)
     val result = remember(
         evalConfig, evalScheme, evalMode, queryPolicy, globalPolicy, ads, customSets, eff, query, queryApp,
         applied, activeTemp, sceneAppOverrides, sceneName, attachedRes, queryCustomGroups, activeServicePolicies,

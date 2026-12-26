@@ -62,7 +62,7 @@ internal fun NodeDiagnosticsSheet(
     val scope = rememberCoroutineScope()
     val state by graph.controller.state.collectAsStateWithLifecycle()
     val testState by graph.nodeTestStore.state.collectAsStateWithLifecycle()
-    val snap = testState.snapshots["$profileId|${node.id}"]
+    val snap = remember(testState, profileId, node.id) { graph.nodeTestStore.snapshot(profileId, node.id) }
     val effectiveOutboundTag = remember(state.phase, state.runningProfileId, state.activeCustomGroups, profileId, node.id, outboundTag) {
         when {
             state.phase != ConnPhase.CONNECTED -> null

@@ -15,6 +15,9 @@ import com.wisp.core.model.Group
 import com.wisp.core.model.GroupType
 import com.wisp.core.model.Node
 import com.wisp.core.model.WispConfig
+import com.wisp.core.policy.CustomGroupDef
+import com.wisp.core.policy.CustomGroupResolver
+import com.wisp.core.policy.CustomGroupStrategy
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -180,7 +183,7 @@ class GroupSelectionTest {
         val kernelSelected = mutableMapOf<String, String>()
 
         override fun activeSession(): GroupSelectionCoordinator.GroupSession? = session?.let { s ->
-            s.copy(kernelGroups = s.config.groups.map { g ->
+            s.copy(kernelGroups = (s.config.groups + s.customGroups.groups.map { it.compiledGroup }).map { g ->
                 CoreGroup(g.id, g.type, true, kernelSelected[g.id] ?: g.members.firstOrNull().orEmpty(), false, emptyList())
             })
         }
@@ -297,6 +300,67 @@ class GroupSelectionTest {
         assertEquals(listOf(Triple(1L, "g2", "b")), host.applied)
         assertEquals("b", coord.uiStates.value["g2"]?.targetNodeId)
         assertTrue(coord.uiStates.value["g2"]?.nodeDown?.get("a") == true)
+    }
+
+    @Test
+    fun customFallbackProbesInjectedMembersAndSwitchesBackOnlyAfterRecovery() = runTest {
+        val cfg = config(listOf(node("a")), emptyList(), "a")
+        val backup = config(listOf(node("b")), emptyList(), "b", id = "p2")
+        val def = CustomGroupDef("cg_fail", "故障转移", strategy = CustomGroupStrategy.FALLBACK)
+        val resolved = CustomGroupResolver.resolve(cfg.id, cfg, listOf(def), mapOf(backup.id to backup))
+        val remote = resolved.groups.single().members.single { it.sourceProfileId == backup.id }.outboundTag
+        val (probe, host, coord) = coordinatorHarness(cfg, emptyMap())
+        host.session = host.session!!.copy(customGroups = resolved)
+        probe.script["a"] = ArrayDeque(listOf(null, null, 70, 75))
+        coord.start()
+        coord.notifySessionChanged()
+        advanceTimeBy(1_000)
+        assertEquals(listOf("a", remote), probe.calls)
+        assertTrue(host.applied.isEmpty())
+        advanceTimeBy(10_000)
+        assertEquals(remote, host.kernelSelected[def.id])
+        advanceTimeBy(11_000)
+        assertEquals(remote, host.kernelSelected[def.id])
+        advanceTimeBy(11_000)
+        assertEquals(listOf(remote, "a"), host.applied.map { it.third })
+        coord.stop()
+    }
+
+    @Test
+    fun smartSelectionUsesLiveScoresRotatesCandidatesAndNeverTouchesManualGroup() = runTest {
+        val cfg = config((1..15).map { node("n$it") }, emptyList(), "n1")
+        val smart = CustomGroupDef("cg_smart", "智能", strategy = CustomGroupStrategy.SMART, probeServiceId = "github")
+        val fixed = CustomGroupDef("cg_manual", "手动", strategy = CustomGroupStrategy.MANUAL)
+        val resolved = CustomGroupResolver.resolve(cfg.id, cfg, listOf(smart, fixed), emptyMap())
+        val host = FakeGroupHost(GroupSelectionCoordinator.GroupSession(1, cfg.id, ProxyMode.RULE, cfg,
+            emptyList(), emptyMap(), resolved))
+        val probe = FakeProbeClient()
+        val coord = GroupSelectionCoordinator(backgroundScope, { emptyMap() }, probe, host,
+            clock = { testScheduler.currentTime }, smartScore = { member, _, service ->
+                if (service == "github" && member.sourceNodeId == "n15") 95.0 else 50.0
+            })
+        coord.start()
+        coord.notifySessionChanged()
+        repeat(4) { i ->
+            if (i != 0) coord.triggerImmediateCheck()
+            val before = probe.calls.size
+            advanceTimeBy(2_000)
+            assertTrue(probe.calls.size - before in 1..6)
+        }
+        assertEquals(15, probe.calls.distinct().size)
+        assertEquals(listOf(Triple(1L, smart.id, "n15")), host.applied)
+        coord.stop()
+    }
+
+    @Test
+    fun smartDoesNotSwitchOnOneMissOrToAnUntestedCandidate() {
+        val health = GroupHealthPolicy("cg_s", listOf("a", "b", "c"))
+        val st = GroupStrategy(GroupStrategy.MODE_AUTO)
+        val scores = mapOf("b" to 70.0, "c" to 95.0)
+        health.recordRound(mapOf("a" to null, "b" to 42, "c" to 35))
+        assertFalse(health.decide(st, "a", 0L, scores, setOf("a", "b")).changed)
+        health.recordRound(mapOf("a" to null, "b" to 45))
+        assertEquals("b", health.decide(st, "a", 1L, scores, setOf("a", "b")).targetNodeId)
     }
 
     // ---------------- CrossProfileSearch ----------------

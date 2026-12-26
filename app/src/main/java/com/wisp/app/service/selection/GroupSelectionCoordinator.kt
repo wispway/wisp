@@ -4,7 +4,13 @@ import com.wisp.app.corebridge.CoreGroup
 import com.wisp.app.data.GroupStrategy
 import com.wisp.app.data.NodeProbe
 import com.wisp.app.data.NodeProbeClient
+import com.wisp.app.data.SiteDiagnostics
 import com.wisp.core.compile.ProxyMode
+import com.wisp.core.policy.CustomGroupResolution
+import com.wisp.core.policy.CustomGroupResolver
+import com.wisp.core.policy.CustomGroupStrategy
+import com.wisp.core.policy.PolicyTarget
+import com.wisp.core.policy.ResolvedCustomMember
 import com.wisp.core.model.GroupType
 import com.wisp.core.model.WispConfig
 import java.util.concurrent.atomic.AtomicLong
@@ -49,6 +55,7 @@ class GroupSelectionCoordinator(
     private val allDownBackoffMs: Long = DEFAULT_ALL_DOWN_INTERVAL_MS,
     private val probeTimeoutMs: Long = DEFAULT_PROBE_TIMEOUT_MS,
     private val probeConcurrency: Int = MAX_PROBE_CONCURRENCY,
+    private val smartScore: (ResolvedCustomMember, Int, String?) -> Double? = { member, _, _ -> member.score },
 ) {
     data class GroupSession(
         val epoch: Long,
@@ -57,7 +64,16 @@ class GroupSelectionCoordinator(
         val config: WispConfig,
         val kernelGroups: List<CoreGroup>,
         val selections: Map<String, String>,
-    )
+        val customGroups: CustomGroupResolution = CustomGroupResolution(),
+    ) {
+        fun leaf(member: String): String? {
+            if (customGroups.byId(member) == null) return member
+            return SiteDiagnostics.resolveTargetChain(
+                CustomGroupResolver.injectOutbounds(config, customGroups), PolicyTarget.group(member),
+                kernelGroups, selections, requireLive = true,
+            ).leafNodeId
+        }
+    }
 
     interface Host {
         fun activeSession(): GroupSession?
@@ -75,6 +91,7 @@ class GroupSelectionCoordinator(
 
     private val policies = mutableMapOf<String, GroupHealthPolicy>()
     private val nextRoundAt = mutableMapOf<String, Long>()
+    private val cursors = mutableMapOf<String, Int>()
     @Volatile private var networkAvailable: Boolean = true
     @Volatile private var screenInteractive: Boolean = true
     @Volatile private var deviceIdle: Boolean = false
@@ -174,6 +191,7 @@ class GroupSelectionCoordinator(
         roundJob?.cancel()
         roundJob = null
         policies.clear()
+        cursors.clear()
         nextRoundAt.clear()
         _uiStates.value = emptyMap()
     }
@@ -226,7 +244,11 @@ class GroupSelectionCoordinator(
         val allStrategies = strategyProvider()
         if (!isSessionCurrent(gen, session.epoch, session.profileId)) return
         val nodeIds = session.config.nodes.map { it.id }.toSet()
-        val managed = session.config.groups.filter { g ->
+        val custom = session.customGroups.groups.filter {
+            it.compiledGroup.type == GroupType.SELECT && it.compiledGroup.members.size >= 2 &&
+                it.def.strategy in setOf(CustomGroupStrategy.SMART, CustomGroupStrategy.FALLBACK)
+        }.associateBy { it.def.id }
+        val managed = custom.values.map { it.compiledGroup } + session.config.groups.filter { g ->
             if (g.type != GroupType.SELECT) return@filter false
             val members = g.members.filter { it in nodeIds }
             val st = allStrategies[GroupStrategy.keyFor(session.profileId, g.id)]
@@ -242,6 +264,10 @@ class GroupSelectionCoordinator(
         }
 
         val managedIds = managed.map { it.id }.toSet()
+        if (_uiStates.value.keys.any { it !in managedIds }) {
+            _uiStates.value = _uiStates.value.filterKeys { it in managedIds }
+        }
+        cursors.keys.retainAll { it in managedIds }
         policies.keys.retainAll { it in managedIds }
         nextRoundAt.keys.retainAll { it in managedIds }
 
@@ -249,11 +275,26 @@ class GroupSelectionCoordinator(
         val due = managed.filter { (nextRoundAt[it.id] ?: 0L) <= now }
         if (due.isEmpty()) return
 
+        val membersByTag = session.customGroups.groups.asSequence().flatMap { it.members }.associateBy { it.outboundTag }
         val roundResults = mutableMapOf<String, Int?>()
         for (group in due) {
             if (!isSessionCurrent(gen, session.epoch, session.profileId)) return
-            val st = allStrategies[GroupStrategy.keyFor(session.profileId, group.id)] ?: GroupStrategy()
-            val members = group.members.filter { it in nodeIds }
+            val cg = custom[group.id]
+            val st = when (cg?.def?.strategy) {
+                CustomGroupStrategy.FALLBACK -> GroupStrategy(GroupStrategy.MODE_FALLBACK)
+                CustomGroupStrategy.SMART -> GroupStrategy(GroupStrategy.MODE_AUTO)
+                else -> allStrategies[GroupStrategy.keyFor(session.profileId, group.id)] ?: GroupStrategy()
+            }
+            val members = if (cg != null) group.members else group.members.filter { it in nodeIds }
+            val selected = session.kernelGroups.firstOrNull { it.tag == group.id }?.selected?.takeIf { it.isNotBlank() }
+                ?: session.selections[group.id]?.takeIf { it in group.members } ?: cg?.recommendedTag ?: group.members.firstOrNull()
+            // Always check the active and highest-priority members; rotate the rest on large subscriptions.
+            val sample = if (cg == null || members.size <= 6) members else {
+                val offset = cursors[group.id] ?: 0
+                cursors[group.id] = (offset + 4) % members.size
+                (listOfNotNull(selected, members.first()) + List(4) { members[(offset + it) % members.size] }).distinct()
+            }
+            val leaves = sample.associateWith { if (cg == null) it else session.leaf(it) }
             val policy = policies[group.id]?.takeIf { it.memberNodeIds == members }
                 ?: GroupHealthPolicy(group.id, members).also { policies[group.id] = it }
 
@@ -261,7 +302,7 @@ class GroupSelectionCoordinator(
             // with bounded concurrency so manual tests and network recovery keep probe slots.
             val semaphore = Semaphore(probeConcurrency.coerceIn(1, 2))
             val results: Map<String, Int?> = coroutineScope {
-                members.distinct().filterNot { it in roundResults }.map { nodeId ->
+                leaves.values.filterNotNull().distinct().filterNot { it in roundResults }.map { nodeId ->
                     async {
                         semaphore.withPermit {
                             val v = runCatching { probe.testNode(nodeId, NodeProbe.SPEED_TARGETS, probeTimeoutMs) }
@@ -279,12 +320,28 @@ class GroupSelectionCoordinator(
             if (!isSessionCurrent(gen, session.epoch, session.profileId)) return
 
             roundResults.putAll(results)
-            policy.recordRound(roundResults)
-            val currentSelectedId = session.kernelGroups.firstOrNull { it.tag == group.id }?.selected?.takeIf { it.isNotBlank() }
-                ?: session.selections[group.id]?.takeIf { it in group.members }
-                ?: group.members.firstOrNull()
-            val currentNodeId = resolveNode(session.config, currentSelectedId, members)
-            val decision = policy.decide(st, currentNodeId, clock())
+            val latest = host.activeSession() ?: return
+            if (cg != null && (latest.customGroups != session.customGroups ||
+                    latest.kernelGroups.firstOrNull { it.tag == group.id }?.selected !=
+                        session.kernelGroups.firstOrNull { it.tag == group.id }?.selected ||
+                    leaves.any { (tag, leaf) -> latest.leaf(tag) != leaf })) {
+                triggerImmediateCheck()
+                return
+            }
+            val delays = leaves.mapValues { (_, leaf) -> roundResults[leaf] }
+            val scores = if (cg?.def?.strategy == CustomGroupStrategy.SMART) {
+                val service = cg.def.probeServiceId ?: cg.def.filter.requireServiceId
+                buildMap<String, Double> {
+                    for ((tag, leaf) in leaves) {
+                        val member = membersByTag[leaf] ?: continue
+                        val latency = delays[tag] ?: continue
+                        smartScore(member, latency, service)?.let { put(tag, it) }
+                    }
+                }
+            } else null
+            policy.recordRound(if (scores == null) delays else delays.mapValues { (tag, ms) -> ms.takeIf { tag in scores } })
+            val currentNodeId = if (cg != null) selected else resolveNode(session.config, selected, members)
+            val decision = policy.decide(st, currentNodeId, clock(), scores, leaves.keys)
 
             var appliedTarget = decision.targetNodeId
             if (decision.changed && decision.targetNodeId != null) {
@@ -314,7 +371,9 @@ class GroupSelectionCoordinator(
             )
             _uiStates.value = nextUi
             val interval = if (decision.allDown) maxOf(allDownBackoffMs, effectiveRoundIntervalMs()) else effectiveRoundIntervalMs()
-            nextRoundAt[group.id] = clock() + interval
+            nextRoundAt[group.id] = clock() + if (cg != null && st.mode == GroupStrategy.MODE_AUTO) {
+                maxOf(interval, backgroundRoundIntervalMs)
+            } else interval
         }
     }
 

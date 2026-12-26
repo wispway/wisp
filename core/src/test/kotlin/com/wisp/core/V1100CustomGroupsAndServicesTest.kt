@@ -109,6 +109,22 @@ class V1100CustomGroupsAndServicesTest {
     }
 
     @Test
+    fun manualSelectionUsesSourceIdentityWhenHostSwitchesAndNodeIsRenamed() {
+        val (a, sources) = multiSubFixtures()
+        val b = sources.getValue("sub_b")
+        val def = CustomGroupDef("cg_fixed", "固定", strategy = CustomGroupStrategy.MANUAL)
+        fun resolve(host: WispConfig, group: CustomGroupDef, all: Map<String, WispConfig> = sources) =
+            CustomGroupResolver.resolve(host.id, host, listOf(group), all).groups.single()
+        val member = resolve(a, def).members.single { it.sourceNodeId == "b_us1" }
+        val fixed = def.copy(selectedNode = member.reference())
+        assertEquals("b_us1", resolve(b, fixed).recommendedTag)
+        assertEquals(member.outboundTag, resolve(a, fixed).recommendedTag)
+        assertEquals("b_us1", resolve(b, def.copy(selectedMemberTag = member.outboundTag)).recommendedTag)
+        val renamed = b.copy(nodes = b.nodes.map { if (it.id == "b_us1") it.copy(id = "new", name = "US") else it })
+        assertEquals("new", resolve(renamed, fixed, sources + (b.id to renamed)).recommendedTag)
+    }
+
+    @Test
     fun nodeRegionClassifier_identifiesCanonicalRegionsCleanly() {
         assertEquals("香港", NodeRegion.classify("HK 01 IEPL"))
         assertEquals("日本", NodeRegion.classify("Tokyo 02"))

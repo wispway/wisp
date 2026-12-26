@@ -44,24 +44,39 @@ class NodeTestStore(
         }
     }
 
-    fun current(): NodeTestState = _state.value
+    fun current(): NodeTestState = prune(_state.value, clock())
 
     fun snapshot(profileId: String, nodeId: String): NodePerformanceSnapshot? =
-        _state.value.snapshots[keyFor(profileId, nodeId)]
+        _state.value.snapshots[keyFor(profileId, nodeId)]?.fresh(clock())
 
-    fun allSnapshots(): Map<String, NodePerformanceSnapshot> = _state.value.snapshots
+    fun allSnapshots(): Map<String, NodePerformanceSnapshot> = current().snapshots
 
     suspend fun mergeUpdate(
         profileId: String,
         nodeId: String,
+        sampledServices: Set<String> = emptySet(),
         transform: (NodePerformanceSnapshot) -> NodePerformanceSnapshot,
     ) = withContext(Dispatchers.IO) {
         if (profileId.isBlank() || nodeId.isBlank()) return@withContext
         mutex.withLock {
             val key = keyFor(profileId, nodeId)
-            val existing = _state.value.snapshots[key] ?: NodePerformanceSnapshot(profileId, nodeId)
-            val updated = transform(existing).copy(profileId = profileId, nodeId = nodeId, testedAtMs = clock())
-            val next = NodeTestState(pruneMap(_state.value.snapshots + (key to updated), clock()))
+            val now = clock()
+            val current = pruneMap(_state.value.snapshots, now)
+            val existing = current[key] ?: NodePerformanceSnapshot(profileId, nodeId)
+            val sample = transform(existing)
+            val serviceTimes = sample.serviceResults.mapValues { (id, status) ->
+                if (id in sampledServices || existing.serviceResults[id] != status) now
+                else existing.serviceTestedAt[id] ?: existing.testedAtMs
+            }
+            val updated = sample.copy(
+                profileId = profileId, nodeId = nodeId, testedAtMs = now, serviceTestedAt = serviceTimes,
+                latencyAt = if (sample.avgLatencyMs != existing.avgLatencyMs || sample.lossPercent != existing.lossPercent) now else sample.latencyAt,
+                downloadAt = if (sample.downloadMbps != existing.downloadMbps) now else sample.downloadAt,
+                udpAt = if (sample.udpSupported != existing.udpSupported) now else sample.udpAt,
+                exitAt = if (sample.exitIp != existing.exitIp) now else sample.exitAt,
+                stackAt = if (sample.ipv4Supported != existing.ipv4Supported || sample.ipv6Supported != existing.ipv6Supported) now else sample.stackAt,
+            )
+            val next = NodeTestState(current + (key to updated))
             _state.value = next
             runCatching { persistLocked(next) }
         }
@@ -114,8 +129,30 @@ class NodeTestStore(
             map: Map<String, NodePerformanceSnapshot>,
             nowMs: Long,
         ): Map<String, NodePerformanceSnapshot> {
-            val cutoff = nowMs - RETENTION_MS
-            return map.filterValues { it.testedAtMs <= 0L || it.testedAtMs >= cutoff }
+            return buildMap { map.forEach { (key, value) -> value.fresh(nowMs)?.let { put(key, it) } } }
+        }
+
+        // Normalize legacy records before the next write can move their snapshot timestamp.
+        private fun NodePerformanceSnapshot.fresh(now: Long): NodePerformanceSnapshot? {
+            val cutoff = now - RETENTION_MS
+            if (testedAtMs < cutoff) return null
+            fun valid(sample: Long?) = (sample ?: testedAtMs) >= cutoff
+            val latency = valid(latencyAt)
+            val exit = valid(exitAt)
+            val stack = valid(stackAt)
+            val services = serviceResults.filterKeys { valid(serviceTestedAt[it]) }
+            return copy(
+                serviceResults = services, serviceTestedAt = services.mapValues { serviceTestedAt[it.key] ?: testedAtMs },
+                latencyAt = latencyAt ?: testedAtMs, exitAt = exitAt ?: testedAtMs, stackAt = stackAt ?: testedAtMs,
+                udpAt = udpAt ?: testedAtMs, downloadAt = downloadAt ?: testedAtMs,
+                avgLatencyMs = avgLatencyMs.takeIf { latency }, minLatencyMs = minLatencyMs.takeIf { latency },
+                maxLatencyMs = maxLatencyMs.takeIf { latency }, jitterMs = jitterMs.takeIf { latency },
+                lossPercent = if (latency) lossPercent else 0,
+                downloadMbps = downloadMbps.takeIf { valid(downloadAt) }, udpSupported = udpSupported.takeIf { valid(udpAt) },
+                ipv4Supported = ipv4Supported.takeIf { stack }, ipv6Supported = ipv6Supported.takeIf { stack },
+                exitIp = exitIp.takeIf { exit }, exitCountryCode = exitCountryCode.takeIf { exit },
+                exitRegion = exitRegion.takeIf { exit }, exitIsp = exitIsp.takeIf { exit }, exitAsn = exitAsn.takeIf { exit },
+            )
         }
     }
 }

@@ -3,7 +3,9 @@ package com.wisp.app.data
 import com.wisp.core.model.WispJson
 import com.wisp.core.policy.APP_FOLLOW
 import com.wisp.core.policy.AdSettings
+import com.wisp.core.policy.CustomGroupDef
 import com.wisp.core.policy.CustomRuleSet
+import com.wisp.core.policy.ServicePolicy
 import com.wisp.core.policy.PersonalRule
 import com.wisp.core.policy.PolicyScope
 import com.wisp.core.policy.PolicyTargets
@@ -28,14 +30,68 @@ data class PolicyState(
     /** Independently managed remote rule-sets (v1.0.0). */
     val customRuleSets: List<CustomRuleSet> = emptyList(),
     /** v1.10.0: user-defined autonomous cross-subscription strategy groups (`cg_*`). */
-    val customGroups: List<com.wisp.core.policy.CustomGroupDef> = emptyList(),
+    val customGroups: List<CustomGroupDef> = emptyList(),
     /** v1.10.0: global service-level routing decisions & underlying rule overrides (`serviceId -> ServicePolicy`). */
-    val servicePolicies: Map<String, com.wisp.core.policy.ServicePolicy> = emptyMap(),
+    val servicePolicies: Map<String, ServicePolicy> = emptyMap(),
+    /** Local node/group IDs are meaningful only inside the owning profile. */
+    val profileServices: Map<String, Map<String, ServicePolicy>> = emptyMap(),
 ) {
     fun policyFor(profileId: String): ProfilePolicy = profiles[profileId] ?: ProfilePolicy()
 
-    fun activeServicePolicies(): List<com.wisp.core.policy.ServicePolicy> =
-        servicePolicies.values.filter { it.isActive }.sortedBy { it.serviceId }
+    fun servicePoliciesFor(profileId: String): Map<String, ServicePolicy> =
+        servicePolicies.filterValues { !it.isActive || PolicyTargets.isGlobalAllowed(it.target) } + profileServices[profileId].orEmpty()
+
+    fun activeServicePolicies(profileId: String): List<ServicePolicy> =
+        servicePoliciesFor(profileId).values.filter { it.isActive }.sortedBy { it.serviceId }
+
+    internal fun withService(profileId: String, policy: ServicePolicy): PolicyState {
+        val key = policy.serviceId
+        val local = profileServices[profileId].orEmpty()
+        if (policy.isActive && !PolicyTargets.isGlobalAllowed(policy.target)) {
+            require(profileId.isNotBlank())
+            return copy(profileServices = profileServices + (profileId to (local + (key to policy))))
+        }
+        val keep = policy.isActive || policy.customAddDomains.isNotEmpty() || policy.disabledDefaultDomains.isNotEmpty() ||
+            !policy.includeApps || policy.pinnedOnHome
+        return copy(
+            servicePolicies = if (keep) servicePolicies + (key to policy) else servicePolicies - key,
+            profileServices = withoutOverride(profileId, key),
+        )
+    }
+
+    internal fun resetService(profileId: String, key: String): PolicyState =
+        if (key in profileServices[profileId].orEmpty()) copy(profileServices = withoutOverride(profileId, key))
+        else copy(servicePolicies = servicePolicies - key)
+
+    private fun withoutOverride(profileId: String, key: String): Map<String, Map<String, ServicePolicy>> {
+        val rest = profileServices[profileId].orEmpty() - key
+        return if (rest.isEmpty()) profileServices - profileId else profileServices + (profileId to rest)
+    }
+
+    internal fun withGroup(def: CustomGroupDef): PolicyState {
+        val list = customGroups.toMutableList()
+        val idx = list.indexOfFirst { it.id == def.id }
+        if (idx >= 0) list[idx] = def else list += def.copy(order = list.size)
+        return copy(customGroups = list)
+    }
+
+    internal fun withoutGroup(groupId: String): PolicyState {
+        if (customGroups.none { it.id == groupId }) return this
+        val targetRef = PolicyTargets.group(groupId)
+        val remaining = customGroups
+            .filterNot { it.id == groupId }
+            .mapIndexed { idx, g ->
+                g.copy(
+                    order = idx, nestedGroupIds = g.nestedGroupIds.filterNot { it == groupId },
+                    selectedMemberTag = g.selectedMemberTag?.takeUnless { it == groupId },
+                )
+            }
+        // Reset service policies targeting the deleted group back to FOLLOW so no dangling target remains.
+        val nextServices = servicePolicies.mapValues { (_, sp) ->
+            if (sp.target == targetRef || sp.target == groupId) sp.copy(target = com.wisp.core.policy.SERVICE_FOLLOW) else sp
+        }
+        return copy(customGroups = remaining, servicePolicies = nextServices)
+    }
 
     fun customRuleSetsFor(profileId: String): List<CustomRuleSet> =
         customRuleSets.filter { it.profileId == null || it.profileId == profileId }
@@ -54,6 +110,15 @@ data class PolicyState(
         }
         return copy(
             profiles = if (updated == null) profiles else profiles + (profileId to updated),
+            profileServices = profileServices.mapValues { (id, services) ->
+                if (id != profileId) services else services.mapValues { (_, sp) -> sp.copy(target = target(sp.target)) }
+            },
+            customGroups = customGroups.map { group ->
+                val ref = group.selectedNode
+                if (ref?.sourceProfileId != profileId) group else group.copy(
+                    selectedNode = ref.copy(sourceNodeId = remap[ref.sourceNodeId] ?: ref.sourceNodeId),
+                )
+            },
             customRuleSets = customRuleSets.map {
                 if (it.profileId == profileId) it.copy(target = target(it.target)) else it
             },
@@ -117,31 +182,13 @@ class PolicyStore(filesDir: File) {
 
     fun customRuleSets(): List<CustomRuleSet> = _state.value.customRuleSets
 
-    fun customGroups(): List<com.wisp.core.policy.CustomGroupDef> = _state.value.customGroups
+    fun customGroups(): List<CustomGroupDef> = _state.value.customGroups
 
-    fun servicePolicies(): Map<String, com.wisp.core.policy.ServicePolicy> = _state.value.servicePolicies
+    fun servicePolicies(): Map<String, ServicePolicy> = _state.value.servicePolicies
 
-    suspend fun upsertCustomGroup(def: com.wisp.core.policy.CustomGroupDef): Boolean = mutate { st ->
-        val list = st.customGroups.toMutableList()
-        val idx = list.indexOfFirst { it.id == def.id }
-        if (idx >= 0) list[idx] = def else list += def.copy(order = list.size)
-        st.copy(customGroups = list)
-    }
+    suspend fun upsertCustomGroup(def: CustomGroupDef): Boolean = mutate { it.withGroup(def) }
 
-    suspend fun deleteCustomGroup(groupId: String): Boolean = mutate { st ->
-        if (st.customGroups.none { it.id == groupId }) return@mutate st
-        val targetRef = PolicyTargets.group(groupId)
-        val remaining = st.customGroups
-            .filterNot { it.id == groupId }
-            .mapIndexed { idx, g ->
-                g.copy(order = idx, nestedGroupIds = g.nestedGroupIds.filterNot { it == groupId })
-            }
-        // Reset service policies targeting the deleted group back to FOLLOW so no dangling target remains.
-        val nextServices = st.servicePolicies.mapValues { (_, sp) ->
-            if (sp.target == targetRef || sp.target == groupId) sp.copy(target = com.wisp.core.policy.SERVICE_FOLLOW) else sp
-        }
-        st.copy(customGroups = remaining, servicePolicies = nextServices)
-    }
+    suspend fun deleteCustomGroup(groupId: String): Boolean = mutate { it.withoutGroup(groupId) }
 
     suspend fun reorderCustomGroups(orderedIds: List<String>): Boolean = mutate { st ->
         val byId = st.customGroups.associateBy { it.id }
@@ -149,27 +196,23 @@ class PolicyStore(filesDir: File) {
         st.copy(customGroups = reordered.mapIndexed { i, g -> g.copy(order = i) })
     }
 
-    suspend fun setCustomGroupSelection(groupId: String, memberTag: String): Boolean = mutate { st ->
-        val idx = st.customGroups.indexOfFirst { it.id == groupId }
-        if (idx < 0) return@mutate st
-        val list = st.customGroups.toMutableList()
-        list[idx] = list[idx].copy(selectedMemberTag = memberTag)
-        st.copy(customGroups = list)
+    suspend fun upsertServicePolicy(policy: ServicePolicy, profileId: String = ""): Boolean = mutate {
+        if (profileId.isBlank() && policy.isActive && !PolicyTargets.isGlobalAllowed(policy.target)) null
+        else it.withService(profileId, policy)
     }
 
-    suspend fun upsertServicePolicy(policy: com.wisp.core.policy.ServicePolicy): Boolean = mutate { st ->
-        val hasOverrides = policy.customAddDomains.isNotEmpty() || policy.disabledDefaultDomains.isNotEmpty() ||
-            !policy.includeApps || policy.pinnedOnHome
-        val nextMap = if (!policy.isActive && !hasOverrides) {
-            st.servicePolicies - policy.serviceId
-        } else {
-            st.servicePolicies + (policy.serviceId to policy)
+    suspend fun resetServicePolicy(serviceId: String, profileId: String = ""): Boolean =
+        mutate { it.resetService(profileId, serviceId) }
+
+    suspend fun scopeLegacyServices(profileId: String) {
+        if (current().servicePolicies.values.none { it.isActive && !PolicyTargets.isGlobalAllowed(it.target) }) return
+        mutate { st ->
+            val local = st.servicePolicies.filterValues { it.isActive && !PolicyTargets.isGlobalAllowed(it.target) }
+            st.copy(
+                servicePolicies = st.servicePolicies - local.keys,
+                profileServices = st.profileServices + (profileId to (local + st.profileServices[profileId].orEmpty())),
+            )
         }
-        st.copy(servicePolicies = nextMap)
-    }
-
-    suspend fun resetServicePolicy(serviceId: String): Boolean = mutate { st ->
-        if (serviceId !in st.servicePolicies) st else st.copy(servicePolicies = st.servicePolicies - serviceId)
     }
 
     suspend fun initialize() = withContext(Dispatchers.IO) {
@@ -314,10 +357,14 @@ class PolicyStore(filesDir: File) {
             val nextGroups = st.customGroups.map { g ->
                 val nextManual = g.manualMembers.filterNot { it.sourceProfileId == profileId }
                 val nextSources = g.filter.sourceProfileIds.filterNot { it == profileId }
-                if (nextManual.size == g.manualMembers.size && nextSources.size == g.filter.sourceProfileIds.size) g
-                else g.copy(manualMembers = nextManual, filter = g.filter.copy(sourceProfileIds = nextSources))
+                val lastSourceRemoved = g.filter.sourceProfileIds.isNotEmpty() && nextSources.isEmpty()
+                g.copy(
+                    manualMembers = nextManual, filter = g.filter.copy(sourceProfileIds = nextSources),
+                    dynamicEnabled = g.dynamicEnabled && !lastSourceRemoved,
+                    selectedNode = g.selectedNode?.takeUnless { it.sourceProfileId == profileId },
+                )
             }
-            if (profileId !in st.profiles && nextSets.size == st.customRuleSets.size && nextGroups == st.customGroups) st
-            else st.copy(profiles = st.profiles - profileId, customRuleSets = nextSets, customGroups = nextGroups)
+            st.copy(profiles = st.profiles - profileId, customRuleSets = nextSets, customGroups = nextGroups,
+                profileServices = st.profileServices - profileId)
         }
 }

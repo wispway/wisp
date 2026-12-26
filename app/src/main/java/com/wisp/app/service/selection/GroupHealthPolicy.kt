@@ -98,6 +98,8 @@ class GroupHealthPolicy(
         strategy: GroupStrategy,
         currentSelectedNodeId: String?,
         nowMs: Long,
+        scores: Map<String, Double>? = null,
+        tested: Set<String>? = null,
     ): Decision = synchronized(lock) {
         if (!strategy.isAutoManaged || memberNodeIds.isEmpty()) {
             return@synchronized Decision(currentSelectedNodeId, allDown = false, changed = false)
@@ -115,11 +117,23 @@ class GroupHealthPolicy(
 
         // One missed round is not enough to evict the current node, but a new target
         // must have actually answered this round. An old EWMA is not proof of reachability.
-        val eligible = nonDown.filter { it == current || health[it]?.okStreak?.let { n -> n > 0 } == true }
+        val eligible = nonDown.filter {
+            it == current || ((tested == null || it in tested) && (health[it]?.okStreak ?: 0) > 0)
+        }
         if (eligible.isEmpty()) return@synchronized Decision(currentSelectedNodeId, allDown = false, changed = false)
         if (strategy.mode == GroupStrategy.MODE_FALLBACK) {
             val target = eligible.first()
             return@synchronized Decision(target, allDown = false, changed = current != target)
+        }
+
+        if (scores != null) {
+            val best = eligible.filter { it in scores }.maxByOrNull { scores.getValue(it) }
+                ?: return@synchronized Decision(current, allDown = true, changed = false)
+            val oldScore = scores[current]
+            val replace = current !in eligible || (oldScore != null && scores.getValue(best) >= oldScore + 5.0 &&
+                lastAutoSwitchAtMs?.let { nowMs - it >= minAutoSwitchIntervalMs } != false)
+            if (replace && best != current) lastAutoSwitchAtMs = nowMs
+            return@synchronized Decision(if (replace) best else current, false, replace && best != current)
         }
 
         // AUTO: lowest EWMA delay beyond tolerance, or immediately away from a Down current node.

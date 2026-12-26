@@ -211,6 +211,7 @@ class AppGraph(val app: Application) {
                 runCatching { bridge.ensureSetup() }
                     .onFailure { logStore.add(LogStore.LEVEL_WARN, "内核初始化失败：${it.message}") }
                 repository.initialize()
+                repository.index.value.currentId?.let { policyStore.scopeLegacyServices(it) }
                 runCatching { connectivityTester.start() }
                 // Re-assert existing plans (replaces jobs after boot/app update; cancels disabled ones).
                 maintenanceStore.state.value.auto.forEach { (id, prefs) ->

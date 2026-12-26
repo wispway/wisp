@@ -1,115 +1,105 @@
 package com.wisp.app.service.policy
 
 import com.wisp.app.data.LogStore
+import com.wisp.app.data.PolicyState
 import com.wisp.app.data.PolicyStore
 import com.wisp.app.data.Redactor
 import com.wisp.core.model.GroupType
 import com.wisp.core.policy.CustomGroupDef
 import com.wisp.core.policy.CustomGroupStrategy
+import com.wisp.core.policy.ResolvedCustomGroup
 import com.wisp.core.policy.ServicePolicy
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
-/**
- * Cohesive coordinator for v1.10.0 autonomous cross-subscription custom strategy groups
- * and Service Routing Center mutations, keeping [com.wisp.app.service.RunController] slim.
- */
+/** One controller gate for source changes, policy edits, kernel selection and CAS commits. */
 class CustomRoutingCoordinator(
     private val policyStore: PolicyStore,
-    private val selectOutbound: suspend (groupTag: String, memberTag: String) -> Unit,
+    private val selectConfirmed: suspend (String, String) -> Boolean,
     private val logStore: LogStore,
     private val gate: Mutex,
     private val isConnected: () -> Boolean,
-    private val reloadActiveSession: suspend () -> Boolean,
-    private val activeGroupType: (String) -> String? = { null },
+    private val reloadLocked: suspend (PolicyState, suspend () -> Unit) -> Boolean,
+    private val activeGroup: (String) -> ResolvedCustomGroup?,
+    private val currentSelection: (String) -> String?,
 ) {
-    private val mutationMutex = Mutex()
-
-    suspend fun saveCustomGroup(def: CustomGroupDef): Boolean = mutationMutex.withLock {
-        val prev = policyStore.current()
-        if (!policyStore.upsertCustomGroup(def)) return@withLock false
-        logStore.add(LogStore.LEVEL_INFO, "已保存自定义策略组：${def.name}")
-        if (!isConnected()) return@withLock true
-        val ok = reloadActiveSession()
-        if (!ok) {
-            policyStore.replaceState(policyStore.current(), prev)
-            logStore.add(LogStore.LEVEL_WARN, "应用自定义策略组失败，已回滚原配置")
-        }
-        ok
-    }
-
-    suspend fun deleteCustomGroup(groupId: String): Boolean = mutationMutex.withLock {
-        val prev = policyStore.current()
-        val name = prev.customGroups.firstOrNull { it.id == groupId }?.name ?: groupId
-        if (!policyStore.deleteCustomGroup(groupId)) return@withLock false
-        logStore.add(LogStore.LEVEL_INFO, "已删除自定义策略组：$name")
-        if (!isConnected()) return@withLock true
-        val ok = reloadActiveSession()
-        if (!ok) {
-            policyStore.replaceState(policyStore.current(), prev)
-            logStore.add(LogStore.LEVEL_WARN, "删除自定义策略组后重载失败，已恢复原配置")
-        }
-        ok
-    }
-
-    suspend fun reorderCustomGroups(orderedIds: List<String>): Boolean = mutationMutex.withLock {
-        policyStore.reorderCustomGroups(orderedIds)
-    }
-
-    suspend fun selectCustomGroupMember(groupId: String, memberTag: String): Boolean {
-        val def = policyStore.customGroups().firstOrNull { it.id == groupId } ?: return false
-        val curType = activeGroupType(groupId)
-        if (curType == GroupType.URL_TEST ||
-            (CustomGroupStrategy.normalize(def.strategy) == CustomGroupStrategy.LATENCY && curType != GroupType.SELECT)
-        ) {
-            return false
-        }
-        if (!policyStore.setCustomGroupSelection(groupId, memberTag)) return false
-        if (isConnected()) {
-            gate.withLock {
-                runCatching { selectOutbound(groupId, memberTag) }
-                    .onFailure {
-                        logStore.add(LogStore.LEVEL_WARN, "切换自定义策略组成员失败：${Redactor.sanitize(it.message ?: "未知错误")}")
-                    }
+    private suspend fun change(transform: (PolicyState) -> PolicyState): Boolean = gate.withLock {
+        val old = policyStore.current()
+        val next = transform(old)
+        if (old == next) return@withLock true
+        if (!isConnected()) return@withLock policyStore.replaceState(old, next)
+        // Never publish a tentative edit. The same reload transaction restores the kernel on CAS failure.
+        withContext(NonCancellable) {
+            var committed = false
+            var applied = false
+            try {
+                applied = reloadLocked(next) {
+                    check(policyStore.replaceState(old, next))
+                    committed = true
+                }
+                applied && committed
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logStore.add(LogStore.LEVEL_WARN, "分流应用失败：${Redactor.sanitize(e.message.orEmpty())}")
+                false
+            } finally {
+                if (!applied && committed) policyStore.replaceState(next, old)
             }
         }
-        return true
     }
 
-    suspend fun saveServicePolicy(policy: ServicePolicy): Boolean = mutationMutex.withLock {
-        val prev = policyStore.current()
-        if (!policyStore.upsertServicePolicy(policy)) return@withLock false
-        logStore.add(LogStore.LEVEL_INFO, "已更新服务分流：${policy.serviceId}")
-        if (!isConnected()) return@withLock true
-        val ok = reloadActiveSession()
-        if (!ok) {
-            policyStore.replaceState(policyStore.current(), prev)
-            logStore.add(LogStore.LEVEL_WARN, "服务分流应用失败，已恢复原设置")
+    suspend fun saveCustomGroup(def: CustomGroupDef) = change { it.withGroup(def) }
+    suspend fun deleteCustomGroup(groupId: String) = change { it.withoutGroup(groupId) }
+    suspend fun reorderCustomGroups(orderedIds: List<String>) = gate.withLock { policyStore.reorderCustomGroups(orderedIds) }
+    suspend fun saveServicePolicy(profileId: String, policy: ServicePolicy) = change { it.withService(profileId, policy) }
+    suspend fun resetServicePolicy(profileId: String, serviceId: String) = change { it.resetService(profileId, serviceId) }
+
+    suspend fun selectCustomGroupMember(group: ResolvedCustomGroup, memberTag: String): Boolean = gate.withLock {
+        val old = policyStore.current()
+        val id = group.def.id
+        val def = old.customGroups.firstOrNull { it.id == id && it.enabled } ?: return@withLock false
+        val live = isConnected()
+        val resolved = if (live) activeGroup(id) ?: return@withLock false else group
+        if (resolved.compiledGroup.type != GroupType.SELECT || resolved.emptyFallback ||
+            def.strategy != group.def.strategy || resolved.def.strategy != def.strategy ||
+            memberTag !in resolved.compiledGroup.members || (live && group != resolved)
+        ) return@withLock false
+        val manual = CustomGroupStrategy.normalize(def.strategy) == CustomGroupStrategy.MANUAL
+        if (!manual && !live) return@withLock false
+        val ref = resolved.members.firstOrNull { it.outboundTag == memberTag }?.reference()
+        val next = old.withGroup(def.copy(selectedNode = ref, selectedMemberTag = memberTag.takeIf { ref == null }))
+        val previous = currentSelection(id)
+        withContext(NonCancellable) {
+            try {
+                if (live && !selectConfirmed(id, memberTag)) return@withContext false
+                if (!manual || policyStore.replaceState(old, next)) return@withContext true
+                if (live && previous != null) selectConfirmed(id, previous)
+                false
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logStore.add(LogStore.LEVEL_WARN, "策略组切换失败：${Redactor.sanitize(e.message.orEmpty())}")
+                false
+            }
         }
-        ok
     }
 
-    suspend fun resetServicePolicy(serviceId: String): Boolean = mutationMutex.withLock {
-        val prev = policyStore.current()
-        if (!policyStore.resetServicePolicy(serviceId)) return@withLock false
-        if (!isConnected()) return@withLock true
-        val ok = reloadActiveSession()
-        if (!ok) {
-            policyStore.replaceState(policyStore.current(), prev)
+    /** Called inside the maintenance transaction. Never acquire gate a second time. */
+    suspend fun onSourceProfileChangedLocked(sourceProfileId: String, deleted: Boolean = false) {
+        check(gate.isLocked)
+        if (!isConnected()) return
+        val state = policyStore.current()
+        val affected = state.customGroups.any { g ->
+            g.enabled && ((g.dynamicEnabled && (g.filter.sourceProfileIds.isEmpty() || sourceProfileId in g.filter.sourceProfileIds)) ||
+                g.manualMembers.any { it.sourceProfileId == sourceProfileId } ||
+                (deleted && activeGroup(g.id)?.members?.any { it.sourceProfileId == sourceProfileId } == true))
         }
-        ok
-    }
-
-    /** Re-evaluates dynamic custom groups when any subscription updates or is deleted. */
-    suspend fun onSourceProfileChanged(sourceProfileId: String) = mutationMutex.withLock {
-        if (!isConnected()) return@withLock
-        val groups = policyStore.customGroups().filter { it.enabled }
-        val affected = groups.any { g ->
-            (g.dynamicEnabled && (g.filter.sourceProfileIds.isEmpty() || sourceProfileId in g.filter.sourceProfileIds)) ||
-                g.manualMembers.any { it.sourceProfileId == sourceProfileId }
-        }
-        if (affected) {
-            reloadActiveSession()
+        if (affected && !reloadLocked(state) {}) {
+            logStore.add(LogStore.LEVEL_WARN, "订阅已变更，策略组未能同步，请重新连接")
         }
     }
 }

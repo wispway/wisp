@@ -1,6 +1,5 @@
 package com.wisp.app.feature.proxy
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -9,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -21,13 +19,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wisp.app.AppGraph
 import com.wisp.app.service.ConnPhase
-import com.wisp.app.service.RunState
+import com.wisp.app.data.ServiceProbeRoute
+import com.wisp.app.data.resolveServiceProbe
+import com.wisp.core.policy.PolicyTargets
+import kotlinx.coroutines.CancellationException
 import com.wisp.app.ui.GroupTitle
 import com.wisp.app.ui.InsetDivider
 import com.wisp.app.ui.LaterButton
@@ -67,7 +67,6 @@ internal fun ServicesSection(
     graph: AppGraph,
     config: WispConfig,
     profileId: String,
-    state: RunState,
     sheets: SheetController,
 ) {
     val c = LocalWispColors.current
@@ -77,6 +76,9 @@ internal fun ServicesSection(
         BundledServiceCatalog.data
     }
     val attachedRefs = policyState.policyFor(profileId).attachedNodes
+    val services = remember(policyState.servicePolicies, policyState.profileServices, profileId) {
+        policyState.servicePoliciesFor(profileId)
+    }
     var query by rememberSaveable(profileId) { mutableStateOf("") }
 
     Column(Modifier.fillMaxWidth()) {
@@ -103,7 +105,7 @@ internal fun ServicesSection(
             Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 10.dp)) {
                 items.forEachIndexed { idx, def ->
                     if (idx > 0) InsetDivider(16.dp)
-                    val sp = policyState.servicePolicies[def.id]
+                    val sp = services[def.id]
                     val active = sp?.isActive == true
                     val targetText = if (active) {
                         policyTargetLabel(config, sp!!.target, attachedRefs, policyState.customGroups)
@@ -120,7 +122,6 @@ internal fun ServicesSection(
                                     profileId = profileId,
                                     config = config,
                                     def = def,
-                                    state = state,
                                     controller = ctl,
                                 )
                             })
@@ -143,13 +144,12 @@ internal fun ServiceDetailSheet(
     profileId: String,
     config: WispConfig,
     def: ServiceDefinition,
-    state: RunState,
     controller: SheetController,
 ) {
     val c = LocalWispColors.current
     val scope = rememberCoroutineScope()
     val policyState by graph.policyStore.state.collectAsStateWithLifecycle()
-    val existing = policyState.servicePolicies[def.id] ?: ServicePolicy(serviceId = def.id)
+    val existing = policyState.servicePoliciesFor(profileId)[def.id] ?: ServicePolicy(serviceId = def.id)
 
     var target by rememberSaveable(def.id) { mutableStateOf(existing.target) }
     var includeApps by rememberSaveable(def.id) { mutableStateOf(existing.includeApps) }
@@ -158,8 +158,12 @@ internal fun ServiceDetailSheet(
     var disabledDefaults by remember(def.id) { mutableStateOf(existing.disabledDefaultDomains) }
     var showTargetPicker by rememberSaveable(def.id) { mutableStateOf(false) }
     var showUnderlying by rememberSaveable(def.id) { mutableStateOf(false) }
-    var probing by remember { mutableStateOf(false) }
-    var probeStatusText by remember { mutableStateOf<String?>(null) }
+    val live by graph.controller.state.collectAsStateWithLifecycle()
+    val connected = live.phase == ConnPhase.CONNECTED && live.runningProfileId == profileId
+    val picks = remember(live.groups) { live.groups.map { it.tag to it.selected } }
+    var probing by remember(profileId, def.id, target, connected, live.startedAtMs, picks, live.appliedPolicy) { mutableStateOf(false) }
+    var probeStatusText by remember(profileId, def.id, target, connected, live.startedAtMs, picks, live.appliedPolicy) { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
 
     val attachedRefs = policyState.policyFor(profileId).attachedNodes
@@ -224,6 +228,7 @@ internal fun ServiceDetailSheet(
     SheetPanel {
         SheetRow(
             title = "使用线路",
+            subtitle = if (target == SERVICE_FOLLOW || PolicyTargets.isGlobalAllowed(target)) "通用设置" else "仅当前配置",
             value = policyTargetLabel(config, target, attachedRefs, policyState.customGroups),
             trailing = { com.wisp.app.ui.Chevron() },
             onClick = { showTargetPicker = true },
@@ -246,7 +251,6 @@ internal fun ServiceDetailSheet(
         )
     }
 
-    val connected = state.phase == ConnPhase.CONNECTED && state.runningProfileId == profileId
     if (def.probeUrl.isNotBlank()) {
         Spacer(Modifier.height(10.dp))
         SheetPanel {
@@ -255,10 +259,15 @@ internal fun ServiceDetailSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("当前出口可达性", style = WispType.bodyStrong, color = c.ink)
+                    Text(if (target == existing.target) "当前出口可达性" else "所选线路可达性", style = WispType.bodyStrong, color = c.ink)
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        probeStatusText ?: if (connected) "经当前活跃代理节点实测" else "连接代理后可实测连通性",
+                        probeStatusText ?: when {
+                            !connected -> "连接代理后可实测连通性"
+                            target == existing.target -> "按网站实际规则检测"
+                            target == SERVICE_FOLLOW -> "保存后可按实际规则检测"
+                            else -> "检测所选线路，不保存更改"
+                        },
                         style = WispType.caption,
                         color = c.mid,
                     )
@@ -268,60 +277,46 @@ internal fun ServiceDetailSheet(
                 } else {
                     RowAction(
                         text = "实测",
-                        enabled = connected,
+                        enabled = connected && (target == existing.target || target != SERVICE_FOLLOW),
                         onClick = {
-                            val fallbackActive = graph.controller.activeProxyForDiagnostics()
-                            // Prefer probing the service's chosen node/group when active in the live kernel.
-                            var probeTag: String? = null
-                            var probeProfileId = profileId
-                            var probeNodeId: String? = null
-                            var probeLabel: String? = null
-                            when {
-                                target.startsWith("NODE:") -> {
-                                    val tag = target.removePrefix("NODE:")
-                                    probeTag = tag
-                                    probeNodeId = tag
-                                    probeLabel = policyTargetLabel(config, target, attachedRefs, policyState.customGroups)
-                                }
-                                target.startsWith("GROUP:") -> {
-                                    val gid = target.removePrefix("GROUP:")
-                                    val selected = state.groups.firstOrNull { it.tag == gid }?.selected
-                                    if (!selected.isNullOrBlank() && selected != "direct" && selected != "block") {
-                                        val member = state.activeCustomGroups.byId(gid)?.members?.firstOrNull { it.outboundTag == selected }
-                                        probeTag = selected
-                                        probeProfileId = member?.sourceProfileId ?: profileId
-                                        probeNodeId = member?.sourceNodeId ?: selected
-                                        probeLabel = member?.node?.name ?: config.nodes.firstOrNull { it.id == selected }?.name ?: selected
-                                    }
-                                }
+                            val ctx = graph.controller.activeRoutingContext()?.takeIf { it.profileId == profileId }
+                            if (ctx == null) {
+                                probeStatusText = "连接已变化，请重试"
+                                return@RowAction
                             }
-                            if (probeTag == null || probeNodeId == null) {
-                                val act = fallbackActive ?: return@RowAction
-                                probeTag = act.nodeId
-                                probeProfileId = profileId
-                                probeNodeId = act.nodeId
-                                probeLabel = act.name
-                            }
-                            val finalTag = probeTag
-                            val finalProfile = probeProfileId
-                            val finalNode = probeNodeId
-                            val finalLabel = probeLabel ?: finalNode
                             probing = true
-                            probeStatusText = "正在经 $finalLabel 检测…"
                             scope.launch {
-                                val st = graph.nodeDiagnosticsEngine.probeServiceForNode(
-                                    profileId = finalProfile,
-                                    nodeId = finalNode,
-                                    outboundTag = finalTag,
-                                    serviceKey = def.id,
-                                    url = def.probeUrl,
-                                )
-                                probeStatusText = when (st) {
-                                    ServiceProbeStatus.REACHABLE -> "$finalLabel 访问正常"
-                                    ServiceProbeStatus.RESTRICTED -> "$finalLabel 访问受限或触发验证"
-                                    ServiceProbeStatus.UNREACHABLE -> "$finalLabel 无响应"
+                                try {
+                                    val route = resolveServiceProbe(ctx, policyState, def, target)
+                                    fun current(): Boolean {
+                                        val now = graph.controller.activeRoutingContext() ?: return false
+                                        return now.epoch == ctx.epoch && now.profileId == profileId &&
+                                            now.config === ctx.config && now.appliedPolicy === ctx.appliedPolicy &&
+                                            now.kernelGroups.map { it.tag to it.selected } == picks
+                                    }
+                                    val engine = graph.nodeDiagnosticsEngine
+                                    val (label, status) = when (route) {
+                                        is ServiceProbeRoute.Skip -> {
+                                            probeStatusText = route.reason
+                                            return@launch
+                                        }
+                                        ServiceProbeRoute.Direct -> "直连" to engine.probeDirectService(def.probeUrl)
+                                        is ServiceProbeRoute.Node -> route.label to engine.probeServiceForNode(
+                                            route.profileId, route.nodeId, route.tag, def.id, def.probeUrl, ::current,
+                                        )
+                                    }
+                                    probeStatusText = if (!current()) "线路已变化，请重新检测" else when (status) {
+                                        ServiceProbeStatus.REACHABLE -> "$label 访问正常"
+                                        ServiceProbeStatus.RESTRICTED -> "$label 访问受限或触发验证"
+                                        ServiceProbeStatus.UNREACHABLE -> "$label 无响应"
+                                    }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    probeStatusText = "检测失败，请重试"
+                                } finally {
+                                    probing = false
                                 }
-                                probing = false
                             }
                         },
                     )
@@ -392,11 +387,13 @@ internal fun ServiceDetailSheet(
         }
     }
 
+    error?.let { Text(it, style = WispType.caption, color = c.warn) }
     PrimaryButton(
         text = if (busy) "正在应用…" else "保存设置",
         enabled = !busy,
         onClick = {
             busy = true
+            error = null
             scope.launch {
                 val extras = customAddText.split('\n', ',', '，').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
                 val next = ServicePolicy(
@@ -407,23 +404,25 @@ internal fun ServiceDetailSheet(
                     includeApps = includeApps,
                     pinnedOnHome = pinnedOnHome,
                 )
-                graph.controller.customRouting.saveServicePolicy(next)
+                val ok = graph.controller.customRouting.saveServicePolicy(profileId, next)
                 busy = false
-                controller.close()
+                if (ok) controller.close() else error = "保存失败，请重试"
             }
         },
         modifier = Modifier.padding(top = 16.dp),
     )
 
-    if (existing.isActive || existing.customAddDomains.isNotEmpty() || existing.disabledDefaultDomains.isNotEmpty()) {
+    if (existing != ServicePolicy(def.id)) {
         LaterButton(
-            text = "恢复跟随默认规则",
+            text = if (def.id in policyState.profileServices[profileId].orEmpty()) "恢复通用设置" else "恢复跟随默认规则",
             onClick = {
+                if (busy) return@LaterButton
                 busy = true
+                error = null
                 scope.launch {
-                    graph.controller.customRouting.resetServicePolicy(def.id)
+                    val ok = graph.controller.customRouting.resetServicePolicy(profileId, def.id)
                     busy = false
-                    controller.close()
+                    if (ok) controller.close() else error = "恢复失败，请重试"
                 }
             },
             modifier = Modifier.padding(top = 4.dp),

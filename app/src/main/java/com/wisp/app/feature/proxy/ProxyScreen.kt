@@ -241,7 +241,7 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
                 GroupsSection(graph, config, state, sheets)
             }
             3 -> item(key = "services-section") {
-                ServicesSection(graph, config, profileId, state, sheets)
+                ServicesSection(graph, config, profileId, sheets)
             }
             2 -> item(key = "rules-section") {
                 RulesSection(

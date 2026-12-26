@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-24",
+  "version": "2026-12-26",
   "files": [
     {
       "name": "domestic_domains.txt",
@@ -18,6 +18,12 @@
       "url": "https://raw.githubusercontent.com/wispway/wisp/main/core/src/main/resources/com/wisp/core/policy/ad_domains.txt",
       "sha256": "1b789e0a49f916f657728e2a106d32fb9e4b4e7535fda5c2ccd86a10323f054a",
       "minEntries": 100
+    },
+    {
+      "name": "services.json",
+      "url": "https://raw.githubusercontent.com/wispway/wisp/main/core/src/main/resources/com/wisp/core/policy/services.json",
+      "sha256": "6b60bfa470226a3887f2a04280bc7988cb97db4ba5fa77fbf3f4f0b93ab3d628",
+      "minEntries": 15
     }
   ]
 }

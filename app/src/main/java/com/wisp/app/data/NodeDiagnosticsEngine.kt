@@ -77,10 +77,12 @@ class NodeDiagnosticsEngine(
         outboundTag: String,
         serviceIds: List<String> = emptyList(),
         checkExitAndStack: Boolean = true,
+        stillCurrent: () -> Boolean = { true },
         onStep: (String) -> Unit = {},
     ): NodePerformanceSnapshot = withContext(Dispatchers.IO) {
         onStep("测量延迟与抖动")
         val burst = measureLatencyBurst(outboundTag, samples = 3)
+        if (!stillCurrent()) return@withContext NodePerformanceSnapshot(profileId, nodeId)
         if (burst.avgMs != null) {
             qualityStore?.record(profileId, nodeId, ok = true, latencyMs = burst.avgMs)
         } else {
@@ -117,18 +119,23 @@ class NodeDiagnosticsEngine(
             }
         }
 
-        testStore.mergeUpdate(profileId, nodeId) { prev ->
+        if (!stillCurrent()) return@withContext NodePerformanceSnapshot(profileId, nodeId)
+        val sampledAt = clock()
+        testStore.mergeUpdate(profileId, nodeId, svcMap.keys) { prev ->
             prev.copy(
+                latencyAt = sampledAt,
+                exitAt = if (exit != null) sampledAt else prev.exitAt,
+                stackAt = if (v4 != null || v6 != null) sampledAt else prev.stackAt,
                 avgLatencyMs = burst.avgMs,
                 minLatencyMs = burst.minMs,
                 maxLatencyMs = burst.maxMs,
                 jitterMs = burst.jitterMs,
                 lossPercent = burst.lossPercent,
-                exitIp = exit?.ip ?: prev.exitIp,
-                exitCountryCode = exit?.countryCode ?: prev.exitCountryCode,
-                exitRegion = exit?.region ?: prev.exitRegion,
-                exitIsp = exit?.isp ?: prev.exitIsp,
-                exitAsn = exit?.asn ?: prev.exitAsn,
+                exitIp = if (exit == null) prev.exitIp else exit?.ip,
+                exitCountryCode = if (exit == null) prev.exitCountryCode else exit?.countryCode,
+                exitRegion = if (exit == null) prev.exitRegion else exit?.region,
+                exitIsp = if (exit == null) prev.exitIsp else exit?.isp,
+                exitAsn = if (exit == null) prev.exitAsn else exit?.asn,
                 ipv4Supported = v4 ?: prev.ipv4Supported,
                 ipv6Supported = v6 ?: prev.ipv6Supported,
                 serviceResults = prev.serviceResults + svcMap,
@@ -144,9 +151,11 @@ class NodeDiagnosticsEngine(
         outboundTag: String,
         serviceKey: String,
         url: String,
+        stillCurrent: () -> Boolean = { true },
     ): ServiceProbeStatus = withContext(Dispatchers.IO) {
         val status = probeServiceUrl(outboundTag, url)
-        testStore.mergeUpdate(profileId, nodeId) { prev ->
+        if (!stillCurrent()) return@withContext status
+        testStore.mergeUpdate(profileId, nodeId, setOf(serviceKey)) { prev ->
             prev.copy(serviceResults = prev.serviceResults + (serviceKey to status))
         }
         status
@@ -165,60 +174,71 @@ class NodeDiagnosticsEngine(
         urls: List<String> = DOWNLOAD_TEST_URLS,
         onProgressMbps: (Double) -> Unit = {},
     ): Double? = withContext(Dispatchers.IO) {
-        var measured: Double? = null
-        for (url in urls) {
-            val res = runCatching {
-                transport.withNode(outboundTag) { endpoint ->
-                    val pool = ConnectionPool(1, 5, TimeUnit.SECONDS)
-                    val client = baseDownloadClient.newBuilder()
-                        .connectionPool(pool)
-                        .socketFactory(Socks5TunnelSocketFactory(endpoint))
-                        .dns(ProxyRemoteDns)
-                        .build()
-                    try {
-                        val req = Request.Builder()
-                            .url(url)
-                            .header("User-Agent", "Wisp/${com.wisp.app.BuildConfig.VERSION_NAME}")
+        val duration = maxDurationMs.coerceAtMost(DEFAULT_DOWNLOAD_MAX_MS)
+        var remaining = maxBytes.coerceAtMost(DEFAULT_DOWNLOAD_CAP_BYTES)
+        if (remaining <= 0 || duration <= 0) return@withContext null
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(duration)
+        // A stalled read still consumes measurement time. Never report its last burst as sustained speed.
+        var partialAtDeadline: Double? = null
+        val measured = withTimeoutOrNull(duration) {
+            for (url in urls) {
+                if (remaining <= 0 || System.nanoTime() >= deadline) break
+                partialAtDeadline = null
+                val result = try {
+                    transport.withNode(outboundTag) { endpoint ->
+                        val budget = deadline - System.nanoTime()
+                        if (budget < 1_000_000L) return@withNode null
+                        val pool = ConnectionPool(1, 5, TimeUnit.SECONDS)
+                        val client = baseDownloadClient.newBuilder()
+                            .connectionPool(pool)
+                            .socketFactory(Socks5TunnelSocketFactory(endpoint))
+                            .dns(ProxyRemoteDns)
+                            .callTimeout(budget, TimeUnit.NANOSECONDS)
                             .build()
-                        client.newCall(req).execute().use { resp ->
-                            if (!resp.isSuccessful) return@withNode null
-                            val stream = resp.body?.byteStream() ?: return@withNode null
-                            val buf = ByteArray(32 * 1024)
-                            val startNs = System.nanoTime()
-                            var totalBytes = 0L
-                            var lastReportNs = startNs
-                            while (totalBytes < maxBytes) {
-                                val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
-                                if (elapsedMs >= maxDurationMs) break
-                                val read = stream.read(buf)
-                                if (read < 0) break
-                                totalBytes += read
-                                val nowNs = System.nanoTime()
-                                if (nowNs - lastReportNs >= 250_000_000L && totalBytes > 0L) {
-                                    val sec = ((nowNs - startNs).coerceAtLeast(1L)) / 1_000_000_000.0
-                                    onProgressMbps((totalBytes * 8.0) / sec / 1_000_000.0)
-                                    lastReportNs = nowNs
+                        try {
+                            val req = Request.Builder().url(url)
+                                .header("User-Agent", "Wisp/${com.wisp.app.BuildConfig.VERSION_NAME}")
+                                .header("Accept-Encoding", "identity")
+                                .header("Range", "bytes=0-${remaining - 1}").build()
+                            val call = client.newCall(req)
+                            call.timeout().deadlineNanoTime(deadline)
+                            call.execute().use { resp ->
+                                if (!resp.isSuccessful) return@withNode null
+                                val stream = resp.body?.byteStream() ?: return@withNode null
+                                val buf = ByteArray(32 * 1024)
+                                val start = System.nanoTime()
+                                var bytes = 0L
+                                var lastReport = start
+                                fun mbps(now: Long) = bytes * 8_000.0 / (now - start).coerceAtLeast(1_000_000L)
+                                while (remaining > 0 && System.nanoTime() < deadline) {
+                                    val read = stream.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
+                                    if (read < 0) break
+                                    remaining -= read
+                                    bytes += read
+                                    val now = System.nanoTime()
+                                    if (bytes >= 32 * 1024) partialAtDeadline = mbps(deadline)
+                                    if (now - lastReport >= 250_000_000L) {
+                                        onProgressMbps(mbps(now))
+                                        lastReport = now
+                                    }
                                 }
+                                if (bytes >= 32 * 1024) mbps(System.nanoTime()) else null
                             }
-                            val elapsedSec = ((System.nanoTime() - startNs).coerceAtLeast(1_000_000L)) / 1_000_000_000.0
-                            if (totalBytes < 32 * 1024) null
-                            else ((totalBytes * 8.0) / elapsedSec / 1_000_000.0)
+                        } finally {
+                            pool.evictAll()
                         }
-                    } finally {
-                        pool.evictAll()
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
                 }
-            }.getOrElse { e ->
-                if (e is CancellationException) throw e
-                null
+                if (result != null && result > 0.0) return@withTimeoutOrNull result
             }
-            if (res != null && res > 0.0) {
-                measured = res
-                break
-            }
-        }
+            null
+        } ?: partialAtDeadline?.takeIf { System.nanoTime() >= deadline }
         if (measured != null) {
-            testStore.mergeUpdate(profileId, nodeId) { it.copy(downloadMbps = measured) }
+            testStore.mergeUpdate(profileId, nodeId) { it.copy(downloadMbps = measured, downloadAt = clock()) }
         }
         measured
     }
@@ -250,7 +270,7 @@ class NodeDiagnosticsEngine(
                 false
             }
         } ?: false
-        testStore.mergeUpdate(profileId, nodeId) { it.copy(udpSupported = supported) }
+        testStore.mergeUpdate(profileId, nodeId) { it.copy(udpSupported = supported, udpAt = clock()) }
         supported
     }
 
@@ -262,6 +282,11 @@ class NodeDiagnosticsEngine(
         }
         return computeBurstStats(latencies, samples)
     }
+
+    internal suspend fun probeDirectService(url: String): ServiceProbeStatus = classifyServiceOutcome(
+        probe.fetchDirect(url, timeoutMs = 4_500L, maxBodyBytes = 8_192,
+            headers = mapOf("Accept" to "text/html,application/json,*/*")),
+    )
 
     internal suspend fun probeServiceUrl(outboundTag: String, url: String): ServiceProbeStatus {
         val outcome = probe.fetch(

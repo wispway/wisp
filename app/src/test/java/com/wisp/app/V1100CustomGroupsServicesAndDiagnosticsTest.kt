@@ -1,6 +1,20 @@
 package com.wisp.app
 
+import com.wisp.app.corebridge.CoreGroup
 import com.wisp.app.data.AppSettings
+import com.wisp.app.data.PolicyState
+import com.wisp.app.data.ServiceProbeRoute
+import com.wisp.app.data.resolveServiceProbe
+import com.wisp.app.service.RunController.ActiveRoutingContext
+import com.wisp.core.model.Group
+import com.wisp.core.model.Node
+import com.wisp.core.model.Targets
+import com.wisp.core.model.WispConfig
+import com.wisp.core.policy.CustomGroupResolver
+import com.wisp.core.policy.PolicyEngine
+import com.wisp.core.policy.SERVICE_FOLLOW
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
 import com.wisp.app.data.LogStore
 import com.wisp.app.data.NodeDiagnosticsEngine
 import com.wisp.app.data.NodePrefsStore
@@ -68,6 +82,14 @@ class V1100CustomGroupsServicesAndDiagnosticsTest {
     @get:Rule
     val temp = TemporaryFolder()
 
+    private fun config(id: String): WispConfig {
+        val nodes = listOf("one", "two").map {
+            Node(id = it, name = it, type = "trojan", server = "$id-$it.example.org", port = 443)
+        }
+        return WispConfig(id = id, name = id, nodes = nodes, defaultProxy = "default",
+            groups = listOf(Group("default", "default", GroupType.SELECT, nodes.map { it.id })))
+    }
+
     private class MemorySettings : SettingsPort {
         private val state = MutableStateFlow(AppSettings())
         override val flow: StateFlow<AppSettings> = state
@@ -119,6 +141,8 @@ class V1100CustomGroupsServicesAndDiagnosticsTest {
         val afterPrune = reloaded.customGroups().single()
         assertEquals(listOf("p1"), afterPrune.filter.sourceProfileIds)
         assertTrue(afterPrune.manualMembers.isEmpty())
+        assertTrue(reloaded.clearProfile("p1"))
+        assertFalse(reloaded.customGroups().single().dynamicEnabled)
 
         // Deleting custom group safely resets referencing ServicePolicy to SERVICE_FOLLOW
         assertTrue(reloaded.deleteCustomGroup("cg_us_ai"))
@@ -255,14 +279,32 @@ class V1100CustomGroupsServicesAndDiagnosticsTest {
         var reloadResult = false
         var reloadCount = 0
 
+        val gate = Mutex()
+        val cfg = config("sub_a")
+        fun active(id: String) = CustomGroupResolver.resolve(cfg.id, cfg, policyStore.customGroups(), mapOf(cfg.id to cfg)).byId(id)
+        var confirm = true
+        var throws = false
+        var concurrentEdit = false
         val coord = CustomRoutingCoordinator(
             policyStore = policyStore,
-            selectOutbound = { g, m -> selectedCalls += g to m },
+            selectConfirmed = { g, m ->
+                if (throws) error("bridge unavailable")
+                selectedCalls += g to m
+                confirm
+            },
             logStore = logs,
-            gate = Mutex(),
+            gate = gate,
             isConnected = { true },
-            reloadActiveSession = { reloadCount++; reloadResult },
-            activeGroupType = { gid -> if (gid == "cg_lat") GroupType.URL_TEST else GroupType.SELECT },
+            reloadLocked = { candidate, commit ->
+                assertTrue(gate.isLocked)
+                reloadCount++
+                if (concurrentEdit) policyStore.setAdEnabled(true)
+                if (reloadResult) commit()
+                if (!reloadResult) assertTrue(candidate != policyStore.current())
+                reloadResult
+            },
+            activeGroup = ::active,
+            currentSelection = { "one" },
         )
 
         // Failed live reload MUST roll back custom group save cleanly
@@ -276,12 +318,13 @@ class V1100CustomGroupsServicesAndDiagnosticsTest {
         assertEquals(1, policyStore.customGroups().size)
 
         // Select member on SELECT group calls bridge
-        assertTrue(coord.selectCustomGroupMember("cg_smart", "cgn:abc"))
-        assertEquals(listOf("cg_smart" to "cgn:abc"), selectedCalls)
+        assertTrue(coord.selectCustomGroupMember(active("cg_smart")!!, "two"))
+        assertEquals(listOf("cg_smart" to "two"), selectedCalls)
+        assertNull(policyStore.customGroups().single().selectedNode)
 
         // URL_TEST group rejects manual selectOutbound call
         assertTrue(coord.saveCustomGroup(CustomGroupDef(id = "cg_lat", name = "延迟组", strategy = CustomGroupStrategy.LATENCY)))
-        assertFalse(coord.selectCustomGroupMember("cg_lat", "cgn:xyz"))
+        assertFalse(coord.selectCustomGroupMember(active("cg_lat")!!, "one"))
         assertEquals(1, selectedCalls.size)
 
         // onSourceProfileChanged reloads only for matching source profile
@@ -299,11 +342,107 @@ class V1100CustomGroupsServicesAndDiagnosticsTest {
         assertTrue(coord.deleteCustomGroup("cg_smart"))
         assertTrue(coord.deleteCustomGroup("cg_lat"))
         val countBefore = reloadCount
-        coord.onSourceProfileChanged("sub_other")
+        withTimeout(2_000) { gate.withLock { coord.onSourceProfileChangedLocked("sub_other") } }
         assertEquals(countBefore, reloadCount)
-        coord.onSourceProfileChanged("sub_a")
+        withTimeout(2_000) { gate.withLock { coord.onSourceProfileChangedLocked("sub_a") } }
         assertEquals(countBefore + 1, reloadCount)
         assertTrue(reloadCount > prevReloads)
+
+        val manual = active("cg_only_a")!!
+        confirm = false
+        assertFalse(coord.selectCustomGroupMember(manual, "two"))
+        assertNull(policyStore.customGroups().single().selectedNode)
+        throws = true
+        assertFalse(coord.selectCustomGroupMember(manual, "two"))
+        assertNull(policyStore.customGroups().single().selectedNode)
+        confirm = true
+        throws = false
+        assertTrue(coord.selectCustomGroupMember(manual.copy(), "two"))
+        assertEquals("two", policyStore.customGroups().single().selectedNode?.sourceNodeId)
+        concurrentEdit = true
+        assertFalse(coord.saveServicePolicy(cfg.id, ServicePolicy("github", Targets.DIRECT)))
+        assertTrue(policyStore.current().adSettings.enabled)
+        assertTrue(policyStore.current().servicePolicies.isEmpty())
+        assertEquals("two", policyStore.customGroups().single().selectedNode?.sourceNodeId)
+    }
+
+    @Test
+    fun legacyLocalServicesMigrateOnlyOnceAndNeverBecomeGlobal() = runBlocking {
+        val dir = temp.newFolder()
+        val store = PolicyStore(dir).also { it.initialize() }
+        val legacy = PolicyState(servicePolicies = mapOf(
+            "github" to ServicePolicy("github", PolicyTargets.node("one")),
+            "youtube" to ServicePolicy("youtube", PolicyTargets.PROXY),
+        ))
+        assertTrue(store.replaceState(store.current(), legacy))
+        store.scopeLegacyServices("A")
+        val reopened = PolicyStore(dir).also { it.initialize() }
+        reopened.scopeLegacyServices("B")
+        assertEquals(PolicyTargets.node("one"), reopened.current().servicePoliciesFor("A")["github"]?.target)
+        assertEquals(setOf("youtube"), reopened.current().servicePoliciesFor("B").keys)
+    }
+
+    @Test
+    fun localServiceOverridesSurviveRenameWithoutAliasingAnotherSubscription() = runBlocking {
+        val dir = temp.newFolder()
+        val store = PolicyStore(dir).also { it.initialize() }
+        assertTrue(store.upsertServicePolicy(ServicePolicy("github", Targets.DIRECT)))
+        assertTrue(store.upsertServicePolicy(ServicePolicy("github", PolicyTargets.node("one")), "A"))
+        assertTrue(store.upsertServicePolicy(ServicePolicy("youtube", PolicyTargets.group("default")), "A"))
+        assertTrue(store.migrateNodeIds("A", mapOf("one" to "new")))
+        val reloaded = PolicyStore(dir).also { it.initialize() }
+        val state = reloaded.current()
+        assertEquals(PolicyTargets.node("new"), state.servicePoliciesFor("A")["github"]?.target)
+        assertEquals(Targets.DIRECT, state.activeServicePolicies("B").single().target)
+        assertTrue(reloaded.resetServicePolicy("github", "A"))
+        assertEquals(Targets.DIRECT, reloaded.current().servicePoliciesFor("A")["github"]?.target)
+        assertTrue(reloaded.clearProfile("A"))
+        assertTrue(reloaded.current().profileServices.isEmpty())
+    }
+
+    @Test
+    fun serviceProbeFollowsAppliedRulesAndRequiresLivePicksAcrossNestedGroups() {
+        val cfg = config("A")
+        val other = config("B")
+        val inner = CustomGroupDef("cg_inner", "inner", filter = CustomNodeFilter(sourceProfileIds = listOf("B")))
+        val outer = CustomGroupDef("cg_outer", "outer", dynamicEnabled = false, nestedGroupIds = listOf(inner.id))
+        val groups = CustomGroupResolver.resolve(cfg.id, cfg, listOf(inner, outer), mapOf("A" to cfg, "B" to other))
+        val member = groups.byId(inner.id)!!.members.single { it.sourceNodeId == "two" }
+        fun pick(id: String, tag: String) = CoreGroup(id, GroupType.SELECT, true, tag, false, emptyList())
+        val def = BundledServiceCatalog.data.byId("github")!!
+        val target = PolicyTargets.group(outer.id)
+        val ctx = ActiveRoutingContext(1L, cfg.id, cfg.name, cfg, ProxyMode.RULE, Scheme.SMART,
+            null, emptyMap(), emptyMap(), listOf(pick(outer.id, inner.id), pick(inner.id, member.outboundTag)),
+            EffectiveSettings(), PolicyEngine.build(CustomGroupResolver.injectOutbounds(cfg, groups), Scheme.SMART,
+                servicePolicies = listOf(ServicePolicy(def.id, target))), customGroups = groups)
+        val state = PolicyState()
+        val actual = resolveServiceProbe(ctx, state, def, SERVICE_FOLLOW) as ServiceProbeRoute.Node
+        assertEquals("B", actual.profileId)
+        assertEquals("two", actual.nodeId)
+        assertEquals(member.outboundTag, actual.tag)
+        assertTrue(resolveServiceProbe(ctx.copy(kernelGroups = emptyList()), state, def, target) is ServiceProbeRoute.Skip)
+        assertTrue(resolveServiceProbe(ctx, state, def, Targets.REJECT) is ServiceProbeRoute.Skip)
+        assertEquals(ServiceProbeRoute.Direct, resolveServiceProbe(ctx, state, def, Targets.DIRECT))
+        assertTrue(resolveServiceProbe(ctx, state, def, PolicyTargets.PROXY) is ServiceProbeRoute.Skip)
+    }
+
+    @Test
+    fun testingAnotherServiceDoesNotRenewOldLatencyThroughputOrService() = runBlocking {
+        val dir = temp.newFolder()
+        var now = 100L
+        val store = NodeTestStore(dir) { now }
+        store.mergeUpdate("p", "n") { it.copy(avgLatencyMs = 45, downloadMbps = 2.0, udpSupported = true,
+            serviceResults = mapOf("a" to ServiceProbeStatus.REACHABLE, "b" to ServiceProbeStatus.REACHABLE)) }
+        now += NodeTestStore.RETENTION_MS - 1
+        store.mergeUpdate("p", "n", setOf("b")) { it }
+        now += 2
+        val snap = store.snapshot("p", "n")!!
+        assertEquals(setOf("b"), snap.serviceResults.keys)
+        assertNull(snap.avgLatencyMs)
+        assertNull(snap.downloadMbps)
+        assertNull(snap.udpSupported)
+        val restarted = NodeTestStore(dir) { now }.also { it.initialize() }
+        assertEquals(snap, restarted.snapshot("p", "n"))
     }
 
     @Test
@@ -326,6 +465,7 @@ class V1100CustomGroupsServicesAndDiagnosticsTest {
         """.trimIndent()
 
         var baseUrl = ""
+        var minServices = 6
         val server = startStaticHttpServer { path ->
             when (path) {
                 "/manifest.json" -> """
@@ -335,7 +475,7 @@ class V1100CustomGroupsServicesAndDiagnosticsTest {
                         {"name": "domestic_domains.txt", "url": "$baseUrl/domestic_domains.txt", "sha256": "${sha256Hex(domesticDomains)}", "minEntries": 100},
                         {"name": "domestic_ips.txt", "url": "$baseUrl/domestic_ips.txt", "sha256": "${sha256Hex(domesticIps)}", "minEntries": 100},
                         {"name": "ad_domains.txt", "url": "$baseUrl/ad_domains.txt", "sha256": "${sha256Hex(adDomains)}", "minEntries": 100},
-                        {"name": "services.json", "url": "$baseUrl/services.json", "sha256": "${sha256Hex(servicesJson)}", "minEntries": 5}
+                        {"name": "services.json", "url": "$baseUrl/services.json", "sha256": "${sha256Hex(servicesJson)}", "minEntries": $minServices}
                       ]
                     }
                 """.trimIndent()
@@ -354,12 +494,24 @@ class V1100CustomGroupsServicesAndDiagnosticsTest {
                 onDataApplied = { true },
             )
             updater.initialize()
+            assertTrue(updater.checkAndUpdate() is PolicyDataUpdateResult.Error)
+            assertFalse(BundledPolicyData.isOverridden)
+            assertFalse(dir.resolve("policy_data/meta.json").exists())
+            assertEquals(18, BundledServiceCatalog.data.services.size)
+            minServices = 5
             val res = updater.checkAndUpdate()
             assertTrue("Expected Updated result, got: $res", res is PolicyDataUpdateResult.Updated)
             assertEquals(5, BundledServiceCatalog.data.services.size)
             assertNotNull(BundledServiceCatalog.data.byId("perplexity"))
             assertEquals(5, updater.state.value.servicesCount)
 
+            BundledServiceCatalog.clearOverride()
+            updater.initialize()
+            assertEquals(5, BundledServiceCatalog.data.services.size)
+            dir.resolve("policy_data/services.json").writeText("{}")
+            updater.initialize()
+            assertFalse(BundledPolicyData.isOverridden)
+            assertEquals(18, BundledServiceCatalog.data.services.size)
             updater.resetToBundled()
             assertEquals(18, BundledServiceCatalog.data.services.size)
             assertNull(BundledServiceCatalog.data.byId("perplexity"))
@@ -369,6 +521,26 @@ class V1100CustomGroupsServicesAndDiagnosticsTest {
             BundledPolicyData.clearOverride()
             runCatching { server.close() }
         }
+    }
+
+    @Test
+    fun downloadDeadlineIncludesWaitingForTheProbeSlotAndAllRetries() = runBlocking {
+        var calls = 0
+        val transport = object : ProbeTransport {
+            override suspend fun <T> withNode(nodeId: String, block: suspend (ProbeEndpoint) -> T): T {
+                calls++
+                kotlinx.coroutines.awaitCancellation()
+            }
+        }
+        val store = NodeTestStore(temp.newFolder())
+        val engine = NodeDiagnosticsEngine(NodeProbe(transport), transport, store)
+        val result = withTimeout(2_000L) {
+            engine.runDownloadSpeedTest("A", "one", "one", maxDurationMs = 100L,
+                urls = listOf("https://a.example.org", "https://b.example.org"))
+        }
+        assertNull(result)
+        assertEquals(1, calls)
+        assertNull(store.snapshot("A", "one"))
     }
 
     @Test
@@ -464,6 +636,12 @@ class V1100CustomGroupsServicesAndDiagnosticsTest {
             assertTrue(mbps!! > 0.0)
             assertEquals(mbps, store.snapshot("p1", "n1")?.downloadMbps!!, 0.001)
 
+            // The short first body leaves <32 KiB for the second attempt, not a fresh cap.
+            startPayloadHttpServer(20 * 1024).use { short ->
+                assertNull(engine.runDownloadSpeedTest("p1", "n1", "n1", maxBytes = 48 * 1024L,
+                    urls = listOf("http://127.0.0.1:${short.localPort}/short", "http://127.0.0.1:${httpPayloadServer.localPort}/long")))
+                assertEquals(mbps, store.snapshot("p1", "n1")?.downloadMbps!!, 0.001)
+            }
             val udpOk = engine.runUdpRelayProbe(
                 profileId = "p1",
                 nodeId = "n1",

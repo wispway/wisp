@@ -2,6 +2,7 @@ package com.wisp.app.data
 
 import com.wisp.core.model.WispJson
 import com.wisp.core.policy.BundledPolicyData
+import com.wisp.core.policy.BundledServiceCatalog
 import com.wisp.core.util.Hashing
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -40,6 +41,7 @@ private data class InstalledPolicyMeta(
     val version: String = "",
     val updatedAtMs: Long = 0L,
     val hashes: Map<String, String> = emptyMap(),
+    val minServices: Int = 5,
 )
 
 data class PolicyDataUiState(
@@ -50,7 +52,7 @@ data class PolicyDataUiState(
     val domesticDomainsCount: Int = BundledPolicyData.data.domesticDomains.size,
     val domesticIpsCount: Int = BundledPolicyData.data.domesticIps.size,
     val adDomainsCount: Int = BundledPolicyData.data.adDomains.size,
-    val servicesCount: Int = com.wisp.core.policy.BundledServiceCatalog.data.services.size,
+    val servicesCount: Int = BundledServiceCatalog.data.services.size,
     val statusMessage: String? = null,
     val isError: Boolean = false,
 )
@@ -95,9 +97,7 @@ class PolicyDataUpdater(
     suspend fun initialize() = withContext(Dispatchers.IO) {
         mutex.withLock {
             val loaded = loadVerifiedFromDiskLocked()
-            if (!loaded) {
-                BundledPolicyData.clearOverride()
-            }
+            if (!loaded) clearOverrides()
             _state.value = snapshotState(updatedAtMs = if (loaded) readMetaLocked()?.updatedAtMs ?: 0L else 0L)
         }
     }
@@ -181,6 +181,12 @@ class PolicyDataUpdater(
             val domMin = entriesByName[FILE_DOMESTIC_DOMAINS]!!.minEntries.coerceAtLeast(1)
             val ipsMin = entriesByName[FILE_DOMESTIC_IPS]!!.minEntries.coerceAtLeast(1)
             val adMin = entriesByName[FILE_AD_DOMAINS]!!.minEntries.coerceAtLeast(1)
+            val minServices = entriesByName[FILE_SERVICES]?.minEntries?.coerceAtLeast(1) ?: 5
+            val services = downloaded[FILE_SERVICES]?.toString(Charsets.UTF_8)
+            if (services != null && !validCatalog(services, minServices)) {
+                lastErr = "服务目录内容异常，已保留当前版本"
+                continue
+            }
 
             currentCoroutineContext().ensureActive()
             if (!allowed()) {
@@ -200,16 +206,13 @@ class PolicyDataUpdater(
                 lastErr = "规则数据内容异常，已保留当前版本"
                 continue
             }
-            downloaded[FILE_SERVICES]?.toString(Charsets.UTF_8)?.let { svcJson ->
-                val minSvc = entriesByName[FILE_SERVICES]?.minEntries?.coerceAtLeast(1) ?: 5
-                com.wisp.core.policy.BundledServiceCatalog.installOverride(svcJson, minSvc)
-            }
+            applyCatalog(services, minServices)
 
             val now = clock()
-            val persisted = persistOverrideLocked(manifest.version, now, downloaded, hashes)
+            val persisted = persistOverrideLocked(manifest.version, now, downloaded, hashes, minServices)
             if (!persisted) {
                 // Reload previous verified state or bundled baseline so memory matches disk.
-                if (!loadVerifiedFromDiskLocked()) BundledPolicyData.clearOverride()
+                if (!loadVerifiedFromDiskLocked()) clearOverrides()
                 lastErr = "规则数据写入本机失败"
                 continue
             }
@@ -248,10 +251,23 @@ class PolicyDataUpdater(
             }
             _state.value = _state.value.copy(checking = true)
             listOf(FILE_DOMESTIC_DOMAINS, FILE_DOMESTIC_IPS, FILE_AD_DOMAINS, FILE_SERVICES).forEach { File(dir, it).delete() }
-            BundledPolicyData.clearOverride()
-            com.wisp.core.policy.BundledServiceCatalog.clearOverride()
+            clearOverrides()
             activate(0L, "已恢复随包版本")
         }
+    }
+
+    private fun clearOverrides() {
+        BundledPolicyData.clearOverride()
+        BundledServiceCatalog.clearOverride()
+    }
+
+    private fun validCatalog(json: String, min: Int) =
+        (BundledServiceCatalog.parseJson(json)?.services?.size ?: 0) >= min
+
+    private fun applyCatalog(json: String?, min: Int) {
+        // Three-file manifests deliberately use the bundled catalog, not a previous OTA's catalog.
+        if (json == null) BundledServiceCatalog.clearOverride()
+        else checkNotNull(BundledServiceCatalog.installOverride(json, min))
     }
 
     private fun readMetaLocked(): InstalledPolicyMeta? = runCatching {
@@ -273,7 +289,10 @@ class PolicyDataUpdater(
         val dom = readVerified(FILE_DOMESTIC_DOMAINS) ?: return false
         val ips = readVerified(FILE_DOMESTIC_IPS) ?: return false
         val ads = readVerified(FILE_AD_DOMAINS) ?: return false
-        val svc = readVerified(FILE_SERVICES)
+        val minServices = meta.minServices.coerceAtLeast(1)
+        val svc = if (FILE_SERVICES in meta.hashes) {
+            readVerified(FILE_SERVICES)?.takeIf { validCatalog(it, minServices) } ?: return false
+        } else null
         val ok = BundledPolicyData.installOverride(
             version = meta.version,
             domesticDomainsText = dom,
@@ -283,9 +302,7 @@ class PolicyDataUpdater(
             minDomesticIps = 1,
             minAdDomains = 1,
         ) != null
-        if (ok && svc != null) {
-            com.wisp.core.policy.BundledServiceCatalog.installOverride(svc, minServices = 1)
-        }
+        if (ok) applyCatalog(svc, minServices)
         return ok
     }
 
@@ -294,6 +311,7 @@ class PolicyDataUpdater(
         updatedAtMs: Long,
         files: Map<String, ByteArray>,
         hashes: Map<String, String>,
+        minServices: Int,
     ): Boolean = runCatching {
         dir.mkdirs()
         files.forEach { (name, bytes) ->
@@ -306,7 +324,7 @@ class PolicyDataUpdater(
                 tmp.delete()
             }
         }
-        val meta = InstalledPolicyMeta(version = version, updatedAtMs = updatedAtMs, hashes = hashes)
+        val meta = InstalledPolicyMeta(version = version, updatedAtMs = updatedAtMs, hashes = hashes, minServices = minServices)
         writeTextAtomic(metaFile, WispJson.json.encodeToString(InstalledPolicyMeta.serializer(), meta))
     }.isSuccess
 
@@ -324,7 +342,7 @@ class PolicyDataUpdater(
             domesticDomainsCount = d.domesticDomains.size,
             domesticIpsCount = d.domesticIps.size,
             adDomainsCount = d.adDomains.size,
-            servicesCount = com.wisp.core.policy.BundledServiceCatalog.data.services.size,
+            servicesCount = BundledServiceCatalog.data.services.size,
             statusMessage = statusMessage,
             isError = isError,
         )

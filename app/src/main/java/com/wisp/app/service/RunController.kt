@@ -417,6 +417,17 @@ class RunController(
                 strategyProvider = { store.current() },
                 probe = probe,
                 host = GroupSelectionHost(),
+                smartScore = { member, delay, service ->
+                    val pid = member.sourceProfileId
+                    val nid = member.sourceNodeId
+                    val snapshot = nodeTestStore?.snapshot(pid, nid) ?: com.wisp.core.policy.NodePerformanceSnapshot(pid, nid)
+                    val quality = nodeQualityStore?.summary(pid, nid)?.takeIf { it.sampleCount > 0 }
+                    val status = service?.let { snapshot.serviceResults[it] }
+                    if (status != null && status != com.wisp.core.policy.ServiceProbeStatus.REACHABLE) null
+                    else com.wisp.core.policy.SmartNodeScorer.score(
+                        snapshot.copy(avgLatencyMs = delay), quality?.medianLatencyMs, quality?.successRate, service,
+                    )
+                },
             )
         }
     }
@@ -433,6 +444,7 @@ class RunController(
                 profileId = session.profile.summary.id,
                 mode = session.mode,
                 config = session.compiled.appliedConfig,
+                customGroups = session.compiled.customGroups,
                 kernelGroups = s.groups,
                 selections = session.selections,
             )
@@ -442,6 +454,19 @@ class RunController(
             val session = active ?: return@withLock false
             if (sessionEpoch != epoch || session.epoch != epoch || _state.value.phase != ConnPhase.CONNECTED || session.mode == ProxyMode.DIRECT) {
                 return@withLock false
+            }
+            val custom = session.compiled.customGroups.byId(groupId)
+            if (custom != null) {
+                if (custom.def.strategy !in setOf(com.wisp.core.policy.CustomGroupStrategy.FALLBACK, com.wisp.core.policy.CustomGroupStrategy.SMART) ||
+                    custom.compiledGroup.type != GroupType.SELECT || nodeId !in custom.compiledGroup.members || custom.emptyFallback
+                ) return@withLock false
+                val ok = selectConfirmedLocked(epoch, groupId, nodeId)
+                if (ok) {
+                    val name = custom.members.firstOrNull { it.outboundTag == nodeId }?.node?.name
+                        ?: session.compiled.customGroups.byId(nodeId)?.def?.name ?: nodeId
+                    logStore.add(LogStore.LEVEL_INFO, "策略组自动切换：${custom.def.name} → $name")
+                }
+                return@withLock ok
             }
             if (session.routing.pins(groupId)) return@withLock false
             val key = GroupStrategy.keyFor(session.profile.config.id, groupId)
@@ -778,6 +803,7 @@ class RunController(
                         temporaryRules = activeTemp,
                         globalPolicy = candidateState.global,
                         customRuleSets = candidateState.customRuleSets,
+                        candidateState = candidateState,
                     )
                 },
                 commit = commit,
@@ -807,15 +833,16 @@ class RunController(
         groupSelectionCoordinator?.let { gc ->
             gc.start()
             scope.launch {
-                _state.map { s -> Triple(s.phase, s.runningProfileId, active?.epoch) }.distinctUntilChanged().collect { (phase, _, _) ->
-                    if (phase == ConnPhase.CONNECTED) {
-                        gc.notifySessionChanged()
-                    } else {
-                        gc.onSessionCancelled()
-                        // Wait for recovery to identify a usable link before the first automatic round.
-                        if (recoveryCoordinator != null) gc.setNetworkAvailable(false)
+                _state.map { s -> Triple(s.phase, active?.epoch, s.activeCustomGroups) }
+                    .distinctUntilChanged().collect { (phase, _, _) ->
+                        if (phase == ConnPhase.CONNECTED) {
+                            gc.notifySessionChanged()
+                        } else {
+                            gc.onSessionCancelled()
+                            // Wait for recovery to identify a usable link before the first automatic round.
+                            if (recoveryCoordinator != null) gc.setNetworkAvailable(false)
+                        }
                     }
-                }
             }
         }
         recoveryCoordinator?.let { rc ->
@@ -1215,6 +1242,7 @@ class RunController(
             effectiveSettings = session.routing.effectiveSettingsFor(session.effective),
             appliedPolicy = s.appliedPolicy ?: session.compiled.appliedPolicy,
             attachedNodes = session.compiled.attachedNodes,
+            customGroups = session.compiled.customGroups,
         )
     }
 
@@ -1232,6 +1260,7 @@ class RunController(
         val effectiveSettings: EffectiveSettings,
         val appliedPolicy: com.wisp.core.policy.EffectivePolicy?,
         val attachedNodes: com.wisp.core.policy.AttachedNodeResolution = com.wisp.core.policy.AttachedNodeResolution(),
+        val customGroups: com.wisp.core.policy.CustomGroupResolution = com.wisp.core.policy.CustomGroupResolution(),
     )
 
     /** Node currently carrying proxied traffic, used only when the user runs diagnostics. */
@@ -1684,7 +1713,7 @@ class RunController(
                         rulesAppliedGen = null,
                     )
                 }
-                groupSelectionCoordinator?.notifySessionChanged()
+                if (session.compiled.customGroups == compiled.customGroups) groupSelectionCoordinator?.notifySessionChanged()
                 recoveryCoordinator?.notifySettingsChanged()
             }
             return ro
@@ -1700,14 +1729,12 @@ class RunController(
         }
 
         override suspend fun onSourceProfileUpdated(profileId: String) {
-            onAttachedSourceProfileChanged(profileId)
-            customRouting.onSourceProfileChanged(profileId)
+            syncSourceLocked(profileId, deleted = false)
         }
 
         override suspend fun onProfileDeleted(profileId: String) {
             runCatching { nodeTestStore?.clearProfile(profileId) }
-            onAttachedSourceProfileChanged(profileId)
-            customRouting.onSourceProfileChanged(profileId)
+            syncSourceLocked(profileId, deleted = true)
         }
 
         override suspend fun disconnectAndWait() = this@RunController.disconnectAndWait()
@@ -1797,13 +1824,54 @@ class RunController(
     val customRouting: com.wisp.app.service.policy.CustomRoutingCoordinator =
         com.wisp.app.service.policy.CustomRoutingCoordinator(
             policyStore = repository.exposePolicyStore(),
-            selectOutbound = { groupTag, memberTag -> bridge.selectOutbound(groupTag, memberTag) },
+            selectConfirmed = { group, member ->
+                val session = active
+                session != null && selectConfirmedLocked(session.epoch, group, member)
+            },
             logStore = logStore,
             gate = gate,
             isConnected = { _state.value.phase == ConnPhase.CONNECTED },
-            reloadActiveSession = { applyPolicyData() },
-            activeGroupType = { gid -> _state.value.activeCustomGroups.byId(gid)?.compiledGroup?.type },
+            reloadLocked = { candidate, commit ->
+                val session = active
+                when {
+                    session == null || !isEpochCurrent(session.epoch) -> false
+                    session.mode != ProxyMode.RULE -> reloadSettingsLocked(session, candidate = candidate, commit = commit)
+                    else -> applyRulePolicyReloadLocked(
+                        epoch = session.epoch, profileId = session.profile.summary.id,
+                        compileErrorTag = "分流编译失败", failBanner = "未能应用分流，已保留原设置",
+                        failLogTag = "分流应用失败，已恢复原配置", affectsAllRules = true,
+                        compileBlock = { current, appliedScheme ->
+                            current.routing.compile(
+                                repository, current.profile.config, current.profile.manifest, current.effective,
+                                current.compiled.slot.alternate(), appliedScheme = appliedScheme, candidateState = candidate,
+                            )
+                        },
+                        commit = commit,
+                    ) != null
+                }
+            },
+            activeGroup = { active?.compiled?.customGroups?.byId(it) },
+            currentSelection = { id -> _state.value.groups.firstOrNull { it.tag == id }?.selected },
         )
+
+    private suspend fun selectConfirmedLocked(epoch: Long, groupId: String, member: String): Boolean {
+        if (!isEpochCurrent(epoch) || _state.value.phase != ConnPhase.CONNECTED) return false
+        bridge.selectOutbound(groupId, member)
+        val confirmed = withTimeoutOrNull(3_000L) {
+            _state.first { state -> state.groups.any { it.tag == groupId && it.selected == member } }
+        }
+        return confirmed != null && isEpochCurrent(epoch) && active?.epoch == epoch
+    }
+
+    private suspend fun syncSourceLocked(profileId: String, deleted: Boolean) {
+        val before = active?.compiled?.slot
+        onAttachedSourceProfileChanged(profileId)
+        // A host update or an attached-node reload already compiled the new source once.
+        val session = active ?: return
+        if (session.profile.summary.id != profileId && session.compiled.slot == before) {
+            customRouting.onSourceProfileChangedLocked(profileId, deleted)
+        }
+    }
 
     private suspend fun onAttachedSourceProfileChanged(sourceProfileId: String) =
         attachedNodes.onSourceProfileChanged(sourceProfileId)
@@ -1956,6 +2024,7 @@ class RunController(
         session: ActiveSession,
         scheme: String? = null,
         settings: AppSettings? = null,
+        candidate: com.wisp.app.data.PolicyState? = null,
         commit: suspend () -> Unit = {},
     ): Boolean {
         val desired = settings ?: settingsStore.current()
@@ -1967,7 +2036,8 @@ class RunController(
         }
         val route = scheme?.let { session.routing.withScheme(it) } ?: session.routing
         val compiled = try {
-            route.compile(repository, session.profile.config, session.profile.manifest, eff, session.compiled.slot.alternate())
+            route.compile(repository, session.profile.config, session.profile.manifest, eff, session.compiled.slot.alternate(),
+                candidateState = candidate)
         } catch (t: Throwable) {
             _state.update { it.copy(error = ErrorCatalog.describe(Codes.E_CORE_002, t.message)) }
             return false

@@ -33,7 +33,7 @@ data class ServiceCatalogData(
 
 /**
  * User's routing choice and optional underlying-rule customization for one curated service (v1.10.0).
- * Stored globally in PolicyStore so switching subscriptions never resets service routing.
+ * Abstract targets and custom groups are shared; profile-owned nodes and groups are local overrides.
  */
 @Serializable
 data class ServicePolicy(
@@ -119,7 +119,7 @@ object BundledServiceCatalog {
     fun parseJson(rawJson: String): ServiceCatalogData? = runCatching {
         val parsed = WispJson.json.decodeFromString(ServiceCatalogData.serializer(), rawJson)
         val valid = parsed.services.filter { it.id.isNotBlank() && it.name.isNotBlank() && it.category.isNotBlank() }
-        if (valid.isEmpty()) null else parsed.copy(services = valid)
+        if (valid.isEmpty() || valid.distinctBy { it.id }.size != valid.size) null else parsed.copy(services = valid)
     }.getOrNull()
 
     fun installOverride(rawJson: String, minServices: Int = 5): ServiceCatalogData? {

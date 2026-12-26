@@ -1158,12 +1158,13 @@ class ProfileRepository(
         sceneAppOverrides: Map<String, String> = emptyMap(),
         sceneName: String? = null,
         remappedNodeIds: Map<String, String> = emptyMap(),
+        candidateState: PolicyState? = null,
     ): CompiledRuntime = compileWith(
         config, manifest, mode, settings, selections, slot,
         scheme = scheme, policy = policy, adSettings = adSettings,
         temporaryRules = temporaryRules, globalPolicy = globalPolicy,
         customRuleSets = customRuleSets, sceneAppOverrides = sceneAppOverrides, sceneName = sceneName,
-        remappedNodeIds = remappedNodeIds,
+        remappedNodeIds = remappedNodeIds, candidateState = candidateState,
     )
 
     /** Only for an inactive slot: never overwrite the current service's rules or cache. */
@@ -1196,6 +1197,7 @@ class ProfileRepository(
         sceneAppOverrides: Map<String, String> = emptyMap(),
         sceneName: String? = null,
         remappedNodeIds: Map<String, String> = emptyMap(),
+        candidateState: PolicyState? = null,
     ): CompiledRuntime = withContext(Dispatchers.Default) {
         val entries = resources.readEntries(manifest)
         val geoip = LinkedHashMap<String, ByteArray>()
@@ -1209,7 +1211,7 @@ class ProfileRepository(
             }
         }
         // A candidate may still roll back. Project the new IDs without mutating the live stores.
-        val bindings = policyStore.current().remapNodeIds(config.id, remappedNodeIds)
+        val bindings = (candidateState ?: policyStore.current()).remapNodeIds(config.id, remappedNodeIds)
         val effectiveCustomSets = (customRuleSets ?: bindings.customRuleSets)
             .filter { it.profileId == null || it.profileId == config.id }
         val customBlobs = customRuleSetService?.readVerifiedBlobs(effectiveCustomSets)
@@ -1241,7 +1243,7 @@ class ProfileRepository(
             sceneName = sceneName,
             attachedNodes = attachedResolution,
             customGroups = customGroupsResolution,
-            servicePolicies = bindings.activeServicePolicies(),
+            servicePolicies = bindings.activeServicePolicies(config.id),
             serviceCatalog = com.wisp.core.policy.BundledServiceCatalog.data,
         )
         CompiledRuntime(

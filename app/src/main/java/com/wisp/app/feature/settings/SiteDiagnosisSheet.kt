@@ -109,7 +109,7 @@ internal suspend fun AppGraph.runSiteDiagnosis(
             appPackage = appPackage,
             attachedNodes = live.attachedNodes,
             customGroups = controller.state.value.activeCustomGroups,
-            servicePolicies = policyState.activeServicePolicies(),
+            servicePolicies = policyState.activeServicePolicies(targetProfileId),
         )
     } else {
         val preview = controller.computePreviewFor(targetProfileId) ?: return null
@@ -136,7 +136,7 @@ internal suspend fun AppGraph.runSiteDiagnosis(
             appPackage = appPackage,
             attachedNodes = preview.attachedNodes,
             customGroups = previewCustomGroups,
-            servicePolicies = bindings.activeServicePolicies(),
+            servicePolicies = bindings.activeServicePolicies(targetProfileId),
         )
     }
 
