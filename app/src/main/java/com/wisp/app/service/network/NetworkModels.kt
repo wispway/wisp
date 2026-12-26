@@ -16,7 +16,7 @@ data class NetworkSnapshot(
 ) {
     val label: String
         get() = when (transport) {
-            NetworkTransport.WIFI -> if (ssid != null) "Wi-Fi · $ssid" else "Wi-Fi"
+            NetworkTransport.WIFI -> if (ssid != null) "Wi-Fi  $ssid" else "Wi-Fi"
             NetworkTransport.CELLULAR -> "蜂窝网络"
             NetworkTransport.ETHERNET -> "有线网络"
             NetworkTransport.OTHER -> "其他网络"

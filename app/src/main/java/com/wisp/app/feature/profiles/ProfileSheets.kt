@@ -94,8 +94,8 @@ fun UrlInputSheet(controller: SheetController, onConfirm: (String, String?) -> U
         WispTextField(
             value = name,
             onValueChange = { name = it },
-            label = "名称（可选）",
-            placeholder = "输入显示名称",
+            label = "名称",
+            placeholder = "可选，留空自动命名",
         )
         if (url.trimStart().startsWith("http://", ignoreCase = true)) {
             Text(
@@ -167,7 +167,7 @@ fun ImportResultSheet(
     SheetHeader(title = title, controller = controller)
     if (outcome.profileName != null) {
         Text(
-            "${outcome.profileName} · ${if (outcome.isCurrent) "当前配置" else "未切换"}",
+            "${outcome.profileName}  ${if (outcome.isCurrent) "当前配置" else "未切换"}",
             style = WispType.body,
             color = c.mid,
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
@@ -252,7 +252,7 @@ fun ImportResultSheet(
             Column(Modifier.padding(horizontal = 4.dp)) {
                 if (counts != null) {
                     Text(
-                        "${counts.nodes} 节点 · ${counts.groups} 策略组 · ${counts.rules} 规则 · ${counts.ruleSets} 规则集",
+                        "${counts.nodes} 节点  ${counts.groups} 策略组  ${counts.rules} 规则  ${counts.ruleSets} 规则集",
                         style = WispType.label,
                         color = c2.mid,
                     )
@@ -587,8 +587,8 @@ fun PasteSheet(
         WispTextField(
             value = name,
             onValueChange = { name = it },
-            label = "名称（可选）",
-            placeholder = "输入显示名称",
+            label = "名称",
+            placeholder = "可选，留空自动命名",
         )
         Spacer(Modifier.height(10.dp))
         WispTextField(

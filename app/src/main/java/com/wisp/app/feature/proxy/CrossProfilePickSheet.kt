@@ -46,11 +46,11 @@ data class CrossPickTarget(
 /** Pure impact wording for the one-time cross-source confirmation (also unit-tested). */
 fun crossPickImpactText(live: Boolean, directMode: Boolean): String = buildString {
     if (live) {
-        append("将切换规则与 DNS，现有连接可能中断。")
+        append("将切换规则与 DNS，现有连接可能中断")
     } else {
-        append("仅保存选择，不会自动连接。")
+        append("仅保存选择，不会自动连接")
     }
-    if (directMode) append("保持直连模式。")
+    if (directMode) append("，保持直连模式")
 }
 
 /**

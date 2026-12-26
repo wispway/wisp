@@ -138,6 +138,10 @@ fun WispApp(graph: AppGraph) {
 
     val summary = index.profiles.firstOrNull { it.id == index.currentId }
     var pendingImport by remember { mutableStateOf<com.wisp.app.feature.profiles.ImportKind?>(null) }
+    var hideBottomNav by remember { mutableStateOf(false) }
+    LaunchedEffect(tab) {
+        if (tab != 4) hideBottomNav = false
+    }
     val externalImport by com.wisp.app.feature.profiles.IncomingImportBus.pending.collectAsStateWithLifecycle()
     val shortcutCmd by com.wisp.app.shortcut.ShortcutCommandBus.pending.collectAsStateWithLifecycle()
 
@@ -246,12 +250,13 @@ fun WispApp(graph: AppGraph) {
                         settings = settings,
                         state = state,
                         sheets = sheetController,
+                        onSubPageActive = { hideBottomNav = it },
                     )
                 }
             }
 
-            // Slim floating liquid glass navigation over real scrolling content.
-            Box(
+            // Slim floating liquid glass navigation over real scrolling content (hidden on pushed detail pages).
+            if (!hideBottomNav) Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()

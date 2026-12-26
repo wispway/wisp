@@ -601,9 +601,9 @@ internal fun profileRowSecondaryText(
     updatedText: String,
     failureText: String?,
 ): String = if (isSubscription && failureText != null) {
-    "$failureText · 点刷新重试"
+    "$failureText  点刷新重试"
 } else {
-    "${if (isSubscription) "订阅" else "本地"} · $nodesCount 个节点 · $updatedText"
+    "${if (isSubscription) "订阅" else "本地"}  $nodesCount 个节点  $updatedText"
 }
 
 @Composable

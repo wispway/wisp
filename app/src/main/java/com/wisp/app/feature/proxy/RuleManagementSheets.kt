@@ -179,7 +179,7 @@ fun PolicyAuditSheet(
     val fixableCount = issues.count { it.fixAction != null }
     if (fixableCount >= 2) {
         PrimaryButton(
-            text = "一键修复全部（$fixableCount 项）",
+            text = "一键修复全部 $fixableCount 项",
             busy = fixingAll,
             enabled = busyId == null && !fixingAll,
             modifier = Modifier.padding(top = 14.dp),

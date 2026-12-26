@@ -106,7 +106,7 @@ fun NodeQrSheet(
 
     SheetHeader(
         title = "节点二维码",
-        subtitle = "${node.name} · ${nodeProtocolLabel(node)}",
+        subtitle = "${node.name}  ${nodeProtocolLabel(node)}",
         controller = controller,
     )
 

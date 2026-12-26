@@ -53,6 +53,7 @@ class AppGraph(val app: Application) {
     val usageStore = UsageStore(app.filesDir)
     val appUsageStore = com.wisp.app.data.AppUsageStore(app.filesDir)
     val networkSceneStore = com.wisp.app.data.NetworkSceneStore(app.filesDir)
+    val accountStore = com.wisp.app.data.WispAccountStore(app.filesDir)
     val resources = ResourceService(store, http)
     val customRuleSetService = com.wisp.app.data.CustomRuleSetService(app.filesDir, http)
     val bridge = CoreBridge(app)
@@ -111,6 +112,32 @@ class AppGraph(val app: Application) {
         probeTransport = probeTransport,
         activeProxyNodeId = { controller.activeProxyForDiagnostics()?.nodeId },
     )
+    val policyDataUpdater = com.wisp.app.data.PolicyDataUpdater(
+        filesDir = app.filesDir,
+        probeTransport = probeTransport,
+        activeProxyNodeId = { controller.activeProxyForDiagnostics()?.nodeId },
+        onDataApplied = {
+            controller.reapplySettings()
+        },
+    )
+    val cloudService = com.wisp.app.service.cloud.WispCloudService(
+        accountStore = accountStore,
+        policyStore = policyStore,
+        sceneStore = networkSceneStore,
+        probeTransport = probeTransport,
+        activeProxyNodeId = { controller.activeProxyForDiagnostics()?.nodeId },
+        vaultExportProvider = {
+            val profiles = repository.index.value.profiles
+            if (profiles.isEmpty()) null
+            else com.wisp.core.model.WispJson.json.encodeToString(
+                kotlinx.serialization.builtins.ListSerializer(com.wisp.app.data.ProfileSummary.serializer()),
+                profiles,
+            )
+        },
+        onLocalPolicySynced = {
+            controller.reapplySettings()
+        },
+    )
     val updateCoordinator = com.wisp.app.service.update.AppUpdateCoordinator(
         scope = scope,
         client = updater,
@@ -166,6 +193,8 @@ class AppGraph(val app: Application) {
                 runCatching { appUsageStore.initialize() }
                 val legacySettings = runCatching { settingsStore.current() }.getOrNull()
                 runCatching { networkSceneStore.initialize(legacySettings) }
+                runCatching { accountStore.initialize() }
+                runCatching { policyDataUpdater.initialize() }
                 runCatching { bridge.ensureSetup() }
                     .onFailure { logStore.add(LogStore.LEVEL_WARN, "内核初始化失败：${it.message}") }
                 repository.initialize()

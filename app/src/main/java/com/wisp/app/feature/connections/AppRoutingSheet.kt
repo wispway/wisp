@@ -348,7 +348,7 @@ internal fun AppRoutingSheet(
             InsetDivider(16.dp)
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
                 WispSegment(
-                    options = listOf("通用（全部配置）", "仅当前配置"),
+                    options = listOf("通用", "仅当前配置"),
                     selectedIndex = if (chosenScope == PolicyScope.GLOBAL) 0 else 1,
                     onSelect = { chosenScope = if (it == 0) PolicyScope.GLOBAL else PolicyScope.PROFILE },
                 )
@@ -358,10 +358,10 @@ internal fun AppRoutingSheet(
                 InsetDivider(16.dp)
                 val profileOnly = option.raw != APP_FOLLOW && !PolicyTargets.isGlobalAllowed(option.raw)
                 val sub = when {
-                    option.raw == APP_FOLLOW && smartDirect -> "智能分流 · 直连"
+                    option.raw == APP_FOLLOW && smartDirect -> "智能分流 直连"
                     option.raw == APP_FOLLOW && chosenScope == PolicyScope.PROFILE && globalRaw != null -> "仅当前配置取消通用覆盖"
                     option.raw == APP_FOLLOW -> null
-                    profileOnly && chosenScope == PolicyScope.GLOBAL -> listOfNotNull(option.sub, "仅当前配置生效").joinToString(" · ")
+                    profileOnly && chosenScope == PolicyScope.GLOBAL -> listOfNotNull(option.sub, "仅当前配置生效").joinToString("  ")
                     else -> option.sub
                 }
                 SheetRow(
@@ -443,7 +443,7 @@ internal fun AppRoutingSheet(
 
     // ---- Temporary App Policy (v1.3.0): 15m / 1h / this session, auto-reverts without mutating permanent rules
     if (supported && (liveRuleMode || activeTempRule != null)) {
-        GroupTitle("临时策略 · 到期自动恢复", horizontal = 4.dp, top = 12.dp, bottom = 6.dp)
+        GroupTitle("临时策略", horizontal = 4.dp, top = 12.dp, bottom = 6.dp)
         SheetPanel {
             if (activeTempRule != null) {
                 val rem = com.wisp.core.policy.TemporaryRules.formatRemaining(activeTempRule.expiresAtMs, nowMs)
@@ -454,7 +454,7 @@ internal fun AppRoutingSheet(
                 ) {
                     StatusPill(
                         text = "临时$targetLbl",
-                        tone = if (activeTempRule.target == Targets.DIRECT) StatusTone.SUCCESS else StatusTone.ACCENT,
+                        tone = if (activeTempRule.target == Targets.DIRECT) StatusTone.NEUTRAL else StatusTone.ACCENT,
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(rem, style = WispType.caption, color = c.mid, modifier = Modifier.weight(1f))
@@ -542,8 +542,8 @@ internal fun AppRoutingSheet(
     val activePreConns = remember(verification.preChangeConnections) { verification.preChangeConnections.filter { it.isActive } }
     val closeTargetConns = if (activePreConns.isNotEmpty()) activePreConns else activeAppConns
     val closeActionLabel = when {
-        activePreConns.isNotEmpty() -> "断开旧连接 (${activePreConns.size})"
-        activeAppConns.isNotEmpty() -> "断开连接 (${activeAppConns.size})"
+        activePreConns.isNotEmpty() -> "断开旧连接 ${activePreConns.size}"
+        activeAppConns.isNotEmpty() -> "断开连接 ${activeAppConns.size}"
         else -> null
     }
     if (canPromote || canRestore || closeActionLabel != null || (onOpenInspector != null && state.phase == ConnPhase.CONNECTED)) {
@@ -606,8 +606,8 @@ internal fun AppRoutingSheet(
     val activeMode = if (state.phase == ConnPhase.CONNECTED) (state.activeMode ?: state.mode) else state.mode
 
     val primaryHeader = when {
-        appliedGen != null && postConns.isNotEmpty() -> "新连接 · ${postConns.size}"
-        postConns.isNotEmpty() -> "请求明细 · ${postConns.size}"
+        appliedGen != null && postConns.isNotEmpty() -> "新连接 ${postConns.size}"
+        postConns.isNotEmpty() -> "请求明细 ${postConns.size}"
         else -> null
     }
     if (primaryHeader != null) {
@@ -699,7 +699,7 @@ internal fun AppRoutingSheet(
             InsetDivider(16.dp)
             SheetRow(
                 title = "代理范围",
-                value = if (verification.inVpnScope) "已接管" else "未接管（始终直连）",
+                value = if (verification.inVpnScope) "已接管" else "未接管",
             )
             val canExclude = supported && !busy && state.phase == ConnPhase.CONNECTED &&
                 verification.inVpnScope &&
@@ -721,7 +721,7 @@ internal fun AppRoutingSheet(
     if (confirmExclude) {
         WispAlert(
             title = "从代理范围排除",
-            message = "排除「${identity.label}」后将完全绕过代理，对所有配置生效",
+            message = "排除 ${identity.label} 后将完全绕过代理，对所有配置生效",
             confirmText = "确认排除",
             onConfirm = {
                 confirmExclude = false

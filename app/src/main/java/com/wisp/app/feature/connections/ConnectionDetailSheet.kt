@@ -169,13 +169,13 @@ internal fun FlowSheet(
     var techExpanded by rememberSaveable(current.id) { mutableStateOf(false) }
 
     val subtitleParts = buildList {
-        if (!current.isActive) add("已结束 · ${formatTime(current.closedAtMs)}")
+        if (!current.isActive) add("已结束  ${formatTime(current.closedAtMs)}")
         if (beforeEdit) add("规则调整前建立")
         else if (afterEdit) add("规则调整后新连接")
     }
     SheetHeader(
         title = current.destination,
-        subtitle = subtitleParts.takeIf { it.isNotEmpty() }?.joinToString(" · "),
+        subtitle = subtitleParts.takeIf { it.isNotEmpty() }?.joinToString("  "),
         controller = controller,
     )
 
@@ -204,7 +204,7 @@ internal fun FlowSheet(
                         null -> "应用分流"
                     }
                     Text(
-                        "$prefix · ${appPolicyDisplayLabel(config, configuredAppRaw, scheme, onePkg)}",
+                        "$prefix  ${appPolicyDisplayLabel(config, configuredAppRaw, scheme, onePkg)}",
                         style = WispType.caption,
                         color = if (configuredAppRaw != null) c.accent else c.mid,
                         maxLines = 1,
@@ -387,7 +387,7 @@ internal fun FlowSheet(
         if (techExpanded) {
             val networkLine = listOf(current.network, current.protocol)
                 .filter { it.isNotBlank() }
-                .joinToString(" · ")
+                .joinToString("  ")
                 .ifBlank { "未知" }
             InsetDivider(16.dp)
             SheetRow(title = "网络与协议", value = networkLine)
@@ -407,7 +407,7 @@ internal fun FlowSheet(
                 title = "目标地址",
                 value = current.destinationAddress.ifBlank { current.destination },
                 subtitle = when {
-                    current.domain.isNotBlank() && isFakeDest -> "Fake-IP 映射，嗅探域名：${current.domain}"
+                    current.domain.isNotBlank() && isFakeDest -> "Fake-IP 映射  ${current.domain}"
                     isFakeDest -> "Fake-IP 虚拟地址"
                     else -> null
                 },

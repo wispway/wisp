@@ -758,6 +758,7 @@ fun WispTextField(
     singleLine: Boolean = true,
     minLines: Int = 1,
     maxLines: Int = if (singleLine) 1 else 6,
+    visualTransformation: androidx.compose.ui.text.input.VisualTransformation = androidx.compose.ui.text.input.VisualTransformation.None,
 ) {
     val c = LocalWispColors.current
     val interaction = remember { MutableInteractionSource() }
@@ -787,6 +788,7 @@ fun WispTextField(
                 minLines = minLines,
                 maxLines = maxLines,
                 interactionSource = interaction,
+                visualTransformation = visualTransformation,
                 textStyle = WispType.body.copy(color = c.ink),
                 cursorBrush = SolidColor(c.accent),
                 modifier = Modifier.fillMaxWidth(),
@@ -1268,7 +1270,10 @@ fun PrimaryButton(
             .fillMaxWidth()
             .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(if (enabled) c.toggleOn else c.toggleTrack),
+            .background(
+                if (enabled) c.toggleOn
+                else c.accent.copy(alpha = if (c.dark) 0.26f else 0.36f),
+            ),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 11.dp),
@@ -1278,7 +1283,13 @@ fun PrimaryButton(
             if (busy) {
                 SmallSpinner(color = c.onAccent, modifier = Modifier.padding(end = 8.dp), size = 16.dp)
             }
-            Text(text, style = WispType.bodyStrong, fontWeight = FontWeight.SemiBold, color = c.onAccent, textAlign = TextAlign.Center)
+            Text(
+                text,
+                style = WispType.bodyStrong,
+                fontWeight = FontWeight.SemiBold,
+                color = if (enabled) c.onAccent else c.onAccent.copy(alpha = if (c.dark) 0.56f else 0.90f),
+                textAlign = TextAlign.Center,
+            )
         }
     }
 }

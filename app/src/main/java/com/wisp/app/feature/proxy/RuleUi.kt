@@ -358,7 +358,7 @@ fun PersonalRuleSheet(
     )
 
     WispSegment(
-        options = listOf("通用（全部配置）", "仅当前配置"),
+        options = listOf("通用", "仅当前配置"),
         selectedIndex = if (effectiveScope == PolicyScope.GLOBAL) 0 else 1,
         onSelect = { idx ->
             val next = if (idx == 0) PolicyScope.GLOBAL else PolicyScope.PROFILE

@@ -160,7 +160,74 @@ object BundledPolicyData {
         ),
     )
 
-    val data: PolicyData by lazy { load() }
+    private val bundledData: PolicyData by lazy { load() }
+
+    @Volatile
+    private var overrideData: PolicyData? = null
+
+    /** Active policy datasets: returns verified hot-updated override if installed, otherwise bundled APK snapshot. */
+    val data: PolicyData get() = overrideData ?: bundledData
+
+    /** True when a verified online hot-update dataset is currently overriding the APK snapshot. */
+    val isOverridden: Boolean get() = overrideData != null
+
+    /**
+     * Installs a verified hot-update dataset atomically. Enforces minimum entry counts so truncated or
+     * malformed payloads can never degrade smart routing or ad blocking. Returns null on validation failure.
+     */
+    fun installOverride(
+        version: String,
+        domesticDomainsText: String?,
+        domesticIpsText: String?,
+        adDomainsText: String?,
+        minDomesticDomains: Int = 500,
+        minDomesticIps: Int = 500,
+        minAdDomains: Int = 100,
+    ): PolicyData? {
+        val cleanVersion = version.trim()
+        if (cleanVersion.isEmpty()) return null
+        val base = bundledData
+        val dom = if (domesticDomainsText != null) {
+            parseDomainRules(domesticDomainsText).takeIf { it.size >= minDomesticDomains } ?: return null
+        } else base.domesticDomains
+        val ips = if (domesticIpsText != null) {
+            parseDomesticIps(domesticIpsText).takeIf { it.size >= minDomesticIps } ?: return null
+        } else base.domesticIps
+        val ads = if (adDomainsText != null) {
+            parseDomainRules(adDomainsText).takeIf { it.size >= minAdDomains } ?: return null
+        } else base.adDomains
+
+        val next = PolicyData(
+            domesticDomains = dom,
+            domesticIps = ips,
+            adDomains = ads,
+            version = cleanVersion,
+            datasetInfo = metadata,
+        )
+        overrideData = next
+        return next
+    }
+
+    /** Reverts immediately to the verified APK-bundled snapshot. */
+    fun clearOverride() {
+        overrideData = null
+    }
+
+    fun parseDomesticIps(text: String): List<IpPrefix> =
+        text.lineSequence().mapNotNull { IpPrefix.parse(it) }.toList()
+
+    fun parseDomainRules(text: String): DomainRuleSet {
+        val suffixes = ArrayList<String>()
+        val exact = ArrayList<String>()
+        for (line in text.lineSequence()) {
+            val l = line.trim()
+            when {
+                l.startsWith("suffix:") -> normalizeDomain(l.removePrefix("suffix:")).takeIf { it.isNotEmpty() }?.let { suffixes += it }
+                l.startsWith("exact:") -> normalizeDomain(l.removePrefix("exact:")).takeIf { it.isNotEmpty() }?.let { exact += it }
+            }
+        }
+        return DomainRuleSet(suffixes.distinct(), exact.distinct())
+    }
 
     private fun load(): PolicyData {
         fun verified(file: String): String? {
@@ -173,7 +240,7 @@ object BundledPolicyData {
         val domainsText = verified("domestic_domains.txt")
         val ipsText = verified("domestic_ips.txt")
         val adsText = verified("ad_domains.txt")
-        val ips = ipsText?.lineSequence()?.mapNotNull { IpPrefix.parse(it) }?.toList().orEmpty()
+        val ips = ipsText?.let(::parseDomesticIps).orEmpty()
         val adsOk = adsText != null
         return PolicyData(
             domesticDomains = domainsText?.let(::parseDomainRules) ?: DomainRuleSet(),
@@ -182,18 +249,5 @@ object BundledPolicyData {
             version = VERSION,
             datasetInfo = metadata,
         )
-    }
-
-    private fun parseDomainRules(text: String): DomainRuleSet {
-        val suffixes = ArrayList<String>()
-        val exact = ArrayList<String>()
-        for (line in text.lineSequence()) {
-            val l = line.trim()
-            when {
-                l.startsWith("suffix:") -> normalizeDomain(l.removePrefix("suffix:")).takeIf { it.isNotEmpty() }?.let { suffixes += it }
-                l.startsWith("exact:") -> normalizeDomain(l.removePrefix("exact:")).takeIf { it.isNotEmpty() }?.let { exact += it }
-            }
-        }
-        return DomainRuleSet(suffixes.distinct(), exact.distinct())
     }
 }

@@ -402,11 +402,11 @@ fun ProxyScreen(graph: AppGraph, config: WispConfig?, state: RunState, sheets: S
 internal fun nodeSortSummary(count: Int, sortMode: Int, crossSearch: Boolean): String {
     if (crossSearch) return "全部配置"
     val suffix = when (sortMode) {
-        1 -> " · 名称"
-        2 -> " · 延迟"
+        1 -> "  名称"
+        2 -> "  延迟"
         else -> ""
     }
-    return "节点 · $count$suffix"
+    return "节点 $count$suffix"
 }
 
 /** Single-node configs with one trivial default group hide the redundant group tab (PRD §3.7 B). */

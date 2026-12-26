@@ -1,0 +1,23 @@
+{
+  "version": "2026-12-24",
+  "files": [
+    {
+      "name": "domestic_domains.txt",
+      "url": "https://raw.githubusercontent.com/wispway/wisp/main/core/src/main/resources/com/wisp/core/policy/domestic_domains.txt",
+      "sha256": "06e13cb121459789dc689c9c97afcaa9fc2d88dc5f31cb77968705b7ed7ba744",
+      "minEntries": 500
+    },
+    {
+      "name": "domestic_ips.txt",
+      "url": "https://raw.githubusercontent.com/wispway/wisp/main/core/src/main/resources/com/wisp/core/policy/domestic_ips.txt",
+      "sha256": "ab01c19a9e27616dd9ce8695e19718b97f3d6b83f81d1f7c8a932b124db3a9e9",
+      "minEntries": 500
+    },
+    {
+      "name": "ad_domains.txt",
+      "url": "https://raw.githubusercontent.com/wispway/wisp/main/core/src/main/resources/com/wisp/core/policy/ad_domains.txt",
+      "sha256": "1b789e0a49f916f657728e2a106d32fb9e4b4e7535fda5c2ccd86a10323f054a",
+      "minEntries": 100
+    }
+  ]
+}

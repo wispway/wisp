@@ -56,7 +56,7 @@ data class NetworkScene(
     val allowLan: Boolean? = null,
 ) {
     fun triggerSummary(): String = when (trigger) {
-        SceneTrigger.WIFI_SSID -> ssid?.takeIf { it.isNotBlank() }?.let { "Wi-Fi · $it" } ?: "指定 Wi-Fi"
+        SceneTrigger.WIFI_SSID -> ssid?.takeIf { it.isNotBlank() }?.let { "Wi-Fi  $it" } ?: "指定 Wi-Fi"
         SceneTrigger.ANY_WIFI -> "任意 Wi-Fi"
         SceneTrigger.CELLULAR -> "移动数据"
         SceneTrigger.OTHER -> "其他网络"
@@ -308,6 +308,9 @@ class NetworkSceneStore(private val filesDir: File) {
     suspend fun toggleScene(id: String, enabled: Boolean): Boolean = update { cur ->
         cur.copy(scenes = cur.scenes.map { if (it.id == id) it.copy(enabled = enabled) else it })
     }
+
+    /** Atomically replaces scene state after cloud sync merge. */
+    internal suspend fun replaceState(next: NetworkSceneState): Boolean = update { next }
 
     /** Updates node IDs inside scenes when subscription updates rename nodes cleanly. */
     suspend fun migrateNodeIds(profileId: String, idMap: Map<String, String>): Boolean =

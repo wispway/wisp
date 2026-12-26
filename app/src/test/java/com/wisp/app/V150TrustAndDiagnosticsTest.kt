@@ -136,8 +136,8 @@ class V150TrustAndDiagnosticsTest {
         assertNull(preview.fallbackNotice)
         assertEquals(PolicyTargets.node("n_hk2_new"), preview.sceneAppOverrides["com.netease.uu"])
         assertEquals(PolicyTargets.node("n_hk1"), scene.targetOutbound)
-        assertEquals("家庭 Wi-Fi · 香港 IEPL 01 · 含待更新", preview.heroSubtitle)
-        assertEquals("下次连接（家庭 Wi-Fi · 待更新订阅）", preview.contextLabel)
+        assertEquals("家庭 Wi-Fi  香港 IEPL 01  含待更新", preview.heroSubtitle)
+        assertEquals("下次连接  家庭 Wi-Fi  待更新订阅", preview.contextLabel)
     }
 
     @Test

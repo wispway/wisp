@@ -861,7 +861,7 @@ internal fun PolicyImportPreviewSheet(
         text = when {
             !willModify -> "无变更，关闭"
             mode == PolicyImportMode.REPLACE -> "确认替换并应用"
-            else -> "确认恢复（$appliedCount 项）"
+            else -> "确认恢复 $appliedCount 项"
         },
         busy = busy,
         enabled = !willModify || !plan.unsafeReplacement,

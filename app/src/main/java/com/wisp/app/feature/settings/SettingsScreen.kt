@@ -95,14 +95,30 @@ fun SettingsScreen(
     settings: AppSettings,
     state: RunState,
     sheets: SheetController,
+    onSubPageActive: (Boolean) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     var showAbout by rememberSaveable { mutableStateOf(false) }
+    var showAccount by rememberSaveable { mutableStateOf(false) }
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
     var showRuntime by rememberSaveable { mutableStateOf(false) }
     var showPolicyTransfer by rememberSaveable { mutableStateOf(false) }
     var showNetworkScenes by rememberSaveable { mutableStateOf(false) }
+    val inSubPage = showAccount || showNetworkScenes || showDiagnostics || showRuntime || showPolicyTransfer || showAbout
+    androidx.compose.runtime.DisposableEffect(inSubPage) {
+        onSubPageActive(inSubPage)
+        onDispose { onSubPageActive(false) }
+    }
     val sceneState by graph.networkSceneStore.state.collectAsStateWithLifecycle()
+    val accountState by graph.accountStore.state.collectAsStateWithLifecycle()
+    if (showAccount) {
+        com.wisp.app.feature.account.AccountScreen(
+            graph = graph,
+            sheets = sheets,
+            onBack = { showAccount = false },
+        )
+        return
+    }
     if (showNetworkScenes) {
         NetworkScenesScreen(
             graph = graph,
@@ -145,6 +161,13 @@ fun SettingsScreen(
     }
     val c = LocalWispColors.current
     WispPage(title = "设置") {
+        // Apple ID-style top Account & Cloud Sync card
+        com.wisp.app.feature.account.AccountSettingsCard(
+            accountState = accountState,
+            onClick = { showAccount = true },
+            modifier = Modifier.padding(bottom = 14.dp),
+        )
+
         // Surge 6-inspired top Configure card with direct inline pills (zero duplicate rows below)
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 15.dp)) {
@@ -320,7 +343,7 @@ private fun NetworkRuntimeScreen(
             val lanActive = liveLan?.allowLan ?: settings.allowLan
             WispRow(
                 title = "局域网共享",
-                subtitle = if (lanActive) "HTTP / SOCKS5 · 端口 ${liveLan?.mixedPort ?: settings.mixedPort}" else null,
+                subtitle = if (lanActive) "HTTP / SOCKS5  端口 ${liveLan?.mixedPort ?: settings.mixedPort}" else null,
                 value = when {
                     !lanActive -> "已关闭"
                     liveLan == null -> "连接后开启"
@@ -473,7 +496,7 @@ private fun DnsSheet(
         if (applied != null && connected) {
             Spacer(Modifier.height(10.dp))
             Text(
-                "当前：Fake-IP ${if (applied.fakeIp) "开" else "关"} · ${applied.directDns} · ${com.wisp.app.data.hostOfUrl(applied.remoteDoh) ?: "默认"}",
+                "Fake-IP ${if (applied.fakeIp) "开" else "关"}  ${applied.directDns}  ${com.wisp.app.data.hostOfUrl(applied.remoteDoh) ?: "默认"}",
                 style = WispType.caption,
                 color = c.mid,
             )
@@ -554,7 +577,7 @@ private fun LanShareSheet(
         ToggleRow(
             title = "允许局域网接入",
             subtitle = if (connected && state.activeSceneLanOverride != null) {
-                "全局默认值 · 当前场景${if (sharing) "已开启" else "已关闭"}共享"
+                "全局默认  当前场景${if (sharing) "已开启" else "已关闭"}共享"
             } else null,
             checked = enabled,
             enabled = !saving,
@@ -565,8 +588,8 @@ private fun LanShareSheet(
     WispTextField(
         value = portText,
         onValueChange = { v -> portText = v.filter { it.isDigit() }.take(5); portError = null },
-        label = "混合代理端口（HTTP + SOCKS5）",
-        placeholder = "默认 7890（范围 1024–65535）",
+        label = "混合代理端口",
+        placeholder = "默认 7890，范围 1024–65535",
     )
     portError?.let { msg ->
         Text(msg, style = WispType.caption, color = c.warn, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
@@ -624,7 +647,7 @@ private fun LanShareSheet(
             modifier = Modifier.padding(top = 14.dp),
         )
     }
-    SheetHint("仅在可信网络开启。可在「网络场景」中为家庭 Wi-Fi 单独开启共享。")
+    SheetHint("仅在可信网络开启，可在网络场景中按 Wi-Fi 单独配置")
 }
 
 @Composable
@@ -653,14 +676,14 @@ private fun LocalHostsSheet(
         value = domain,
         onValueChange = { domain = it; error = null },
         label = "域名",
-        placeholder = "例如：nas.home 或 dev.local",
+        placeholder = "nas.home",
     )
     Spacer(Modifier.height(10.dp))
     WispTextField(
         value = ip,
         onValueChange = { ip = it; error = null },
-        label = "目标 IP（IPv4 或 IPv6）",
-        placeholder = "例如：192.168.1.10",
+        label = "目标 IP",
+        placeholder = "192.168.1.10",
     )
     error?.let { msg ->
         Text(msg, style = WispType.caption, color = c.warn, modifier = Modifier.padding(start = 4.dp, top = 6.dp))

@@ -317,8 +317,8 @@ private fun CustomRuleSetEditSheet(
         WispTextField(
             value = name,
             onValueChange = { name = it },
-            label = "名称（可选）",
-            placeholder = effectiveName.ifBlank { "输入规则集名称" },
+            label = "名称",
+            placeholder = effectiveName.ifBlank { "可选，留空自动命名" },
         )
     }
 

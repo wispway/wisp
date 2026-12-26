@@ -453,14 +453,14 @@ private fun LiveConnectionsLazyPage(
         val shownAppCount = singleApps.size
         when {
             orderedGroups.isEmpty() -> "按应用"
-            !filterState.isActive -> if (appCount > 0) "应用 · $appCount" else "其他来源"
-            else -> "应用 · $shownAppCount/$appCount"
+            !filterState.isActive -> if (appCount > 0) "应用 $appCount" else "其他来源"
+            else -> "应用 $shownAppCount/$appCount"
         }
     } else {
         "活动连接" + when {
             allActive.isEmpty() -> ""
-            selection.matches.size == allActive.size -> " · ${allActive.size}"
-            else -> " · ${selection.matches.size}/${allActive.size}"
+            selection.matches.size == allActive.size -> " ${allActive.size}"
+            else -> " ${selection.matches.size}/${allActive.size}"
         }
     }
 
@@ -877,7 +877,7 @@ private fun LazyListScope.flatConnectionsItems(
                 modifier = Modifier.fillMaxWidth().padding(top = if (shown.isNotEmpty()) 12.dp else 4.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                GroupTitle("最近结束 · ${filteredRecent.size}", horizontal = 4.dp, top = 0.dp, bottom = 0.dp, modifier = Modifier.weight(1f))
+                GroupTitle("最近结束 ${filteredRecent.size}", horizontal = 4.dp, top = 0.dp, bottom = 0.dp, modifier = Modifier.weight(1f))
                 if (shown.isNotEmpty() && !filterState.isActive) {
                     RowAction(if (recentExpanded) "收起" else "展开", onClick = onToggleRecent)
                 }

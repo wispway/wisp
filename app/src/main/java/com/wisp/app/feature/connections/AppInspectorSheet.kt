@@ -255,7 +255,7 @@ fun AppInspectorSheet(
                 Spacer(Modifier.width(8.dp))
                 StatusPill(
                     text = if (!connected) "未连接" else if (observing) "观察中" else "已暂停",
-                    tone = if (connected && observing) StatusTone.SUCCESS else StatusTone.NEUTRAL,
+                    tone = if (connected && observing) StatusTone.ACCENT else StatusTone.NEUTRAL,
                 )
             }
             Spacer(Modifier.height(2.dp))
@@ -282,7 +282,7 @@ fun AppInspectorSheet(
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    "${displayBreakdown.totalRequests} 次 · ${formatBytes(displayBreakdown.totalBytes)}",
+                    "${displayBreakdown.totalRequests} 次  ${formatBytes(displayBreakdown.totalBytes)}",
                     style = WispType.value.copy(fontWeight = FontWeight.SemiBold),
                     color = c.ink,
                 )
@@ -295,7 +295,7 @@ fun AppInspectorSheet(
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 BreakdownLegend("代理", displayBreakdown.proxyCount, StatusTone.ACCENT)
-                BreakdownLegend("直连", displayBreakdown.directCount, StatusTone.SUCCESS)
+                BreakdownLegend("直连", displayBreakdown.directCount, StatusTone.NEUTRAL)
                 if (displayBreakdown.rejectCount > 0) {
                     BreakdownLegend("拒绝", displayBreakdown.rejectCount, StatusTone.DANGER)
                 }
@@ -314,7 +314,7 @@ fun AppInspectorSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        "对比调整前：代理 ${report.beforeBreakdown.proxyCount} · 直连 ${report.beforeBreakdown.directCount}",
+                        "调整前  代理 ${report.beforeBreakdown.proxyCount}  直连 ${report.beforeBreakdown.directCount}",
                         style = WispType.caption,
                         color = c.mid,
                         modifier = Modifier.weight(1f),
@@ -329,7 +329,7 @@ fun AppInspectorSheet(
 
     // In-place Quick Routing Override + Cut Stale Connections
     val scopeLabel = if (configuredScope == PolicyScope.PROFILE) "当前配置" else "通用"
-    GroupTitle("快速调整分流 · $scopeLabel", horizontal = 4.dp, top = 14.dp, bottom = 6.dp)
+    GroupTitle("快速调整分流  $scopeLabel", horizontal = 4.dp, top = 14.dp, bottom = 6.dp)
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -366,7 +366,7 @@ fun AppInspectorSheet(
             if (activeTempRule != null) {
                 val rem = com.wisp.core.policy.TemporaryRules.formatRemaining(activeTempRule.expiresAtMs, nowMs)
                 val lbl = com.wisp.core.policy.TemporaryRules.targetLabel(activeTempRule.target)
-                StatusPill("临时$lbl · $rem", if (activeTempRule.target == Targets.DIRECT) StatusTone.SUCCESS else StatusTone.ACCENT)
+                StatusPill("临时$lbl  $rem", if (activeTempRule.target == Targets.DIRECT) StatusTone.NEUTRAL else StatusTone.ACCENT)
                 RowAction("结束", color = c.red, onClick = {
                     if (!policyBusy) {
                         policyBusy = true
@@ -378,8 +378,8 @@ fun AppInspectorSheet(
                     }
                 })
             } else {
-                ChoiceChip("临时直连 · 1h", selected = false, enabled = !policyBusy, onClick = { applyTempTarget(Targets.DIRECT, 60 * 60_000L) })
-                ChoiceChip("临时代理 · 1h", selected = false, enabled = !policyBusy, onClick = { applyTempTarget(PolicyTargets.PROXY, 60 * 60_000L) })
+                ChoiceChip("临时直连 1 小时", selected = false, enabled = !policyBusy, onClick = { applyTempTarget(Targets.DIRECT, 60 * 60_000L) })
+                ChoiceChip("临时代理 1 小时", selected = false, enabled = !policyBusy, onClick = { applyTempTarget(PolicyTargets.PROXY, 60 * 60_000L) })
             }
         }
     }
@@ -396,7 +396,7 @@ fun AppInspectorSheet(
         if (report.activeOldConnections.isNotEmpty()) {
             val count = report.activeOldConnections.size
             RowAction(
-                text = if (report.hasAdjustment) "断开旧连接 ($count)" else "断开活动连接 ($count)",
+                text = if (report.hasAdjustment) "断开旧连接 $count" else "断开活动连接 $count",
                 color = c.red,
                 onClick = { graph.controller.closeConnections(report.activeOldConnections, identity.label) },
             )
@@ -409,25 +409,25 @@ fun AppInspectorSheet(
 
     // Destination summary lists (Before / After cleanly separated once adjusted)
     if (report.hasAdjustment) {
-        GroupTitle("调整后新连接 · ${report.afterTargets.size}", horizontal = 4.dp, top = 12.dp, bottom = 6.dp)
+        GroupTitle("调整后新连接 ${report.afterTargets.size}", horizontal = 4.dp, top = 12.dp, bottom = 6.dp)
         SheetPanel {
             if (report.afterTargets.isEmpty()) {
-                WispEmptyRow(if (observing) "等待「${identity.label}」的新连接" else "已暂停观察")
+                WispEmptyRow(if (observing) "等待 ${identity.label} 的新连接" else "已暂停观察")
             } else {
                 TargetRows(report.afterTargets, onOpenFlow)
             }
         }
         if (report.beforeTargets.isNotEmpty()) {
-            GroupTitle("调整前目标 · ${report.beforeTargets.size}", horizontal = 4.dp, top = 14.dp, bottom = 6.dp)
+            GroupTitle("调整前目标 ${report.beforeTargets.size}", horizontal = 4.dp, top = 14.dp, bottom = 6.dp)
             SheetPanel {
                 TargetRows(report.beforeTargets, onOpenFlow, muted = true)
             }
         }
     } else {
-        GroupTitle("访问目标 · ${report.beforeTargets.size}", horizontal = 4.dp, top = 12.dp, bottom = 6.dp)
+        GroupTitle("访问目标 ${report.beforeTargets.size}", horizontal = 4.dp, top = 12.dp, bottom = 6.dp)
         SheetPanel {
             if (report.beforeTargets.isEmpty()) {
-                WispEmptyRow(if (!connected) "连接后开始观察" else if (observing) "等待「${identity.label}」的连接" else "已暂停观察")
+                WispEmptyRow(if (!connected) "连接后开始观察" else if (observing) "等待 ${identity.label} 的连接" else "已暂停观察")
             } else {
                 TargetRows(report.beforeTargets, onOpenFlow)
             }
@@ -474,7 +474,7 @@ private fun RouteProportionBar(b: RouteBreakdown) {
                     Box(Modifier.weight(b.proxyCount.toFloat()).fillMaxHeight().background(c.accent))
                 }
                 if (b.directCount > 0) {
-                    Box(Modifier.weight(b.directCount.toFloat()).fillMaxHeight().background(c.success))
+                    Box(Modifier.weight(b.directCount.toFloat()).fillMaxHeight().background(c.mid.copy(alpha = 0.55f)))
                 }
                 if (b.rejectCount > 0) {
                     Box(Modifier.weight(b.rejectCount.toFloat()).fillMaxHeight().background(c.red))
@@ -507,7 +507,7 @@ private fun InspectorTargetRow(
         muted -> StatusTone.NEUTRAL
         item.exitSummary.isMixed -> StatusTone.WARN
         item.primaryKind == 1 -> StatusTone.ACCENT
-        item.primaryKind == 2 -> StatusTone.SUCCESS
+        item.primaryKind == 2 -> StatusTone.NEUTRAL
         item.primaryKind == 3 -> StatusTone.DANGER
         else -> StatusTone.NEUTRAL
     }
@@ -529,7 +529,7 @@ private fun InspectorTargetRow(
             )
             Spacer(Modifier.height(2.dp))
             Text(
-                "${item.ruleReason} · ${item.requestCount} 次",
+                "${item.ruleReason}  ${item.requestCount} 次",
                 style = WispType.caption,
                 color = if (muted) c.quiet else c.mid,
                 maxLines = 1,

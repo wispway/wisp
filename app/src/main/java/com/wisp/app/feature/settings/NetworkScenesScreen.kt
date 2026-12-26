@@ -156,7 +156,7 @@ fun NetworkScenesScreen(
                 val netLabel = netSnapshot?.let { snap ->
                     when {
                         !snap.connected -> "当前无可用网络"
-                        snap.ssid != null -> "当前 Wi-Fi · ${snap.ssid}"
+                        snap.ssid != null -> "当前 Wi-Fi  ${snap.ssid}"
                         else -> "当前网络 · ${snap.label}"
                     }
                 } ?: "当前网络未知"
@@ -375,12 +375,12 @@ private fun NetworkSceneEditorSheet(
         WispTextField(
             value = ssid,
             onValueChange = { ssid = it },
-            label = "Wi-Fi 名称（SSID）",
+            label = "Wi-Fi 名称",
             placeholder = "输入完整 Wi-Fi 名称",
         )
         if (!currentSsid.isNullOrBlank() && ssid != currentSsid) {
             Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {
-                RowAction("填入当前 Wi-Fi「$currentSsid」", onClick = {
+                RowAction("填入当前 $currentSsid", onClick = {
                     ssid = currentSsid
                     if (name.isBlank()) name = currentSsid
                 })
@@ -468,7 +468,7 @@ private fun NetworkSceneEditorSheet(
     }
 
     // Per-scene app overrides (e.g. Company Wi-Fi -> UU Remote DIRECT)
-    GroupTitle("场景应用例外 · ${appOverrides.size}", horizontal = 4.dp, top = 14.dp, bottom = 6.dp)
+    GroupTitle("场景应用例外 ${appOverrides.size}", horizontal = 4.dp, top = 14.dp, bottom = 6.dp)
     SheetPanel {
         if (appOverrides.isEmpty()) {
             SheetRow(title = "添加场景应用直连 / 代理", value = "添加", valueColor = c.accent, onClick = { pickingApp = true })

@@ -188,6 +188,7 @@ fun RulesSection(
             onClick = {
                 sheets.open(SheetSpec("rule-detail-$profileId") { ctl ->
                     RulesDetailSheet(
+                        graph = graph,
                         config = config,
                         scheme = scheme,
                         effectivePolicy = effectivePolicy,
@@ -294,7 +295,7 @@ fun RulesSection(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             GroupTitle(
-                text = if (combinedRules.isEmpty()) "个人规则" else "个人规则 · ${combinedRules.size}",
+                text = if (combinedRules.isEmpty()) "个人规则" else "个人规则 ${combinedRules.size}",
                 modifier = Modifier.weight(1f),
                 top = 6.dp,
                 bottom = 6.dp,
@@ -427,7 +428,7 @@ fun RulesSection(
                 }
             }
             if (filteredAppMatches.isNotEmpty()) {
-                GroupTitle("匹配的应用分流 · ${filteredAppMatches.size}", top = 12.dp, bottom = 6.dp)
+                GroupTitle("匹配的应用分流 ${filteredAppMatches.size}", top = 12.dp, bottom = 6.dp)
                 Panel(padding = PaddingValues(0.dp)) {
                     filteredAppMatches.forEachIndexed { i, (pkg, target) ->
                         if (i > 0) InsetDivider(16.dp)
@@ -609,7 +610,7 @@ private fun PolicyQueryPanel(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            val appChipText = "应用：${queryAppLabel.ifEmpty { "不指定" }}".let {
+            val appChipText = "应用 ${queryAppLabel.ifEmpty { "不指定" }}".let {
                 if (it.length > 12) it.take(11) + "…" else it
             }
             ChoiceChip(
@@ -637,7 +638,7 @@ private fun PolicyQueryPanel(
                 Text(queryError, style = WispType.label, color = c.warn)
             } else {
                 val contextTag = when {
-                    live && !sceneName.isNullOrBlank() -> "当前 · $sceneName"
+                    live && !sceneName.isNullOrBlank() -> "当前  $sceneName"
                     live -> "当前预计"
                     preview != null -> preview.contextLabel
                     else -> "下次连接"
@@ -682,7 +683,7 @@ private fun PolicyQueryPanel(
                 if (expanded) {
                     result.conditions.forEach { note ->
                         Spacer(Modifier.height(4.dp))
-                        Text("· $note", style = WispType.caption, color = if (result.conditional) c.warn else c.mid, lineHeight = 19.sp)
+                        Text(note, style = WispType.caption, color = if (result.conditional) c.warn else c.mid, lineHeight = 19.sp)
                     }
                 }
             }
@@ -692,6 +693,7 @@ private fun PolicyQueryPanel(
 
 @Composable
 private fun RulesDetailSheet(
+    graph: AppGraph,
     config: WispConfig,
     scheme: String,
     effectivePolicy: EffectivePolicy,
@@ -701,6 +703,8 @@ private fun RulesDetailSheet(
     controller: SheetController,
 ) {
     val c = LocalWispColors.current
+    val scope = rememberCoroutineScope()
+    val dataState by graph.policyDataUpdater.state.collectAsStateWithLifecycle()
     val defaultName = com.wisp.app.data.DefaultProxyResolver.view(
         config, state.groups, settings.savedSelections[config.id].orEmpty(),
     ).label
@@ -720,9 +724,9 @@ private fun RulesDetailSheet(
         SheetRow(
             title = "原配置规则",
             value = when (scheme) {
-                Scheme.SMART -> "${config.rules.size} 条 · 未启用"
-                Scheme.PROXY_ONLY -> "${config.rules.size} 条 · 未启用"
-                else -> "${config.rules.size} 条 · 按原顺序"
+                Scheme.SMART -> "${config.rules.size} 条  未启用"
+                Scheme.PROXY_ONLY -> "${config.rules.size} 条  未启用"
+                else -> "${config.rules.size} 条  按原顺序"
             },
         )
     }
@@ -785,7 +789,7 @@ private fun RulesDetailSheet(
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
                     Text(rs.name.ifBlank { rs.id }, style = WispType.body, color = c.ink)
                     Spacer(Modifier.height(2.dp))
-                    Text("${rs.behavior} · ${rs.format} · ${rs.url.takeIf { it.isNotBlank() }?.let { com.wisp.app.data.hostOfUrl(it) ?: "已保存" } ?: "已保存"}", style = WispType.caption, color = c.mid)
+                    Text("${rs.behavior}  ${rs.format}  ${rs.url.takeIf { it.isNotBlank() }?.let { com.wisp.app.data.hostOfUrl(it) ?: "已保存" } ?: "已保存"}", style = WispType.caption, color = c.mid)
                 }
             }
         }
@@ -809,8 +813,8 @@ private fun RulesDetailSheet(
                 title = "代理范围",
                 value = when (dns.perAppMode) {
                     PerAppMode.ALL -> "全部应用"
-                    PerAppMode.ALLOW -> "仅代理所选（${dns.allowPackages.size}）"
-                    PerAppMode.DISALLOW -> "排除所选（${dns.disallowPackages.size}）"
+                    PerAppMode.ALLOW -> "仅选 ${dns.allowPackages.size} 个"
+                    PerAppMode.DISALLOW -> "排除 ${dns.disallowPackages.size} 个"
                 },
             )
             InsetDivider(16.dp)
@@ -825,7 +829,34 @@ private fun RulesDetailSheet(
         modifier = Modifier.padding(start = 4.dp, top = 16.dp, bottom = 6.dp),
     )
     SheetPanel {
-        SheetRow(title = "数据版本", value = "${BundledPolicyData.VERSION} · 随包")
+        SheetRow(
+            title = "数据版本",
+            value = "${dataState.version}  ${if (dataState.isOverridden) "在线更新" else "随包"}",
+        )
+        InsetDivider(16.dp)
+        SheetRow(
+            title = "检查数据更新",
+            subtitle = dataState.statusMessage,
+            titleColor = if (dataState.checking) c.mid else c.accent,
+            value = if (dataState.checking) "检查中" else null,
+            valueColor = if (dataState.isError) c.warn else c.mid,
+            trailing = if (dataState.checking) {
+                { com.wisp.app.ui.SmallSpinner(size = 16.dp) }
+            } else null,
+            onClick = if (dataState.checking) null else ({
+                scope.launch { graph.policyDataUpdater.checkAndUpdate() }
+            }),
+        )
+        if (dataState.isOverridden) {
+            InsetDivider(16.dp)
+            SheetRow(
+                title = "恢复随包数据",
+                titleColor = c.mid,
+                onClick = if (dataState.checking) null else ({
+                    scope.launch { graph.policyDataUpdater.resetToBundled() }
+                }),
+            )
+        }
         metadata.forEach { info ->
             InsetDivider(16.dp)
             SheetRow(
@@ -837,9 +868,9 @@ private fun RulesDetailSheet(
                 },
                 subtitle = info.license,
                 value = when (info.file) {
-                    "domestic_domains.txt" -> BundledPolicyData.data.domesticDomains.size
-                    "domestic_ips.txt" -> BundledPolicyData.data.domesticIps.size
-                    "ad_domains.txt" -> BundledPolicyData.data.adDomains.size
+                    "domestic_domains.txt" -> dataState.domesticDomainsCount
+                    "domestic_ips.txt" -> dataState.domesticIpsCount
+                    "ad_domains.txt" -> dataState.adDomainsCount
                     else -> 0
                 }.let { if (it > 0) "$it 条" else "不可用" },
             )

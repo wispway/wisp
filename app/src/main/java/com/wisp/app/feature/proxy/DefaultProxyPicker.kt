@@ -253,7 +253,7 @@ fun DefaultProxyPicker(
                 SheetRow(
                     title = item.nodeName,
                     subtitle = (if (item.isCurrentProfile) "本配置" else item.profileName) +
-                        (node?.let { " · ${nodeProtocolLabel(it)}" } ?: ""),
+                        (node?.let { "  ${nodeProtocolLabel(it)}" } ?: ""),
                     checked = checked,
                     onClick = if (rowBusy) null else ({ openItem(item) }),
                     trailing = {
@@ -278,7 +278,7 @@ fun DefaultProxyPicker(
                 val rowBusy = busyKey != null
                 SheetRow(
                     title = item.nodeName,
-                    subtitle = item.profileName + (node?.let { " · ${nodeProtocolLabel(it)}" } ?: ""),
+                    subtitle = item.profileName + (node?.let { "  ${nodeProtocolLabel(it)}" } ?: ""),
                     onClick = if (rowBusy) null else ({ openItem(item) }),
                     trailing = {
                         LatencyValue(connectivity.results[ProbeNodeKey(item.profileId, item.nodeId, item.paramHash)])

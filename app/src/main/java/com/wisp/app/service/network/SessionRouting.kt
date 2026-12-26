@@ -56,14 +56,14 @@ data class NextLaunchPreview(
     val heroSubtitle: String
         get() = buildString {
             append(if (!sceneName.isNullOrBlank()) sceneName else profileName)
-            append(" · ")
+            append("  ")
             append(
                 when {
                     mode == ProxyMode.DIRECT -> "直连模式"
                     else -> resolvedNodeName ?: proxyView.label
                 },
             )
-            if (usesPendingUpdate) append(" · 含待更新")
+            if (usesPendingUpdate) append("  含待更新")
         }
 
     /** Short context label for Rule Query & Site Diagnosis when predicting offline. */
@@ -74,7 +74,7 @@ data class NextLaunchPreview(
                 if (!sceneName.isNullOrBlank()) add(sceneName)
                 if (usesPendingUpdate) add("待更新订阅")
             }
-            if (tags.isNotEmpty()) append("（${tags.joinToString(" · ")}）")
+            if (tags.isNotEmpty()) append("  ${tags.joinToString("  ")}")
         }
 }
 

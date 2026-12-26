@@ -1,0 +1,425 @@
+package com.wisp.app.feature.home
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.wisp.app.data.LastSessionSummary
+import com.wisp.app.data.MissingNodeNotice
+import com.wisp.app.data.ProfileSummary
+import com.wisp.app.data.UsageAmount
+import com.wisp.app.data.activeResourceWarnings
+import com.wisp.app.service.UpdateUi
+import com.wisp.app.service.formatBytes
+import com.wisp.app.ui.Chevron
+import com.wisp.app.ui.CloseButton
+import com.wisp.app.ui.IconTool
+import com.wisp.app.ui.InsetDivider
+import com.wisp.app.ui.LocalWispColors
+import com.wisp.app.ui.Panel
+import com.wisp.app.ui.Pressable
+import com.wisp.app.ui.RowAction
+import com.wisp.app.ui.RowSymbol
+import com.wisp.app.ui.SmallSpinner
+import com.wisp.app.ui.StatusDot
+import com.wisp.app.ui.StatusTone
+import com.wisp.app.ui.WispIcons
+import com.wisp.app.ui.WispRowMinHeight
+import com.wisp.app.ui.WispType
+import com.wisp.app.ui.formatTrafficAmount
+import com.wisp.app.ui.relativeTime
+import com.wisp.app.ui.rowPressFeedback
+import com.wisp.core.model.WispConfig
+
+/** Surge 6-inspired Last Session summary card displayed cleanly while disconnected. */
+@Composable
+internal fun LastSessionCard(last: LastSessionSummary) {
+    val c = LocalWispColors.current
+    Panel(padding = PaddingValues(0.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("上次会话", style = WispType.bodyStrong.copy(fontWeight = FontWeight.SemiBold), color = c.ink, modifier = Modifier.weight(1f))
+                Text(
+                    relativeTime(java.time.Instant.ofEpochMilli(last.endedAtMs).toString()),
+                    style = WispType.caption,
+                    color = c.quiet,
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1.1f)) {
+                    Text("时长", style = WispType.caption, color = c.mid)
+                    Spacer(Modifier.height(3.dp))
+                    Text(formatCompactDuration(last.durationMs), style = WispType.stat, color = c.ink, maxLines = 1)
+                }
+                Column(Modifier.weight(1.1f)) {
+                    Text("流量", style = WispType.caption, color = c.mid)
+                    Spacer(Modifier.height(3.dp))
+                    Text(formatBytes(last.totalBytes), style = WispType.stat, color = c.ink, maxLines = 1)
+                    if (last.totalBytes > 0L) {
+                        Spacer(Modifier.height(1.dp))
+                        Text("↓${formatBytes(last.downBytes)}", style = WispType.caption.copy(fontSize = 11.sp), color = c.quiet, maxLines = 1)
+                    }
+                }
+                Column(Modifier.weight(0.8f)) {
+                    Text("峰值连接", style = WispType.caption, color = c.mid)
+                    Spacer(Modifier.height(3.dp))
+                    Text(last.peakConnections.toString(), style = WispType.stat, color = c.ink, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+private fun formatCompactDuration(ms: Long): String {
+    val sec = (ms / 1_000L).coerceAtLeast(1L)
+    val h = sec / 3600L
+    val m = (sec % 3600L) / 60L
+    val s = sec % 60L
+    return when {
+        h > 0L -> "${h} 时 ${m} 分"
+        m > 0L -> "${m} 分 ${s} 秒"
+        else -> "${s} 秒"
+    }
+}
+
+/** Left half of the 2-column Bento pair: Outbound Mode & active link overview. */
+@Composable
+internal fun OutboundBentoCard(
+    modeLabel: String,
+    networkLabel: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalWispColors.current
+    Panel(modifier = modifier, padding = PaddingValues(0.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight()
+                .rowPressFeedback(onClick = onClick)
+                .padding(horizontal = 15.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("全局路由", style = WispType.caption.copy(fontWeight = FontWeight.Medium), color = c.mid, modifier = Modifier.weight(1f))
+                Icon(WispIcons.Route, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                modeLabel,
+                style = WispType.metricLarge.copy(fontSize = 19.sp),
+                color = c.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                StatusDot(tone = if (active) StatusTone.ACCENT else StatusTone.NEUTRAL, size = 6.dp)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    networkLabel,
+                    style = WispType.caption,
+                    color = c.mid,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/** Right half of the 2-column Bento pair: Today's Usage with Surge-style down/up split bar. */
+@Composable
+internal fun TodayUsageBentoCard(
+    today: UsageAmount,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalWispColors.current
+    val total = (today.up + today.down).coerceAtLeast(0L)
+    Panel(modifier = modifier, padding = PaddingValues(0.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight()
+                .rowPressFeedback(onClick = onClick)
+                .padding(horizontal = 15.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("今日用量", style = WispType.caption.copy(fontWeight = FontWeight.Medium), color = c.mid, modifier = Modifier.weight(1f))
+                Chevron()
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                formatBytes(total),
+                style = WispType.metricLarge.copy(fontSize = 19.sp),
+                color = c.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(CircleShape)
+                    .background(c.track),
+            ) {
+                if (total > 0L) {
+                    Row(Modifier.fillMaxWidth().fillMaxHeight()) {
+                        if (today.down > 0L) {
+                            Box(Modifier.weight(today.down.toFloat()).fillMaxHeight().background(c.lineDown))
+                        }
+                        if (today.up > 0L) {
+                            Box(Modifier.weight(today.up.toFloat()).fillMaxHeight().background(c.lineUp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun MissingNodePanel(
+    notice: MissingNodeNotice,
+    onPick: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val c = LocalWispColors.current
+    Panel(padding = PaddingValues(0.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            StatusDot(tone = StatusTone.WARN, size = 7.dp)
+            Spacer(Modifier.width(9.dp))
+            Column(Modifier.weight(1f)) {
+                Text("原节点 ${notice.lostNodeName} 已下线", style = WispType.label.copy(fontWeight = FontWeight.SemiBold), color = c.warn, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("已自动切至 ${notice.fallbackLabel}", style = WispType.caption, color = c.mid, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            RowAction("改选", onClick = onPick)
+            CloseButton(onClick = onDismiss)
+        }
+    }
+}
+
+/** Before a result exists the whole row starts the same test. */
+@Composable
+internal fun ConnectivityTestRow(
+    connectivity: com.wisp.app.data.ConnectivityUiState,
+    latencyVisible: Boolean,
+    onTestAll: () -> Unit,
+    onOpenDetails: () -> Unit,
+) {
+    val c = LocalWispColors.current
+    val display = com.wisp.app.ui.connectivityRowDisplay(connectivity, latencyVisible)
+    val addressFailed = connectivity.addresses.values.any { it is com.wisp.app.data.AddressCheckState.Failed }
+    val showIssue = !display.running && (addressFailed || connectivity.probeError != null)
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = WispRowMinHeight)
+            .rowPressFeedback(if (display.running) onOpenDetails else onTestAll)
+            .padding(start = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RowSymbol(WispIcons.Gauge, tint = c.accent)
+        Spacer(Modifier.width(12.dp))
+        Text("连通性测试", style = WispType.bodyStrong, color = c.ink, modifier = Modifier.weight(1f))
+        if (display.text != null) {
+            Box(
+                modifier = Modifier
+                    .heightIn(min = WispRowMinHeight)
+                    .rowPressFeedback(onOpenDetails)
+                    .semantics {
+                        contentDescription = display.contentDescription + if (addressFailed) "，订阅地址异常" else ""
+                    },
+            ) {
+                Row(
+                    Modifier.heightIn(min = WispRowMinHeight).padding(start = 8.dp, end = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        display.text,
+                        style = WispType.value.copy(fontWeight = FontWeight.Medium),
+                        color = when {
+                            display.running -> c.accent
+                            showIssue || display.text == "未测得" -> c.warn
+                            else -> c.ink
+                        },
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Chevron()
+                }
+            }
+        }
+    }
+}
+
+enum class HomeImport { ADD, SCAN, PHOTO, URL, PASTE, FILE }
+
+@Composable
+fun ImportOptions(onPick: (HomeImport) -> Unit) {
+    val c = LocalWispColors.current
+    val items = listOf(
+        "扫描二维码" to HomeImport.SCAN,
+        "从相册识别二维码" to HomeImport.PHOTO,
+        "订阅地址" to HomeImport.URL,
+        "从剪贴板导入" to HomeImport.PASTE,
+        "选择文件" to HomeImport.FILE,
+    )
+    Column(Modifier.fillMaxWidth()) {
+        items.forEachIndexed { i, (label, kind) ->
+            if (i > 0) InsetDivider(16.dp)
+            Pressable(
+                onClick = { onPick(kind) },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(label, style = WispType.bodyStrong.copy(color = c.accent), modifier = Modifier.weight(1f))
+                    Chevron()
+                }
+            }
+        }
+    }
+}
+
+/** Current config row merged with subscription status and a single refresh button. */
+@Composable
+internal fun ConfigRow(
+    summary: ProfileSummary?,
+    config: WispConfig,
+    update: UpdateUi?,
+    onOpenProfiles: () -> Unit,
+    onRefresh: () -> Unit,
+    onRetryResources: () -> Unit,
+) {
+    val c = LocalWispColors.current
+    val isSubscription = !summary?.sourceUrl.isNullOrBlank()
+    val busy = update?.busy == true
+    val failed = update?.ok == false
+    val pending = summary?.pendingUpdate != null
+    val hasResourceIssue = summary != null && summary.activeResourceWarnings().isNotEmpty()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = WispRowMinHeight)
+            .rowPressFeedback(onOpenProfiles)
+            .padding(start = 16.dp, end = 8.dp, top = 9.dp, bottom = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RowSymbol(WispIcons.FolderOutline, tint = c.mid)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                summary?.name ?: config.name,
+                style = WispType.bodyStrong,
+                color = c.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            val (line, color) = when {
+                failed -> (update?.failureText ?: "更新失败，已保留当前配置") to c.warn
+                busy -> "正在更新…" to c.mid
+                pending -> "后台更新待应用" to c.accent
+                hasResourceIssue -> "部分资源需要处理" to c.warn
+                else -> configSubline(summary, isSubscription) to c.mid
+            }
+            Text(line, style = WispType.caption, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        when {
+            isSubscription && busy -> Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                SmallSpinner(color = c.accent, size = 16.dp)
+            }
+            isSubscription && failed -> IconTool(WispIcons.Refresh, "重试更新", onRefresh)
+            isSubscription -> IconTool(WispIcons.Refresh, "更新订阅", onRefresh)
+            hasResourceIssue -> IconTool(WispIcons.Refresh, "重试资源", onRetryResources)
+            else -> Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) { Chevron() }
+        }
+    }
+}
+
+private fun configSubline(summary: ProfileSummary?, isSubscription: Boolean): String {
+    if (summary == null) return ""
+    val parts = mutableListOf<String>()
+    val userinfo = summary.userinfo
+    if (isSubscription && userinfo != null) {
+        if (userinfo.hasExpire && userinfo.expireEpochSec!! <= System.currentTimeMillis() / 1000L) {
+            parts += "订阅已到期"
+        } else if (userinfo.hasQuota && userinfo.exhausted) {
+            parts += "流量已用尽"
+        } else if (userinfo.hasQuota) {
+            userinfo.remainingBytes?.let { parts += "剩余 ${formatTrafficAmount(it)}" }
+        }
+    }
+    val whenText = relativeTime(summary.lastSuccessAt ?: summary.updatedAt)
+    if (parts.isEmpty()) return if (isSubscription) "更新于 $whenText" else "本地配置  $whenText"
+    return "${parts.first()}  $whenText"
+}
+
+@Composable
+internal fun ErrorPanel(
+    title: String,
+    hint: String,
+    detail: String,
+    onDiagnose: (() -> Unit)?,
+    dismiss: () -> Unit,
+) {
+    val c = LocalWispColors.current
+    var expanded by remember(title, detail) { mutableStateOf(false) }
+    Panel(padding = PaddingValues(0.dp)) {
+        Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                StatusDot(tone = StatusTone.WARN, size = 7.dp)
+                Spacer(Modifier.width(9.dp))
+                Text(title, style = WispType.bodyStrong, color = c.warn, modifier = Modifier.weight(1f))
+                if (onDiagnose != null) RowAction("排查原因", onDiagnose)
+                CloseButton(dismiss)
+            }
+            if (hint.isNotBlank() && hint != title) {
+                Text(hint, style = WispType.label, color = c.mid, modifier = Modifier.padding(end = 8.dp))
+            }
+            if (detail.isNotBlank()) {
+                RowAction(if (expanded) "收起详情" else "查看详情", { expanded = !expanded }, color = c.mid)
+            }
+            if (expanded && detail.isNotBlank()) {
+                Text(detail, style = WispType.caption, color = c.mid, modifier = Modifier.padding(end = 8.dp))
+            }
+        }
+    }
+}

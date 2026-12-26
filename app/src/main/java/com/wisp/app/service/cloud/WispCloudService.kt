@@ -1,0 +1,605 @@
+package com.wisp.app.service.cloud
+
+import android.os.Build
+import com.wisp.app.data.NetworkScene
+import com.wisp.app.data.NetworkSceneState
+import com.wisp.app.data.NetworkSceneStore
+import com.wisp.app.data.PolicyState
+import com.wisp.app.data.PolicyStore
+import com.wisp.app.data.ProbeEndpoint
+import com.wisp.app.data.ProbeTransport
+import com.wisp.app.data.ProxyRemoteDns
+import com.wisp.app.data.SceneTrigger
+import com.wisp.app.data.Socks5TunnelSocketFactory
+import com.wisp.app.data.WispAccountSession
+import com.wisp.app.data.WispAccountStore
+import com.wisp.app.data.WispDeviceSession
+import com.wisp.core.model.WispJson
+import com.wisp.core.policy.PolicyTargets
+import com.wisp.core.sync.CloudVaultCrypto
+import com.wisp.core.sync.EncryptedVaultBlob
+import com.wisp.core.sync.SyncMergeEngine
+import com.wisp.core.sync.SyncPayload
+import com.wisp.core.sync.SyncRecord
+import com.wisp.core.sync.SyncSceneRecord
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import okhttp3.ConnectionPool
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.concurrent.TimeUnit
+
+/**
+ * Cloud service endpoint configuration (v1.8.0).
+ * Keep [officialBaseUrl] null until official cloud hosting goes live; setting it (or configuring a
+ * custom self-hosted URL in Account settings) activates the full REST auth + sync pipeline immediately.
+ */
+data class WispCloudConfig(
+    val officialBaseUrl: String? = null,
+)
+
+sealed interface CloudResult<out T> {
+    data class Success<T>(val data: T) : CloudResult<T>
+    data class Unavailable(val message: String) : CloudResult<Nothing>
+    data class Error(val message: String) : CloudResult<Nothing>
+}
+
+data class SyncOutcome(
+    val revision: Long,
+    val remoteChangesApplied: Int,
+    val localChangesPushed: Int,
+    val vaultUploaded: Boolean,
+)
+
+@Serializable
+private data class AuthRequestBody(
+    val username: String,
+    val password: String,
+    val email: String? = null,
+    val deviceId: String,
+    val deviceName: String,
+    val platform: String = "android",
+)
+
+@Serializable
+private data class AuthResponseBody(
+    val accountId: String = "",
+    val username: String = "",
+    val email: String? = null,
+    val token: String = "",
+    val createdAtMs: Long = 0L,
+    val devices: List<WispDeviceSession> = emptyList(),
+)
+
+@Serializable
+private data class DevicesResponseBody(
+    val devices: List<WispDeviceSession> = emptyList(),
+)
+
+@Serializable
+private data class SyncStateEnvelope(
+    val payload: SyncPayload = SyncPayload(),
+    val vault: EncryptedVaultBlob? = null,
+)
+
+@Serializable
+private data class SyncPushResponse(
+    val revision: Long = 0L,
+    val updatedAtMs: Long = 0L,
+)
+
+@Serializable
+private data class CloudErrorBody(
+    val message: String? = null,
+    val error: String? = null,
+)
+
+/**
+ * Pluggable Wisp Account & cross-platform Cloud Sync service (v1.8.0):
+ * - Local-first: never invoked automatically while signed out; never blocks local VPN features.
+ * - Routes requests through the active proxy node over loopback SOCKS5 when VPN is connected
+ *   (with automatic direct fallback), bypassing Android's VPN self-exclusion.
+ * - Uses pure `:core` [SyncMergeEngine] (LWW + tombstones) and [CloudVaultCrypto] (client-side
+ *   AES-256-GCM + PBKDF2 zero-knowledge vault encryption).
+ */
+class WispCloudService(
+    private val accountStore: WispAccountStore,
+    private val policyStore: PolicyStore,
+    private val sceneStore: NetworkSceneStore,
+    private val config: WispCloudConfig = WispCloudConfig(),
+    private val probeTransport: ProbeTransport? = null,
+    private val activeProxyNodeId: () -> String? = { null },
+    private val vaultExportProvider: suspend () -> String? = { null },
+    private val onLocalPolicySynced: suspend () -> Unit = {},
+    private val clock: () -> Long = { System.currentTimeMillis() },
+    private val deviceNameProvider: () -> String = { defaultDeviceName() },
+) {
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+    private val directClient = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .build()
+
+    fun effectiveBaseUrl(): String? =
+        accountStore.current().customServerUrl ?: WispAccountStore.normalizeServerUrl(config.officialBaseUrl)
+
+    val isServiceConfigured: Boolean get() = effectiveBaseUrl() != null
+
+    suspend fun register(
+        username: String,
+        password: String,
+        email: String? = null,
+    ): CloudResult<WispAccountSession> = authenticate(
+        path = "/v1/auth/register",
+        username = username,
+        password = password,
+        email = email?.trim()?.takeIf { it.isNotEmpty() },
+    )
+
+    suspend fun login(
+        username: String,
+        password: String,
+    ): CloudResult<WispAccountSession> = authenticate(
+        path = "/v1/auth/login",
+        username = username,
+        password = password,
+        email = null,
+    )
+
+    private suspend fun authenticate(
+        path: String,
+        username: String,
+        password: String,
+        email: String?,
+    ): CloudResult<WispAccountSession> = withContext(Dispatchers.IO) {
+        val cleanUser = username.trim()
+        if (cleanUser.length < 3 || cleanUser.length > 32) {
+            return@withContext CloudResult.Error("用户名需为 3 至 32 位字符")
+        }
+        if (password.length < 8) {
+            return@withContext CloudResult.Error("密码至少需要 8 位")
+        }
+        val baseUrl = effectiveBaseUrl()
+            ?: return@withContext CloudResult.Unavailable("云端服务筹备中，开放后即可注册登录")
+
+        val deviceId = accountStore.current().deviceId.ifBlank { "and_local" }
+        val bodyJson = WispJson.json.encodeToString(
+            AuthRequestBody.serializer(),
+            AuthRequestBody(
+                username = cleanUser,
+                password = password,
+                email = email,
+                deviceId = deviceId,
+                deviceName = deviceNameProvider(),
+                platform = "android",
+            ),
+        )
+        when (val res = executeRequest("POST", "$baseUrl$path", bodyJson, token = null)) {
+            is HttpOutcome.Success -> {
+                val parsed = runCatching {
+                    WispJson.json.decodeFromString(AuthResponseBody.serializer(), res.body)
+                }.getOrNull()
+                if (parsed == null || parsed.accountId.isBlank() || parsed.token.isBlank()) {
+                    return@withContext CloudResult.Error("服务器返回数据无效")
+                }
+                val devices = parsed.devices.ifEmpty {
+                    listOf(
+                        WispDeviceSession(
+                            deviceId = deviceId,
+                            name = deviceNameProvider(),
+                            platform = "android",
+                            lastSeenAtMs = clock(),
+                            current = true,
+                        ),
+                    )
+                }.map { it.copy(current = it.deviceId == deviceId) }
+                val session = WispAccountSession(
+                    accountId = parsed.accountId,
+                    username = parsed.username.ifBlank { cleanUser },
+                    email = parsed.email ?: email,
+                    createdAtMs = parsed.createdAtMs.takeIf { it > 0L } ?: clock(),
+                    syncEnabled = true,
+                    vaultEnabled = false,
+                    devices = devices,
+                )
+                if (!accountStore.saveSession(session, parsed.token)) {
+                    return@withContext CloudResult.Error("本机保存登录状态失败")
+                }
+                CloudResult.Success(session)
+            }
+            is HttpOutcome.Failure -> CloudResult.Error(res.message)
+        }
+    }
+
+    /** Signs out locally in all cases and notifies remote server best-effort without deleting local data. */
+    suspend fun logout(): Boolean = withContext(Dispatchers.IO) {
+        val baseUrl = effectiveBaseUrl()
+        val token = accountStore.readAuthToken()
+        if (baseUrl != null && !token.isNullOrBlank()) {
+            runCatching { executeRequest("POST", "$baseUrl/v1/auth/logout", "{}", token = token) }
+        }
+        accountStore.signOut()
+    }
+
+    suspend fun refreshDevices(): CloudResult<List<WispDeviceSession>> = withContext(Dispatchers.IO) {
+        val baseUrl = effectiveBaseUrl()
+            ?: return@withContext CloudResult.Unavailable("未配置云端服务器")
+        val token = accountStore.readAuthToken()
+            ?: return@withContext CloudResult.Error("登录凭据已失效，请重新登录")
+        val myDeviceId = accountStore.current().deviceId
+        when (val res = executeRequest("GET", "$baseUrl/v1/account/devices", bodyJson = null, token = token)) {
+            is HttpOutcome.Success -> {
+                val parsed = runCatching {
+                    WispJson.json.decodeFromString(DevicesResponseBody.serializer(), res.body)
+                }.getOrNull() ?: return@withContext CloudResult.Error("无法解析设备列表")
+                val marked = parsed.devices.map { it.copy(current = it.deviceId == myDeviceId) }
+                accountStore.updateDevices(marked)
+                CloudResult.Success(marked)
+            }
+            is HttpOutcome.Failure -> CloudResult.Error(res.message)
+        }
+    }
+
+    suspend fun revokeDevice(targetDeviceId: String): CloudResult<Unit> = withContext(Dispatchers.IO) {
+        val baseUrl = effectiveBaseUrl()
+            ?: return@withContext CloudResult.Unavailable("未配置云端服务器")
+        val token = accountStore.readAuthToken()
+            ?: return@withContext CloudResult.Error("登录凭据已失效，请重新登录")
+        when (val res = executeRequest("DELETE", "$baseUrl/v1/account/devices/$targetDeviceId", bodyJson = null, token = token)) {
+            is HttpOutcome.Success -> {
+                val remaining = accountStore.current().session?.devices.orEmpty().filterNot { it.deviceId == targetDeviceId }
+                accountStore.updateDevices(remaining)
+                CloudResult.Success(Unit)
+            }
+            is HttpOutcome.Failure -> CloudResult.Error(res.message)
+        }
+    }
+
+    /**
+     * Two-way deterministic sync (Pull -> `:core` LWW/Tombstone Merge -> Local Apply -> Optional E2EE Vault -> Push).
+     */
+    suspend fun syncNow(vaultPassphrase: String? = null): CloudResult<SyncOutcome> = withContext(Dispatchers.IO) {
+        val state = accountStore.current()
+        val session = state.session ?: return@withContext CloudResult.Error("请先登录 Wisp 账号")
+        val baseUrl = effectiveBaseUrl()
+            ?: return@withContext CloudResult.Unavailable("云端服务筹备中")
+        val token = accountStore.readAuthToken()
+            ?: return@withContext CloudResult.Error("登录凭据已失效，请重新登录")
+
+        accountStore.setSyncing()
+        val now = clock()
+        val localPayload = buildLocalPayload(
+            policyState = policyStore.current(),
+            sceneState = sceneStore.current(),
+            previous = state.lastSyncPayload,
+            deviceId = state.deviceId,
+            nowMs = now,
+        )
+
+        val remoteEnvelope = when (val pull = executeRequest("GET", "$baseUrl/v1/sync/state", bodyJson = null, token = token)) {
+            is HttpOutcome.Success -> {
+                runCatching {
+                    WispJson.json.decodeFromString(SyncStateEnvelope.serializer(), pull.body)
+                }.getOrElse { SyncStateEnvelope() }
+            }
+            is HttpOutcome.Failure -> {
+                accountStore.setSyncError(pull.message)
+                return@withContext CloudResult.Error(pull.message)
+            }
+        }
+
+        val mergedResult = SyncMergeEngine.merge(localPayload, remoteEnvelope.payload)
+        if (mergedResult.remoteChangesApplied > 0) {
+            val appliedOk = applyMergedPayload(mergedResult.merged, policyStore, sceneStore)
+            if (!appliedOk) {
+                val msg = "本地保存同步结果失败"
+                accountStore.setSyncError(msg)
+                return@withContext CloudResult.Error(msg)
+            }
+            runCatching { onLocalPolicySynced() }
+        }
+
+        var vaultBlob: EncryptedVaultBlob? = null
+        if (session.vaultEnabled && !vaultPassphrase.isNullOrBlank()) {
+            val plaintext = runCatching { vaultExportProvider() }.getOrNull()
+            if (!plaintext.isNullOrBlank()) {
+                vaultBlob = runCatching {
+                    CloudVaultCrypto.encrypt(
+                        plaintext = plaintext,
+                        passphrase = vaultPassphrase,
+                        accountId = session.accountId,
+                    )
+                }.getOrNull()
+            }
+        }
+
+        val pushPayload = mergedResult.merged.copy(updatedAtMs = now)
+        val pushBody = WispJson.json.encodeToString(
+            SyncStateEnvelope.serializer(),
+            SyncStateEnvelope(payload = pushPayload, vault = vaultBlob),
+        )
+        when (val push = executeRequest("PUT", "$baseUrl/v1/sync/state", pushBody, token = token)) {
+            is HttpOutcome.Success -> {
+                val resp = runCatching {
+                    WispJson.json.decodeFromString(SyncPushResponse.serializer(), push.body)
+                }.getOrNull()
+                val nextRev = resp?.revision?.takeIf { it > 0L } ?: (pushPayload.revision + 1L)
+                val finalPayload = pushPayload.copy(revision = nextRev)
+                accountStore.recordSyncComplete(nextRev, resp?.updatedAtMs?.takeIf { it > 0L } ?: now, finalPayload)
+                CloudResult.Success(
+                    SyncOutcome(
+                        revision = nextRev,
+                        remoteChangesApplied = mergedResult.remoteChangesApplied,
+                        localChangesPushed = mergedResult.localOnlyChanges,
+                        vaultUploaded = vaultBlob != null,
+                    ),
+                )
+            }
+            is HttpOutcome.Failure -> {
+                accountStore.setSyncError(push.message)
+                CloudResult.Error(push.message)
+            }
+        }
+    }
+
+    private sealed interface HttpOutcome {
+        data class Success(val body: String) : HttpOutcome
+        data class Failure(val message: String, val retryable: Boolean = false) : HttpOutcome
+    }
+
+    private suspend fun executeRequest(
+        method: String,
+        url: String,
+        bodyJson: String?,
+        token: String?,
+    ): HttpOutcome {
+        val isLoopback = url.startsWith("http://127.0.0.1") || url.startsWith("http://localhost")
+        val hasProxy = !isLoopback && probeTransport != null && !activeProxyNodeId().isNullOrBlank()
+        val first = executeOnce(method, url, bodyJson, token, allowProxy = hasProxy)
+        if (hasProxy && first is HttpOutcome.Failure && first.retryable) {
+            return executeOnce(method, url, bodyJson, token, allowProxy = false)
+        }
+        return first
+    }
+
+    private suspend fun executeOnce(
+        method: String,
+        url: String,
+        bodyJson: String?,
+        token: String?,
+        allowProxy: Boolean,
+    ): HttpOutcome {
+        return try {
+            withClient(allowProxy) { client ->
+                val reqBuilder = Request.Builder()
+                    .url(url)
+                    .header("Accept", "application/json")
+                    .header("User-Agent", "Wisp-Android")
+                if (!token.isNullOrBlank()) {
+                    reqBuilder.header("Authorization", "Bearer $token")
+                }
+                when (method) {
+                    "GET" -> reqBuilder.get()
+                    "DELETE" -> reqBuilder.delete()
+                    "PUT" -> reqBuilder.put((bodyJson ?: "{}").toRequestBody(jsonMedia))
+                    else -> reqBuilder.post((bodyJson ?: "{}").toRequestBody(jsonMedia))
+                }
+                client.newCall(reqBuilder.build()).execute().use { resp ->
+                    val text = resp.body?.string().orEmpty()
+                    if (resp.isSuccessful) {
+                        HttpOutcome.Success(text)
+                    } else {
+                        val serverMsg = runCatching {
+                            WispJson.json.decodeFromString(CloudErrorBody.serializer(), text)
+                        }.getOrNull()?.let { it.message ?: it.error }?.takeIf { it.isNotBlank() }
+                        val msg = serverMsg ?: when (resp.code) {
+                            401 -> "用户名或密码错误"
+                            403 -> "无权限执行该操作"
+                            409 -> "用户名已被使用"
+                            else -> "云端请求失败（HTTP ${resp.code}）"
+                        }
+                        HttpOutcome.Failure(msg, retryable = resp.code >= 500)
+                    }
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            HttpOutcome.Failure("无法连接云端服务，请检查网络后重试", retryable = true)
+        }
+    }
+
+    private suspend fun <T> withClient(allowProxy: Boolean, block: suspend (OkHttpClient) -> T): T {
+        val nodeId = if (allowProxy) activeProxyNodeId()?.takeIf { it.isNotBlank() } else null
+        val transport = probeTransport
+        if (transport != null && nodeId != null) {
+            return transport.withNode(nodeId) { endpoint: ProbeEndpoint ->
+                val pool = ConnectionPool(2, 10, TimeUnit.SECONDS)
+                val proxied = directClient.newBuilder()
+                    .connectionPool(pool)
+                    .socketFactory(Socks5TunnelSocketFactory(endpoint))
+                    .dns(ProxyRemoteDns)
+                    .build()
+                try {
+                    block(proxied)
+                } finally {
+                    pool.evictAll()
+                }
+            }
+        }
+        return block(directClient)
+    }
+
+    companion object {
+        private fun defaultDeviceName(): String {
+            val brand = Build.BRAND?.trim().orEmpty()
+            val model = Build.MODEL?.trim().orEmpty()
+            val combined = when {
+                model.isBlank() -> "Android 设备"
+                brand.isNotBlank() && !model.startsWith(brand, ignoreCase = true) -> "$brand $model"
+                else -> model
+            }
+            return combined.take(36)
+        }
+
+        /**
+         * Builds a deterministic [SyncPayload] from local [PolicyState] & [NetworkSceneState],
+         * preserving timestamps for unchanged items and emitting tombstones for deleted items
+         * compared to [previous] so deletions propagate cleanly across devices.
+         */
+        fun buildLocalPayload(
+            policyState: PolicyState,
+            sceneState: NetworkSceneState,
+            previous: SyncPayload?,
+            deviceId: String,
+            nowMs: Long,
+        ): SyncPayload {
+            val prevRules = previous?.globalRules.orEmpty().associateBy { it.id }
+            val currentGlobalRules = policyState.global.personalRules
+            val currentRuleIds = currentGlobalRules.map { it.id }.toSet()
+            val ruleRecords = buildList<SyncRecord<com.wisp.core.policy.PersonalRule>> {
+                for (r in currentGlobalRules) {
+                    val prev = prevRules[r.id]
+                    if (prev != null && !prev.deleted && prev.value == r) {
+                        add(prev)
+                    } else {
+                        add(SyncRecord(id = r.id, updatedAtMs = nowMs, originDeviceId = deviceId, deleted = false, value = r))
+                    }
+                }
+                for ((id, prev) in prevRules) {
+                    if (id !in currentRuleIds) {
+                        add(if (prev.deleted) prev else SyncRecord(id = id, updatedAtMs = nowMs, originDeviceId = deviceId, deleted = true, value = null))
+                    }
+                }
+            }
+
+            val prevApps = previous?.androidAppPolicies.orEmpty().associateBy { it.id }
+            val currentGlobalApps = policyState.global.appPolicies.filterValues { PolicyTargets.isGlobalAllowed(it) }
+            val appRecords = buildList<SyncRecord<String>> {
+                for ((pkg, target) in currentGlobalApps) {
+                    val prev = prevApps[pkg]
+                    if (prev != null && !prev.deleted && prev.value == target) {
+                        add(prev)
+                    } else {
+                        add(SyncRecord(id = pkg, updatedAtMs = nowMs, originDeviceId = deviceId, deleted = false, value = target))
+                    }
+                }
+                for ((pkg, prev) in prevApps) {
+                    if (pkg !in currentGlobalApps) {
+                        add(if (prev.deleted) prev else SyncRecord(id = pkg, updatedAtMs = nowMs, originDeviceId = deviceId, deleted = true, value = null))
+                    }
+                }
+            }
+
+            val prevAd = previous?.adSettings
+            val adRecord = when {
+                prevAd != null && prevAd.value == policyState.adSettings -> prevAd
+                prevAd == null && policyState.adSettings == com.wisp.core.policy.AdSettings() -> null
+                else -> SyncRecord(id = "ad_settings", updatedAtMs = nowMs, originDeviceId = deviceId, deleted = false, value = policyState.adSettings)
+            }
+
+            val prevScenes = previous?.scenes.orEmpty().associateBy { it.id }
+            val currentSceneIds = sceneState.scenes.map { it.id }.toSet()
+            val sceneRecords = buildList<SyncRecord<SyncSceneRecord>> {
+                for (sc in sceneState.scenes) {
+                    val mapped = SyncSceneRecord(
+                        id = sc.id,
+                        name = sc.name,
+                        enabled = sc.enabled,
+                        trigger = sc.trigger.name,
+                        ssid = sc.ssid,
+                        scheme = sc.scheme,
+                        mode = sc.mode,
+                        allowLan = sc.allowLan,
+                        appOverrides = sc.appOverrides.filterValues { PolicyTargets.isGlobalAllowed(it) },
+                    )
+                    val prev = prevScenes[sc.id]
+                    if (prev != null && !prev.deleted && prev.value == mapped) {
+                        add(prev)
+                    } else {
+                        add(SyncRecord(id = sc.id, updatedAtMs = nowMs, originDeviceId = deviceId, deleted = false, value = mapped))
+                    }
+                }
+                for ((id, prev) in prevScenes) {
+                    if (id !in currentSceneIds) {
+                        add(if (prev.deleted) prev else SyncRecord(id = id, updatedAtMs = nowMs, originDeviceId = deviceId, deleted = true, value = null))
+                    }
+                }
+            }
+
+            return SyncPayload(
+                schemaVersion = SyncPayload.SCHEMA_VERSION,
+                revision = previous?.revision ?: 0L,
+                updatedAtMs = nowMs,
+                globalRules = ruleRecords,
+                adSettings = adRecord,
+                androidAppPolicies = appRecords,
+                windowsAppPolicies = previous?.windowsAppPolicies.orEmpty(),
+                scenes = sceneRecords,
+            )
+        }
+
+        /**
+         * Applies merged [SyncPayload] back into local [PolicyStore] & [NetworkSceneStore],
+         * preserving local profile-specific rules, attached nodes, and profile-bound scene targets.
+         */
+        suspend fun applyMergedPayload(
+            merged: SyncPayload,
+            policyStore: PolicyStore,
+            sceneStore: NetworkSceneStore,
+        ): Boolean {
+            val expectedPolicy = policyStore.current()
+            val mergedGlobalRules = merged.globalRules.filter { !it.deleted && it.value != null }.mapNotNull { it.value }
+            val mergedGlobalApps = merged.androidAppPolicies
+                .filter { !it.deleted && !it.value.isNullOrBlank() && PolicyTargets.isGlobalAllowed(it.value!!) }
+                .associate { it.id to it.value!! }
+            val mergedAds = merged.adSettings?.takeIf { !it.deleted }?.value ?: expectedPolicy.adSettings
+
+            val nextPolicy = expectedPolicy.copy(
+                global = expectedPolicy.global.copy(
+                    personalRules = mergedGlobalRules,
+                    appPolicies = mergedGlobalApps,
+                ),
+                adSettings = mergedAds,
+            )
+            if (nextPolicy != expectedPolicy) {
+                if (!policyStore.replaceState(expectedPolicy, nextPolicy)) return false
+            }
+
+            val curSceneState = sceneStore.current()
+            val existingById = curSceneState.scenes.associateBy { it.id }
+            val nextScenes = merged.scenes.filter { !it.deleted && it.value != null }.mapNotNull { rec ->
+                val v = rec.value ?: return@mapNotNull null
+                val trigger = runCatching { SceneTrigger.valueOf(v.trigger) }.getOrNull() ?: return@mapNotNull null
+                val existing = existingById[v.id]
+                NetworkScene(
+                    id = v.id,
+                    name = v.name,
+                    enabled = v.enabled,
+                    trigger = trigger,
+                    ssid = v.ssid,
+                    scheme = v.scheme,
+                    mode = v.mode,
+                    targetOutbound = existing?.targetOutbound,
+                    targetProfileId = existing?.targetProfileId,
+                    targetNodeParamHash = existing?.targetNodeParamHash,
+                    targetLabel = existing?.targetLabel,
+                    appOverrides = existing?.appOverrides.orEmpty().filterValues { !PolicyTargets.isGlobalAllowed(it) } + v.appOverrides,
+                    allowLan = v.allowLan,
+                )
+            }
+            val nextSceneState = curSceneState.copy(
+                enabled = curSceneState.enabled || nextScenes.any { it.enabled },
+                scenes = nextScenes,
+            )
+            if (nextSceneState != curSceneState) {
+                if (!sceneStore.replaceState(nextSceneState)) return false
+            }
+            return true
+        }
+    }
+}

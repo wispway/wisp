@@ -258,7 +258,7 @@ fun AppPolicySheet(
             if (busy) SmallSpinner(size = 16.dp)
         }
         WispSegment(
-            options = listOf("通用（全部配置）", "仅当前配置"),
+            options = listOf("通用", "仅当前配置"),
             selectedIndex = if (chosenScope == PolicyScope.GLOBAL) 0 else 1,
             onSelect = { chosenScope = if (it == 0) PolicyScope.GLOBAL else PolicyScope.PROFILE },
             modifier = Modifier.padding(bottom = 10.dp),
@@ -269,9 +269,9 @@ fun AppPolicySheet(
                 val profileOnly = option.raw != APP_FOLLOW && !PolicyTargets.isGlobalAllowed(option.raw)
                 val sub = when {
                     option.raw == APP_FOLLOW && chosenScope == PolicyScope.PROFILE && pickingPkg in globalApps -> "仅当前配置取消通用覆盖"
-                    option.raw == APP_FOLLOW && smartDirect(pickingPkg) -> "智能分流 · 直连"
+                    option.raw == APP_FOLLOW && smartDirect(pickingPkg) -> "智能分流 直连"
                     option.raw == APP_FOLLOW -> null
-                    profileOnly && chosenScope == PolicyScope.GLOBAL -> listOfNotNull(option.sub, "仅当前配置生效").joinToString(" · ")
+                    profileOnly && chosenScope == PolicyScope.GLOBAL -> listOfNotNull(option.sub, "仅当前配置生效").joinToString("  ")
                     else -> option.sub
                 }
                 SheetRow(
@@ -316,7 +316,7 @@ fun AppPolicySheet(
             ) {
                 ChoiceChip("全部", selected = !onlyExceptions, onClick = { onlyExceptions = false })
                 ChoiceChip(
-                    "仅例外 · ${customizedKeys.size}",
+                    "仅例外 ${customizedKeys.size}",
                     selected = onlyExceptions,
                     onClick = { onlyExceptions = true },
                 )

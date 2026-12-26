@@ -169,8 +169,6 @@ internal fun AppTrafficAnalysisSection(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RowAction("清空统计", onClick = { confirmClear = true }, enabled = !deviceSnap.isEmpty || report.rows.isNotEmpty())
-        Spacer(Modifier.weight(1f))
-        Text("仅本地汇总字节 · 不记录访问域名", style = WispType.caption, color = c.quiet)
     }
 
     if (confirmClear) {
@@ -376,28 +374,28 @@ private fun AppTrafficDetailSheet(
 
     SheetHeader(
         title = identity?.label ?: row.packageName,
-        subtitle = "${period.label}流量统计 · 占比 ${if (pct > 0) "$pct%" else "<1%"}",
+        subtitle = "${period.label}统计  占比 ${if (pct > 0) "$pct%" else "<1%"}",
         controller = controller,
     )
     SheetPanel {
         SheetRow(title = "总流量", value = formatBytes(t.total))
         InsetDivider(16.dp)
-        SheetRow(title = "下载 / 上传", value = "↓ ${formatBytes(t.totalDown)} · ↑ ${formatBytes(t.totalUp)}")
+        SheetRow(title = "下载 / 上传", value = "↓ ${formatBytes(t.totalDown)}  ↑ ${formatBytes(t.totalUp)}")
         InsetDivider(16.dp)
         SheetRow(
             title = "代理流量",
-            subtitle = "↓ ${formatBytes(t.proxyDown)} · ↑ ${formatBytes(t.proxyUp)}",
+            subtitle = "↓ ${formatBytes(t.proxyDown)}  ↑ ${formatBytes(t.proxyUp)}",
             value = formatBytes(t.proxyTotal),
             valueColor = if (t.proxyTotal > 0L) c.accent else c.mid,
         )
         InsetDivider(16.dp)
         SheetRow(
             title = "直连流量",
-            subtitle = "↓ ${formatBytes(t.directDown)} · ↑ ${formatBytes(t.directUp)}",
+            subtitle = "↓ ${formatBytes(t.directDown)}  ↑ ${formatBytes(t.directUp)}",
             value = formatBytes(t.directTotal),
-            valueColor = if (t.directTotal > 0L) c.success else c.mid,
+            valueColor = if (t.directTotal > 0L) c.ink else c.mid,
         )
     }
     Spacer(Modifier.height(14.dp))
-    PrimaryButton(text = "调整该应用分流策略", onClick = onAdjustRouting)
+    PrimaryButton(text = "调整应用分流", onClick = onAdjustRouting)
 }

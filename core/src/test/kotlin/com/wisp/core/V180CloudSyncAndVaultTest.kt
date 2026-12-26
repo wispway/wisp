@@ -1,0 +1,96 @@
+package com.wisp.core
+
+import com.wisp.core.model.RuleTypes
+import com.wisp.core.model.Targets
+import com.wisp.core.policy.AdSettings
+import com.wisp.core.policy.PersonalRule
+import com.wisp.core.policy.PolicyTargets
+import com.wisp.core.sync.CloudVaultCrypto
+import com.wisp.core.sync.SyncMergeEngine
+import com.wisp.core.sync.SyncPayload
+import com.wisp.core.sync.SyncRecord
+import com.wisp.core.sync.SyncSceneRecord
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class V180CloudSyncAndVaultTest {
+
+    @Test
+    fun syncMergeEngine_convergesOfflinePhoneAndPcEditsAndRespectsTombstones() {
+        val r1Old = SyncRecord("r1", 1000L, "android-1", value = PersonalRule("r1", RuleTypes.DOMAIN, "claude.ai", PolicyTargets.PROXY))
+        val r1New = SyncRecord("r1", 2000L, "win-1", value = PersonalRule("r1", RuleTypes.DOMAIN, "claude.ai", Targets.DIRECT))
+        val r2Deleted = SyncRecord<PersonalRule>("r2", 3000L, "android-1", deleted = true, value = null)
+        val r2OldLive = SyncRecord("r2", 1500L, "win-1", value = PersonalRule("r2", RuleTypes.DOMAIN, "old.example", Targets.DIRECT))
+        val r3PcOnly = SyncRecord("r3", 2500L, "win-1", value = PersonalRule("r3", RuleTypes.DOMAIN_SUFFIX, "github.com", PolicyTargets.PROXY))
+
+        val localPhone = SyncPayload(
+            revision = 4,
+            updatedAtMs = 3000L,
+            globalRules = listOf(r1Old, r2Deleted),
+            adSettings = SyncRecord("ad", 2200L, "android-1", value = AdSettings(enabled = true, allowDomains = listOf("ok.cn"))),
+            androidAppPolicies = listOf(SyncRecord("com.uu.remote", 1800L, "android-1", value = Targets.DIRECT)),
+            windowsAppPolicies = emptyList(),
+            scenes = listOf(SyncRecord("s1", 1900L, "android-1", value = SyncSceneRecord("s1", "家庭 Wi-Fi", true, "WIFI_SSID", ssid = "Home"))),
+        )
+        val remotePc = SyncPayload(
+            revision = 5,
+            updatedAtMs = 2500L,
+            globalRules = listOf(r1New, r2OldLive, r3PcOnly),
+            adSettings = SyncRecord("ad", 1000L, "win-1", value = AdSettings(enabled = false)),
+            androidAppPolicies = emptyList(),
+            windowsAppPolicies = listOf(SyncRecord("steam.exe", 2400L, "win-1", value = Targets.DIRECT)),
+            scenes = emptyList(),
+        )
+
+        val phoneMerged = SyncMergeEngine.merge(localPhone, remotePc)
+        val pcMerged = SyncMergeEngine.merge(remotePc, localPhone)
+
+        // Exact convergence from both sides (symmetric merge!).
+        assertEquals(phoneMerged.merged.globalRules, pcMerged.merged.globalRules)
+        assertEquals(phoneMerged.merged.androidAppPolicies, pcMerged.merged.androidAppPolicies)
+        assertEquals(phoneMerged.merged.windowsAppPolicies, pcMerged.merged.windowsAppPolicies)
+        assertEquals(phoneMerged.merged.adSettings, pcMerged.merged.adSettings)
+
+        val byId = phoneMerged.merged.globalRules.associateBy { it.id }
+        assertEquals(Targets.DIRECT, byId["r1"]?.value?.target) // newer win-1 edit wins
+        assertTrue(byId["r2"]?.deleted == true) // newer android-1 tombstone wins (no resurrection!)
+        assertEquals("github.com", byId["r3"]?.value?.value) // PC-only rule preserved
+        assertEquals(true, phoneMerged.merged.adSettings?.value?.enabled) // newer phone ad settings win
+
+        // Platform isolation: Android and Windows app policies never clobber each other!
+        assertEquals(Targets.DIRECT, phoneMerged.merged.androidAppPolicies.single().value)
+        assertEquals(Targets.DIRECT, phoneMerged.merged.windowsAppPolicies.single().value)
+    }
+
+    @Test
+    fun cloudVaultCrypto_encryptsZeroKnowledgeAndRejectsWrongPassphraseOrAccountSwap() {
+        val secretJson = """{"subscriptions":["https://example.com/sub?token=secret-xyz"]}"""
+        val blob = CloudVaultCrypto.encrypt(
+            plaintext = secretJson,
+            passphrase = "my-strong-wisp-passphrase",
+            accountId = "uid_10042",
+            iterations = 20_000,
+        )
+        // Ciphertext must never leak plaintext URL or token
+        assertFalse(blob.ciphertextB64.contains("secret-xyz"))
+        assertEquals("AES-256-GCM", blob.algorithm)
+
+        // Same passphrase + same accountId decrypts cleanly
+        assertEquals(secretJson, CloudVaultCrypto.decrypt(blob, "my-strong-wisp-passphrase", "uid_10042"))
+
+        // Wrong passphrase fails GCM authentication
+        assertNull(CloudVaultCrypto.decrypt(blob, "wrong-passphrase", "uid_10042"))
+
+        // Cross-account replay fails AAD verification
+        assertNull(CloudVaultCrypto.decrypt(blob, "my-strong-wisp-passphrase", "uid_99999"))
+
+        // Re-encrypting identical plaintext produces fresh salt + IV + ciphertext
+        val blob2 = CloudVaultCrypto.encrypt(secretJson, "my-strong-wisp-passphrase", "uid_10042", iterations = 20_000)
+        assertNotEquals(blob.ivB64, blob2.ivB64)
+        assertNotEquals(blob.ciphertextB64, blob2.ciphertextB64)
+    }
+}

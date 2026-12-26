@@ -1,0 +1,267 @@
+package com.wisp.core.sync
+
+import com.wisp.core.policy.AdSettings
+import com.wisp.core.policy.PersonalRule
+import kotlinx.serialization.Serializable
+import java.security.SecureRandom
+import java.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * Three-tier cloud data classification for Wisp Account & cross-device sync (v1.8.0):
+ * - [STANDARD_SYNC]: rules, platform-scoped app policies, ad lists, scenes, UI preferences.
+ * - [E2EE_VAULT]: subscription URLs, node credentials, attached-node topology — encrypted
+ *   client-side with a user-held passphrase before upload (zero-knowledge server design).
+ * - [LOCAL_ONLY]: connection history, usage totals, speed-test cache, node quality ledger.
+ */
+enum class SyncDataTier {
+    STANDARD_SYNC,
+    E2EE_VAULT,
+    LOCAL_ONLY,
+}
+
+@Serializable
+data class SyncRecord<T>(
+    val id: String,
+    val updatedAtMs: Long,
+    val originDeviceId: String = "",
+    val deleted: Boolean = false,
+    val value: T? = null,
+)
+
+@Serializable
+data class SyncSceneRecord(
+    val id: String,
+    val name: String,
+    val enabled: Boolean = true,
+    val trigger: String,
+    val ssid: String? = null,
+    val scheme: String? = null,
+    val mode: String? = null,
+    val allowLan: Boolean? = null,
+    val appOverrides: Map<String, String> = emptyMap(),
+)
+
+/**
+ * Cross-platform versioned sync envelope (Android + future Windows/macOS).
+ * Platform-specific app policies are strictly isolated by platform key so Android never clobbers
+ * Windows app rules and vice versa.
+ */
+@Serializable
+data class SyncPayload(
+    val schemaVersion: Int = SCHEMA_VERSION,
+    val revision: Long = 0L,
+    val updatedAtMs: Long = 0L,
+    val globalRules: List<SyncRecord<PersonalRule>> = emptyList(),
+    val adSettings: SyncRecord<AdSettings>? = null,
+    val androidAppPolicies: List<SyncRecord<String>> = emptyList(),
+    val windowsAppPolicies: List<SyncRecord<String>> = emptyList(),
+    val scenes: List<SyncRecord<SyncSceneRecord>> = emptyList(),
+) {
+    companion object {
+        const val SCHEMA_VERSION = 1
+    }
+}
+
+data class SyncMergeResult(
+    val merged: SyncPayload,
+    val localOnlyChanges: Int,
+    val remoteChangesApplied: Int,
+    val conflictsResolved: Int,
+)
+
+/**
+ * Deterministic LWW + Soft-Delete Tombstone merge engine (pure JVM).
+ * Guarantees convergence across offline Android + desktop clients without losing rules or
+ * resurrecting deleted entries.
+ */
+object SyncMergeEngine {
+    fun <T> mergeRecords(
+        local: List<SyncRecord<T>>,
+        remote: List<SyncRecord<T>>,
+    ): Triple<List<SyncRecord<T>>, Int, Int> {
+        val localById = local.associateBy { it.id }
+        val remoteById = remote.associateBy { it.id }
+        val allIds = (localById.keys + remoteById.keys).sorted()
+        val out = ArrayList<SyncRecord<T>>(allIds.size)
+        var remoteApplied = 0
+        var conflicts = 0
+
+        for (id in allIds) {
+            val l = localById[id]
+            val r = remoteById[id]
+            when {
+                l != null && r == null -> out += l
+                l == null && r != null -> {
+                    out += r
+                    remoteApplied++
+                }
+                l != null && r != null -> {
+                    if (l == r) {
+                        out += l
+                    } else {
+                        conflicts++
+                        val pickRemote = when {
+                            r.updatedAtMs != l.updatedAtMs -> r.updatedAtMs > l.updatedAtMs
+                            r.deleted != l.deleted -> r.deleted // deterministic: tombstone wins exact tie
+                            else -> r.originDeviceId > l.originDeviceId
+                        }
+                        if (pickRemote) {
+                            out += r
+                            remoteApplied++
+                        } else {
+                            out += l
+                        }
+                    }
+                }
+            }
+        }
+        return Triple(out, remoteApplied, conflicts)
+    }
+
+    fun <T> mergeSingle(
+        local: SyncRecord<T>?,
+        remote: SyncRecord<T>?,
+    ): Triple<SyncRecord<T>?, Int, Int> = when {
+        local == null && remote == null -> Triple(null, 0, 0)
+        local != null && remote == null -> Triple(local, 0, 0)
+        local == null && remote != null -> Triple(remote, 1, 0)
+        local == remote -> Triple(local, 0, 0)
+        else -> {
+            val pickRemote = when {
+                remote!!.updatedAtMs != local!!.updatedAtMs -> remote.updatedAtMs > local.updatedAtMs
+                else -> remote.originDeviceId > local.originDeviceId
+            }
+            if (pickRemote) Triple(remote, 1, 1) else Triple(local, 0, 1)
+        }
+    }
+
+    fun merge(local: SyncPayload, remote: SyncPayload): SyncMergeResult {
+        val (rules, r1, c1) = mergeRecords(local.globalRules, remote.globalRules)
+        val (ads, r2, c2) = mergeSingle(local.adSettings, remote.adSettings)
+        val (androidApps, r3, c3) = mergeRecords(local.androidAppPolicies, remote.androidAppPolicies)
+        val (winApps, r4, c4) = mergeRecords(local.windowsAppPolicies, remote.windowsAppPolicies)
+        val (scenes, r5, c5) = mergeRecords(local.scenes, remote.scenes)
+
+        val remoteApplied = r1 + r2 + r3 + r4 + r5
+        val conflicts = c1 + c2 + c3 + c4 + c5
+        val merged = SyncPayload(
+            schemaVersion = maxOf(local.schemaVersion, remote.schemaVersion, SyncPayload.SCHEMA_VERSION),
+            revision = maxOf(local.revision, remote.revision) + if (remoteApplied > 0 || local != remote) 1L else 0L,
+            updatedAtMs = maxOf(local.updatedAtMs, remote.updatedAtMs),
+            globalRules = rules,
+            adSettings = ads,
+            androidAppPolicies = androidApps,
+            windowsAppPolicies = winApps,
+            scenes = scenes,
+        )
+        val localChanges = countDifferences(merged, remote)
+        return SyncMergeResult(
+            merged = merged,
+            localOnlyChanges = localChanges,
+            remoteChangesApplied = remoteApplied,
+            conflictsResolved = conflicts,
+        )
+    }
+
+    private fun countDifferences(a: SyncPayload, b: SyncPayload): Int {
+        var count = 0
+        val bRules = b.globalRules.associateBy { it.id }
+        count += a.globalRules.count { bRules[it.id] != it }
+        if (a.adSettings != b.adSettings) count++
+        val bAnd = b.androidAppPolicies.associateBy { it.id }
+        count += a.androidAppPolicies.count { bAnd[it.id] != it }
+        val bWin = b.windowsAppPolicies.associateBy { it.id }
+        count += a.windowsAppPolicies.count { bWin[it.id] != it }
+        val bScenes = b.scenes.associateBy { it.id }
+        count += a.scenes.count { bScenes[it.id] != it }
+        return count
+    }
+}
+
+/** Zero-knowledge client-encrypted vault envelope for sensitive subscription/node data. */
+@Serializable
+data class EncryptedVaultBlob(
+    val version: Int = 1,
+    val algorithm: String = "AES-256-GCM",
+    val kdf: String = "PBKDF2WithHmacSHA256",
+    val iterations: Int = DEFAULT_ITERATIONS,
+    val saltB64: String,
+    val ivB64: String,
+    val ciphertextB64: String,
+) {
+    companion object {
+        const val DEFAULT_ITERATIONS = 120_000
+    }
+}
+
+/**
+ * Pure JVM zero-knowledge AES-256-GCM + PBKDF2 vault encryption for [SyncDataTier.E2EE_VAULT].
+ * Bound to [accountId] via GCM AAD so ciphertexts cannot be replayed across different accounts.
+ */
+object CloudVaultCrypto {
+    private val secureRandom = SecureRandom()
+    private const val SALT_BYTES = 16
+    private const val IV_BYTES = 12
+    private const val KEY_BITS = 256
+    private const val GCM_TAG_BITS = 128
+
+    fun encrypt(
+        plaintext: String,
+        passphrase: String,
+        accountId: String,
+        iterations: Int = EncryptedVaultBlob.DEFAULT_ITERATIONS,
+    ): EncryptedVaultBlob {
+        require(passphrase.isNotEmpty()) { "Passphrase must not be empty" }
+        require(accountId.isNotBlank()) { "Account ID must not be blank" }
+        val salt = ByteArray(SALT_BYTES).also(secureRandom::nextBytes)
+        val iv = ByteArray(IV_BYTES).also(secureRandom::nextBytes)
+        val key = deriveKey(passphrase, salt, iterations)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+        cipher.updateAAD("wisp-vault-v1:${accountId.trim()}".toByteArray(Charsets.UTF_8))
+        val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+        val enc = Base64.getEncoder()
+        return EncryptedVaultBlob(
+            version = 1,
+            iterations = iterations,
+            saltB64 = enc.encodeToString(salt),
+            ivB64 = enc.encodeToString(iv),
+            ciphertextB64 = enc.encodeToString(ciphertext),
+        )
+    }
+
+    fun decrypt(
+        blob: EncryptedVaultBlob,
+        passphrase: String,
+        accountId: String,
+    ): String? {
+        if (blob.version != 1 || passphrase.isEmpty() || accountId.isBlank()) return null
+        if (blob.iterations !in 10_000..1_000_000) return null
+        return runCatching {
+            val dec = Base64.getDecoder()
+            val salt = dec.decode(blob.saltB64)
+            val iv = dec.decode(blob.ivB64)
+            val ciphertext = dec.decode(blob.ciphertextB64)
+            val key = deriveKey(passphrase, salt, blob.iterations)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+            cipher.updateAAD("wisp-vault-v1:${accountId.trim()}".toByteArray(Charsets.UTF_8))
+            String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    private fun deriveKey(passphrase: String, salt: ByteArray, iterations: Int): SecretKeySpec {
+        val spec = PBEKeySpec(passphrase.toCharArray(), salt, iterations, KEY_BITS)
+        return try {
+            val secret = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec)
+            SecretKeySpec(secret.encoded, "AES")
+        } finally {
+            spec.clearPassword()
+        }
+    }
+}

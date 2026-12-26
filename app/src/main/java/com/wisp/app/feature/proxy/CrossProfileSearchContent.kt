@@ -72,7 +72,7 @@ fun CrossProfileSearchContent(
     }
 
     com.wisp.app.ui.GroupTitle(
-        "搜索结果 · ${hits.size}",
+        "搜索结果 ${hits.size}",
         top = 10.dp, bottom = 4.dp,
     )
     Panel(padding = PaddingValues(0.dp)) {
@@ -123,7 +123,7 @@ private fun CrossHitRow(hit: CrossNodeHit, onClick: () -> Unit) {
             }
             Spacer(Modifier.heightIn(min = 3.dp))
             Text(
-                "${hit.profileName} · ${nodeProtocolLabel(hit.node)}",
+                "${hit.profileName}  ${nodeProtocolLabel(hit.node)}",
                 style = WispType.caption,
                 color = c.mid,
                 maxLines = 1,
