@@ -4,16 +4,19 @@ Android 个人代理客户端，Kotlin + Compose + sing-box（libbox 1.14.10）�
 
 ## 当前落点
 - **`main`** 位于 `v1.6.1`（`8c963f9`，Build 31，已发布正式 Release）。
-- **`feat/v1.7.0`**（代码 `9a5e906`，版本 **1.7.0 / Build 32**）已推送至远端，**暂未合并 `main`、未打 `v1.7.0` Tag、未发 Release**，待真机动态验收与审计：
-  1. **附加节点生命周期管理**：纯 `:core` `AttachedNodeLifecycle` + `AttachedMissingPolicy`（`FALLBACK_DEFAULT` / `REJECT`）+ 事务协调器 `rebindAttachedNode` / `setAttachedMissingPolicy` / `migrateAndRemoveAttachedNode`。支持随时无损「替换指向 / 重新绑定」（保持 `ext:<refId>` 与全部规则/应用/场景零改写）、单节点级「失效拒绝（防泄漏）」编译为 `action: "reject"`、反向引用展开、节点详情页跨配置引用提示、删除来源与待应用订阅更新前影响预警、只读被动延迟健康展示，以及网络场景应用例外对附加节点的支持。
-  2. **改后双轨效果验证与旧连接一键断开**：域名规则支持「保存并实测该网站」；纯内存 `RoutingVerificationTracker` + `RoutingVerificationEvaluator` 在连接页顶部自动追踪改后新连接，清晰区分验证通过、改前旧长连接残留（一键断开旧连接）与实际出口不符（一键排查）。
-  3. **服务端/GitHub 双源主动更新与强更可控架构**：全局唯一 `AppUpdateCoordinator` 统一协调静默主动检查（启动延迟 4s + 首次连上代理 2.5s 补查 + 24h 冷却 + 普通版本每版最多主动弹 1 次）与关于页手动检查（关于页保持 3 行极简无开关）；同时支持 GitHub Release 隐形注释 `<!-- wisp-min-version: x.y.z -->` 与未来自建管理端标准 JSON 清单 `ServerUpdateManifest` + `UpdateEndpointConfig` 主备降级，强制更新保持当前 VPN 运行以支持代理下载并提供防锁死兜底。
-  4. **工程模块化瘦身**：从 `RunController` 拆出 `AttachedNodeCoordinator`、`RoutingVerificationTracker`、`AppUpdateCoordinator` 与 `AppUpdateDialog`，并合并规则热重载 3 处重复链路。
+- **`feat/v1.7.0`**（`78fa66b`，版本 **1.7.0 / Build 32**）已完成文案去噪精修并推送至远端，**暂未合并 `main`、未打 Tag**。
+- **`feat/v1.8.0`**（基于 `feat/v1.7.0@78fa66b`，代码 `55728e3`，版本 **1.8.0 / Build 33**）已推送至远端，**暂未合并 `main`、未打 Tag、未发 Release**，交付与 `v1.7.0` 一起真机动态验收与审计：
+  1. **Wisp 账号与跨端云同步基础架构**：纯 `:core` 三级数据分层（`STANDARD_SYNC` / `E2EE_VAULT` / `LOCAL_ONLY`）、`SyncMergeEngine`（确定性 LWW + 软删除墓碑合并，Android 与桌面端应用策略隔离）与 `CloudVaultCrypto`（AES-256-GCM + PBKDF2 + 账号 AAD 本机零知识加密）；`:app` 新增 `WispAccountStore`、`WispCloudService`（支持已连代理经活动节点加速与自建服务器配置，退出仅清云端会话不碰本地数据）及 iOS 风格设置页雕塑感头像卡片与一体分组账号页。
+  2. **内置规则数据在线热更新**：`BundledPolicyData` 支持原子运行时覆盖与条目数安全下限校验；`PolicyDataUpdater` 支持 SHA-256 清单校验、代理加速下载、原子落盘与损坏自动回退随包基线；入口收在「规则详情 → 内置数据 → 检查数据更新」。
+  3. **全应用大厂化 UI 细节与文案去噪**：全量清理五页及弹层多余 `·`、句号、括号与说教文案并建立自动化 `uiCopyDiscipline` 单测守门；设置二级子页自动隐藏底部悬浮导航栏；修复 `PrimaryButton` 禁用态对比度；`HomeScreen`（1,300 行）拆分为 `HomeScreen` + `HomeCards` + `ChargeConnectSlider`。
 
 ## 验证与下一步
-- 102 core + 366 app = **468 项全通过（0 失败/跳过）**；`lintDebug`（0 错误）、`lintVitalRelease`、Debug 与三架构正式签名 Release 全通过；证书 `CN=Wisp Release`（`3ceafd53...88c65e6`，v2/v3）。
-- Android 14 x86_64 模拟器 + 真实 `libbox 1.14.10` 实测：附加节点防泄漏开关、反向引用展开、无损替换指向弹层、来源删除影响弹窗、含防泄漏附加节点的 VPN 启动、规则页「保存并实测该网站」、连接页改后验证条（已修正边距与紧凑排版）、关于页 3 行极简及深浅色模式（0 崩溃、0 内核报错）。
-- 本机候选包（`.local/candidates/`，均通过 `apksigner` v2+v3 与 `aapt2` `versionCode=32` 单架构校验）：`Wisp-1.7.0-9a5e906-arm64-v8a.apk`（`ab1bbeac...`）、`armeabi-v7a`（`5f71eb56...`）、`x86_64`（`0b55e815...`）。
-- 待真机实网验收：覆盖安装升级、真实多订阅下附加节点无损换绑与防泄漏断开、改完应用分流后一键断开旧长连接，以及通过真机实测 `v1.6.1 → v1.7.0`（发版后）主动更新弹窗与代理高速下载。
+- 106 core + 371 app = **477 项全通过（0 失败/跳过）**；`lintDebug`（0 错误）、`lintVitalRelease`、Debug 与三架构正式签名 Release 全通过；证书 `CN=Wisp Release`（`3ceafd53...88c65e6`，v2/v3）。
+- Android 14 x86_64 模拟器 + 真实 `libbox 1.14.10` 实测（含二次视觉复验）：设置页新雕塑感头像、账号登录/注册一体分组表单、二级页自动收起底栏、深浅色与 OLED 纯黑对比、规则详情蓝色「检查数据更新」、首页无中点副标题与实时 VPN 运行（0 崩溃、0 内核报错）。
+- 本机候选包（`.local/candidates/`，均通过 `apksigner` v2+v3 与 `aapt2` `versionCode=33` 单架构校验，可直接覆盖安装并一次验收 `v1.7.0 + v1.8.0` 全部改动）：
+  - `Wisp-1.8.0-55728e3-arm64-v8a.apk`（`bdfe2381...`）
+  - `Wisp-1.8.0-55728e3-armeabi-v7a.apk`（`83834820...`）
+  - `Wisp-1.8.0-55728e3-x86_64.apk`（`934663ec...`）
+- 待真机实网联合验收（`v1.7.0 + v1.8.0`）：覆盖安装升级、附加节点换绑与防泄漏断开、改后验证条与一键断开旧长连接、主动更新流程、新设置/账号页深浅色手感及规则详情「检查数据更新」。验收通过后再统一合入 `main` 并打 Tag 发布。
 
-偏好：专业克制、对齐 Surge 6 质感并保持 Wisp 原创、无多余绿色/紫色与开发术语；新功能先沟通再开发。本文滚动替换，不追加历史。
+偏好：专业克制、对齐 Surge 6 与大厂原生质感并保持 Wisp 原创、无多余绿色/紫色/说教文案与标点；新功能先沟通再开发。本文滚动替换，不追加历史。
