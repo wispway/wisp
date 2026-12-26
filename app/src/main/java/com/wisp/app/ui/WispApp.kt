@@ -4,9 +4,19 @@ import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -17,13 +27,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.SnackbarHost
@@ -34,14 +44,17 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -54,26 +67,34 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wisp.app.AppGraph
 import com.wisp.app.data.AppSettings
+import com.wisp.app.feature.connections.AppInspectorSheet
+import com.wisp.app.feature.connections.AppRoutingSheet
 import com.wisp.app.feature.connections.ConnectionsLogsScreen
+import com.wisp.app.feature.connections.FlowSheet
 import com.wisp.app.feature.home.HomeImport
 import com.wisp.app.feature.home.HomeScreen
+import com.wisp.app.feature.profiles.ImportKind
 import com.wisp.app.feature.profiles.ProfilesScreen
+import com.wisp.app.feature.proxy.CustomGroupEditorSheet
+import com.wisp.app.feature.proxy.DefaultProxyPicker
+import com.wisp.app.feature.proxy.NodeDiagnosticsSheet
+import com.wisp.app.feature.proxy.PersonalRuleSheet
+import com.wisp.app.feature.proxy.ProxyChainEditorSheet
 import com.wisp.app.feature.proxy.ProxyScreen
+import com.wisp.app.feature.routing.RoutingScreen
 import com.wisp.app.feature.settings.SettingsScreen
-import com.wisp.app.ui.glass.LocalWispGlassState
-import com.wisp.app.ui.glass.glassSource
-import com.wisp.app.ui.glass.liquidGlass
-import com.wisp.app.ui.glass.rememberLiquidGlassStyle
-import com.wisp.app.ui.glass.rememberWispGlassState
+import com.wisp.app.feature.settings.SiteDiagnosisSheet
+import com.wisp.core.model.Node
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private data class NavTab(val label: String, val outline: ImageVector, val solid: ImageVector)
 
 private val tabs = listOf(
-    NavTab("首页", WispIcons.HomeOutline, WispIcons.Home),
-    NavTab("配置", WispIcons.FolderOutline, WispIcons.Folder),
+    NavTab("概览", WispIcons.HomeOutline, WispIcons.Home),
     NavTab("代理", WispIcons.NodesOutline, WispIcons.Nodes),
-    NavTab("连接", WispIcons.PulseOutline, WispIcons.Pulse),
-    NavTab("设置", WispIcons.SettingsOutline, WispIcons.Settings),
+    NavTab("分流", WispIcons.RoutingOutline, WispIcons.RoutingSolid),
+    NavTab("活动", WispIcons.PulseOutline, WispIcons.Pulse),
 )
 
 @Composable
@@ -83,16 +104,23 @@ fun WispApp(graph: AppGraph) {
     val settings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = AppSettings())
     val index by graph.repository.index.collectAsStateWithLifecycle()
     val config by graph.repository.currentConfig.collectAsStateWithLifecycle()
+    val policyState by graph.policyStore.state.collectAsStateWithLifecycle()
+
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var proxySection by rememberSaveable { mutableIntStateOf(0) }
+    var activitySection by rememberSaveable { mutableIntStateOf(0) }
+    var activitySectionNonce by remember { mutableLongStateOf(0L) }
+    var pendingImport by remember { mutableStateOf<ImportKind?>(null) }
+
     val profileScope = rememberCoroutineScope()
     val profileBusy = remember { mutableStateOf<String?>(null) }
     val snackbar = remember { SnackbarHostState() }
     var lastErrorTitle by remember { mutableStateOf<String?>(null) }
 
     val sheetStack = remember { mutableStateListOf<SheetSpec>() }
-    val sheetController = remember { SheetController(sheetStack) {} }
-    val glassState = rememberWispGlassState()
+    val sheetController = remember { SheetController(sheetStack, {}) }
+    val navigator = remember { RouteNavigator() }
+    val saveableStateHolder = rememberSaveableStateHolder()
 
     val vpnLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         graph.controller.onPermissionResult(result.resultCode == Activity.RESULT_OK)
@@ -122,13 +150,13 @@ fun WispApp(graph: AppGraph) {
             if (graph.controller.state.value.banner == b) graph.controller.clearBanner()
         }
     }
-    LaunchedEffect(state.error, tab) {
+    LaunchedEffect(state.error, tab, navigator.isInSubRoute) {
         val e = state.error
         if (e == null) {
             lastErrorTitle = null
             return@LaunchedEffect
         }
-        if (tab == 0) return@LaunchedEffect
+        if (tab == 0 && !navigator.isInSubRoute) return@LaunchedEffect
         val key = e.code + "|" + e.title
         if (key != lastErrorTitle) {
             lastErrorTitle = key
@@ -137,17 +165,13 @@ fun WispApp(graph: AppGraph) {
     }
 
     val summary = index.profiles.firstOrNull { it.id == index.currentId }
-    var pendingImport by remember { mutableStateOf<com.wisp.app.feature.profiles.ImportKind?>(null) }
-    var hideBottomNav by remember { mutableStateOf(false) }
-    LaunchedEffect(tab) {
-        if (tab != 4) hideBottomNav = false
-    }
     val externalImport by com.wisp.app.feature.profiles.IncomingImportBus.pending.collectAsStateWithLifecycle()
     val shortcutCmd by com.wisp.app.shortcut.ShortcutCommandBus.pending.collectAsStateWithLifecycle()
 
     LaunchedEffect(externalImport?.id) {
         if (externalImport != null) {
-            tab = 1
+            sheetController.closeToPage()
+            navigator.push(AppRoute.Profiles())
         }
     }
     LaunchedEffect(shortcutCmd?.id) {
@@ -157,7 +181,7 @@ fun WispApp(graph: AppGraph) {
         val cfg = graph.repository.currentConfig.value
         sheetController.closeToPage()
         if (cfg == null) {
-            tab = 1
+            navigator.push(AppRoute.Profiles())
             com.wisp.app.shortcut.ShortcutCommandBus.consume(cmd.id)
             return@LaunchedEffect
         }
@@ -165,15 +189,17 @@ fun WispApp(graph: AppGraph) {
             com.wisp.app.shortcut.ShortcutCommandBus.ACTION_QUICK_NODES -> {
                 sheetController.open(
                     SheetSpec("default-proxy") { ctl ->
-                        com.wisp.app.feature.proxy.DefaultProxyPicker(graph, cfg.id, controller = ctl)
+                        DefaultProxyPicker(graph, cfg.id, controller = ctl)
                     },
                 )
             }
             com.wisp.app.shortcut.ShortcutCommandBus.ACTION_SPEEDTEST -> {
+                navigator.popToRoot()
                 tab = 0
                 graph.connectivityTester.testAll()
             }
             com.wisp.app.shortcut.ShortcutCommandBus.ACTION_CONNECT_WITH_CONSENT -> {
+                navigator.popToRoot()
                 tab = 0
                 if (graph.controller.state.value.phase == com.wisp.app.service.ConnPhase.DISCONNECTED) {
                     graph.controller.toggleConnection()
@@ -183,10 +209,15 @@ fun WispApp(graph: AppGraph) {
         com.wisp.app.shortcut.ShortcutCommandBus.consume(cmd.id)
     }
 
-    CompositionLocalProvider(LocalWispGlassState provides glassState) {
-        Box(Modifier.fillMaxSize().background(LocalWispColors.current.paper)) {
-            // Real page background + scrolling content captured for the liquid glass layers above it.
-            Box(Modifier.fillMaxSize().glassSource(glassState)) {
+    BackHandler(enabled = navigator.isInSubRoute && sheetStack.isEmpty()) {
+        navigator.pop()
+    }
+
+    CompositionLocalProvider(LocalRouteNavigator provides navigator) {
+        val c = LocalWispColors.current
+        Box(Modifier.fillMaxSize().background(c.paper)) {
+            // 4-tab persistent root container (zero full-page glassSource capture overhead).
+            saveableStateHolder.SaveableStateProvider(key = "wisp-tab-$tab") {
                 when (tab) {
                     0 -> HomeScreen(
                         graph = graph,
@@ -195,15 +226,26 @@ fun WispApp(graph: AppGraph) {
                         summary = summary,
                         settings = settings,
                         sheets = sheetController,
-                        onOpenProfiles = { tab = 1 },
-                        onOpenConnections = { tab = 3 },
-                        onOpenProxy = { groups -> proxySection = if (groups) 1 else 0; tab = 2 },
+                        onOpenProfiles = { kind ->
+                            if (kind != null) pendingImport = kind
+                            navigator.push(AppRoute.Profiles(pendingImport = kind))
+                        },
+                        onOpenSettings = { navigator.push(AppRoute.Settings) },
+                        onOpenConnections = { sec ->
+                            activitySection = sec
+                            activitySectionNonce = System.nanoTime()
+                            tab = 3
+                        },
+                        onOpenProxy = { showGroups ->
+                            proxySection = if (showGroups) 0 else 1
+                            tab = 1
+                        },
                         onPickDefault = {
                             val cfg = config
                             if (cfg != null) {
                                 sheetController.open(
                                     SheetSpec("default-proxy") { ctl ->
-                                        com.wisp.app.feature.proxy.DefaultProxyPicker(
+                                        DefaultProxyPicker(
                                             graph = graph,
                                             profileId = cfg.id,
                                             controller = ctl,
@@ -213,60 +255,280 @@ fun WispApp(graph: AppGraph) {
                             }
                         },
                         onImport = { kind ->
-                            pendingImport = when (kind) {
-                                HomeImport.SCAN -> com.wisp.app.feature.profiles.ImportKind.SCAN
-                                HomeImport.PHOTO -> com.wisp.app.feature.profiles.ImportKind.PHOTO
-                                HomeImport.URL -> com.wisp.app.feature.profiles.ImportKind.URL
-                                HomeImport.PASTE -> com.wisp.app.feature.profiles.ImportKind.PASTE
-                                HomeImport.FILE -> com.wisp.app.feature.profiles.ImportKind.FILE
-                                HomeImport.ADD -> com.wisp.app.feature.profiles.ImportKind.ADD
+                            val mapped = when (kind) {
+                                HomeImport.SCAN -> ImportKind.SCAN
+                                HomeImport.PHOTO -> ImportKind.PHOTO
+                                HomeImport.URL -> ImportKind.URL
+                                HomeImport.PASTE -> ImportKind.PASTE
+                                HomeImport.FILE -> ImportKind.FILE
+                                HomeImport.ADD -> ImportKind.ADD
                             }
-                            tab = 1
+                            pendingImport = mapped
+                            navigator.push(AppRoute.Profiles(pendingImport = mapped))
                         },
                     )
-                    1 -> ProfilesScreen(
-                        graph = graph,
-                        index = index,
-                        state = state,
-                        sheets = sheetController,
-                        scope = profileScope,
-                        busyState = profileBusy,
-                        pendingImport = pendingImport,
-                        onPendingImportConsumed = { pendingImport = null },
-                        onOpenHome = { tab = 0 },
-                        externalImport = externalImport,
-                        onExternalImportConsumed = { id -> com.wisp.app.feature.profiles.IncomingImportBus.consume(id) },
-                    )
-                    2 -> ProxyScreen(
-                        initialSection = proxySection,
+                    1 -> ProxyScreen(
                         graph = graph,
                         config = config,
                         state = state,
                         sheets = sheetController,
+                        initialSection = proxySection,
                     )
-                    3 -> ConnectionsLogsScreen(graph = graph, state = state, sheets = sheetController)
-                    4 -> SettingsScreen(
+                    2 -> RoutingScreen(
                         graph = graph,
+                        config = config,
+                        state = state,
                         settings = settings,
+                        sheets = sheetController,
+                    )
+                    else -> ConnectionsLogsScreen(
+                        graph = graph,
                         state = state,
                         sheets = sheetController,
-                        onSubPageActive = { hideBottomNav = it },
+                        initialSection = activitySection,
+                        sectionNonce = activitySectionNonce,
                     )
                 }
             }
 
-            // Slim floating liquid glass navigation over real scrolling content (hidden on pushed detail pages).
-            if (!hideBottomNav) Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(start = 20.dp, end = 20.dp, bottom = 8.dp),
-            ) {
-                BottomBar(tab = tab, onSelect = {
-                    if (it == 2 && tab != 2) proxySection = 0
-                    tab = it
-                })
+            // Slim floating tonal pill navigation bar (4 tabs; hidden whenever a full-screen route is pushed).
+            if (!navigator.isInSubRoute) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(start = 20.dp, end = 20.dp, bottom = 8.dp),
+                ) {
+                    BottomBar(
+                        tab = tab,
+                        onSelect = { next ->
+                            if (next == 1 && tab != 1) proxySection = 0
+                            tab = next
+                        },
+                    )
+                }
+            }
+
+            // Full-screen pushed routes overlay (Settings, Profiles, Heavy Editors, Diagnostics).
+            val anims = LocalWispAnimationsEnabled.current
+            AnimatedContent(
+                targetState = navigator.current,
+                contentKey = { it?.routeKey ?: "root-none" },
+                transitionSpec = {
+                    if (!anims) {
+                        EnterTransition.None togetherWith ExitTransition.None
+                    } else if (targetState != null && initialState == null) {
+                        (slideInHorizontally(tween(220)) { it / 7 } + fadeIn(tween(180))) togetherWith
+                            ExitTransition.None
+                    } else if (targetState == null && initialState != null) {
+                        EnterTransition.None togetherWith
+                            (slideOutHorizontally(tween(190)) { it / 7 } + fadeOut(tween(150)))
+                    } else {
+                        (slideInHorizontally(tween(200)) { it / 10 } + fadeIn(tween(170))) togetherWith
+                            (slideOutHorizontally(tween(160)) { -it / 12 } + fadeOut(tween(130)))
+                    }
+                },
+                label = "appRouteOverlay",
+            ) { route ->
+                if (route != null) {
+                    val routeSheetController = remember(route.routeKey) {
+                        SheetController(sheetStack, {}, onCloseWhenEmpty = { navigator.pop() })
+                    }
+                    when (route) {
+                        AppRoute.Settings -> SettingsScreen(
+                            graph = graph,
+                            settings = settings,
+                            state = state,
+                            sheets = sheetController,
+                            onBack = { navigator.pop() },
+                        )
+                        is AppRoute.Profiles -> ProfilesScreen(
+                            graph = graph,
+                            index = index,
+                            state = state,
+                            sheets = sheetController,
+                            scope = profileScope,
+                            busyState = profileBusy,
+                            pendingImport = pendingImport,
+                            onPendingImportConsumed = { pendingImport = null },
+                            onOpenHome = {
+                                navigator.popToRoot()
+                                tab = 0
+                            },
+                            onBack = { navigator.pop() },
+                            externalImport = externalImport,
+                            onExternalImportConsumed = { id ->
+                                com.wisp.app.feature.profiles.IncomingImportBus.consume(id)
+                            },
+                        )
+                        is AppRoute.CustomGroupEditor -> {
+                            val host = config
+                            if (host == null) {
+                                LaunchedEffect(route.routeKey) { navigator.pop() }
+                            } else {
+                                val existing = route.groupId?.let { id ->
+                                    policyState.customGroups.firstOrNull { it.id == id }
+                                }
+                                WispFullScreenRouteSurface(onBack = { navigator.pop() }) {
+                                    CustomGroupEditorSheet(
+                                        graph = graph,
+                                        hostConfig = host,
+                                        existing = existing,
+                                        controller = routeSheetController,
+                                    )
+                                }
+                            }
+                        }
+                        is AppRoute.ProxyChainEditor -> {
+                            val host = config
+                            if (host == null) {
+                                LaunchedEffect(route.routeKey) { navigator.pop() }
+                            } else {
+                                val existing = route.chainId?.let { id ->
+                                    policyState.proxyChains.firstOrNull { it.id == id }
+                                }
+                                WispFullScreenRouteSurface(onBack = { navigator.pop() }) {
+                                    ProxyChainEditorSheet(
+                                        graph = graph,
+                                        hostConfig = host,
+                                        existing = existing,
+                                        controller = routeSheetController,
+                                    )
+                                }
+                            }
+                        }
+                        is AppRoute.NodeDiagnostics -> {
+                            var targetNode by remember(route.profileId, route.nodeId, config) {
+                                mutableStateOf(
+                                    config?.takeIf { it.id == route.profileId }?.nodes?.firstOrNull { it.id == route.nodeId },
+                                )
+                            }
+                            var loaded by remember(route.profileId, route.nodeId) { mutableStateOf(targetNode != null) }
+                            LaunchedEffect(route.profileId, route.nodeId) {
+                                if (targetNode == null) {
+                                    val cfg = withContext(Dispatchers.IO) { graph.repository.loadProfile(route.profileId)?.config }
+                                    targetNode = cfg?.nodes?.firstOrNull { it.id == route.nodeId }
+                                    loaded = true
+                                }
+                            }
+                            WispFullScreenRouteSurface(onBack = { navigator.pop() }) {
+                                val n: Node? = targetNode
+                                if (n != null) {
+                                    NodeDiagnosticsSheet(
+                                        graph = graph,
+                                        profileId = route.profileId,
+                                        node = n,
+                                        outboundTag = n.id,
+                                        controller = routeSheetController,
+                                    )
+                                } else {
+                                    SheetHeader(title = "节点综合检测", controller = routeSheetController)
+                                    SheetPanel {
+                                        SheetRow(title = if (loaded) "节点已不存在" else "正在读取节点…")
+                                    }
+                                }
+                            }
+                        }
+                        is AppRoute.SiteDiagnosis -> {
+                            val hostCfg = config?.takeIf { it.id == route.profileId }
+                            WispFullScreenRouteSurface(onBack = { navigator.pop() }) {
+                                SiteDiagnosisSheet(
+                                    graph = graph,
+                                    profileId = route.profileId,
+                                    initialHost = route.initialHost,
+                                    appPackage = route.appPackage,
+                                    controller = routeSheetController,
+                                    onSwitchNode = if ((hostCfg?.nodes?.size ?: 0) > 1) {
+                                        {
+                                            sheetController.open(SheetSpec("default-proxy") { pickCtl ->
+                                                DefaultProxyPicker(graph, route.profileId, pickCtl)
+                                            })
+                                        }
+                                    } else null,
+                                )
+                            }
+                        }
+                        is AppRoute.AppInspector -> {
+                            val activePid = state.runningProfileId ?: index.currentId
+                            val rawCfg = config?.takeIf { it.id == state.runningProfileId }
+                            val effCfg = remember(rawCfg, state.activeAttachedNodes, state.activeCustomGroups, state.activeProxyChains) {
+                                rawCfg?.let {
+                                    com.wisp.core.policy.ProxyChainResolver.injectOutbounds(
+                                        com.wisp.core.policy.CustomGroupResolver.injectOutbounds(
+                                            com.wisp.core.policy.AttachedNodeResolver.injectOutbounds(it, state.activeAttachedNodes),
+                                            state.activeCustomGroups,
+                                        ),
+                                        state.activeProxyChains,
+                                    )
+                                }
+                            }
+                            WispFullScreenRouteSurface(onBack = { navigator.pop() }) {
+                                AppInspectorSheet(
+                                    graph = graph,
+                                    controller = routeSheetController,
+                                    initialPackageName = route.initialPackage,
+                                    onOpenFlow = { conn ->
+                                        sheetController.open(SheetSpec("flow-${conn.id}") { ctl ->
+                                            FlowSheet(
+                                                graph = graph,
+                                                config = effCfg,
+                                                conn = conn,
+                                                controller = ctl,
+                                                onFilterApp = {
+                                                    ctl.close()
+                                                    navigator.pop()
+                                                    activitySection = 0
+                                                    activitySectionNonce = System.nanoTime()
+                                                    tab = 3
+                                                },
+                                                onOpenApp = { pkg ->
+                                                    ctl.open(SheetSpec("app-$pkg") { appCtl ->
+                                                        AppRoutingSheet(
+                                                            graph = graph,
+                                                            packageName = pkg,
+                                                            sourceId = activePid,
+                                                            controller = appCtl,
+                                                            onOpenFlow = {},
+                                                        )
+                                                    })
+                                                },
+                                            )
+                                        })
+                                    },
+                                    onOpenFullAppRouting = { targetPkg ->
+                                        sheetController.open(SheetSpec("app-$targetPkg") { appCtl ->
+                                            AppRoutingSheet(
+                                                graph = graph,
+                                                packageName = targetPkg,
+                                                sourceId = activePid,
+                                                controller = appCtl,
+                                                onOpenFlow = {},
+                                            )
+                                        })
+                                    },
+                                )
+                            }
+                        }
+                        is AppRoute.RuleEditor -> {
+                            val hostCfg = config?.takeIf { it.id == route.profileId }
+                            if (hostCfg == null) {
+                                LaunchedEffect(route.routeKey) { navigator.pop() }
+                            } else {
+                                WispFullScreenRouteSurface(onBack = { navigator.pop() }) {
+                                    PersonalRuleSheet(
+                                        graph = graph,
+                                        profileId = route.profileId,
+                                        config = hostCfg,
+                                        controller = routeSheetController,
+                                        existingId = route.ruleId,
+                                        existingScope = route.initialScope,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             SnackbarHost(
@@ -274,9 +536,12 @@ fun WispApp(graph: AppGraph) {
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(start = 20.dp, end = 20.dp, bottom = 84.dp),
+                    .padding(
+                        start = 20.dp,
+                        end = 20.dp,
+                        bottom = if (navigator.isInSubRoute) 24.dp else 84.dp,
+                    ),
             ) { data ->
-                val c = LocalWispColors.current
                 Box(
                     Modifier
                         .widthIn(max = 320.dp)
@@ -306,38 +571,41 @@ fun WispApp(graph: AppGraph) {
 @Composable
 private fun BottomBar(tab: Int, onSelect: (Int) -> Unit) {
     val c = LocalWispColors.current
-    val glassState = LocalWispGlassState.current
-    val glassStyle = rememberLiquidGlassStyle()
     val shape = RoundedCornerShape(26.dp)
     val indexAnim by animateFloatAsState(
         tab.coerceIn(0, tabs.lastIndex).toFloat(),
-        animationSpec = wispSpringSpec(LocalWispAnimationsEnabled.current, stiffness = 580f, dampingRatio = 0.85f),
+        animationSpec = wispSpringSpec(LocalWispAnimationsEnabled.current, stiffness = 580f, dampingRatio = 0.86f),
         label = "navLens",
     )
-    val shellModifier = if (glassState != null) {
-        Modifier.liquidGlass(glassState, cornerRadius = 26.dp, style = glassStyle, blurRadius = 22.dp, refraction = 10.dp)
-    } else {
-        Modifier.background(c.glass, shape).border(0.65.dp, c.lip, shape)
-    }
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .shadow(10.dp, shape, clip = false, ambientColor = Color.Black.copy(alpha = 0.06f), spotColor = Color.Black.copy(alpha = 0.10f))
-            .then(shellModifier)
-            .border(0.55.dp, if (c.dark) c.lip else c.accent.copy(alpha = 0.08f), shape)
-            .padding(3.dp),
+            .shadow(
+                elevation = if (c.dark) 12.dp else 10.dp,
+                shape = shape,
+                clip = false,
+                ambientColor = Color.Black.copy(alpha = if (c.dark) 0.28f else 0.06f),
+                spotColor = Color.Black.copy(alpha = if (c.dark) 0.36f else 0.11f),
+            )
+            .clip(shape)
+            .background(c.navSurface)
+            .border(0.65.dp, c.navBorder, shape)
+            .padding(3.5.dp),
     ) {
-        BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+        BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min = 50.dp)) {
             val cellWidth = maxWidth / tabs.size
-            val lensShape = RoundedCornerShape(23.dp)
-            // Subtle floating glass lens catching top light without looking heavy.
+            val lensShape = RoundedCornerShape(22.5.dp)
             Box(
                 Modifier
                     .width(cellWidth)
-                    .heightIn(min = 48.dp)
+                    .heightIn(min = 50.dp)
                     .graphicsLayer { translationX = indexAnim * size.width }
-                    .background(if (c.dark) c.accent.copy(alpha = 0.15f) else c.accent.copy(alpha = 0.085f), lensShape)
-                    .border(0.5.dp, if (c.dark) Color.White.copy(alpha = 0.08f) else c.accent.copy(alpha = 0.10f), lensShape),
+                    .background(if (c.dark) c.accent.copy(alpha = 0.17f) else c.focus, lensShape)
+                    .border(
+                        0.5.dp,
+                        if (c.dark) c.accent.copy(alpha = 0.24f) else c.accent.copy(alpha = 0.14f),
+                        lensShape,
+                    ),
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -352,10 +620,10 @@ private fun BottomBar(tab: Int, onSelect: (Int) -> Unit) {
                         stateDescription = if (selected) "已选中" else "未选中",
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 48.dp),
+                            .heightIn(min = 50.dp),
                     ) {
                         Column(
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center,
                         ) {
@@ -365,7 +633,7 @@ private fun BottomBar(tab: Int, onSelect: (Int) -> Unit) {
                                 tint = if (selected) c.accent else c.ink.copy(alpha = 0.62f),
                                 modifier = Modifier.size(20.dp),
                             )
-                            Spacer(Modifier.height(1.5.dp))
+                            Spacer(Modifier.height(2.dp))
                             Text(
                                 t.label,
                                 style = WispType.nav,

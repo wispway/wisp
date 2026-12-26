@@ -531,6 +531,53 @@ class WispCloudService(
                 }
             }
 
+            val prevGroups = previous?.customGroups.orEmpty().associateBy { it.id }
+            val currentGroups = policyState.customGroups
+            val currentGroupIds = currentGroups.mapTo(HashSet()) { it.id }
+            val groupRecords = buildList<SyncRecord<com.wisp.core.policy.CustomGroupDef>> {
+                for (g in currentGroups) {
+                    val prev = prevGroups[g.id]
+                    if (prev != null && !prev.deleted && prev.value == g) add(prev)
+                    else add(SyncRecord(id = g.id, updatedAtMs = nowMs, originDeviceId = deviceId, deleted = false, value = g))
+                }
+                for ((id, prev) in prevGroups) {
+                    if (id !in currentGroupIds) {
+                        add(if (prev.deleted) prev else SyncRecord(id = id, updatedAtMs = nowMs, originDeviceId = deviceId, deleted = true, value = null))
+                    }
+                }
+            }
+
+            val prevServices = previous?.servicePolicies.orEmpty().associateBy { it.id }
+            val currentServices = policyState.servicePolicies.filterValues { !it.isActive || PolicyTargets.isGlobalAllowed(it.target) }
+            val serviceRecords = buildList<SyncRecord<com.wisp.core.policy.ServicePolicy>> {
+                for ((sid, sp) in currentServices) {
+                    val prev = prevServices[sid]
+                    if (prev != null && !prev.deleted && prev.value == sp) add(prev)
+                    else add(SyncRecord(id = sid, updatedAtMs = nowMs, originDeviceId = deviceId, deleted = false, value = sp))
+                }
+                for ((sid, prev) in prevServices) {
+                    if (sid !in currentServices) {
+                        add(if (prev.deleted) prev else SyncRecord(id = sid, updatedAtMs = nowMs, originDeviceId = deviceId, deleted = true, value = null))
+                    }
+                }
+            }
+
+            val prevChains = previous?.proxyChains.orEmpty().associateBy { it.id }
+            val currentChains = policyState.proxyChains
+            val currentChainIds = currentChains.mapTo(HashSet()) { it.id }
+            val chainRecords = buildList<SyncRecord<com.wisp.core.policy.ProxyChainDef>> {
+                for (ch in currentChains) {
+                    val prev = prevChains[ch.id]
+                    if (prev != null && !prev.deleted && prev.value == ch) add(prev)
+                    else add(SyncRecord(id = ch.id, updatedAtMs = nowMs, originDeviceId = deviceId, deleted = false, value = ch))
+                }
+                for ((id, prev) in prevChains) {
+                    if (id !in currentChainIds) {
+                        add(if (prev.deleted) prev else SyncRecord(id = id, updatedAtMs = nowMs, originDeviceId = deviceId, deleted = true, value = null))
+                    }
+                }
+            }
+
             return SyncPayload(
                 schemaVersion = SyncPayload.SCHEMA_VERSION,
                 revision = previous?.revision ?: 0L,
@@ -540,6 +587,9 @@ class WispCloudService(
                 androidAppPolicies = appRecords,
                 windowsAppPolicies = previous?.windowsAppPolicies.orEmpty(),
                 scenes = sceneRecords,
+                customGroups = groupRecords,
+                servicePolicies = serviceRecords,
+                proxyChains = chainRecords,
             )
         }
 
@@ -558,6 +608,18 @@ class WispCloudService(
                 .filter { !it.deleted && !it.value.isNullOrBlank() && PolicyTargets.isGlobalAllowed(it.value!!) }
                 .associate { it.id to it.value!! }
             val mergedAds = merged.adSettings?.takeIf { !it.deleted }?.value ?: expectedPolicy.adSettings
+            val mergedGroups = if (merged.schemaVersion >= 2 || merged.customGroups.isNotEmpty()) {
+                merged.customGroups.filter { !it.deleted && it.value != null }.mapNotNull { it.value }
+            } else expectedPolicy.customGroups
+            val mergedServices = if (merged.schemaVersion >= 2 || merged.servicePolicies.isNotEmpty()) {
+                merged.servicePolicies
+                    .filter { !it.deleted && it.value != null }
+                    .mapNotNull { rec -> rec.value?.takeIf { !it.isActive || PolicyTargets.isGlobalAllowed(it.target) }?.let { rec.id to it } }
+                    .toMap()
+            } else expectedPolicy.servicePolicies
+            val mergedChains = if (merged.schemaVersion >= 2 || merged.proxyChains.isNotEmpty()) {
+                merged.proxyChains.filter { !it.deleted && it.value != null }.mapNotNull { it.value }
+            } else expectedPolicy.proxyChains
 
             val nextPolicy = expectedPolicy.copy(
                 global = expectedPolicy.global.copy(
@@ -565,6 +627,9 @@ class WispCloudService(
                     appPolicies = mergedGlobalApps,
                 ),
                 adSettings = mergedAds,
+                customGroups = mergedGroups,
+                servicePolicies = mergedServices,
+                proxyChains = mergedChains,
             )
             if (nextPolicy != expectedPolicy) {
                 if (!policyStore.replaceState(expectedPolicy, nextPolicy)) return false

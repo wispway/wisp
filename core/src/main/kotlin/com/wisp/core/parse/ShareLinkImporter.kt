@@ -55,6 +55,8 @@ object ShareLinkImporter {
                 "ss" -> parseShadowsocks(line, where, warnings)
                 "hysteria2", "hy2" -> parseHysteria2(line, where, warnings)
                 "tuic" -> parseTuic(line, where, warnings)
+                "anytls" -> parseAnyTls(line, where, warnings)
+                "wireguard", "wg" -> parseWireGuard(line, where, warnings)
                 "socks", "socks5", "socks5h" -> parseSocksOrHttp(line, NodeTypes.SOCKS, where, warnings)
                 "http", "https" -> parseSocksOrHttp(line, NodeTypes.HTTP, where, warnings)
                 else -> {
@@ -208,6 +210,7 @@ object ShareLinkImporter {
                 Transport(type = "grpc", serviceName = path)
             }
             "h2", "http" -> Transport(type = "http", path = path.ifEmpty { null }, host = host.ifEmpty { null })
+            "httpupgrade" -> Transport(type = "httpupgrade", path = path.ifEmpty { "/" }, host = host.ifEmpty { null })
             else -> {
                 warn(warnings, Codes.W_IMPORT_NODE_INVALID, where, "不支持的 vmess 传输类型 $net，已跳过")
                 return null
@@ -342,6 +345,7 @@ object ShareLinkImporter {
                 }
             }
             "http", "h2" -> true to Transport(type = "http", path = q["path"]?.ifEmpty { null }, host = q["host"]?.ifEmpty { null })
+            "httpupgrade" -> true to Transport(type = "httpupgrade", path = q["path"]?.ifEmpty { null } ?: "/", host = q["host"]?.ifEmpty { null })
             else -> {
                 warn(warnings, Codes.W_IMPORT_NODE_INVALID, where, "不支持的传输类型 $type，已跳过")
                 false to null
@@ -456,10 +460,13 @@ object ShareLinkImporter {
             warn(warnings, Codes.W_IMPORT_NODE_INVALID, where, "hysteria2 关键参数无效，已跳过")
             return null
         }
-        val port = resolveSinglePort(link.portString, q["mport"], "hysteria2", where, warnings)
+        val (port, hopPorts) = resolveHysteria2Ports(link.portString, q["mport"])
         if (port == null) {
-            warn(warnings, Codes.W_IMPORT_NODE_INVALID, where, "hysteria2 缺少可用单端口，已跳过")
+            warn(warnings, Codes.W_IMPORT_NODE_INVALID, where, "hysteria2 缺少可用端口，已跳过")
             return null
+        }
+        val hopInterval = (q["hop-interval"] ?: q["hop_interval"])?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+            if (raw.all(Char::isDigit)) "${raw}s" else raw
         }
         var obfs: Obfs? = null
         val obfsType = q["obfs"]?.trim()?.lowercase().orEmpty()
@@ -488,33 +495,92 @@ object ShareLinkImporter {
                 password = password, obfs = obfs,
                 upMbps = ParseUtil.parseBandwidthMbps(q["up"]),
                 downMbps = ParseUtil.parseBandwidthMbps(q["down"]),
+                serverPorts = hopPorts,
+                hopInterval = if (hopPorts != null) hopInterval else null,
             ),
             tls = tls,
         )
         return ParsedNode(node)
     }
 
-    /**
-     * Port-hopping URIs may carry "443,20000-30000". Only degrade when a single explicit port exists.
-     */
-    private fun resolveSinglePort(
-        portString: String?, mport: String?, protocol: String,
-        where: String, warnings: MutableList<Diagnostic>,
-    ): Int? {
-        if (portString.isNullOrBlank()) return null
-        val single = portString.trim().toIntOrNull()
+    /** Preserves Hysteria2 port-hopping lists (mport / comma-separated port ranges) natively for sing-box 1.14. */
+    private fun resolveHysteria2Ports(portString: String?, mport: String?): Pair<Int?, List<String>?> {
+        val single = portString?.trim()?.toIntOrNull()?.takeIf { it in 1..65535 }
+        val mportRanges = ParseUtil.parsePortHoppingRanges(mport)
         if (single != null) {
-            if (!mport.isNullOrBlank()) {
-                warn(warnings, Codes.W_IMPORT_LINK_DEGRADED, where, "$protocol 端口跳跃设置已忽略，仅使用端口 $single")
-            }
-            return if (single in 1..65535) single else null
+            return single to mportRanges
         }
-        // Has hopping list: pick the first explicitly numeric single port.
-        val tokens = portString.split(',').map { it.trim() }
-        val numeric = tokens.mapNotNull { it.toIntOrNull() }.filter { it in 1..65535 }
-        if (numeric.isEmpty()) return null
-        warn(warnings, Codes.W_IMPORT_LINK_DEGRADED, where, "$protocol 端口跳跃已降级为单端口 ${numeric.first()}")
-        return numeric.first()
+        val portRanges = ParseUtil.parsePortHoppingRanges(portString)
+        val firstNumeric = portRanges?.firstOrNull()?.substringBefore(':')?.toIntOrNull()?.takeIf { it in 1..65535 }
+        return firstNumeric to (mportRanges ?: portRanges)
+    }
+
+    private fun parseAnyTls(line: String, where: String, warnings: MutableList<Diagnostic>): ParsedNode? {
+        val link = ParseUtil.parseLink(line) ?: run {
+            warn(warnings, Codes.W_IMPORT_LINK_PARSE, where, "anytls 链接格式无效")
+            return null
+        }
+        val password = link.userInfo?.trim().orEmpty()
+        val port = link.port
+        if (password.isEmpty() || !ParseUtil.isValidPort(port) || !NetUtil.isValidHost(link.host)) {
+            warn(warnings, Codes.W_IMPORT_NODE_INVALID, where, "anytls 关键参数无效，已跳过")
+            return null
+        }
+        val q = link.query
+        val tls = tlsFromQuery(q, warnings, where).copy(enabled = true)
+        val checkInt = (q["idle_session_check_interval"] ?: q["idle-session-check-interval"])?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { if (it.all(Char::isDigit)) "${it}s" else it }
+        val timeout = (q["idle_session_timeout"] ?: q["idle-session-timeout"])?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { if (it.all(Char::isDigit)) "${it}s" else it }
+        val minIdle = (q["min_idle_session"] ?: q["min-idle-session"])?.trim()?.toIntOrNull()?.takeIf { it >= 0 }
+        val node = Node(
+            name = ParseUtil.displayName(link.fragment, null, link.host, port!!),
+            type = NodeTypes.ANYTLS,
+            server = link.host,
+            port = port,
+            params = NodeParams(
+                password = password,
+                idleSessionCheckInterval = checkInt,
+                idleSessionTimeout = timeout,
+                minIdleSession = minIdle,
+            ),
+            tls = tls,
+        )
+        return ParsedNode(node)
+    }
+
+    private fun parseWireGuard(line: String, where: String, warnings: MutableList<Diagnostic>): ParsedNode? {
+        val link = ParseUtil.parseLink(line) ?: run {
+            warn(warnings, Codes.W_IMPORT_LINK_PARSE, where, "wireguard 链接格式无效")
+            return null
+        }
+        val q = link.query
+        val privateKey = (link.userInfo ?: q["privatekey"] ?: q["private_key"])?.trim().orEmpty()
+        val publicKey = (q["publickey"] ?: q["public_key"] ?: q["peer_public_key"] ?: q["pbk"])?.trim().orEmpty()
+        val port = link.port
+        val rawAddrs = (q["address"] ?: q["ip"])?.split(',')?.mapNotNull { ParseUtil.normalizeLocalAddress(it) }.orEmpty()
+        if (privateKey.isEmpty() || publicKey.isEmpty() || rawAddrs.isEmpty() || !ParseUtil.isValidPort(port) || !NetUtil.isValidHost(link.host)) {
+            warn(warnings, Codes.W_IMPORT_NODE_INVALID, where, "wireguard 关键参数无效，已跳过")
+            return null
+        }
+        val psk = (q["presharedkey"] ?: q["pre_shared_key"] ?: q["psk"])?.trim()?.ifEmpty { null }
+        val reserved = ParseUtil.parseWireGuardReserved(q["reserved"])
+        val mtu = q["mtu"]?.trim()?.toIntOrNull()?.takeIf { it in 1280..9000 }
+        val node = Node(
+            name = ParseUtil.displayName(link.fragment, null, link.host, port!!),
+            type = NodeTypes.WIREGUARD,
+            server = link.host,
+            port = port,
+            params = NodeParams(
+                privateKey = privateKey,
+                peerPublicKey = publicKey,
+                preSharedKey = psk,
+                localAddress = rawAddrs.distinct(),
+                reserved = reserved,
+                mtu = mtu,
+            ),
+        )
+        return ParsedNode(node)
     }
 
     private fun parseTuic(line: String, where: String, warnings: MutableList<Diagnostic>): ParsedNode? {

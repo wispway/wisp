@@ -342,4 +342,72 @@ object WispIcons {
             "M6.5 8.1 C4.9 9.2 3.6 10.5 2.6 12 C4.9 16.4 8.2 18.4 12 18.4 C13.2 18.4 14.3 18.2 15.3 17.8",
         )
     }
+
+    // ---- v2.0.0 Top-bar gear, Start/Stop FAB, density & locate symbols ----
+    val Gear: ImageVector by lazy {
+        outline(
+            "Gear",
+            circle(12f, 12f, 3.2f),
+            "M12 3.4 V5.4", "M12 18.6 V20.6",
+            "M3.4 12 H5.4", "M18.6 12 H20.6",
+            "M5.9 5.9 L7.3 7.3", "M16.7 16.7 L18.1 18.1",
+            "M18.1 5.9 L16.7 7.3", "M7.3 16.7 L5.9 18.1",
+            circle(12f, 12f, 6.7f),
+        )
+    }
+    val Stop: ImageVector by lazy {
+        solid("Stop", roundedRect(6.2f, 6.2f, 11.6f, 11.6f, 2.8f))
+    }
+    val PlaySolid: ImageVector by lazy {
+        solid("PlaySolid", "M7.6 5.2 C7.6 4.4 8.48 3.92 9.16 4.35 L19.1 10.85 C19.72 11.25 19.72 12.15 19.1 12.55 L9.16 19.05 C8.48 19.48 7.6 19.0 7.6 18.2 Z")
+    }
+    val GridView: ImageVector by lazy {
+        outline(
+            "GridView",
+            roundedRect(4f, 4f, 6.8f, 6.8f, 1.8f),
+            roundedRect(13.2f, 4f, 6.8f, 6.8f, 1.8f),
+            roundedRect(4f, 13.2f, 6.8f, 6.8f, 1.8f),
+            roundedRect(13.2f, 13.2f, 6.8f, 6.8f, 1.8f),
+        )
+    }
+    val ListView: ImageVector by lazy {
+        outline(
+            "ListView",
+            "M4.2 6.8 H19.8",
+            "M4.2 12 H19.8",
+            "M4.2 17.2 H19.8",
+        )
+    }
+    val Locate: ImageVector by lazy {
+        outline(
+            "Locate",
+            circle(12f, 12f, 5.2f),
+            circle(12f, 12f, 1.2f),
+            "M12 3.2 V5.6", "M12 18.4 V20.8",
+            "M3.2 12 H5.6", "M18.4 12 H20.8",
+        )
+    }
+    val RoutingOutline: ImageVector by lazy {
+        outline(
+            "RoutingOutline",
+            "M5 6.5 H11.2 C13.2 6.5 14.5 7.8 14.5 9.8 V17.5",
+            "M11.8 14.8 L14.5 17.8 L17.2 14.8",
+            "M5 17.5 H9.2",
+            "M14.5 9.2 C14.5 7.6 15.8 6.5 17.4 6.5 H19.2",
+            circle(5f, 6.5f, 1.4f),
+            circle(5f, 17.5f, 1.4f),
+        )
+    }
+    val RoutingSolid: ImageVector by lazy {
+        outline(
+            "RoutingSolid",
+            "M5 6.5 H11.2 C13.2 6.5 14.5 7.8 14.5 9.8 V17.5",
+            "M11.8 14.8 L14.5 17.8 L17.2 14.8",
+            "M5 17.5 H9.2",
+            "M14.5 9.2 C14.5 7.6 15.8 6.5 17.4 6.5 H19.2",
+            circle(5f, 6.5f, 1.5f),
+            circle(5f, 17.5f, 1.5f),
+            stroke = STROKE_BOLD,
+        )
+    }
 }

@@ -114,7 +114,7 @@ class CoreGoldenTest {
         assertTrue("errors=${hop.errors}", hop.ok)
         assertEquals(1, hop.config!!.nodes.size)
         assertEquals(443, hop.config!!.nodes[0].port)
-        assertTrue(hop.warnings.any { it.code == Codes.W_IMPORT_LINK_DEGRADED })
+        assertEquals(listOf("443:443", "20000:30000"), hop.config!!.nodes[0].params.serverPorts)
     }
 
     @Test

@@ -105,7 +105,11 @@ data class SheetSpec(
     val sheet: @Composable (SheetController) -> Unit,
 )
 
-class SheetController(private val stack: MutableList<SheetSpec>, private val onChange: () -> Unit) {
+class SheetController(
+    private val stack: MutableList<SheetSpec>,
+    private val onChange: () -> Unit,
+    private val onCloseWhenEmpty: (() -> Unit)? = null,
+) {
     fun open(spec: SheetSpec) {
         if (stack.lastOrNull()?.id == spec.id) return
         stack.add(spec)
@@ -123,8 +127,12 @@ class SheetController(private val stack: MutableList<SheetSpec>, private val onC
     }
 
     fun close() {
-        if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex)
-        onChange()
+        if (stack.isNotEmpty()) {
+            stack.removeAt(stack.lastIndex)
+            onChange()
+        } else {
+            onCloseWhenEmpty?.invoke()
+        }
     }
 
     fun closeToPage() {
@@ -146,6 +154,7 @@ fun WispPage(
     onBack: (() -> Unit)? = null,
     actions: (@Composable RowScope.() -> Unit)? = null,
     backgroundTint: Boolean = false,
+    atmosphere: AtmosphereState? = null,
     contentPadding: PaddingValues = PaddingValues(bottom = 112.dp),
     scrollState: androidx.compose.foundation.ScrollState = rememberScrollState(),
     content: @Composable ColumnScope.() -> Unit,
@@ -157,7 +166,9 @@ fun WispPage(
             .fillMaxSize()
             .background(c.paper),
     ) {
-        if (backgroundTint) {
+        if (atmosphere != null) {
+            AmbientAtmosphereBackdrop(state = atmosphere)
+        } else if (backgroundTint) {
             Box(Modifier.fillMaxSize().statusBarsPadding()) { PageTint() }
         }
         Column(
@@ -169,8 +180,10 @@ fun WispPage(
                 .padding(contentPadding)
                 .padding(horizontal = pad),
         ) {
-            PageTitleBar(title = title, onBack = onBack, actions = actions)
-            Spacer(Modifier.height(10.dp))
+            if (title.isNotEmpty() || onBack != null || actions != null) {
+                PageTitleBar(title = title, onBack = onBack, actions = actions)
+                Spacer(Modifier.height(10.dp))
+            }
             content()
         }
     }
@@ -633,7 +646,7 @@ fun StatusDot(
     Box(modifier = modifier.size(size).clip(CircleShape).background(color))
 }
 
-/** Surge 6-inspired top-right Liquid Glass live status capsule (● 运行中 / 待确认 / 已暂停). */
+/** Clean top-right live status capsule (lightweight tonal surface without per-frame offscreen capture). */
 @Composable
 fun GlassStatusCapsule(
     text: String,
@@ -642,16 +655,16 @@ fun GlassStatusCapsule(
     modifier: Modifier = Modifier,
 ) {
     val c = LocalWispColors.current
-    val glassState = com.wisp.app.ui.glass.LocalWispGlassState.current
-    val glassStyle = com.wisp.app.ui.glass.rememberLiquidGlassStyle()
     val shape = CircleShape
-    val shell = if (glassState != null) {
-        Modifier.com_wisp_glassCapsule(glassState, glassStyle)
-    } else {
-        Modifier.background(c.panel, shape)
+    val bg = when (tone) {
+        StatusTone.SUCCESS -> c.successBg
+        StatusTone.ACCENT -> c.focus
+        StatusTone.WARN -> c.warnBg
+        StatusTone.DANGER -> c.redBg
+        StatusTone.NEUTRAL -> c.panel
     }
     val fg = when (tone) {
-        StatusTone.SUCCESS -> c.ink
+        StatusTone.SUCCESS -> c.success
         StatusTone.ACCENT -> c.accent
         StatusTone.WARN -> c.warn
         StatusTone.DANGER -> c.red
@@ -667,9 +680,9 @@ fun GlassStatusCapsule(
             modifier = Modifier
                 .heightIn(min = 34.dp)
                 .clip(shape)
-                .then(shell)
-                .border(0.6.dp, if (c.dark) c.lip else c.cardBorder, shape)
-                .padding(horizontal = 13.dp, vertical = 7.dp),
+                .background(bg)
+                .border(0.6.dp, fg.copy(alpha = 0.24f), shape)
+                .padding(horizontal = 12.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             StatusDot(tone = tone, size = 7.dp)
@@ -678,11 +691,6 @@ fun GlassStatusCapsule(
         }
     }
 }
-
-private fun Modifier.com_wisp_glassCapsule(
-    state: WispGlassState,
-    style: LiquidGlassStyle,
-): Modifier = liquidGlass(state, cornerRadius = 18.dp, style = style, blurRadius = 16.dp, refraction = 8.dp)
 
 /** Compact recessed search field replacing clunky Material 3 OutlinedTextField across pages/sheets. */
 @Composable

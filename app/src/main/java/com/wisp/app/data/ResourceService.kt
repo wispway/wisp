@@ -156,6 +156,19 @@ class ResourceService(
             }
             ResourceKind.RULE_SET -> {
                 val format = need.format ?: return "规则集缺少格式"
+                if (format == "srs") {
+                    if (bytes.size < 16 || bytes[0] != 'S'.code.toByte() || bytes[1] != 'R'.code.toByte() || bytes[2] != 'S'.code.toByte()) {
+                        return "不是有效的 SRS 规则文件"
+                    }
+                    return null
+                }
+                if (format == "json") {
+                    val obj = runCatching {
+                        kotlinx.serialization.json.Json.parseToJsonElement(bytes.toString(Charsets.UTF_8)) as? kotlinx.serialization.json.JsonObject
+                    }.getOrNull() ?: return "规则集 JSON 解析失败"
+                    if (obj["rules"] !is kotlinx.serialization.json.JsonArray) return "规则集 JSON 缺少 rules 字段"
+                    return null
+                }
                 val behavior = need.behavior ?: return "规则集缺少行为"
                 if (format != "yaml" && format != "text") return "不支持的规则集格式"
                 if (behavior != "domain" && behavior != "ipcidr" && behavior != "classical") return "不支持的规则集行为"

@@ -34,10 +34,12 @@ object ProbeCompiler {
         require(slotPorts.distinct().size == slotPorts.size) { "探测端口不能重复" }
         require(slotPorts.all { it in 1024..65535 }) { "探测端口超出范围" }
         require(secret.isNotBlank() && secret.none { it == '\r' || it == '\n' }) { "探测密钥无效" }
-        require(NetUtil.isIpv4(dnsServer)) { "直连 DNS 需为 IPv4 地址" }
+        require(NetUtil.isValidDirectDns(dnsServer)) { "直连 DNS 地址无效" }
 
         val memberTags = outbounds.map { it.tag }.distinct()
         val selectorMembers = memberTags.ifEmpty { listOf(Reserved.DIRECT_OUTBOUND) }
+        val wgEndpoints = outbounds.filter { it.node.type == com.wisp.core.model.NodeTypes.WIREGUARD }
+        val regularOutbounds = outbounds.filterNot { it.node.type == com.wisp.core.model.NodeTypes.WIREGUARD }
 
         val root = buildJsonObject {
             put("log", buildJsonObject {
@@ -50,11 +52,7 @@ object ProbeCompiler {
             }
             put("dns", buildJsonObject {
                 putJsonArray("servers") {
-                    add(buildJsonObject {
-                        put("type", "udp")
-                        put("tag", Compiler.DNS_DIRECT)
-                        put("server", dnsServer)
-                    })
+                    Compiler.compileDirectDnsServers(dnsServer).forEach(::add)
                 }
                 put("final", Compiler.DNS_DIRECT)
             })
@@ -74,12 +72,17 @@ object ProbeCompiler {
                     })
                 }
             }
+            if (wgEndpoints.isNotEmpty()) {
+                putJsonArray("endpoints") {
+                    for (spec in wgEndpoints) add(Compiler.compileWireGuardEndpoint(spec.node, spec.tag))
+                }
+            }
             putJsonArray("outbounds") {
                 add(buildJsonObject {
                     put("type", "direct")
                     put("tag", Reserved.DIRECT_OUTBOUND)
                 })
-                for (spec in outbounds) add(Compiler.compileNode(spec.node, spec.tag))
+                for (spec in regularOutbounds) add(Compiler.compileNode(spec.node, spec.tag))
                 for (slot in 0 until ProbeSpec.SLOT_COUNT) {
                     add(buildJsonObject {
                         put("type", "selector")

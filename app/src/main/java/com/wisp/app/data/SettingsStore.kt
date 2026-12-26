@@ -54,16 +54,42 @@ data class AppSettings(
     val dismissedUpdateVersion: String? = null,
     /** v1.9.0: weekly Wi-Fi-only silent rule dataset check watermark. */
     val lastPolicyDataAutoCheckAtMs: Long = 0L,
+    /** v2.0.0: TUN engine tuning & IPv6 controls. */
+    val tunStack: String = com.wisp.core.compile.EffectiveSettings.TUN_STACK_GVISOR,
+    val tunMtu: Int = 1500,
+    val ipv6Enabled: Boolean = true,
+    val fakeIpV6: Boolean = false,
+    /** v2.0.0: Design System 2.0 & customizable workspace preferences. */
+    val accentTheme: String = ACCENT_BLUE,
+    val compactNodeList: Boolean = false,
+    val hiddenDashboardCards: Set<String> = emptySet(),
 ) {
     companion object {
         const val MODE_RULE = "rule"
         const val MODE_GLOBAL = "global"
         const val MODE_DIRECT = "direct"
         const val DEFAULT_MIXED_PORT = 7890
+        const val ACCENT_BLUE = "blue"
+        const val ACCENT_CYAN = "cyan"
+        const val ACCENT_SLATE = "slate"
+        const val ACCENT_AMBER = "amber"
+        val ACCENT_THEMES = listOf(
+            ACCENT_BLUE to "冰川蓝",
+            ACCENT_CYAN to "极光青",
+            ACCENT_SLATE to "石墨灰",
+            ACCENT_AMBER to "琥珀金",
+        )
+        const val CARD_USAGE = "usage"
+        const val CARD_CONNECTIVITY = "connectivity"
+        const val CARD_PROFILE = "profile"
+        const val CARD_PINNED_SERVICES = "pinned_services"
+        const val CARD_LAST_SESSION = "last_session"
         val LOG_LEVELS = listOf("trace", "debug", "info", "warn", "error")
         val DIRECT_DNS_PRESETS = listOf(
             "阿里 DNS" to "223.5.5.5",
+            "阿里 DoH" to "https://223.5.5.5/dns-query",
             "腾讯 DNS" to "119.29.29.29",
+            "腾讯 DoH" to "https://doh.pub/dns-query",
             "114 DNS" to "114.114.114.114",
         )
         val REMOTE_DOH_PRESETS = listOf(
@@ -114,6 +140,13 @@ class SettingsStore(context: Context) : SettingsPort {
         val lastUpdateCheckAtMs = longPreferencesKey("last_update_check_at_ms")
         val dismissedUpdateVersion = stringPreferencesKey("dismissed_update_version")
         val lastPolicyDataAutoCheckAtMs = longPreferencesKey("last_policy_data_auto_check_at_ms")
+        val tunStack = stringPreferencesKey("tun_stack")
+        val tunMtu = intPreferencesKey("tun_mtu")
+        val ipv6Enabled = booleanPreferencesKey("ipv6_enabled")
+        val fakeIpV6 = booleanPreferencesKey("fake_ip_v6")
+        val accentTheme = stringPreferencesKey("accent_theme")
+        val compactNodeList = booleanPreferencesKey("compact_node_list")
+        val hiddenDashboardCards = stringSetPreferencesKey("hidden_dashboard_cards")
     }
 
     private fun validSchemeOrNull(value: String?): String? =
@@ -165,6 +198,13 @@ class SettingsStore(context: Context) : SettingsPort {
             lastUpdateCheckAtMs = p[Keys.lastUpdateCheckAtMs] ?: 0L,
             dismissedUpdateVersion = p[Keys.dismissedUpdateVersion]?.takeIf { it.isNotBlank() },
             lastPolicyDataAutoCheckAtMs = p[Keys.lastPolicyDataAutoCheckAtMs] ?: 0L,
+            tunStack = com.wisp.core.compile.EffectiveSettings.normalizeTunStack(p[Keys.tunStack]),
+            tunMtu = (p[Keys.tunMtu] ?: 1500).coerceIn(1280, 9000),
+            ipv6Enabled = p[Keys.ipv6Enabled] ?: true,
+            fakeIpV6 = p[Keys.fakeIpV6] ?: false,
+            accentTheme = p[Keys.accentTheme]?.takeIf { k -> AppSettings.ACCENT_THEMES.any { it.first == k } } ?: AppSettings.ACCENT_BLUE,
+            compactNodeList = p[Keys.compactNodeList] ?: false,
+            hiddenDashboardCards = p[Keys.hiddenDashboardCards] ?: emptySet(),
         )
     }
 
@@ -235,6 +275,22 @@ class SettingsStore(context: Context) : SettingsPort {
         prefs[Keys.allowLan] = next.allowLan
         prefs[Keys.mixedPort] = next.mixedPort
         prefs[Keys.customHosts] = json.encodeToString(next.customHosts)
+        prefs[Keys.tunStack] = com.wisp.core.compile.EffectiveSettings.normalizeTunStack(next.tunStack)
+        prefs[Keys.tunMtu] = next.tunMtu.coerceIn(1280, 9000)
+        prefs[Keys.ipv6Enabled] = next.ipv6Enabled
+        prefs[Keys.fakeIpV6] = next.fakeIpV6
+    }
+
+    suspend fun setAccentTheme(theme: String) = appContext.wispDataStore.edit {
+        it[Keys.accentTheme] = theme
+    }
+
+    suspend fun setCompactNodeList(compact: Boolean) = appContext.wispDataStore.edit {
+        it[Keys.compactNodeList] = compact
+    }
+
+    suspend fun setHiddenDashboardCards(hidden: Set<String>) = appContext.wispDataStore.edit {
+        it[Keys.hiddenDashboardCards] = hidden
     }
 
     suspend fun setBootConnect(enabled: Boolean) = appContext.wispDataStore.edit { it[Keys.bootConnect] = enabled }

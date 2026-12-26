@@ -52,6 +52,23 @@ object NetUtil {
 
     fun isValidHttpsUrl(value: String): Boolean = parseHttps(value) != null
 
+    /** Direct DNS supports IPv4 UDP (e.g. 223.5.5.5), DoH (https://...) and DoT (tls://...). */
+    fun isValidDirectDns(value: String): Boolean =
+        isIpv4(value) || parseHttps(value) != null || parseTlsDns(value) != null
+
+    /** DoT transport (tls://host[:port], default port 853). */
+    fun parseTlsDns(value: String): TlsDnsUrl? {
+        val uri = runCatching { java.net.URI(value) }.getOrNull() ?: return null
+        if (!uri.scheme.equals("tls", ignoreCase = true) || uri.rawUserInfo != null ||
+            uri.rawFragment != null || uri.rawQuery != null || !uri.rawPath.isNullOrEmpty() ||
+            uri.rawAuthority?.endsWith(':') == true
+        ) return null
+        val host = uri.host?.removeSurrounding("[", "]") ?: return null
+        val port = if (uri.port == -1) 853 else uri.port
+        if (!isValidHost(host) || port !in 1..65535) return null
+        return TlsDnsUrl(host, port)
+    }
+
     /** DoH transport takes a server, port and path. Never silently drop unsupported URL parts. */
     fun parseHttps(value: String): HttpsUrl? {
         val uri = runCatching { java.net.URI(value) }.getOrNull() ?: return null
@@ -64,6 +81,7 @@ object NetUtil {
     }
 
     data class HttpsUrl(val host: String, val port: Int, val path: String)
+    data class TlsDnsUrl(val host: String, val port: Int)
 }
 
 object Hashing {

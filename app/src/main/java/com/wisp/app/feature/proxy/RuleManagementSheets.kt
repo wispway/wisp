@@ -88,16 +88,10 @@ fun PolicyAuditSheet(
         return
     }
     val runState by graph.controller.state.collectAsStateWithLifecycle()
+    val orch by graph.orchestration.state.collectAsStateWithLifecycle()
     val live = runState.phase == com.wisp.app.service.ConnPhase.CONNECTED && runState.runningProfileId == profileId
-    var previewChains by remember(profileId, config.id) { mutableStateOf(com.wisp.core.policy.ProxyChainResolution()) }
-    LaunchedEffect(profileId, config, policyState.customGroups, policyState.proxyChains, live) {
-        if (!live) {
-            previewChains = graph.repository.resolveOrchestration(
-                profileId, config, policyState.customGroups, policyState.proxyChains,
-            ).second
-        }
-    }
-    val activeChainsRes = if (live) runState.activeProxyChains else previewChains
+    val activeChainsRes = if (live) runState.activeProxyChains
+    else orch.takeIf { it.profileId == profileId }?.proxyChains ?: com.wisp.core.policy.ProxyChainResolution()
     val issues = remember(config, profilePolicy, globalPolicy, attached, policyState.customGroups, policyState.proxyChains, activeChainsRes) {
         PolicyAuditor.audit(config, profilePolicy, globalPolicy, attached, policyState.customGroups, policyState.proxyChains, activeChainsRes)
     }

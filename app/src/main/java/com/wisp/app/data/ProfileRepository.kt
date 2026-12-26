@@ -1250,11 +1250,15 @@ class ProfileRepository(
         val geoip = LinkedHashMap<String, ByteArray>()
         val geosite = LinkedHashMap<String, ByteArray>()
         val ruleSets = LinkedHashMap<String, String>()
+        val ruleSetBinary = LinkedHashMap<String, ByteArray>()
         for ((entry, bytes) in entries) {
             when (entry.kind) {
                 SummaryFields.KIND_GEOIP -> geoip[entry.key] = bytes
                 SummaryFields.KIND_GEOSITE -> geosite[entry.key] = bytes
-                SummaryFields.KIND_RULESET -> entry.ruleSetId?.let { ruleSets[it] = bytes.toString(Charsets.UTF_8) }
+                SummaryFields.KIND_RULESET -> entry.ruleSetId?.let { id ->
+                    if (entry.format == com.wisp.core.model.RuleSet.FORMAT_SRS) ruleSetBinary[id] = bytes
+                    else ruleSets[id] = bytes.toString(Charsets.UTF_8)
+                }
             }
         }
         // A candidate may still roll back. Project the new IDs without mutating the live stores.
@@ -1279,6 +1283,7 @@ class ProfileRepository(
                 geoipFiles = geoip,
                 geositeFiles = geosite,
                 ruleSetContents = ruleSets,
+                ruleSetBinary = ruleSetBinary,
                 customRuleSetBinary = customBlobs?.binary.orEmpty(),
                 customRuleSetContents = customBlobs?.source.orEmpty(),
             ),

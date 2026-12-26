@@ -37,7 +37,9 @@ import com.wisp.app.data.NodeQuickPick
 import com.wisp.app.data.nodeParamHash
 import com.wisp.app.service.ConnPhase
 import com.wisp.app.service.MemberPick
+import com.wisp.app.ui.AppRoute
 import com.wisp.app.ui.InsetDivider
+import com.wisp.app.ui.LocalRouteNavigator
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.PrimaryButton
 import com.wisp.app.ui.RowAction
@@ -95,6 +97,7 @@ fun NodeDetailSheet(
     controller: SheetController,
 ) {
     val c = LocalWispColors.current
+    val nav = LocalRouteNavigator.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -143,6 +146,21 @@ fun NodeDetailSheet(
         SheetRow(title = "服务器", value = live.server)
         InsetDivider(16.dp)
         SheetRow(title = "端口", value = live.port.toString())
+        val portHops = live.params.serverPorts
+        if (!portHops.isNullOrEmpty()) {
+            InsetDivider(16.dp)
+            SheetRow(title = "端口跳跃", value = portHops.joinToString(", "))
+        }
+        val localAddrs = live.params.localAddress
+        if (!localAddrs.isNullOrEmpty()) {
+            InsetDivider(16.dp)
+            SheetRow(title = "本地隧道地址", value = localAddrs.joinToString(", "))
+        }
+        val wgMtu = live.params.mtu
+        if (wgMtu != null) {
+            InsetDivider(16.dp)
+            SheetRow(title = "MTU", value = wgMtu.toString())
+        }
     }
 
     val diagSnap = remember(testState, profileId, nodeId) { graph.nodeTestStore.snapshot(profileId, nodeId) }
@@ -165,9 +183,14 @@ fun NodeDetailSheet(
             valueColor = if (diagSnap?.avgLatencyMs != null) c.accent else c.mid,
             leading = { RowIconBadge(WispIcons.Gauge, tint = c.accent, containerColor = c.focus) },
             onClick = {
-                controller.open(SheetSpec("node-diag-$profileId-$nodeId") { ctl ->
-                    NodeDiagnosticsSheet(graph, profileId, live, live.id, ctl)
-                })
+                if (nav != null) {
+                    controller.close()
+                    nav.push(AppRoute.NodeDiagnostics(profileId, live.id))
+                } else {
+                    controller.open(SheetSpec("node-diag-$profileId-$nodeId") { ctl ->
+                        NodeDiagnosticsSheet(graph, profileId, live, live.id, ctl)
+                    })
+                }
             },
         )
     }
@@ -400,7 +423,7 @@ fun NodeEditSheet(
     val reality = tls?.reality
     val transport = live.transport
     val showTransport = transport != null && (
-        transport.type == "ws" || transport.type == "http" ||
+        transport.type == "ws" || transport.type == "http" || transport.type == "httpupgrade" ||
             !transport.path.isNullOrBlank() || !transport.host.isNullOrBlank()
         )
     var server by remember(nodeId) { mutableStateOf(live.server) }

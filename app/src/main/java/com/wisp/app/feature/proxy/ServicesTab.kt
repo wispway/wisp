@@ -1,18 +1,26 @@
 package com.wisp.app.feature.proxy
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -20,8 +28,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wisp.app.AppGraph
 import com.wisp.app.service.ConnPhase
@@ -29,6 +40,7 @@ import com.wisp.app.data.ServiceProbeRoute
 import com.wisp.app.data.resolveServiceProbe
 import com.wisp.core.policy.PolicyTargets
 import kotlinx.coroutines.CancellationException
+import com.wisp.app.ui.ChoiceChip
 import com.wisp.app.ui.GroupTitle
 import com.wisp.app.ui.InsetDivider
 import com.wisp.app.ui.LaterButton
@@ -49,6 +61,7 @@ import com.wisp.app.ui.WispRow
 import com.wisp.app.ui.WispSearchField
 import com.wisp.app.ui.WispTextField
 import com.wisp.app.ui.WispType
+import com.wisp.app.ui.rowPressFeedback
 import com.wisp.core.model.WispConfig
 import com.wisp.core.policy.AttachedNodeResolution
 import com.wisp.core.policy.BundledServiceCatalog
@@ -60,11 +73,11 @@ import com.wisp.core.policy.ServiceRuleResolver
 import kotlinx.coroutines.launch
 
 /**
- * Service-Level Routing Center rendered under `代理 → 服务` (v1.10.0).
+ * Service-Level Routing Center rendered under `分流 → 服务` (v2.0.0 Bento grid).
  * Users control routing by service name (ChatGPT, YouTube, GitHub) without writing YAML.
  */
 @Composable
-internal fun ServicesSection(
+fun ServicesSection(
     graph: AppGraph,
     config: WispConfig,
     profileId: String,
@@ -80,60 +93,145 @@ internal fun ServicesSection(
     val services = remember(policyState.servicePolicies, policyState.profileServices, profileId) {
         policyState.servicePoliciesFor(profileId)
     }
+    val customCount = remember(services) { services.values.count { it.isActive } }
+    val pinnedCount = remember(services) { services.values.count { it.pinnedOnHome } }
     var query by rememberSaveable(profileId) { mutableStateOf("") }
+    var filterMode by rememberSaveable(profileId) { mutableIntStateOf(0) } // 0 全部, 1 已自定义, 2 已钉选
 
     Column(Modifier.fillMaxWidth()) {
         WispSearchField(
             value = query,
             onValueChange = { query = it },
             placeholder = "搜索服务名称或域名",
-            modifier = Modifier.padding(bottom = 10.dp),
+            modifier = Modifier.padding(bottom = 8.dp),
         )
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ChoiceChip("全部", selected = filterMode == 0, onClick = { filterMode = 0 })
+            ChoiceChip(
+                text = if (customCount > 0) "已自定义 $customCount" else "已自定义",
+                selected = filterMode == 1,
+                onClick = { filterMode = 1 },
+            )
+            if (pinnedCount > 0 || filterMode == 2) {
+                ChoiceChip(
+                    text = "已钉选 $pinnedCount",
+                    selected = filterMode == 2,
+                    onClick = { filterMode = 2 },
+                )
+            }
+        }
         val q = query.trim().lowercase()
         val categories = catalog.categories()
         var shownAny = false
         categories.forEach { cat ->
             val items = catalog.inCategory(cat).filter { def ->
-                q.isEmpty() ||
+                val sp = services[def.id]
+                val passFilter = when (filterMode) {
+                    1 -> sp?.isActive == true
+                    2 -> sp?.pinnedOnHome == true
+                    else -> true
+                }
+                val passQuery = q.isEmpty() ||
                     def.name.lowercase().contains(q) ||
                     def.id.lowercase().contains(q) ||
                     def.domainSuffixes.any { it.contains(q) } ||
                     def.domains.any { it.contains(q) }
+                passFilter && passQuery
             }
             if (items.isEmpty()) return@forEach
             shownAny = true
-            GroupTitle(cat, top = 6.dp, bottom = 6.dp)
-            Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 10.dp)) {
-                items.forEachIndexed { idx, def ->
-                    if (idx > 0) InsetDivider(16.dp)
-                    val sp = services[def.id]
-                    val active = sp?.isActive == true
-                    val targetText = if (active) {
-                        policyTargetLabel(config, sp!!.target, attachedRefs, policyState.customGroups, policyState.proxyChains)
-                    } else "跟随规则"
-                    WispRow(
-                        title = def.name,
-                        subtitle = if (sp?.pinnedOnHome == true) "已钉选到首页" else null,
-                        value = targetText,
-                        valueColor = if (active) c.accent else c.mid,
-                        onClick = {
-                            sheets.open(SheetSpec("service-detail-${def.id}") { ctl ->
-                                ServiceDetailSheet(
-                                    graph = graph,
-                                    profileId = profileId,
-                                    config = config,
-                                    def = def,
-                                    controller = ctl,
-                                )
-                            })
-                        },
-                    )
+            GroupTitle(cat, top = 6.dp, bottom = 7.dp)
+            Column(
+                verticalArrangement = Arrangement.spacedBy(9.dp),
+                modifier = Modifier.padding(bottom = 12.dp),
+            ) {
+                items.chunked(2).forEach { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    ) {
+                        pair.forEach { def ->
+                            val sp = services[def.id]
+                            val active = sp?.isActive == true
+                            val pinned = sp?.pinnedOnHome == true
+                            val targetText = if (active) {
+                                policyTargetLabel(config, sp!!.target, attachedRefs, policyState.customGroups, policyState.proxyChains)
+                            } else "跟随规则"
+                            val shape = RoundedCornerShape(15.dp)
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clip(shape)
+                                    .background(if (active) c.tileSelected else c.panel)
+                                    .border(
+                                        width = if (active) 1.dp else 0.5.dp,
+                                        color = if (active) c.accent.copy(alpha = 0.34f) else c.cardBorder,
+                                        shape = shape,
+                                    )
+                                    .rowPressFeedback(onClick = {
+                                        sheets.open(SheetSpec("service-detail-${def.id}") { ctl ->
+                                            ServiceDetailSheet(
+                                                graph = graph,
+                                                profileId = profileId,
+                                                config = config,
+                                                def = def,
+                                                controller = ctl,
+                                            )
+                                        })
+                                    })
+                                    .padding(horizontal = 13.dp, vertical = 12.dp),
+                            ) {
+                                Column(Modifier.fillMaxWidth()) {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = def.name,
+                                            style = WispType.bodyStrong.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
+                                            color = c.ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (pinned) {
+                                            Spacer(Modifier.width(4.dp))
+                                            Icon(
+                                                WispIcons.Pin,
+                                                contentDescription = "已钉选",
+                                                tint = c.accent,
+                                                modifier = Modifier.size(12.dp),
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = targetText,
+                                        style = WispType.caption.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal),
+                                        color = if (active) c.accent else c.mid,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    }
                 }
             }
         }
         if (!shownAny) {
             Panel(padding = PaddingValues(16.dp)) {
-                Text("未找到匹配的服务", style = WispType.label, color = c.mid)
+                Text(
+                    when (filterMode) {
+                        1 -> "暂未自定义任何服务分流"
+                        2 -> "暂未钉选任何服务到首页"
+                        else -> "未找到匹配的服务"
+                    },
+                    style = WispType.label,
+                    color = c.mid,
+                )
             }
         }
     }
@@ -179,16 +277,11 @@ internal fun ServiceDetailSheet(
             proxyChains = policyState.proxyChains,
         )
     }
-    var previewOrch by remember(profileId) {
-        mutableStateOf(com.wisp.core.policy.CustomGroupResolution() to com.wisp.core.policy.ProxyChainResolution())
-    }
-    LaunchedEffect(config, policyState.customGroups, policyState.proxyChains, connected) {
-        if (!connected) {
-            previewOrch = graph.repository.resolveOrchestration(profileId, config, policyState.customGroups, policyState.proxyChains)
-        }
-    }
-    val effectiveGroupsRes = if (connected) live.activeCustomGroups else previewOrch.first
-    val effectiveChainsRes = if (connected) live.activeProxyChains else previewOrch.second
+    val orch by graph.orchestration.state.collectAsStateWithLifecycle()
+    val effectiveGroupsRes = if (connected) live.activeCustomGroups
+    else orch.takeIf { it.profileId == profileId }?.customGroups ?: com.wisp.core.policy.CustomGroupResolution()
+    val effectiveChainsRes = if (connected) live.activeProxyChains
+    else orch.takeIf { it.profileId == profileId }?.proxyChains ?: com.wisp.core.policy.ProxyChainResolution()
     val serviceTopology = remember(config, target, effectiveGroupsRes, effectiveChainsRes, live.groups, connected, def.name) {
         if (target == SERVICE_FOLLOW || (!PolicyTargets.isCustomGroup(target) && !PolicyTargets.isChain(target))) null
         else {

@@ -95,6 +95,7 @@ fun SettingsScreen(
     settings: AppSettings,
     state: RunState,
     sheets: SheetController,
+    onBack: (() -> Unit)? = null,
     onSubPageActive: (Boolean) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
@@ -161,7 +162,7 @@ fun SettingsScreen(
         PerAppMode.DISALLOW -> "排除 ${settings.disallowPackages.size} 个"
     }
     val c = LocalWispColors.current
-    WispPage(title = "设置") {
+    WispPage(title = "设置", onBack = onBack) {
         if (accountAvailable) {
             com.wisp.app.feature.account.AccountSettingsCard(
                 accountState = accountState,
@@ -239,22 +240,16 @@ fun SettingsScreen(
 
         Panel(padding = PaddingValues(0.dp)) {
             val themes = listOf(null to "跟随系统", false to "浅色", true to "深色")
+            val themeName = themes.first { it.first == settings.darkTheme }.second
+            val accentName = AppSettings.ACCENT_THEMES.firstOrNull { it.first == settings.accentTheme }?.second ?: "冰川蓝"
             WispRow(
-                title = "主题",
-                value = themes.first { it.first == settings.darkTheme }.second,
+                title = "外观与布局",
+                subtitle = "主题、强调色与首页卡片",
+                value = "$themeName · $accentName",
                 leading = { RowSymbol(if (c.dark) WispIcons.Moon else WispIcons.Sun, tint = c.mid) },
                 onClick = {
-                    sheets.open(SheetSpec("settings-theme") { ctl ->
-                        SheetHeader(title = "主题", controller = ctl)
-                        SheetPanel {
-                            themes.forEachIndexed { i, (dark, name) ->
-                                if (i > 0) InsetDivider(start = 16.dp)
-                                SheetRow(title = name, checked = settings.darkTheme == dark, onClick = {
-                                    ctl.close()
-                                    if (settings.darkTheme != dark) scope.launch { graph.settingsStore.setDarkTheme(dark) }
-                                })
-                            }
-                        }
+                    sheets.open(SheetSpec("settings-appearance") { ctl ->
+                        AppearanceSheet(graph = graph, settings = settings, controller = ctl)
                     })
                 },
             )
@@ -269,6 +264,94 @@ fun SettingsScreen(
                 onClick = { showAbout = true },
             )
         }
+    }
+}
+
+@Composable
+private fun AppearanceSheet(
+    graph: com.wisp.app.AppGraph,
+    settings: AppSettings,
+    controller: SheetController,
+) {
+    val c = LocalWispColors.current
+    val scope = rememberCoroutineScope()
+    val liveSettings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = settings)
+    val themes = listOf(null to "跟随系统", false to "浅色", true to "深色")
+    val swatchMap = mapOf(
+        AppSettings.ACCENT_BLUE to Color(0xFF0A66E6),
+        AppSettings.ACCENT_CYAN to Color(0xFF0891B2),
+        AppSettings.ACCENT_SLATE to Color(0xFF334155),
+        AppSettings.ACCENT_AMBER to Color(0xFFD97706),
+    )
+
+    SheetHeader(title = "外观与布局", controller = controller)
+
+    WispSegment(
+        options = themes.map { it.second },
+        selectedIndex = themes.indexOfFirst { it.first == liveSettings.darkTheme }.coerceAtLeast(0),
+        onSelect = { idx ->
+            val target = themes[idx].first
+            if (target != liveSettings.darkTheme) scope.launch { graph.settingsStore.setDarkTheme(target) }
+        },
+        modifier = Modifier.padding(bottom = 14.dp),
+    )
+
+    com.wisp.app.ui.GroupTitle("强调色", top = 0.dp, bottom = 6.dp)
+    SheetPanel {
+        AppSettings.ACCENT_THEMES.forEachIndexed { i, (key, label) ->
+            if (i > 0) InsetDivider(16.dp)
+            SheetRow(
+                title = label,
+                checked = liveSettings.accentTheme == key,
+                leading = {
+                    Box(
+                        Modifier
+                            .size(16.dp)
+                            .clip(androidx.compose.foundation.shape.CircleShape)
+                            .background(swatchMap[key] ?: c.accent),
+                    )
+                },
+                onClick = {
+                    if (liveSettings.accentTheme != key) {
+                        scope.launch { graph.settingsStore.setAccentTheme(key) }
+                    }
+                },
+            )
+        }
+    }
+
+    com.wisp.app.ui.GroupTitle("首页卡片显示", top = 14.dp, bottom = 6.dp)
+    val cards = listOf(
+        AppSettings.CARD_USAGE to "今日用量",
+        AppSettings.CARD_CONNECTIVITY to "连通性测试",
+        AppSettings.CARD_PROFILE to "当前配置与套餐",
+        AppSettings.CARD_PINNED_SERVICES to "首页快捷服务",
+        AppSettings.CARD_LAST_SESSION to "上次连接记录",
+    )
+    SheetPanel {
+        cards.forEachIndexed { idx, (key, label) ->
+            if (idx > 0) InsetDivider(16.dp)
+            val visible = key !in liveSettings.hiddenDashboardCards
+            ToggleRow(
+                title = label,
+                checked = visible,
+                onChange = { show ->
+                    val next = if (show) liveSettings.hiddenDashboardCards - key
+                    else liveSettings.hiddenDashboardCards + key
+                    scope.launch { graph.settingsStore.setHiddenDashboardCards(next) }
+                },
+            )
+        }
+    }
+
+    com.wisp.app.ui.GroupTitle("代理列表视图", top = 14.dp, bottom = 6.dp)
+    SheetPanel {
+        ToggleRow(
+            title = "默认紧凑列表",
+            subtitle = "单行高密度展示节点与延迟，关闭则使用双列卡片",
+            checked = liveSettings.compactNodeList,
+            onChange = { on -> scope.launch { graph.settingsStore.setCompactNodeList(on) } },
+        )
     }
 }
 
@@ -377,6 +460,23 @@ private fun NetworkRuntimeScreen(
                 },
             )
             InsetDivider(16.dp)
+            val tunSummary = buildString {
+                append(settings.tunStack.uppercase())
+                append("  MTU ")
+                append(settings.tunMtu)
+                if (!settings.ipv6Enabled) append("  仅 IPv4")
+            }
+            WispRow(
+                title = "内核与 TUN",
+                subtitle = "协议栈、MTU 与 IPv6 策略",
+                value = tunSummary,
+                onClick = {
+                    sheets.open(SheetSpec("settings-engine") { ctl ->
+                        EngineTuningSheet(graph = graph, settings = settings, controller = ctl)
+                    })
+                },
+            )
+            InsetDivider(16.dp)
             WispRow(
                 title = "本地 Host 映射",
                 value = if (settings.customHosts.isEmpty()) "未配置" else "${settings.customHosts.size} 条",
@@ -413,6 +513,130 @@ private fun NetworkRuntimeScreen(
             )
         }
     }
+}
+
+/** TUN stack, MTU and IPv6 kernel tuning sheet (v2.0.0). */
+@Composable
+private fun EngineTuningSheet(
+    graph: com.wisp.app.AppGraph,
+    settings: AppSettings,
+    controller: SheetController,
+) {
+    val c = LocalWispColors.current
+    val scope = rememberCoroutineScope()
+    val state by graph.controller.state.collectAsStateWithLifecycle()
+    val connected = state.phase == com.wisp.app.service.ConnPhase.CONNECTED
+    var saving by remember { mutableStateOf(false) }
+    var tunStack by remember(settings.tunStack) { mutableStateOf(settings.tunStack) }
+    var mtuText by remember(settings.tunMtu) { mutableStateOf(settings.tunMtu.toString()) }
+    var ipv6Enabled by remember(settings.ipv6Enabled) { mutableStateOf(settings.ipv6Enabled) }
+    var fakeIpV6 by remember(settings.fakeIpV6) { mutableStateOf(settings.fakeIpV6) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    val stacks = listOf(
+        com.wisp.core.compile.EffectiveSettings.TUN_STACK_GVISOR to "gVisor",
+        com.wisp.core.compile.EffectiveSettings.TUN_STACK_MIXED to "Mixed",
+        com.wisp.core.compile.EffectiveSettings.TUN_STACK_SYSTEM to "System",
+    )
+
+    SheetHeader(title = "内核与 TUN", subtitle = "调整 sing-box 虚拟网卡与双栈参数", controller = controller)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
+        Text("TUN 协议栈", style = WispType.label, color = c.mid)
+        Spacer(Modifier.height(8.dp))
+        WispSegment(
+            options = stacks.map { it.second },
+            selectedIndex = stacks.indexOfFirst { it.first == tunStack }.coerceAtLeast(0),
+            onSelect = { tunStack = stacks[it].first; error = null },
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            when (tunStack) {
+                com.wisp.core.compile.EffectiveSettings.TUN_STACK_MIXED -> "TCP 走系统栈、UDP 走 gVisor，高吞吐且兼容性均衡"
+                com.wisp.core.compile.EffectiveSettings.TUN_STACK_SYSTEM -> "系统原生协议栈，极低 CPU 占用，依赖设备内核兼容"
+                else -> "纯用户态 gVisor 栈，跨机型兼容性最稳健"
+            },
+            style = WispType.caption,
+            color = c.mid,
+        )
+        Spacer(Modifier.height(14.dp))
+        WispTextField(
+            value = mtuText,
+            onValueChange = { v -> mtuText = v.filter { it.isDigit() }.take(4); error = null },
+            label = "TUN MTU",
+            placeholder = "默认 1500，范围 1280–9000",
+        )
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+        ) {
+            listOf(1280, 1500, 4064, 9000).forEach { preset ->
+                com.wisp.app.ui.ChoiceChip(
+                    text = preset.toString(),
+                    selected = mtuText.toIntOrNull() == preset,
+                    onClick = { mtuText = preset.toString(); error = null },
+                )
+            }
+        }
+    }
+
+    Spacer(Modifier.height(14.dp))
+    SheetPanel {
+        ToggleRow(
+            title = "IPv6 流量支持",
+            subtitle = "关闭后将强制仅使用 IPv4 解析与路由，排查双栈故障时推荐关闭",
+            checked = ipv6Enabled,
+            onChange = { on ->
+                ipv6Enabled = on
+                if (!on) fakeIpV6 = false
+            },
+        )
+        if (ipv6Enabled) {
+            InsetDivider(16.dp)
+            ToggleRow(
+                title = "Fake-IP IPv6",
+                subtitle = "开启 Fake-IP 时一并分配 fc00::/18 虚拟 IPv6 地址",
+                checked = fakeIpV6,
+                onChange = { fakeIpV6 = it },
+            )
+        }
+    }
+
+    error?.let { msg ->
+        Text(msg, style = WispType.caption, color = c.warn, modifier = Modifier.padding(start = 4.dp, top = 8.dp))
+    }
+
+    val mtuVal = mtuText.toIntOrNull()
+    val changed = tunStack != settings.tunStack || mtuVal != settings.tunMtu ||
+        ipv6Enabled != settings.ipv6Enabled || fakeIpV6 != settings.fakeIpV6
+    if (changed) {
+        PrimaryButton(
+            text = if (connected) "保存并重载" else "保存",
+            busy = saving,
+            onClick = {
+                if (mtuVal == null || mtuVal !in 1280..9000) {
+                    error = "MTU 需在 1280 到 9000 之间"
+                    return@PrimaryButton
+                }
+                saving = true
+                error = null
+                scope.launch {
+                    val failure = graph.controller.saveNetworkSettings {
+                        it.copy(
+                            tunStack = tunStack,
+                            tunMtu = mtuVal,
+                            ipv6Enabled = ipv6Enabled,
+                            fakeIpV6 = ipv6Enabled && fakeIpV6,
+                        )
+                    }
+                    saving = false
+                    if (failure == null) controller.close() else error = failure
+                }
+            },
+            modifier = Modifier.padding(top = 14.dp),
+        )
+    }
+    SheetHint("更改 TUN 参数后若已连接将自动平滑重载")
 }
 
 /** DNS 解析 sheet. Empty field inherits the current profile's value. */
@@ -455,7 +679,7 @@ private fun DnsSheet(
             value = dnsDirect,
             onValueChange = { dnsDirect = it; fieldError = null },
             label = "直连 DNS",
-            placeholder = "留空跟随配置，如 223.5.5.5",
+            placeholder = "留空跟随配置，如 223.5.5.5、https:// 或 tls://",
         )
         Spacer(Modifier.height(6.dp))
         Row(
@@ -521,8 +745,8 @@ private fun DnsSheet(
         onClick = {
             val direct = dnsDirect.trim()
             val remote = dnsRemote.trim()
-            if (direct.isNotEmpty() && !NetUtil.isIpv4(direct)) {
-                fieldError = "直连 DNS 需为 IPv4 地址或留空"
+            if (direct.isNotEmpty() && !NetUtil.isValidDirectDns(direct)) {
+                fieldError = "直连 DNS 需为 IPv4、DoH (https://) 或 DoT (tls://) 地址"
                 errorIsDirect = true
                 return@PrimaryButton
             }

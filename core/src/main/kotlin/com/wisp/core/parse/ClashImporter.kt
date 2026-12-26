@@ -31,13 +31,15 @@ object ClashImporter {
     data class ProviderRef(val name: String, val url: String)
 
     private val knownProxyKeys = setOf(
-        "name", "type", "server", "port", "cipher", "username", "password", "uuid", "alterId", "alterid", "flow",
+        "name", "type", "server", "port", "ports", "hop-interval", "cipher", "username", "password", "uuid", "alterId", "alterid", "flow",
         "tls", "sni", "servername", "skip-cert-verify", "alpn", "client-fingerprint", "fingerprint",
-        "reality-opts", "network", "ws-opts", "grpc-opts", "h2-opts", "http-opts",
+        "reality-opts", "network", "ws-opts", "grpc-opts", "h2-opts", "http-opts", "httpupgrade-opts",
         "plugin", "plugin-opts", "obfs", "obfs-password", "up", "down",
         "congestion-controller", "udp-relay-mode", "reduce-rtt", "heartbeat-interval",
         "udp-over-stream", "disable-sni", "udp", "tfo", "smux", "packet-encoding", "ip-version",
-        "ipv6", "public-key", "short-id", "servername", "fingerprint", "ech-opts",
+        "ipv6", "ip", "private-key", "public-key", "pre-shared-key", "preshared-key", "reserved", "mtu", "peers",
+        "idle-session-check-interval", "idle-session-timeout", "min-idle-session",
+        "short-id", "ech-opts", "dialer-proxy",
     )
 
     private fun safeLoadYaml(text: String): Any? {
@@ -124,9 +126,10 @@ object ClashImporter {
         val identities = HashSet<String>()
         val usedNodeIds = HashSet<String>()
         val nameToNode = LinkedHashMap<String, String>()
+        val pendingDialerByNodeId = LinkedHashMap<String, String>()
         var proxyIndex = 0
 
-        fun addNode(node: Node, where: String) {
+        fun addNode(node: Node, where: String, dialerProxy: String? = null) {
             val identity = ParseUtil.nodeIdentity(node)
             if (!identities.add(identity)) {
                 warn(warnings, Codes.W_IMPORT_DUPLICATE, where, "重复节点「${node.name}」已跳过")
@@ -135,6 +138,7 @@ object ClashImporter {
             val id = ParseUtil.newNodeId(node, usedNodeIds, warnings, where)
             val identified = node.copy(id = id)
             nodes += identified
+            if (!dialerProxy.isNullOrBlank()) pendingDialerByNodeId[id] = dialerProxy
             if (nameToNode.containsKey(identified.name)) {
                 warn(warnings, Codes.W_IMPORT_DUPLICATE, where, "节点名称「${identified.name}」重复，同名引用将取首个")
             } else {
@@ -151,7 +155,8 @@ object ClashImporter {
                 warn(warnings, Codes.W_IMPORT_NODE_INVALID, where, "节点条目不是键值映射，已跳过")
                 return@forEach
             }
-            parseProxy(map, where, warnings)?.let { addNode(it, where) }
+            val dialer = asString(map["dialer-proxy"])?.trim()?.takeIf { it.isNotEmpty() }
+            parseProxy(map, where, warnings)?.let { addNode(it, where, dialer) }
         }
 
         // Expand proxy-providers referenced by groups.
@@ -298,6 +303,20 @@ object ClashImporter {
                 pure
             }
             groups[i] = g.copy(members = kept)
+        }
+
+        // Resolve Clash dialer-proxy into sing-box Node.detour after nodes & groups are mapped.
+        if (pendingDialerByNodeId.isNotEmpty()) {
+            for (i in nodes.indices) {
+                val n = nodes[i]
+                val rawDialer = pendingDialerByNodeId[n.id] ?: continue
+                val targetId = nameToNode[rawDialer] ?: groupIds[rawDialer]
+                if (targetId == null || targetId == n.id) {
+                    warn(warnings, Codes.W_IMPORT_FIELD_IGNORED, "proxies.${n.name}", "前置代理「$rawDialer」无效或自环，已忽略 dialer-proxy")
+                } else {
+                    nodes[i] = n.copy(detour = targetId)
+                }
+            }
         }
 
         // Rule providers.
@@ -489,6 +508,9 @@ object ClashImporter {
             } else if (!foundRemote && plain.startsWith("https://", ignoreCase = true) && NetUtil.isValidHttpsUrl(plain)) {
                 remote = plain
                 foundRemote = true
+            } else if (!foundDirect && (plain.startsWith("tls://", ignoreCase = true) && NetUtil.parseTlsDns(plain) != null)) {
+                direct = plain
+                foundDirect = true
             } else if (plain.startsWith("tls://") || plain.startsWith("quic://") || plain.startsWith("dhcp://") || plain == "system" || plain.contains(':')) {
                 warn(warnings, Codes.W_IMPORT_DNS_DEGRADED, "dns.nameserver", "无法无损转换的 DNS 设置「${sanitizeDnsEntry(entry)}」已忽略")
             }
@@ -515,6 +537,8 @@ object ClashImporter {
             "trojan" -> NodeTypes.TROJAN
             "hysteria2", "hy2" -> NodeTypes.HYSTERIA2
             "tuic" -> NodeTypes.TUIC
+            "wireguard", "wg" -> NodeTypes.WIREGUARD
+            "anytls" -> NodeTypes.ANYTLS
             "socks5", "socks" -> NodeTypes.SOCKS
             "http" -> NodeTypes.HTTP
             else -> {
@@ -636,10 +660,65 @@ object ClashImporter {
                     }
                     obfs = Obfs(obfsType, obfsPassword)
                 }
+                val hopPorts = ParseUtil.parsePortHoppingRanges(asString(map["ports"]))
+                val hopInterval = asString(map["hop-interval"])?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+                    if (raw.all(Char::isDigit)) "${raw}s" else raw
+                }
                 params = NodeParams(
                     password = password, obfs = obfs,
                     upMbps = ParseUtil.parseBandwidthMbps(map["up"]),
                     downMbps = ParseUtil.parseBandwidthMbps(map["down"]),
+                    serverPorts = hopPorts,
+                    hopInterval = if (hopPorts != null) hopInterval else null,
+                )
+                run {
+                    val r = parseClashTls(map, type, where, warnings)
+                    if (r === SKIP) return null
+                    tls = r as? TlsConfig
+                }
+            }
+            NodeTypes.WIREGUARD -> {
+                val peer0 = asList(map["peers"])?.firstOrNull()?.let(::asMap)
+                val privateKey = asString(map["private-key"])?.trim().orEmpty()
+                val publicKey = (asString(map["public-key"]) ?: asString(peer0?.get("public-key")))?.trim().orEmpty()
+                val psk = (asString(map["pre-shared-key"]) ?: asString(map["preshared-key"]) ?: asString(peer0?.get("pre-shared-key")))
+                    ?.trim()?.ifEmpty { null }
+                val addrs = buildList {
+                    asString(map["ip"])?.split(',')?.mapNotNull { ParseUtil.normalizeLocalAddress(it) }?.let(::addAll)
+                    asString(map["ipv6"])?.split(',')?.mapNotNull { ParseUtil.normalizeLocalAddress(it) }?.let(::addAll)
+                }.distinct()
+                if (privateKey.isEmpty() || publicKey.isEmpty() || addrs.isEmpty()) {
+                    warn(warnings, Codes.W_IMPORT_NODE_INVALID, where, "WireGuard 缺少私钥、公钥或本地 IP，已跳过")
+                    return null
+                }
+                val reserved = ParseUtil.parseWireGuardReserved(map["reserved"] ?: peer0?.get("reserved"))
+                val mtu = asInt(map["mtu"])?.takeIf { it in 1280..9000 }
+                params = NodeParams(
+                    privateKey = privateKey,
+                    peerPublicKey = publicKey,
+                    preSharedKey = psk,
+                    localAddress = addrs,
+                    reserved = reserved,
+                    mtu = mtu,
+                )
+                tls = null
+            }
+            NodeTypes.ANYTLS -> {
+                val password = asString(map["password"]) ?: ""
+                if (password.isEmpty()) {
+                    warn(warnings, Codes.W_IMPORT_NODE_INVALID, where, "AnyTLS 缺少密码，已跳过")
+                    return null
+                }
+                val checkInt = asString(map["idle-session-check-interval"])?.trim()?.takeIf { it.isNotEmpty() }
+                    ?.let { if (it.all(Char::isDigit)) "${it}s" else it }
+                val timeout = asString(map["idle-session-timeout"])?.trim()?.takeIf { it.isNotEmpty() }
+                    ?.let { if (it.all(Char::isDigit)) "${it}s" else it }
+                val minIdle = asInt(map["min-idle-session"])?.takeIf { it >= 0 }
+                params = NodeParams(
+                    password = password,
+                    idleSessionCheckInterval = checkInt,
+                    idleSessionTimeout = timeout,
+                    minIdleSession = minIdle,
                 )
                 run {
                     val r = parseClashTls(map, type, where, warnings)
@@ -730,7 +809,7 @@ object ClashImporter {
     }
 
     private fun parseClashTls(map: Map<String, Any?>, type: String, where: String, warnings: MutableList<Diagnostic>): Any? {
-        val requiresTls = type in setOf(NodeTypes.TROJAN, NodeTypes.HYSTERIA2, NodeTypes.TUIC)
+        val requiresTls = type in setOf(NodeTypes.TROJAN, NodeTypes.HYSTERIA2, NodeTypes.TUIC, NodeTypes.ANYTLS)
         val tlsField = map["tls"]
         val enabled = when {
             requiresTls -> {
@@ -827,6 +906,18 @@ object ClashImporter {
                 val path = asString(opts["path"])?.trim()?.ifEmpty { null }
                 val hosts = (opts["host"] as? List<*>)?.mapNotNull { it?.toString()?.trim() }?.filter { it.isNotEmpty() }
                 Transport(type = "http", path = path, host = hosts?.joinToString(",")?.ifEmpty { null })
+            }
+            "httpupgrade" -> {
+                val opts = asMap(map["httpupgrade-opts"]) ?: asMap(map["ws-opts"]) ?: emptyMap()
+                val headersRaw = asMap(opts["headers"]) ?: emptyMap()
+                val headers = LinkedHashMap<String, String>()
+                var host: String? = asString(opts["host"])?.trim()?.ifEmpty { null }
+                for ((k, v) in headersRaw) {
+                    val sv = v?.toString() ?: continue
+                    if (k.equals("Host", ignoreCase = true) && host == null) host = sv else headers[k] = sv
+                }
+                val path = asString(opts["path"])?.trim()?.ifEmpty { null } ?: "/"
+                Transport(type = "httpupgrade", path = path, host = host, headers = headers.ifEmpty { null })
             }
             else -> {
                 warn(warnings, Codes.W_IMPORT_NODE_INVALID, where, "不支持的传输类型「$network」，已跳过")

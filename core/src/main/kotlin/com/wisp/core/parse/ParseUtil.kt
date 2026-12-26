@@ -144,7 +144,13 @@ object ParseUtil {
             p.security ?: "", p.flow ?: "", p.plugin ?: "", p.pluginOpts ?: "",
             p.obfs?.let { "${it.type}:${it.password}" } ?: "",
             p.upMbps?.toString() ?: "", p.downMbps?.toString() ?: "",
+            p.serverPorts?.joinToString(",") ?: "", p.hopInterval ?: "",
             p.congestionControl ?: "", p.udpRelayMode ?: "",
+            p.privateKey ?: "", p.peerPublicKey ?: "", p.preSharedKey ?: "",
+            p.localAddress?.joinToString(",") ?: "",
+            p.reserved?.joinToString(",") ?: "", p.mtu?.toString() ?: "",
+            p.idleSessionCheckInterval ?: "", p.idleSessionTimeout ?: "", p.minIdleSession?.toString() ?: "",
+            node.detour ?: "",
             tls?.let { "tls:${it.enabled}:${it.sni ?: ""}:${it.insecure ?: false}:${it.alpn?.joinToString(",") ?: ""}:${it.fingerprint ?: ""}:${it.reality?.let { r -> "${r.publicKey}:${r.shortId ?: ""}" } ?: ""}" } ?: "tls:null",
             t?.let { "tr:${it.type}:${it.path ?: ""}:${it.host ?: ""}:${it.headers?.toSortedMap()?.toString() ?: ""}:${it.serviceName ?: ""}" } ?: "tr:tcp",
         ).joinToString("|")
@@ -192,4 +198,52 @@ object ParseUtil {
     fun normalizeServerHost(host: String): String = host.trim().removePrefix("[").removeSuffix("]")
 
     fun isDomainOnly(host: String): Boolean = !NetUtil.isIp(host)
+
+    /** Normalizes Hysteria2 port-hopping lists (e.g. "20000-30000,40000:45000") into sing-box "start:end" entries. */
+    fun parsePortHoppingRanges(raw: String?): List<String>? {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty()) return null
+        val out = mutableListOf<String>()
+        for (token in text.split(',', ';', '/')) {
+            val s = token.trim()
+            if (s.isEmpty()) continue
+            val normalized = when {
+                ':' in s -> com.wisp.core.policy.CompositeRuleHelper.normalizePortSpec(s)
+                '-' in s -> com.wisp.core.policy.CompositeRuleHelper.normalizePortSpec(s)
+                else -> s.toIntOrNull()?.takeIf { it in 1..65535 }?.let { "$it:$it" }
+            } ?: continue
+            if (':' in normalized) out += normalized
+            else out += "$normalized:$normalized"
+        }
+        return out.distinct().takeIf { it.isNotEmpty() }
+    }
+
+    /** Parses WireGuard reserved field from int list, CSV string, or 3-byte Base64 string. */
+    fun parseWireGuardReserved(raw: Any?): List<Int>? = when (raw) {
+        null -> null
+        is List<*> -> raw.mapNotNull { (it as? Number)?.toInt() ?: it?.toString()?.trim()?.toIntOrNull() }
+            .takeIf { it.size == 3 && it.all { b -> b in 0..255 } }
+        is String -> {
+            val s = raw.trim()
+            when {
+                s.isEmpty() -> null
+                ',' in s -> s.split(',').mapNotNull { it.trim().toIntOrNull() }
+                    .takeIf { it.size == 3 && it.all { b -> b in 0..255 } }
+                else -> decodeBase64Flexible(s)?.takeIf { it.size == 3 }?.map { it.toInt() and 0xFF }
+            }
+        }
+        else -> null
+    }
+
+    /** Normalizes a bare IPv4/IPv6 or CIDR into a valid WireGuard local interface CIDR prefix. */
+    fun normalizeLocalAddress(raw: String): String? {
+        val s = raw.trim().removeSurrounding("[", "]")
+        if (s.isEmpty()) return null
+        return when {
+            NetUtil.isCidr(s, false) || NetUtil.isCidr(s, true) -> s
+            NetUtil.isIpv4(s) -> "$s/32"
+            NetUtil.isIpv6(s) -> "$s/128"
+            else -> null
+        }
+    }
 }

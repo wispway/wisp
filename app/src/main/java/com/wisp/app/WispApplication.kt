@@ -179,6 +179,13 @@ class AppGraph(val app: Application) {
             scope.launch { nodeQualityStore.record(profileId, nodeId, ok, latencyMs) }
         },
     )
+    val orchestration = com.wisp.app.service.OrchestrationStateHolder(
+        scope = scope,
+        repository = repository,
+        policyStore = policyStore,
+        nodeTestStore = nodeTestStore,
+        runState = controller.state,
+    )
     val ready = CompletableDeferred<Unit>()
 
     init {
@@ -211,6 +218,7 @@ class AppGraph(val app: Application) {
                 runCatching { bridge.ensureSetup() }
                     .onFailure { logStore.add(LogStore.LEVEL_WARN, "内核初始化失败：${it.message}") }
                 repository.initialize()
+                orchestration.start()
                 repository.index.value.currentId?.let { policyStore.scopeLegacyServices(it) }
                 runCatching { connectivityTester.start() }
                 // Re-assert existing plans (replaces jobs after boot/app update; cancels disabled ones).

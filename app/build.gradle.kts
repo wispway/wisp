@@ -46,8 +46,8 @@ android {
         applicationId = "com.wisp.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 36
-        versionName = "1.11.0"
+        versionCode = 37
+        versionName = "2.0.0"
     }
 
     if (abiSplits) {
@@ -80,8 +80,12 @@ android {
             if (!abiSplits) {
                 ndk { abiFilters += targetReleaseAbi }
             }
-            isMinifyEnabled = false
-            isShrinkResources = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             signingConfig = if (hasFormalReleaseSigning) {
                 signingConfigs.getByName("release")
             } else {

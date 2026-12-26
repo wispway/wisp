@@ -87,6 +87,10 @@ object SettingsResolver {
             allowLan = settings.allowLan,
             mixedPort = settings.mixedPort,
             customHosts = settings.customHosts,
+            tunStack = settings.tunStack,
+            tunMtu = settings.tunMtu,
+            ipv6Enabled = settings.ipv6Enabled,
+            fakeIpV6 = settings.fakeIpV6,
         )
     }
 

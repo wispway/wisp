@@ -1,7 +1,10 @@
 package com.wisp.core.sync
 
 import com.wisp.core.policy.AdSettings
+import com.wisp.core.policy.CustomGroupDef
 import com.wisp.core.policy.PersonalRule
+import com.wisp.core.policy.ProxyChainDef
+import com.wisp.core.policy.ServicePolicy
 import kotlinx.serialization.Serializable
 import java.security.SecureRandom
 import java.util.Base64
@@ -61,9 +64,13 @@ data class SyncPayload(
     val androidAppPolicies: List<SyncRecord<String>> = emptyList(),
     val windowsAppPolicies: List<SyncRecord<String>> = emptyList(),
     val scenes: List<SyncRecord<SyncSceneRecord>> = emptyList(),
+    /** v2.0.0 backend interface alignment: cross-device orchestration policies (zero credentials). */
+    val customGroups: List<SyncRecord<CustomGroupDef>> = emptyList(),
+    val servicePolicies: List<SyncRecord<ServicePolicy>> = emptyList(),
+    val proxyChains: List<SyncRecord<ProxyChainDef>> = emptyList(),
 ) {
     companion object {
-        const val SCHEMA_VERSION = 1
+        const val SCHEMA_VERSION = 2
     }
 }
 
@@ -146,9 +153,12 @@ object SyncMergeEngine {
         val (androidApps, r3, c3) = mergeRecords(local.androidAppPolicies, remote.androidAppPolicies)
         val (winApps, r4, c4) = mergeRecords(local.windowsAppPolicies, remote.windowsAppPolicies)
         val (scenes, r5, c5) = mergeRecords(local.scenes, remote.scenes)
+        val (customGroups, r6, c6) = mergeRecords(local.customGroups, remote.customGroups)
+        val (servicePolicies, r7, c7) = mergeRecords(local.servicePolicies, remote.servicePolicies)
+        val (proxyChains, r8, c8) = mergeRecords(local.proxyChains, remote.proxyChains)
 
-        val remoteApplied = r1 + r2 + r3 + r4 + r5
-        val conflicts = c1 + c2 + c3 + c4 + c5
+        val remoteApplied = r1 + r2 + r3 + r4 + r5 + r6 + r7 + r8
+        val conflicts = c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8
         val merged = SyncPayload(
             schemaVersion = maxOf(local.schemaVersion, remote.schemaVersion, SyncPayload.SCHEMA_VERSION),
             revision = maxOf(local.revision, remote.revision) + if (remoteApplied > 0 || local != remote) 1L else 0L,
@@ -158,6 +168,9 @@ object SyncMergeEngine {
             androidAppPolicies = androidApps,
             windowsAppPolicies = winApps,
             scenes = scenes,
+            customGroups = customGroups,
+            servicePolicies = servicePolicies,
+            proxyChains = proxyChains,
         )
         val localChanges = countDifferences(merged, remote)
         return SyncMergeResult(
@@ -179,6 +192,12 @@ object SyncMergeEngine {
         count += a.windowsAppPolicies.count { bWin[it.id] != it }
         val bScenes = b.scenes.associateBy { it.id }
         count += a.scenes.count { bScenes[it.id] != it }
+        val bGroups = b.customGroups.associateBy { it.id }
+        count += a.customGroups.count { bGroups[it.id] != it }
+        val bServices = b.servicePolicies.associateBy { it.id }
+        count += a.servicePolicies.count { bServices[it.id] != it }
+        val bChains = b.proxyChains.associateBy { it.id }
+        count += a.proxyChains.count { bChains[it.id] != it }
         return count
     }
 }

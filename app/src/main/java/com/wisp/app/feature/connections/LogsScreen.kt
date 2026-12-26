@@ -47,7 +47,16 @@ import kotlinx.coroutines.launch
 /** Virtualized logs page using [WispLazyPage] so up to 2,000 log lines scroll effortlessly. */
 @Composable
 internal fun LogsScreen(graph: AppGraph, onBack: () -> Unit) {
-    val c = LocalWispColors.current
+    WispLazyPage(
+        title = "日志",
+        onBack = onBack,
+    ) {
+        inlineLogsContent(graph = graph)
+    }
+}
+
+@Composable
+internal fun rememberLogsHostState(graph: AppGraph): LogsHostState {
     val logs by graph.logStore.lines.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -76,75 +85,6 @@ internal fun LogsScreen(graph: AppGraph, onBack: () -> Unit) {
         }.asReversed()
     }
 
-    WispLazyPage(
-        title = "日志",
-        onBack = onBack,
-    ) {
-        item(key = "log-controls") {
-            logError?.let { msg ->
-                Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 8.dp)) {
-                    IssueRow(text = msg, actionLabel = "知道了", onAction = { logError = null })
-                }
-            }
-            WispSearchField(
-                value = keyword,
-                onValueChange = { keyword = it },
-                placeholder = "按关键词筛选日志",
-                modifier = Modifier.padding(bottom = 8.dp),
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val filters = listOf<Pair<String, Int?>>(
-                    "全部" to null,
-                    "常规" to LogStore.LEVEL_INFO,
-                    "警告" to LogStore.LEVEL_WARN,
-                    "错误" to LogStore.LEVEL_ERROR,
-                )
-                filters.forEach { (label, value) ->
-                    ChoiceChip(
-                        text = label,
-                        selected = levelFilter == value,
-                        onClick = { levelFilter = value },
-                    )
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RowAction("清空", { graph.controller.clearLogs() }, enabled = logs.isNotEmpty())
-                Spacer(Modifier.weight(1f))
-                RowAction("保存文本", { privacyAction = "save" }, enabled = filteredReversed.isNotEmpty())
-                Spacer(Modifier.width(16.dp))
-                RowAction("分享", { privacyAction = "share" }, enabled = filteredReversed.isNotEmpty())
-            }
-            Text(
-                "${filteredReversed.size} 条 · 最新在前",
-                style = WispType.caption,
-                color = c.mid,
-                modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
-            )
-        }
-
-        if (filteredReversed.isEmpty()) {
-            item(key = "log-empty") {
-                HintText(if (logs.isEmpty()) "暂无日志" else "没有匹配的日志")
-            }
-        } else {
-            val totalFiltered = filteredReversed.size
-            itemsIndexed(
-                filteredReversed,
-                key = { idx, line -> "${line.timestampMs}-${totalFiltered - idx}-${line.message.hashCode()}" },
-            ) { i, line ->
-                GroupedCardRow(index = i, count = totalFiltered, dividerStart = 14.dp) {
-                    LogRow(line)
-                }
-            }
-        }
-    }
-
     privacyAction?.let { action ->
         WispAlert(
             title = "隐私提示",
@@ -165,6 +105,108 @@ internal fun LogsScreen(graph: AppGraph, onBack: () -> Unit) {
             },
             onDismiss = { privacyAction = null },
         )
+    }
+
+    return LogsHostState(
+        logsCount = logs.size,
+        filteredReversed = filteredReversed,
+        levelFilter = levelFilter,
+        keyword = keyword,
+        logError = logError,
+        onLevelFilter = { levelFilter = it },
+        onKeyword = { keyword = it },
+        onClearError = { logError = null },
+        onClearLogs = { graph.controller.clearLogs() },
+        onRequestSave = { privacyAction = "save" },
+        onRequestShare = { privacyAction = "share" },
+    )
+}
+
+internal class LogsHostState(
+    val logsCount: Int,
+    val filteredReversed: List<LogLine>,
+    val levelFilter: Int?,
+    val keyword: String,
+    val logError: String?,
+    val onLevelFilter: (Int?) -> Unit,
+    val onKeyword: (String) -> Unit,
+    val onClearError: () -> Unit,
+    val onClearLogs: () -> Unit,
+    val onRequestSave: () -> Unit,
+    val onRequestShare: () -> Unit,
+)
+
+internal fun androidx.compose.foundation.lazy.LazyListScope.inlineLogsItems(state: LogsHostState) {
+    item(key = "log-controls") {
+        val c = LocalWispColors.current
+        state.logError?.let { msg ->
+            Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 8.dp)) {
+                IssueRow(text = msg, actionLabel = "知道了", onAction = state.onClearError)
+            }
+        }
+        WispSearchField(
+            value = state.keyword,
+            onValueChange = state.onKeyword,
+            placeholder = "按关键词筛选日志",
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val filters = listOf<Pair<String, Int?>>(
+                "全部" to null,
+                "常规" to LogStore.LEVEL_INFO,
+                "警告" to LogStore.LEVEL_WARN,
+                "错误" to LogStore.LEVEL_ERROR,
+            )
+            filters.forEach { (label, value) ->
+                ChoiceChip(
+                    text = label,
+                    selected = state.levelFilter == value,
+                    onClick = { state.onLevelFilter(value) },
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RowAction("清空", state.onClearLogs, enabled = state.logsCount > 0)
+            Spacer(Modifier.weight(1f))
+            RowAction("保存文本", state.onRequestSave, enabled = state.filteredReversed.isNotEmpty())
+            Spacer(Modifier.width(16.dp))
+            RowAction("分享", state.onRequestShare, enabled = state.filteredReversed.isNotEmpty())
+        }
+        Text(
+            "${state.filteredReversed.size} 条 · 最新在前",
+            style = WispType.caption,
+            color = c.mid,
+            modifier = Modifier.padding(start = 4.dp, bottom = 8.dp),
+        )
+    }
+
+    if (state.filteredReversed.isEmpty()) {
+        item(key = "log-empty") {
+            HintText(if (state.logsCount == 0) "暂无日志" else "没有匹配的日志")
+        }
+    } else {
+        val totalFiltered = state.filteredReversed.size
+        itemsIndexed(
+            state.filteredReversed,
+            key = { idx, line -> "${line.timestampMs}-${totalFiltered - idx}-${line.message.hashCode()}" },
+        ) { i, line ->
+            GroupedCardRow(index = i, count = totalFiltered, dividerStart = 14.dp) {
+                LogRow(line)
+            }
+        }
+    }
+}
+
+private fun androidx.compose.foundation.lazy.LazyListScope.inlineLogsContent(graph: AppGraph) {
+    item(key = "standalone-logs-redirect") {
+        val c = LocalWispColors.current
+        Text("请在活动页日志分段查看实时日志", style = WispType.label, color = c.mid)
     }
 }
 

@@ -46,7 +46,25 @@ data class EffectiveSettings(
     val mixedPort: Int = 7890,
     /** v1.4.0: static local DNS host overrides (exact domain -> IPv4/IPv6). */
     val customHosts: Map<String, String> = emptyMap(),
-)
+    /** v2.0.0: TUN engine tuning & IPv6 controls (defaults keep legacy behavior & golden tests intact). */
+    val tunStack: String = TUN_STACK_GVISOR,
+    val tunMtu: Int = 1500,
+    val ipv6Enabled: Boolean = true,
+    val fakeIpV6: Boolean = false,
+) {
+    companion object {
+        const val TUN_STACK_GVISOR = "gvisor"
+        const val TUN_STACK_MIXED = "mixed"
+        const val TUN_STACK_SYSTEM = "system"
+        val TUN_STACKS = listOf(TUN_STACK_MIXED, TUN_STACK_GVISOR, TUN_STACK_SYSTEM)
+
+        fun normalizeTunStack(raw: String?): String = when (raw?.trim()?.lowercase()) {
+            TUN_STACK_MIXED -> TUN_STACK_MIXED
+            TUN_STACK_SYSTEM -> TUN_STACK_SYSTEM
+            else -> TUN_STACK_GVISOR
+        }
+    }
+}
 
 /**
  * Snapshot of already verified resources available for one compile.
@@ -57,6 +75,7 @@ data class ResourceSnapshot(
     val geoipFiles: Map<String, ByteArray> = emptyMap(),
     val geositeFiles: Map<String, ByteArray> = emptyMap(),
     val ruleSetContents: Map<String, String> = emptyMap(),
+    val ruleSetBinary: Map<String, ByteArray> = emptyMap(),
     val customRuleSetBinary: Map<String, ByteArray> = emptyMap(),
     val customRuleSetContents: Map<String, String> = emptyMap(),
 )

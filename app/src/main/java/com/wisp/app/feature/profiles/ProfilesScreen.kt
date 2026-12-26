@@ -102,6 +102,7 @@ fun ProfilesScreen(
     pendingImport: ImportKind?,
     onPendingImportConsumed: () -> Unit,
     onOpenHome: () -> Unit,
+    onBack: (() -> Unit)? = null,
     externalImport: IncomingImport? = null,
     onExternalImportConsumed: (Long) -> Unit = {},
 ) {
@@ -418,6 +419,7 @@ fun ProfilesScreen(
 
     WispPage(
         title = "配置",
+        onBack = onBack,
         actions = {
             IconTool(WispIcons.Scan, "扫描二维码", onClick = { startImport(ImportKind.SCAN) })
             IconTool(WispIcons.Plus, "添加配置", onClick = { startImport(ImportKind.ADD) })

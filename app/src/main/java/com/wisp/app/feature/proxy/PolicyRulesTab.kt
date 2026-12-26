@@ -37,11 +37,13 @@ import com.wisp.app.data.AppSettings
 import com.wisp.app.data.SettingsResolver
 import com.wisp.app.service.ConnPhase
 import com.wisp.app.service.RunState
+import com.wisp.app.ui.AppRoute
 import com.wisp.app.ui.ChoiceChip
 import com.wisp.app.ui.GroupTitle
 import com.wisp.app.ui.IconTool
 import com.wisp.app.ui.InsetDivider
 import com.wisp.app.ui.IssueRow
+import com.wisp.app.ui.LocalRouteNavigator
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.Panel
 import com.wisp.app.ui.Pressable
@@ -117,8 +119,10 @@ fun RulesSection(
     sheets: SheetController,
 ) {
     val c = LocalWispColors.current
+    val nav = LocalRouteNavigator.current
     val scope = rememberCoroutineScope()
     val index by graph.repository.index.collectAsStateWithLifecycle()
+    val orch by graph.orchestration.state.collectAsStateWithLifecycle()
     val live = state.phase == ConnPhase.CONNECTED && state.runningProfileId == profileId
     val applied = state.appliedPolicy.takeIf { live }
     val scheme = Scheme.normalize(applied?.scheme ?: state.activeScheme.takeIf { live } ?: index.profiles.firstOrNull { it.id == profileId }?.scheme)
@@ -132,20 +136,10 @@ fun RulesSection(
 
     val attachedRefs = policy.attachedNodes
     val attachedRes = rememberAttachedResolution(graph, profileId, attachedRefs)
-    var previewOrch by remember(profileId, config.id) {
-        mutableStateOf(
-            com.wisp.core.policy.CustomGroupResolution() to com.wisp.core.policy.ProxyChainResolution(),
-        )
-    }
-    LaunchedEffect(profileId, config, policyState.customGroups, policyState.proxyChains, live) {
-        if (!live) {
-            previewOrch = graph.repository.resolveOrchestration(
-                profileId, config, policyState.customGroups, policyState.proxyChains,
-            )
-        }
-    }
-    val effectiveCustomGroups = if (live) state.activeCustomGroups else previewOrch.first
-    val effectiveProxyChains = if (live) state.activeProxyChains else previewOrch.second
+    val effectiveCustomGroups = if (live) state.activeCustomGroups
+    else orch.takeIf { it.profileId == profileId }?.customGroups ?: com.wisp.core.policy.CustomGroupResolution()
+    val effectiveProxyChains = if (live) state.activeProxyChains
+    else orch.takeIf { it.profileId == profileId }?.proxyChains ?: com.wisp.core.policy.ProxyChainResolution()
     val auditIssues = remember(
         config, policy, globalPolicy, attachedRes, policyState.customGroups, policyState.proxyChains, effectiveProxyChains,
     ) {
@@ -316,7 +310,11 @@ fun RulesSection(
     }
 
     val addRule = {
-        sheets.open(SheetSpec("rule-new-$profileId") { ctl -> PersonalRuleSheet(graph, profileId, config, ctl) })
+        if (nav != null) {
+            nav.push(AppRoute.RuleEditor(profileId))
+        } else {
+            sheets.open(SheetSpec("rule-new-$profileId") { ctl -> PersonalRuleSheet(graph, profileId, config, ctl) })
+        }
     }
     val openManage = {
         sheets.open(SheetSpec("rule-manage-$profileId") { ctl -> RuleManageSheet(graph, profileId, config, ctl) })
@@ -400,16 +398,20 @@ fun RulesSection(
                                     .weight(1f)
                                     .heightIn(min = WispRowMinHeight)
                                     .rowPressFeedback(onClick = {
-                                        sheets.open(SheetSpec("rule-edit-${ruleScope.name}-${rule.id}") { ctl ->
-                                            PersonalRuleSheet(
-                                                graph = graph,
-                                                profileId = profileId,
-                                                config = config,
-                                                controller = ctl,
-                                                existingId = rule.id,
-                                                existingScope = ruleScope,
-                                            )
-                                        })
+                                        if (nav != null) {
+                                            nav.push(AppRoute.RuleEditor(profileId, rule.id, ruleScope))
+                                        } else {
+                                            sheets.open(SheetSpec("rule-edit-${ruleScope.name}-${rule.id}") { ctl ->
+                                                PersonalRuleSheet(
+                                                    graph = graph,
+                                                    profileId = profileId,
+                                                    config = config,
+                                                    controller = ctl,
+                                                    existingId = rule.id,
+                                                    existingScope = ruleScope,
+                                                )
+                                            })
+                                        }
                                     })
                                     .padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -581,6 +583,8 @@ private fun PolicyQueryPanel(
     attachedResolution: com.wisp.core.policy.AttachedNodeResolution = com.wisp.core.policy.AttachedNodeResolution(),
 ) {
     val c = LocalWispColors.current
+    val nav = LocalRouteNavigator.current
+    val orch by graph.orchestration.state.collectAsStateWithLifecycle()
     var query by rememberSaveable(profileId) { mutableStateOf("") }
     var queryApp by rememberSaveable(profileId) { mutableStateOf("") }
     var queryAppLabel by rememberSaveable(profileId) { mutableStateOf("") }
@@ -618,21 +622,10 @@ private fun PolicyQueryPanel(
     val sceneAppOverrides = preview?.sceneAppOverrides.orEmpty()
     val sceneName = if (live) state.activeSceneName else preview?.sceneName
     val attachedRes = if (live) state.activeAttachedNodes else preview?.attachedNodes ?: attachedResolution
-    val customGroupDefs = policyStateForQuery.customGroups
-    val proxyChainDefs = policyStateForQuery.proxyChains
-    var queryOrch by remember(profileId, evalConfig, customGroupDefs, proxyChainDefs, live, state.activeCustomGroups, state.activeProxyChains) {
-        mutableStateOf(
-            if (live) state.activeCustomGroups to state.activeProxyChains
-            else com.wisp.core.policy.CustomGroupResolution() to com.wisp.core.policy.ProxyChainResolution(),
-        )
-    }
-    LaunchedEffect(profileId, evalConfig, customGroupDefs, proxyChainDefs, live) {
-        if (!live) {
-            queryOrch = graph.repository.resolveOrchestration(profileId, evalConfig, customGroupDefs, proxyChainDefs)
-        }
-    }
-    val queryCustomGroups = queryOrch.first
-    val queryProxyChains = queryOrch.second
+    val queryCustomGroups = if (live) state.activeCustomGroups
+    else orch.takeIf { it.profileId == profileId }?.customGroups ?: com.wisp.core.policy.CustomGroupResolution()
+    val queryProxyChains = if (live) state.activeProxyChains
+    else orch.takeIf { it.profileId == profileId }?.proxyChains ?: com.wisp.core.policy.ProxyChainResolution()
     val activeServicePolicies = bindings.activeServicePolicies(profileId)
     val result = remember(
         evalConfig, evalScheme, evalMode, queryPolicy, globalPolicy, ads, customSets, eff, query, queryApp,
@@ -721,22 +714,26 @@ private fun PolicyQueryPanel(
                         text = "实测该网站",
                         onClick = {
                             val hostToTest = query.trim()
-                            sheets.open(SheetSpec("site-diag-$profileId-$hostToTest") { ctl ->
-                                com.wisp.app.feature.settings.SiteDiagnosisSheet(
-                                    graph = graph,
-                                    profileId = profileId,
-                                    initialHost = hostToTest,
-                                    appPackage = queryApp.ifEmpty { null },
-                                    controller = ctl,
-                                    onSwitchNode = if (evalConfig.nodes.size > 1) {
-                                        {
-                                            sheets.open(SheetSpec("default-proxy") { pickCtl ->
-                                                DefaultProxyPicker(graph, profileId, pickCtl)
-                                            })
-                                        }
-                                    } else null,
-                                )
-                            })
+                            if (nav != null) {
+                                nav.push(AppRoute.SiteDiagnosis(profileId, hostToTest, queryApp.ifEmpty { null }))
+                            } else {
+                                sheets.open(SheetSpec("site-diag-$profileId-$hostToTest") { ctl ->
+                                    com.wisp.app.feature.settings.SiteDiagnosisSheet(
+                                        graph = graph,
+                                        profileId = profileId,
+                                        initialHost = hostToTest,
+                                        appPackage = queryApp.ifEmpty { null },
+                                        controller = ctl,
+                                        onSwitchNode = if (evalConfig.nodes.size > 1) {
+                                            {
+                                                sheets.open(SheetSpec("default-proxy") { pickCtl ->
+                                                    DefaultProxyPicker(graph, profileId, pickCtl)
+                                                })
+                                            }
+                                        } else null,
+                                    )
+                                })
+                            }
                         },
                     )
                 }

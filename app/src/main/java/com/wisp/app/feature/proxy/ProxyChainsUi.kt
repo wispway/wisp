@@ -40,10 +40,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wisp.app.AppGraph
 import com.wisp.app.service.ConnPhase
 import com.wisp.app.service.RunState
+import com.wisp.app.ui.AppRoute
 import com.wisp.app.ui.GroupTitle
 import com.wisp.app.ui.IconTool
 import com.wisp.app.ui.InsetDivider
 import com.wisp.app.ui.LaterButton
+import com.wisp.app.ui.LocalRouteNavigator
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.Panel
 import com.wisp.app.ui.PrimaryButton
@@ -96,9 +98,10 @@ internal fun ProxyChainsSection(
 ) {
     val c = LocalWispColors.current
     val scope = rememberCoroutineScope()
+    val nav = LocalRouteNavigator.current
     val policyState by graph.policyStore.state.collectAsStateWithLifecycle()
     val index by graph.repository.index.collectAsStateWithLifecycle()
-    val testState by graph.nodeTestStore.state.collectAsStateWithLifecycle()
+    val orch by graph.orchestration.state.collectAsStateWithLifecycle()
 
     val chainDefs = remember(policyState.proxyChains) {
         policyState.proxyChains.sortedWith(compareBy<ProxyChainDef> { it.order }.thenBy { it.name })
@@ -109,20 +112,24 @@ internal fun ProxyChainsSection(
     if (chainDefs.isEmpty() && totalNodes < 2 && policyState.customGroups.isEmpty()) return
 
     val connected = state.phase == ConnPhase.CONNECTED && state.runningProfileId == config.id
-    var previewOrch by remember(config.id) {
-        mutableStateOf(CustomGroupResolution() to ProxyChainResolution())
-    }
-    LaunchedEffect(config, policyState.customGroups, chainDefs, index, testState, connected) {
-        if (!connected) {
-            previewOrch = graph.repository.resolveOrchestration(config.id, config, policyState.customGroups, chainDefs)
-        }
-    }
-    val customGroupsRes = if (connected) state.activeCustomGroups else previewOrch.first
-    val chainsRes = if (connected) state.activeProxyChains else previewOrch.second
+    val customGroupsRes = if (connected) state.activeCustomGroups
+    else orch.takeIf { it.profileId == config.id }?.customGroups ?: CustomGroupResolution()
+    val chainsRes = if (connected) state.activeProxyChains
+    else orch.takeIf { it.profileId == config.id }?.proxyChains ?: ProxyChainResolution()
     val kernelSelected = remember(state.groups) { state.groups.associate { it.tag to it.selected } }
     var expandedId by rememberSaveable(config.id) { mutableStateOf<String?>(null) }
     var probingChainId by remember { mutableStateOf<String?>(null) }
     var probeFeedback by remember(config.id, connected) { mutableStateOf<Map<String, String>>(emptyMap()) }
+
+    fun openEditor(def: ProxyChainDef?) {
+        if (nav != null) {
+            nav.push(AppRoute.ProxyChainEditor(def?.id))
+        } else {
+            sheets.open(SheetSpec(if (def == null) "proxy-chain-new" else "proxy-chain-edit-${def.id}") { ctl ->
+                ProxyChainEditorSheet(graph = graph, hostConfig = config, existing = def, controller = ctl)
+            })
+        }
+    }
 
     Row(
         modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 6.dp),
@@ -132,11 +139,7 @@ internal fun ProxyChainsSection(
         GroupTitle("链式代理", top = 0.dp, bottom = 0.dp)
         RowAction(
             text = "新建链路",
-            onClick = {
-                sheets.open(SheetSpec("proxy-chain-new") { ctl ->
-                    ProxyChainEditorSheet(graph = graph, hostConfig = config, existing = null, controller = ctl)
-                })
-            },
+            onClick = { openEditor(null) },
         )
     }
 
@@ -145,11 +148,7 @@ internal fun ProxyChainsSection(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .rowPressFeedback(onClick = {
-                        sheets.open(SheetSpec("proxy-chain-new") { ctl ->
-                            ProxyChainEditorSheet(graph = graph, hostConfig = config, existing = null, controller = ctl)
-                        })
-                    })
+                    .rowPressFeedback(onClick = { openEditor(null) })
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -218,11 +217,7 @@ internal fun ProxyChainsSection(
                         IconTool(
                             WispIcons.Edit,
                             "编辑 ${def.name}",
-                            onClick = {
-                                sheets.open(SheetSpec("proxy-chain-edit-${def.id}") { ctl ->
-                                    ProxyChainEditorSheet(graph = graph, hostConfig = config, existing = def, controller = ctl)
-                                })
-                            },
+                            onClick = { openEditor(def) },
                             tint = c.mid,
                         )
                     }

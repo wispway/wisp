@@ -63,8 +63,21 @@ data class NodeParams(
     val obfs: Obfs? = null,
     @SerialName("up_mbps") val upMbps: Int? = null,
     @SerialName("down_mbps") val downMbps: Int? = null,
+    @SerialName("server_ports") val serverPorts: List<String>? = null,
+    @SerialName("hop_interval") val hopInterval: String? = null,
     @SerialName("congestion_control") val congestionControl: String? = null,
     @SerialName("udp_relay_mode") val udpRelayMode: String? = null,
+    // WireGuard parameters (v2.0.0)
+    @SerialName("private_key") val privateKey: String? = null,
+    @SerialName("peer_public_key") val peerPublicKey: String? = null,
+    @SerialName("pre_shared_key") val preSharedKey: String? = null,
+    @SerialName("local_address") val localAddress: List<String>? = null,
+    val reserved: List<Int>? = null,
+    val mtu: Int? = null,
+    // AnyTLS parameters (v2.0.0)
+    @SerialName("idle_session_check_interval") val idleSessionCheckInterval: String? = null,
+    @SerialName("idle_session_timeout") val idleSessionTimeout: String? = null,
+    @SerialName("min_idle_session") val minIdleSession: Int? = null,
 )
 
 @Serializable
@@ -131,6 +144,8 @@ data class RuleSet(
         const val BEHAVIOR_CLASSICAL = "classical"
         const val FORMAT_YAML = "yaml"
         const val FORMAT_TEXT = "text"
+        const val FORMAT_SRS = "srs"
+        const val FORMAT_JSON = "json"
     }
 }
 
@@ -177,9 +192,11 @@ object NodeTypes {
     const val TROJAN = "trojan"
     const val HYSTERIA2 = "hysteria2"
     const val TUIC = "tuic"
+    const val WIREGUARD = "wireguard"
+    const val ANYTLS = "anytls"
     const val SOCKS = "socks"
     const val HTTP = "http"
-    val ALL = setOf(SHADOWSOCKS, VMESS, VLESS, TROJAN, HYSTERIA2, TUIC, SOCKS, HTTP)
+    val ALL = setOf(SHADOWSOCKS, VMESS, VLESS, TROJAN, HYSTERIA2, TUIC, WIREGUARD, ANYTLS, SOCKS, HTTP)
 }
 
 /** Reserved IDs for auto-generated groups. */

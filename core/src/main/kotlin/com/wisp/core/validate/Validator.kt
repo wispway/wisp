@@ -72,12 +72,35 @@ object Validator {
                     if (p.password.isNullOrBlank()) err(Codes.E_VALIDATE_002, where, "缺少密码")
                     p.obfs?.let { if (it.type.isBlank() || it.password.isBlank()) err(Codes.E_VALIDATE_002, where, "混淆参数不完整") }
                     if ((p.upMbps ?: 0) < 0 || (p.downMbps ?: 0) < 0) err(Codes.E_VALIDATE_002, where, "带宽值无效")
+                    p.serverPorts?.forEach { spec ->
+                        if (com.wisp.core.policy.CompositeRuleHelper.parsePortRange(spec) == null) {
+                            err(Codes.E_VALIDATE_002, where, "Hysteria2 端口范围无效：$spec")
+                        }
+                    }
                     if (node.tls?.reality != null) err(Codes.E_VALIDATE_002, where, "Reality 仅支持 VLESS")
                 }
                 NodeTypes.TUIC -> {
                     if (p.uuid.isNullOrBlank() || !NetUtil.isUuid(p.uuid)) err(Codes.E_VALIDATE_002, where, "UUID 无效")
                     if (p.password.isNullOrBlank()) err(Codes.E_VALIDATE_002, where, "缺少密码")
                     if (node.tls?.reality != null) err(Codes.E_VALIDATE_002, where, "Reality 仅支持 VLESS")
+                }
+                NodeTypes.WIREGUARD -> {
+                    if (p.privateKey.isNullOrBlank()) err(Codes.E_VALIDATE_002, where, "WireGuard 缺少私钥")
+                    if (p.peerPublicKey.isNullOrBlank()) err(Codes.E_VALIDATE_002, where, "WireGuard 缺少对端公钥")
+                    val addrs = p.localAddress.orEmpty()
+                    if (addrs.isEmpty() || addrs.any { !NetUtil.isCidr(it, false) && !NetUtil.isCidr(it, true) }) {
+                        err(Codes.E_VALIDATE_002, where, "WireGuard 本地接口地址无效")
+                    }
+                    p.reserved?.let { r ->
+                        if (r.size != 3 || r.any { it !in 0..255 }) err(Codes.E_VALIDATE_002, where, "WireGuard reserved 需为 3 个 0～255 字节")
+                    }
+                    p.mtu?.let { m -> if (m !in 1280..9000) err(Codes.E_VALIDATE_002, where, "WireGuard MTU 需在 1280～9000") }
+                    if (node.tls?.enabled == true) err(Codes.E_VALIDATE_002, where, "WireGuard 不使用 TLS")
+                }
+                NodeTypes.ANYTLS -> {
+                    if (p.password.isNullOrBlank()) err(Codes.E_VALIDATE_002, where, "AnyTLS 缺少密码")
+                    if (node.tls?.reality != null) err(Codes.E_VALIDATE_002, where, "Reality 仅支持 VLESS")
+                    if ((p.minIdleSession ?: 0) < 0) err(Codes.E_VALIDATE_002, where, "min_idle_session 无效")
                 }
                 NodeTypes.SOCKS -> {
                     if (node.tls?.enabled == true) err(Codes.E_VALIDATE_002, where, "SOCKS 不支持 TLS")
@@ -87,7 +110,7 @@ object Validator {
                 }
             }
             node.tls?.let { tls ->
-                if (node.type in setOf(NodeTypes.TROJAN, NodeTypes.HYSTERIA2, NodeTypes.TUIC) && !tls.enabled) {
+                if (node.type in setOf(NodeTypes.TROJAN, NodeTypes.HYSTERIA2, NodeTypes.TUIC, NodeTypes.ANYTLS) && !tls.enabled) {
                     err(Codes.E_VALIDATE_002, where, "该协议必须启用 TLS")
                 }
                 tls.sni?.let { if (it.isBlank() || it.any { c -> c.isWhitespace() }) err(Codes.E_VALIDATE_002, where, "SNI 无效") }
@@ -99,7 +122,7 @@ object Validator {
                 if (node.type !in setOf(NodeTypes.VMESS, NodeTypes.VLESS, NodeTypes.TROJAN)) {
                     err(Codes.E_VALIDATE_002, where, "该协议不支持自定义传输")
                 }
-                if (tr.type !in setOf("tcp", "ws", "grpc", "http")) err(Codes.E_VALIDATE_002, where, "不支持的传输类型")
+                if (tr.type !in setOf("tcp", "ws", "grpc", "http", "httpupgrade")) err(Codes.E_VALIDATE_002, where, "不支持的传输类型")
             }
         }
 
@@ -163,7 +186,7 @@ object Validator {
             if (rs.behavior !in setOf(RuleSet.BEHAVIOR_DOMAIN, RuleSet.BEHAVIOR_IPCIDR, RuleSet.BEHAVIOR_CLASSICAL)) {
                 err(Codes.E_VALIDATE_006, where, "不支持的规则集行为")
             }
-            if (rs.format !in setOf(RuleSet.FORMAT_YAML, RuleSet.FORMAT_TEXT)) err(Codes.E_VALIDATE_006, where, "不支持的规则集格式")
+            if (rs.format !in setOf(RuleSet.FORMAT_YAML, RuleSet.FORMAT_TEXT, RuleSet.FORMAT_SRS, RuleSet.FORMAT_JSON)) err(Codes.E_VALIDATE_006, where, "不支持的规则集格式")
             if (!rs.url.startsWith("http://") && !rs.url.startsWith("https://")) err(Codes.E_VALIDATE_006, where, "规则集地址无效")
         }
 
@@ -224,7 +247,7 @@ object Validator {
         }
 
         // E-VALIDATE-007: DNS.
-        if (!NetUtil.isIpv4(config.dns.directDns)) err(Codes.E_VALIDATE_007, "dns.direct_dns", "直连 DNS 需为 IPv4 地址")
+        if (!NetUtil.isValidDirectDns(config.dns.directDns)) err(Codes.E_VALIDATE_007, "dns.direct_dns", "直连 DNS 需为 IPv4、DoH 或 DoT 地址")
         if (!NetUtil.isValidHttpsUrl(config.dns.remoteDoh)) err(Codes.E_VALIDATE_007, "dns.remote_doh", "远程 DoH 需为 HTTPS 地址")
 
         return errors

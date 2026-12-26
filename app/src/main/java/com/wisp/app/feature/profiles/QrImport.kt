@@ -156,7 +156,7 @@ internal sealed interface PreviewPlan {
 /** Pure classification of scanned, picked, pasted or shared text; JVM testable without Android UI. */
 internal object ImportRecognizer {
     private val httpUrl = Regex("""^https?://[^\s]+$""", RegexOption.IGNORE_CASE)
-    private val shareScheme = Regex("""^(vmess|vless|trojan|ss|hysteria2|hy2|tuic|socks|socks5|socks5h)://""", RegexOption.IGNORE_CASE)
+    private val shareScheme = Regex("""^(vmess|vless|trojan|ss|hysteria2|hy2|tuic|anytls|wireguard|wg|socks|socks5|socks5h)://""", RegexOption.IGNORE_CASE)
 
     fun plan(sourceTitle: String, raw: String, name: String? = null, preferSubscription: Boolean = false): PreviewPlan {
         val text = raw.trim().removePrefix("\uFEFF").trim()

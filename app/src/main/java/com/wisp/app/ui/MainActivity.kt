@@ -34,7 +34,7 @@ class MainActivity : ComponentActivity() {
             val graph = (application as WispApplication).graph
             val settings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = null)
             val dark = settings?.darkTheme
-            WispTheme(darkOverride = dark) {
+            WispTheme(darkOverride = dark, accentKey = settings?.accentTheme) {
                 SystemBarsEffect(dark = dark ?: isSystemInDarkTheme())
                 WispApp(graph)
             }

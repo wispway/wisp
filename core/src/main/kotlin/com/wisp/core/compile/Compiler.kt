@@ -45,6 +45,7 @@ object Compiler {
     const val TUN_TAG = "tun-in"
     const val MIXED_TAG = "mixed-in"
     const val DNS_HOSTS = "dns-hosts"
+    const val DNS_BOOTSTRAP = "dns-bootstrap"
     const val DNS_DIRECT = "dns-direct"
     const val DNS_REMOTE = "dns-remote"
     const val DNS_FAKEIP = "dns-fakeip"
@@ -57,6 +58,7 @@ object Compiler {
     const val CUSTOM_RULESET_TAG_PREFIX = "custom-"
     const val SERVICE_RULESET_TAG_PREFIX = "service-"
     private const val FAKEIP_RANGE = "198.18.0.0/15"
+    private const val FAKEIP_RANGE6 = "fc00::/18"
 
     fun compile(
         config: WispConfig,
@@ -116,8 +118,21 @@ object Compiler {
         val availableGeoip = resources.geoipFiles.keys
         val availableGeosite = resources.geositeFiles.keys
         val convertedRuleSets = LinkedHashMap<String, RuleSetConverter.Converted>()
+        val binaryRuleSets = LinkedHashSet<String>()
         for (rs in config.ruleSets) {
+            if (rs.format == RuleSet.FORMAT_SRS) {
+                if (rs.id in resources.ruleSetBinary) binaryRuleSets += rs.id
+                continue
+            }
             val content = resources.ruleSetContents[rs.id] ?: continue
+            if (rs.format == RuleSet.FORMAT_JSON) {
+                val parsed = runCatching {
+                    kotlinx.serialization.json.Json.parseToJsonElement(content) as? JsonObject
+                }.getOrNull() ?: continue
+                val matchesIp = content.contains("\"ip_cidr\"")
+                convertedRuleSets[rs.id] = RuleSetConverter.Converted(parsed.toString(), matchesIp)
+                continue
+            }
             try {
                 convertedRuleSets[rs.id] = RuleSetConverter.convertRules(rs.behavior, rs.format, content)
             } catch (_: Exception) {
@@ -252,7 +267,7 @@ object Compiler {
                     }
                     is PolicyCondition.RuleSet -> {
                         val id = cond.id
-                        if (id !in convertedRuleSets) {
+                        if (id !in convertedRuleSets && id !in binaryRuleSets) {
                             warnings += Diagnostic(
                                 Codes.W_COMPILE_RESOURCE_MISSING, policyWhere(entry),
                                 "规则集内容不可用，已跳过该规则",
@@ -306,6 +321,7 @@ object Compiler {
                         resources = resources,
                         convertedCustomSets = convertedCustomSets,
                         convertedRuleSets = convertedRuleSets,
+                        binaryRuleSets = binaryRuleSets,
                         declaredCustomBinary = declaredCustomBinary,
                         declaredCustomSource = declaredCustomSource,
                         declaredRuleSets = declaredRuleSets,
@@ -323,13 +339,13 @@ object Compiler {
                 }
                 val matchesIp = when (cond) {
                     is PolicyCondition.IpCidr, is PolicyCondition.GeoIp -> true
-                    is PolicyCondition.RuleSet -> convertedRuleSets[cond.id]?.matchesIp == true
+                    is PolicyCondition.RuleSet -> cond.id in binaryRuleSets || convertedRuleSets[cond.id]?.matchesIp == true
                     is PolicyCondition.CustomRuleSetRef -> cond.format == "srs" || convertedCustomSets[cond.id]?.matchesIp == true
                     is PolicyCondition.ServiceRuleRef -> cond.rules.ipCidrs.isNotEmpty()
                     is PolicyCondition.Composite -> com.wisp.core.policy.CompositeRuleHelper.containsIpPredicate(cond.group) ||
                         com.wisp.core.policy.CompositeRuleHelper.referencedRuleSetIds(cond.group).any { id ->
                             if (cond.isPersonal) id in declaredCustomBinary || convertedCustomSets[id]?.matchesIp == true
-                            else convertedRuleSets[id]?.matchesIp == true
+                            else id in binaryRuleSets || convertedRuleSets[id]?.matchesIp == true
                         }
                     else -> false
                 }
@@ -397,9 +413,14 @@ object Compiler {
             routeRuleSets += localBinaryRuleSet("geosite-$code", "$ruleSetDirPrefix/geosite-$code.srs")
         }
         for (rs in config.ruleSets) {
-            if (rs.id !in declaredRuleSets || rs.id !in convertedRuleSets) continue
-            ruleSetFiles["$ruleSetDirPrefix/${rs.id}.json"] = convertedRuleSets.getValue(rs.id).json.toByteArray()
-            routeRuleSets += localSourceRuleSet(rs.id, "$ruleSetDirPrefix/${rs.id}.json")
+            if (rs.id !in declaredRuleSets) continue
+            if (rs.id in binaryRuleSets) {
+                ruleSetFiles["$ruleSetDirPrefix/${rs.id}.srs"] = resources.ruleSetBinary.getValue(rs.id)
+                routeRuleSets += localBinaryRuleSet(rs.id, "$ruleSetDirPrefix/${rs.id}.srs")
+            } else if (rs.id in convertedRuleSets) {
+                ruleSetFiles["$ruleSetDirPrefix/${rs.id}.json"] = convertedRuleSets.getValue(rs.id).json.toByteArray()
+                routeRuleSets += localSourceRuleSet(rs.id, "$ruleSetDirPrefix/${rs.id}.json")
+            }
         }
         for (id in declaredCustomBinary.sorted()) {
             ruleSetFiles["$ruleSetDirPrefix/custom-$id.srs"] = resources.customRuleSetBinary.getValue(id)
@@ -416,13 +437,17 @@ object Compiler {
             routeRuleSets += localSourceRuleSet(tag, "$ruleSetDirPrefix/$tag.json")
         }
 
-        // Outbounds.
+        // Outbounds & WireGuard Endpoints (sing-box 1.14 requires WireGuard under top-level endpoints).
         val outbounds = mutableListOf<JsonObject>()
+        val endpoints = mutableListOf<JsonObject>()
         outbounds += buildJsonObject {
             put("type", "direct")
             put("tag", Reserved.DIRECT_OUTBOUND)
         }
-        for (node in config.nodes) outbounds += compileNode(node)
+        for (node in config.nodes) {
+            if (node.type == NodeTypes.WIREGUARD) endpoints += compileWireGuardEndpoint(node)
+            else outbounds += compileNode(node)
+        }
         for (group in config.groups) outbounds += compileGroup(group, config, settings, effectiveSelections)
         // Internal probe selectors: one hidden selector per concurrent probe slot so a manual
         // speed test can target a single node (or proxy chain) without changing user selection.
@@ -501,6 +526,7 @@ object Compiler {
                     })
                 }
             })
+            if (endpoints.isNotEmpty()) put("endpoints", JsonArray(endpoints))
             put("outbounds", JsonArray(outbounds))
             put("route", buildJsonObject {
                 put("rules", JsonArray(routeRules))
@@ -598,6 +624,7 @@ object Compiler {
         resources: ResourceSnapshot,
         convertedCustomSets: Map<String, RuleSetConverter.Converted>,
         convertedRuleSets: Map<String, RuleSetConverter.Converted>,
+        binaryRuleSets: Set<String>,
         declaredCustomBinary: MutableSet<String>,
         declaredCustomSource: MutableSet<String>,
         declaredRuleSets: MutableSet<String>,
@@ -614,7 +641,7 @@ object Compiler {
                     declaredCustomSource += id
                 }
             } else {
-                if (id !in convertedRuleSets) return id
+                if (id !in convertedRuleSets && id !in binaryRuleSets) return id
                 declaredRuleSets += id
             }
         }
@@ -684,11 +711,47 @@ object Compiler {
         if (p.invert) put("invert", true)
     }
 
+    internal fun compileWireGuardEndpoint(node: Node, tag: String = node.id): JsonObject = buildJsonObject {
+        val p = node.params
+        put("type", "wireguard")
+        put("tag", tag)
+        putJsonArray("address") {
+            p.localAddress.orEmpty().forEach { add(JsonPrimitive(it)) }
+        }
+        put("private_key", p.privateKey.orEmpty())
+        p.mtu?.takeIf { it in 1280..9000 }?.let { put("mtu", it) }
+        val detourTag = node.detour?.takeIf { it.isNotBlank() }
+        if (detourTag != null) put("detour", detourTag)
+        else put("domain_resolver", DNS_DIRECT)
+        putJsonArray("peers") {
+            add(buildJsonObject {
+                put("address", node.server)
+                put("port", node.port)
+                put("public_key", p.peerPublicKey.orEmpty())
+                p.preSharedKey?.takeIf { it.isNotBlank() }?.let { put("pre_shared_key", it) }
+                putJsonArray("allowed_ips") {
+                    add(JsonPrimitive("0.0.0.0/0"))
+                    add(JsonPrimitive("::/0"))
+                }
+                p.reserved?.takeIf { it.size == 3 }?.let { res ->
+                    putJsonArray("reserved") { res.forEach { add(JsonPrimitive(it)) } }
+                }
+            })
+        }
+    }
+
     internal fun compileNode(node: Node, tag: String = node.id): JsonObject = buildJsonObject {
         put("type", node.type)
         put("tag", tag)
         put("server", node.server)
-        put("server_port", node.port)
+        val p = node.params
+        val hy2Ports = if (node.type == NodeTypes.HYSTERIA2) p.serverPorts?.filter { it.isNotBlank() }.orEmpty() else emptyList()
+        if (hy2Ports.isEmpty()) {
+            put("server_port", node.port)
+        } else {
+            putJsonArray("server_ports") { hy2Ports.forEach { add(JsonPrimitive(it)) } }
+            p.hopInterval?.takeIf { it.isNotBlank() }?.let { put("hop_interval", it) }
+        }
         val detourTag = node.detour?.takeIf { it.isNotBlank() }
         if (detourTag != null) {
             put("detour", detourTag)
@@ -698,7 +761,6 @@ object Compiler {
         } else {
             put("domain_resolver", DNS_DIRECT)
         }
-        val p = node.params
         when (node.type) {
             NodeTypes.SHADOWSOCKS -> {
                 put("method", p.method)
@@ -733,6 +795,12 @@ object Compiler {
                 p.congestionControl?.let { put("congestion_control", it) }
                 p.udpRelayMode?.let { put("udp_relay_mode", it) }
             }
+            NodeTypes.ANYTLS -> {
+                put("password", p.password)
+                p.idleSessionCheckInterval?.takeIf { it.isNotBlank() }?.let { put("idle_session_check_interval", it) }
+                p.idleSessionTimeout?.takeIf { it.isNotBlank() }?.let { put("idle_session_timeout", it) }
+                p.minIdleSession?.takeIf { it >= 0 }?.let { put("min_idle_session", it) }
+            }
             NodeTypes.SOCKS -> {
                 put("version", "5")
                 if (!p.username.isNullOrEmpty()) put("username", p.username)
@@ -743,7 +811,7 @@ object Compiler {
                 if (!p.password.isNullOrEmpty()) put("password", p.password)
             }
         }
-        val tlsRequired = node.type in setOf(NodeTypes.TROJAN, NodeTypes.HYSTERIA2, NodeTypes.TUIC)
+        val tlsRequired = node.type in setOf(NodeTypes.TROJAN, NodeTypes.HYSTERIA2, NodeTypes.TUIC, NodeTypes.ANYTLS)
         node.tls?.let { tls ->
             if (tls.enabled || tlsRequired) put("tls", compileTls(tls))
         }
@@ -800,6 +868,13 @@ object Compiler {
                     putJsonArray("host") { hosts.forEach { add(JsonPrimitive(it)) } }
                 }
             }
+            "httpupgrade" -> {
+                put("path", tr.path?.takeIf { it.isNotBlank() } ?: "/")
+                tr.host?.takeIf { it.isNotBlank() }?.let { put("host", it) }
+                tr.headers?.takeIf { it.isNotEmpty() }?.let { headers ->
+                    putJsonObject("headers") { headers.forEach { (k, v) -> put(k, v) } }
+                }
+            }
         }
     }
 
@@ -827,6 +902,58 @@ object Compiler {
         }
     }
 
+    internal fun compileDirectDnsServers(directDns: String): List<JsonObject> {
+        require(NetUtil.isValidDirectDns(directDns)) { "直连 DNS 需为 IPv4、DoH 或 DoT 地址" }
+        val out = mutableListOf<JsonObject>()
+        if (NetUtil.isIpv4(directDns)) {
+            out += buildJsonObject {
+                put("type", "udp")
+                put("tag", DNS_DIRECT)
+                put("server", directDns)
+            }
+            return out
+        }
+        val doh = NetUtil.parseHttps(directDns)
+        if (doh != null) {
+            val needsBootstrap = !NetUtil.isIp(doh.host)
+            if (needsBootstrap) {
+                out += buildJsonObject {
+                    put("type", "udp")
+                    put("tag", DNS_BOOTSTRAP)
+                    put("server", "223.5.5.5")
+                }
+            }
+            out += buildJsonObject {
+                put("type", "https")
+                put("tag", DNS_DIRECT)
+                put("server", doh.host)
+                if (doh.port != 443) put("server_port", doh.port)
+                put("path", doh.path)
+                if (needsBootstrap) put("domain_resolver", DNS_BOOTSTRAP)
+                putJsonObject("tls") { put("enabled", true) }
+            }
+            return out
+        }
+        val dot = requireNotNull(NetUtil.parseTlsDns(directDns)) { "直连 DNS 地址无效" }
+        val needsBootstrap = !NetUtil.isIp(dot.host)
+        if (needsBootstrap) {
+            out += buildJsonObject {
+                put("type", "udp")
+                put("tag", DNS_BOOTSTRAP)
+                put("server", "223.5.5.5")
+            }
+        }
+        out += buildJsonObject {
+            put("type", "tls")
+            put("tag", DNS_DIRECT)
+            put("server", dot.host)
+            if (dot.port != 853) put("server_port", dot.port)
+            if (needsBootstrap) put("domain_resolver", DNS_BOOTSTRAP)
+            putJsonObject("tls") { put("enabled", true) }
+        }
+        return out
+    }
+
     private fun compileDns(
         config: WispConfig, ruleMode: Boolean, settings: EffectiveSettings,
         dnsDirectException: Boolean, dnsUsesBundled: Boolean, defaultProxyTag: String,
@@ -836,7 +963,7 @@ object Compiler {
             directDns = settings.directDns,
             remoteDoh = settings.remoteDoh,
         )
-        require(NetUtil.isIpv4(dnsSettings.directDns)) { "直连 DNS 需为 IPv4 地址" }
+        require(NetUtil.isValidDirectDns(dnsSettings.directDns)) { "直连 DNS 需为 IPv4、DoH 或 DoT 地址" }
         val parsedDoh = requireNotNull(NetUtil.parseHttps(dnsSettings.remoteDoh)) { "远程 DoH 地址无效" }
         val validHosts = LinkedHashMap<String, String>()
         settings.customHosts.entries.sortedBy { it.key.lowercase() }.forEach { (rawHost, rawIp) ->
@@ -856,11 +983,7 @@ object Compiler {
                 }
             }
         }
-        servers += buildJsonObject {
-            put("type", "udp")
-            put("tag", DNS_DIRECT)
-            put("server", dnsSettings.directDns)
-        }
+        servers += compileDirectDnsServers(dnsSettings.directDns)
         servers += buildJsonObject {
             put("type", "https")
             put("tag", DNS_REMOTE)
@@ -871,11 +994,13 @@ object Compiler {
             put("domain_resolver", DNS_DIRECT)
             putJsonObject("tls") { put("enabled", true) }
         }
+        val useFakeIpV6 = dnsSettings.fakeIp && settings.ipv6Enabled && settings.fakeIpV6
         if (dnsSettings.fakeIp) {
             servers += buildJsonObject {
                 put("type", "fakeip")
                 put("tag", DNS_FAKEIP)
                 put("inet4_range", FAKEIP_RANGE)
+                if (useFakeIpV6) put("inet6_range", FAKEIP_RANGE6)
             }
         }
         val rules = mutableListOf<JsonObject>()
@@ -893,7 +1018,10 @@ object Compiler {
         }
         if (dnsSettings.fakeIp) {
             rules += buildJsonObject {
-                putJsonArray("query_type") { add(JsonPrimitive("A")) }
+                putJsonArray("query_type") {
+                    add(JsonPrimitive("A"))
+                    if (useFakeIpV6) add(JsonPrimitive("AAAA"))
+                }
                 put("server", DNS_FAKEIP)
             }
         }
@@ -901,6 +1029,7 @@ object Compiler {
             put("servers", JsonArray(servers))
             if (rules.isNotEmpty()) put("rules", JsonArray(rules))
             put("final", DNS_REMOTE)
+            if (!settings.ipv6Enabled) put("strategy", "ipv4_only")
             put("reverse_mapping", true)
         }
     }
@@ -910,10 +1039,10 @@ object Compiler {
         put("tag", TUN_TAG)
         putJsonArray("address") {
             add(JsonPrimitive("172.19.0.1/30"))
-            add(JsonPrimitive("fdfe:dcba:9876::1/126"))
+            if (settings.ipv6Enabled) add(JsonPrimitive("fdfe:dcba:9876::1/126"))
         }
-        put("mtu", 1500)
-        put("stack", "gvisor")
+        put("mtu", settings.tunMtu.coerceIn(1280, 9000))
+        put("stack", EffectiveSettings.normalizeTunStack(settings.tunStack))
         put("auto_route", true)
         put("strict_route", true)
         when (settings.perAppMode) {

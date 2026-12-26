@@ -61,6 +61,7 @@ import com.wisp.app.service.ConnPhase
 import com.wisp.app.service.ConnectionUi
 import com.wisp.app.service.RunState
 import com.wisp.app.service.formatBytes
+import com.wisp.app.ui.AppRoute
 import com.wisp.app.ui.Chevron
 import com.wisp.app.ui.ChoiceChip
 import com.wisp.app.ui.GroupTitle
@@ -68,6 +69,7 @@ import com.wisp.app.ui.GroupedCardRow
 import com.wisp.app.ui.IconTool
 import com.wisp.app.ui.InsetDivider
 import com.wisp.app.ui.IssueRow
+import com.wisp.app.ui.LocalRouteNavigator
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.Panel
 import com.wisp.app.ui.RowAction
@@ -106,54 +108,29 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Connections & logs page (PRD §3.3 A/B, §3.8 B, §3.9, §3.10):
- * - Connected & Logs use [WispLazyPage] with seamless inset-grouped virtualization so 200+ flows
- *   and 2,000+ log lines scroll at a steady 60fps.
- * - Per-app view shows two-tier effective policies (`通用` / `当前`) and opens [AppRoutingSheet].
- * - Disconnected shows usage summary cleanly with zero empty filter bars.
+ * Unified Activity Workspace (`活动`, Tab 3 in Wisp 2.0):
+ * - Three top-level segments in both connected and disconnected states: `连接` | `统计` | `日志`.
+ * - Inline virtualized logs eliminate hidden log subpages and bottom-bar overlap.
+ * - Live connections support `按应用 / 按流` view switch, outbound kind & Policy Group / Chain filter chips.
  */
 @Composable
 fun ConnectionsLogsScreen(
     graph: AppGraph,
     state: RunState,
     sheets: SheetController,
+    initialSection: Int = 0, // 0 连接, 1 统计, 2 日志
+    sectionNonce: Long = 0L,
 ) {
-    var showLogs by rememberSaveable { mutableStateOf(false) }
-    if (showLogs) {
-        androidx.activity.compose.BackHandler(onBack = { showLogs = false })
-        LogsScreen(graph = graph, onBack = { showLogs = false })
-        return
+    var topSection by rememberSaveable { mutableIntStateOf(initialSection.coerceIn(0, 2)) }
+    LaunchedEffect(sectionNonce) {
+        if (sectionNonce > 0L) topSection = initialSection.coerceIn(0, 2)
     }
-    val live = state.phase == ConnPhase.CONNECTED
-    if (!live) {
-        val index by graph.repository.index.collectAsStateWithLifecycle()
-        val currentId = index.currentId
-        WispPage(title = "连接", actions = { RowAction("日志", { showLogs = true }) }) {
-            AppTrafficAnalysisSection(
-                graph = graph,
-                sheets = sheets,
-                onOpenAppRouting = { pkg ->
-                    if (currentId != null) {
-                        sheets.open(SheetSpec("app-$pkg") { ctl ->
-                            AppRoutingSheet(
-                                graph = graph,
-                                packageName = pkg,
-                                sourceId = currentId,
-                                controller = ctl,
-                                onOpenFlow = {},
-                            )
-                        })
-                    }
-                },
-            )
-        }
-        return
-    }
-    LiveConnectionsLazyPage(
+    ActivityLazyPage(
         graph = graph,
         state = state,
         sheets = sheets,
-        onShowLogs = { showLogs = true },
+        topSection = topSection,
+        onSelectTopSection = { topSection = it },
     )
 }
 
@@ -260,17 +237,21 @@ private fun UsageRow(label: String, amount: com.wisp.app.data.UsageAmount) {
 }
 
 @Composable
-private fun LiveConnectionsLazyPage(
+private fun ActivityLazyPage(
     graph: AppGraph,
     state: RunState,
     sheets: SheetController,
-    onShowLogs: () -> Unit,
+    topSection: Int,
+    onSelectTopSection: (Int) -> Unit,
 ) {
     val c = LocalWispColors.current
+    val nav = LocalRouteNavigator.current
+    val live = state.phase == ConnPhase.CONNECTED
     val supportsAppView = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-    var viewMode by rememberSaveable { mutableIntStateOf(if (supportsAppView) 0 else 1) } // 0 应用, 1 连接, 2 统计
-    if (!supportsAppView && viewMode == 0) viewMode = 1
+    var connSubMode by rememberSaveable { mutableIntStateOf(if (supportsAppView) 0 else 1) } // 0 按应用, 1 按流
+    if (!supportsAppView && connSubMode == 0) connSubMode = 1
 
+    val logsState = rememberLogsHostState(graph)
     val config by graph.repository.currentConfig.collectAsStateWithLifecycle()
     val index by graph.repository.index.collectAsStateWithLifecycle()
     val policyState by graph.policyStore.state.collectAsStateWithLifecycle()
@@ -299,8 +280,6 @@ private fun LiveConnectionsLazyPage(
 
     val liveAllActive by graph.connections.allActive.collectAsStateWithLifecycle()
     val liveRecentClosed by graph.connections.recentClosed.collectAsStateWithLifecycle()
-    val rawUsage by graph.usageStore.state.collectAsStateWithLifecycle()
-    val usage = remember(rawUsage) { graph.usageStore.snapshot() }
 
     val window by graph.connections.window.collectAsStateWithLifecycle()
     var snapshot by remember(state.runningProfileId, window) {
@@ -317,17 +296,23 @@ private fun LiveConnectionsLazyPage(
 
     var query by rememberSaveable(state.runningProfileId) { mutableStateOf("") }
     var kindFilter by rememberSaveable(state.runningProfileId) { mutableIntStateOf(0) }
+    var policyTagFilter by rememberSaveable(state.runningProfileId) { mutableStateOf<String?>(null) }
     var onlyPackage by rememberSaveable(state.runningProfileId) { mutableStateOf<String?>(null) }
     var onlyAfterEdit by rememberSaveable(state.runningProfileId) { mutableStateOf(false) }
     var searchOpen by rememberSaveable(state.runningProfileId) { mutableStateOf(false) }
     var filterOpen by rememberSaveable(state.runningProfileId) { mutableStateOf(false) }
     var recentExpanded by rememberSaveable(state.runningProfileId) { mutableStateOf(false) }
-    var usageExpanded by rememberSaveable { mutableStateOf(false) }
 
     val hasSessionPolicyEdit = state.rulesAppliedGen != null || state.appPolicyAppliedGen.isNotEmpty()
-    val effectiveOnlyAfterEdit = viewMode == 1 && onlyAfterEdit && hasSessionPolicyEdit
-    val filterState = remember(query, kindFilter, onlyPackage, effectiveOnlyAfterEdit) {
-        ConnectionFilterState(query, kindFilter, onlyPackage, effectiveOnlyAfterEdit)
+    val effectiveOnlyAfterEdit = connSubMode == 1 && onlyAfterEdit && hasSessionPolicyEdit
+    val filterState = remember(query, kindFilter, onlyPackage, effectiveOnlyAfterEdit, policyTagFilter) {
+        ConnectionFilterState(
+            query = query,
+            kind = kindFilter,
+            onlyPackage = onlyPackage,
+            onlyAfterEdit = effectiveOnlyAfterEdit,
+            policyTag = if (connSubMode == 1) policyTagFilter else null,
+        )
     }
     val editGenFor: (ConnectionUi) -> Int? = remember(state.rulesAppliedGen, state.appPolicyAppliedGen) {
         { conn -> state.policyGeneration(singleAppPackage(conn)) }
@@ -355,9 +340,11 @@ private fun LiveConnectionsLazyPage(
                 onFilterApp = { pkg ->
                     onlyPackage = pkg
                     onlyAfterEdit = false
-                    viewMode = 1
+                    connSubMode = 1
+                    onSelectTopSection(0)
                     query = ""
                     kindFilter = 0
+                    policyTagFilter = null
                     searchOpen = false
                     filterOpen = false
                 },
@@ -377,26 +364,30 @@ private fun LiveConnectionsLazyPage(
     }
 
     fun openInspectorSheet(pkg: String? = null) {
-        sheets.open(SheetSpec("app-inspector-${pkg ?: "pick"}") { ctl ->
-            AppInspectorSheet(
-                graph = graph,
-                controller = ctl,
-                initialPackageName = pkg,
-                onOpenFlow = { openFlowSheet(it) },
-                onOpenFullAppRouting = { targetPkg ->
-                    ctl.replace(SheetSpec("app-$targetPkg") { appCtl ->
-                        AppRoutingSheet(
-                            graph = graph,
-                            packageName = targetPkg,
-                            sourceId = profileId,
-                            controller = appCtl,
-                            onOpenFlow = { openFlowSheet(it) },
-                            onOpenInspector = { openInspectorSheet(it) },
-                        )
-                    })
-                },
-            )
-        })
+        if (nav != null) {
+            nav.push(AppRoute.AppInspector(pkg))
+        } else {
+            sheets.open(SheetSpec("app-inspector-${pkg ?: "pick"}") { ctl ->
+                AppInspectorSheet(
+                    graph = graph,
+                    controller = ctl,
+                    initialPackageName = pkg,
+                    onOpenFlow = { openFlowSheet(it) },
+                    onOpenFullAppRouting = { targetPkg ->
+                        ctl.replace(SheetSpec("app-$targetPkg") { appCtl ->
+                            AppRoutingSheet(
+                                graph = graph,
+                                packageName = targetPkg,
+                                sourceId = profileId,
+                                controller = appCtl,
+                                onOpenFlow = { openFlowSheet(it) },
+                                onOpenInspector = { openInspectorSheet(it) },
+                            )
+                        })
+                    },
+                )
+            })
+        }
     }
 
     fun openAppSheet(pkg: String) {
@@ -421,6 +412,22 @@ private fun LiveConnectionsLazyPage(
                 onOpenFlow = { openFlowSheet(it) },
             )
         })
+    }
+
+    // Active policy groups / proxy chains present in live flows for 1-tap Surge-style filtering
+    val activePolicyTags = remember(allActive, recentClosed, policyState.customGroups, policyState.proxyChains) {
+        val known = LinkedHashMap<String, String>()
+        policyState.customGroups.filter { it.enabled }.forEach { known[it.id] = it.name }
+        policyState.proxyChains.filter { it.enabled }.forEach { known[it.id] = it.name }
+        if (known.isEmpty()) emptyList()
+        else {
+            val seen = LinkedHashSet<String>()
+            (allActive + recentClosed).forEach { conn ->
+                if (conn.outbound in known) seen.add(conn.outbound)
+                conn.chain.forEach { tag -> if (tag in known) seen.add(tag) }
+            }
+            seen.map { it to (known[it] ?: it) }
+        }
     }
 
     var seenAppOrder by remember(state.runningProfileId) { mutableStateOf<List<String>>(emptyList()) }
@@ -455,8 +462,8 @@ private fun LiveConnectionsLazyPage(
         )
     }
 
-    val hasAnyContent = if (viewMode == 0) orderedGroups.isNotEmpty() else (allActive.isNotEmpty() || recentClosed.isNotEmpty())
-    val headerLabel = if (viewMode == 0) {
+    val hasAnyContent = if (connSubMode == 0) orderedGroups.isNotEmpty() else (allActive.isNotEmpty() || recentClosed.isNotEmpty())
+    val headerLabel = if (connSubMode == 0) {
         val appCount = orderedGroups.count { it.kind == AppBucketKind.SINGLE_APP }
         val shownAppCount = singleApps.size
         when {
@@ -465,7 +472,7 @@ private fun LiveConnectionsLazyPage(
             else -> "应用 $shownAppCount/$appCount"
         }
     } else {
-        "活动连接" + when {
+        "活动流" + when {
             allActive.isEmpty() -> ""
             selection.matches.size == allActive.size -> " ${allActive.size}"
             else -> " ${selection.matches.size}/${allActive.size}"
@@ -479,26 +486,68 @@ private fun LiveConnectionsLazyPage(
     }
 
     WispLazyPage(
-        title = "连接",
+        title = "活动",
         actions = {
-            if (supportsAppView) {
+            if (live && supportsAppView) {
                 RowAction("专项排查", { openInspectorSheet(null) })
-                Spacer(Modifier.width(12.dp))
             }
-            RowAction("日志", onShowLogs)
         },
     ) {
-        item(key = "controls") {
+        item(key = "activity-top-segment") {
             WispSegment(
-                options = if (supportsAppView) listOf("应用", "连接", "统计") else listOf("连接", "统计"),
-                selectedIndex = if (supportsAppView) viewMode else (viewMode - 1).coerceIn(0, 1),
-                onSelect = { idx ->
-                    viewMode = if (supportsAppView) idx else idx + 1
-                    if (viewMode == 0) onlyPackage = null
-                },
-                modifier = Modifier.padding(bottom = 8.dp),
+                options = listOf("连接", "统计", "日志"),
+                selectedIndex = topSection,
+                onSelect = onSelectTopSection,
+                modifier = Modifier.padding(bottom = 10.dp),
             )
-            if (viewMode != 2 && verificationSummary != null) {
+        }
+
+        if (topSection == 2) {
+            inlineLogsItems(logsState)
+            return@WispLazyPage
+        }
+
+        if (topSection == 1) {
+            item(key = "traffic-analysis") {
+                AppTrafficAnalysisSection(
+                    graph = graph,
+                    sheets = sheets,
+                    onOpenAppRouting = { pkg -> if (profileId != null) openAppSheet(pkg) },
+                )
+            }
+            return@WispLazyPage
+        }
+
+        if (!live) {
+            item(key = "disconnected-connections") {
+                Panel(padding = PaddingValues(16.dp)) {
+                    Column(Modifier.fillMaxWidth()) {
+                        Text("连接后可实时查看应用流向", style = WispType.bodyStrong, color = c.ink)
+                        Spacer(Modifier.height(4.dp))
+                        Text("已保存的历史流量与内核日志可在上方切换查看", style = WispType.caption, color = c.mid)
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ChoiceChip("查看统计", selected = false, onClick = { onSelectTopSection(1) })
+                            ChoiceChip("查看日志", selected = false, onClick = { onSelectTopSection(2) })
+                        }
+                    }
+                }
+            }
+            return@WispLazyPage
+        }
+
+        item(key = "controls") {
+            if (supportsAppView) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ChoiceChip("按应用", selected = connSubMode == 0, onClick = { connSubMode = 0; onlyPackage = null; policyTagFilter = null })
+                    ChoiceChip("按流", selected = connSubMode == 1, onClick = { connSubMode = 1 })
+                }
+            }
+            if (verificationSummary != null) {
                 val summary = verificationSummary
                 val tone = when (summary.status) {
                     com.wisp.app.service.health.VerificationStatus.VERIFIED,
@@ -565,6 +614,33 @@ private fun LiveConnectionsLazyPage(
                                             if (summary.watch.kind == com.wisp.app.service.health.VerificationScopeKind.APP) {
                                                 openAppSheet(summary.watch.targetKey)
                                             } else if (profileId != null) {
+                                                if (nav != null) {
+                                                    nav.push(AppRoute.SiteDiagnosis(profileId, summary.watch.targetKey))
+                                                } else {
+                                                    sheets.open(SheetSpec("verify-diag-${summary.watch.targetKey}") { ctl ->
+                                                        com.wisp.app.feature.settings.SiteDiagnosisSheet(
+                                                            graph = graph,
+                                                            profileId = profileId,
+                                                            initialHost = summary.watch.targetKey,
+                                                            appPackage = null,
+                                                            controller = ctl,
+                                                        )
+                                                    })
+                                                }
+                                            }
+                                        },
+                                    )
+                                } else if (summary.watch.kind == com.wisp.app.service.health.VerificationScopeKind.DOMAIN &&
+                                    summary.status == com.wisp.app.service.health.VerificationStatus.WAITING &&
+                                    profileId != null
+                                ) {
+                                    ChoiceChip(
+                                        text = "立即实测",
+                                        selected = true,
+                                        onClick = {
+                                            if (nav != null) {
+                                                nav.push(AppRoute.SiteDiagnosis(profileId, summary.watch.targetKey))
+                                            } else {
                                                 sheets.open(SheetSpec("verify-diag-${summary.watch.targetKey}") { ctl ->
                                                     com.wisp.app.feature.settings.SiteDiagnosisSheet(
                                                         graph = graph,
@@ -577,86 +653,66 @@ private fun LiveConnectionsLazyPage(
                                             }
                                         },
                                     )
-                                } else if (summary.watch.kind == com.wisp.app.service.health.VerificationScopeKind.DOMAIN &&
-                                    summary.status == com.wisp.app.service.health.VerificationStatus.WAITING &&
-                                    profileId != null
-                                ) {
-                                    ChoiceChip(
-                                        text = "立即实测",
-                                        selected = true,
-                                        onClick = {
-                                            sheets.open(SheetSpec("verify-diag-${summary.watch.targetKey}") { ctl ->
-                                                com.wisp.app.feature.settings.SiteDiagnosisSheet(
-                                                    graph = graph,
-                                                    profileId = profileId,
-                                                    initialHost = summary.watch.targetKey,
-                                                    appPackage = null,
-                                                    controller = ctl,
-                                                )
-                                            })
-                                        },
-                                    )
                                 }
                             }
                         }
                     }
                 }
             }
-            if (viewMode != 2) {
-                Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        headerLabel,
-                        style = WispType.groupLabel,
-                        color = c.mid,
-                        modifier = Modifier.weight(1f).padding(start = 4.dp),
+            Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    headerLabel,
+                    style = WispType.groupLabel,
+                    color = c.mid,
+                    modifier = Modifier.weight(1f).padding(start = 4.dp),
+                )
+                if (filterState.isActive) {
+                    RowAction("清除", onClick = {
+                        query = ""
+                        kindFilter = 0
+                        policyTagFilter = null
+                        onlyPackage = null
+                        onlyAfterEdit = false
+                        searchOpen = false
+                        filterOpen = false
+                    })
+                }
+                if (connSubMode == 1 && selection.matches.isNotEmpty()) {
+                    RowAction(
+                        text = if (filterState.isActive) "断开筛选" else "断开全部",
+                        color = c.red,
+                        onClick = { confirmCloseBatch = selection.matches },
                     )
-                    if (filterState.isActive) {
-                        RowAction("清除", onClick = {
-                            query = ""
-                            kindFilter = 0
-                            onlyPackage = null
-                            onlyAfterEdit = false
-                            searchOpen = false
-                            filterOpen = false
-                        })
-                    }
-                    if (viewMode == 1 && selection.matches.isNotEmpty()) {
-                        RowAction(
-                            text = if (filterState.isActive) "断开筛选" else "断开全部",
-                            color = c.red,
-                            onClick = { confirmCloseBatch = selection.matches },
-                        )
-                    }
-                    if (hasAnyContent || frozen) {
-                        IconTool(
-                            if (frozen) WispIcons.Play else WispIcons.Pause,
-                            if (frozen) "恢复实时刷新" else "暂停列表刷新",
-                            onClick = ::toggleFreeze,
-                            tint = if (frozen) c.accent else c.mid,
-                        )
-                    }
-                    if (hasAnyContent || query.isNotBlank()) {
-                        IconTool(
-                            WispIcons.Search,
-                            if (searchOpen) "收起搜索" else "搜索连接",
-                            onClick = {
-                                searchOpen = !searchOpen
-                                if (!searchOpen) query = ""
-                            },
-                            tint = if (searchOpen || query.isNotBlank()) c.accent else c.mid,
-                        )
-                    }
-                    if (hasAnyContent || kindFilter != 0) {
-                        IconTool(
-                            WispIcons.Filter,
-                            "按出口类型筛选",
-                            onClick = { filterOpen = !filterOpen },
-                            tint = if (filterOpen || kindFilter != 0) c.accent else c.mid,
-                        )
-                    }
+                }
+                if (hasAnyContent || frozen) {
+                    IconTool(
+                        if (frozen) WispIcons.Play else WispIcons.Pause,
+                        if (frozen) "恢复实时刷新" else "暂停列表刷新",
+                        onClick = ::toggleFreeze,
+                        tint = if (frozen) c.accent else c.mid,
+                    )
+                }
+                if (hasAnyContent || query.isNotBlank()) {
+                    IconTool(
+                        WispIcons.Search,
+                        if (searchOpen) "收起搜索" else "搜索连接",
+                        onClick = {
+                            searchOpen = !searchOpen
+                            if (!searchOpen) query = ""
+                        },
+                        tint = if (searchOpen || query.isNotBlank()) c.accent else c.mid,
+                    )
+                }
+                if (hasAnyContent || kindFilter != 0 || policyTagFilter != null) {
+                    IconTool(
+                        WispIcons.Filter,
+                        "按出口类型筛选",
+                        onClick = { filterOpen = !filterOpen },
+                        tint = if (filterOpen || kindFilter != 0 || policyTagFilter != null) c.accent else c.mid,
+                    )
                 }
             }
-            if (viewMode != 2 && frozen) {
+            if (frozen) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -666,7 +722,7 @@ private fun LiveConnectionsLazyPage(
                     RowAction("恢复实时", onClick = { snapshot = null })
                 }
             }
-            if (viewMode == 1 && onlyPackage != null) {
+            if (connSubMode == 1 && onlyPackage != null) {
                 val pkg = onlyPackage!!
                 val label = labels[pkg] ?: pkg
                 Row(
@@ -684,7 +740,7 @@ private fun LiveConnectionsLazyPage(
                     }
                 }
             }
-            if (viewMode != 2 && searchOpen) {
+            if (searchOpen) {
                 WispSearchField(
                     value = query,
                     onValueChange = { query = it },
@@ -692,7 +748,7 @@ private fun LiveConnectionsLazyPage(
                     modifier = Modifier.padding(bottom = 8.dp),
                 )
             }
-            if (viewMode == 1 && hasSessionPolicyEdit) {
+            if (connSubMode == 1 && hasSessionPolicyEdit) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -704,27 +760,35 @@ private fun LiveConnectionsLazyPage(
                     )
                 }
             }
-            if (viewMode != 2 && filterOpen) {
+            if (filterOpen) {
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     listOf(0 to "全部", 1 to "代理", 2 to "直连", 3 to "拒绝").forEach { (value, label) ->
-                        ChoiceChip(text = label, selected = kindFilter == value, onClick = { kindFilter = value })
+                        ChoiceChip(
+                            text = label,
+                            selected = kindFilter == value && policyTagFilter == null,
+                            onClick = { kindFilter = value; policyTagFilter = null },
+                        )
+                    }
+                    if (connSubMode == 1) {
+                        activePolicyTags.forEach { (tag, label) ->
+                            ChoiceChip(
+                                text = label,
+                                selected = policyTagFilter == tag,
+                                onClick = {
+                                    policyTagFilter = if (policyTagFilter == tag) null else tag
+                                    if (policyTagFilter != null) kindFilter = 0
+                                },
+                            )
+                        }
                     }
                 }
             }
         }
 
-        if (viewMode == 2) {
-            item(key = "traffic-analysis") {
-                AppTrafficAnalysisSection(
-                    graph = graph,
-                    sheets = sheets,
-                    onOpenAppRouting = { pkg -> openAppSheet(pkg) },
-                )
-            }
-        } else if (viewMode == 0) {
+        if (connSubMode == 0) {
             if (shownGroups.isEmpty()) {
                 item(key = "app-empty") {
                     HintText(

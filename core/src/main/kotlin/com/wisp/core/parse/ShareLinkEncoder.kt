@@ -22,6 +22,8 @@ object ShareLinkEncoder {
             NodeTypes.SHADOWSOCKS -> encodeShadowsocks(node)
             NodeTypes.HYSTERIA2 -> encodeHysteria2(node)
             NodeTypes.TUIC -> encodeTuic(node)
+            NodeTypes.ANYTLS -> encodeAnyTls(node)
+            NodeTypes.WIREGUARD -> encodeWireGuard(node)
             NodeTypes.SOCKS -> encodeSocksOrHttp(node, "socks5")
             NodeTypes.HTTP -> encodeSocksOrHttp(node, if (node.tls?.enabled == true) "https" else "http")
             else -> null
@@ -96,16 +98,17 @@ object ShareLinkEncoder {
             "ws" -> "ws"
             "grpc" -> "grpc"
             "http" -> "h2"
+            "httpupgrade" -> "httpupgrade"
             else -> "tcp"
         }
         val path = when (tr?.type) {
             "grpc" -> tr.serviceName.orEmpty()
-            "ws" -> tr.path?.ifBlank { "/" } ?: "/"
+            "ws", "httpupgrade" -> tr.path?.ifBlank { "/" } ?: "/"
             "http" -> tr.path.orEmpty()
             else -> ""
         }
         val host = when (tr?.type) {
-            "ws", "http" -> tr.host.orEmpty()
+            "ws", "http", "httpupgrade" -> tr.host.orEmpty()
             else -> ""
         }
         val tls = node.tls
@@ -160,7 +163,37 @@ object ShareLinkEncoder {
         }
         node.params.upMbps?.takeIf { it > 0 }?.let { q["up"] = "${it}mbps" }
         node.params.downMbps?.takeIf { it > 0 }?.let { q["down"] = "${it}mbps" }
+        node.params.serverPorts?.takeIf { it.isNotEmpty() }?.let { ports ->
+            q["mport"] = ports.joinToString(",") { it.replace(':', '-') }
+        }
+        node.params.hopInterval?.takeIf { it.isNotBlank() }?.let { q["hop-interval"] = it }
         return "hysteria2://${encodeUriPart(password)}@${formatHost(node.server)}:${node.port}${formatQuery(q)}${formatFragment(node.name)}"
+    }
+
+    private fun encodeAnyTls(node: Node): String? {
+        val password = node.params.password?.takeIf { it.isNotEmpty() } ?: return null
+        val q = LinkedHashMap<String, String>()
+        node.tls?.sni?.takeIf { it.isNotBlank() }?.let { q["sni"] = it }
+        if (node.tls?.insecure == true) q["insecure"] = "1"
+        node.tls?.alpn?.takeIf { it.isNotEmpty() }?.let { q["alpn"] = it.joinToString(",") }
+        node.tls?.fingerprint?.takeIf { it.isNotBlank() }?.let { q["fp"] = it }
+        node.params.idleSessionCheckInterval?.takeIf { it.isNotBlank() }?.let { q["idle_session_check_interval"] = it }
+        node.params.idleSessionTimeout?.takeIf { it.isNotBlank() }?.let { q["idle_session_timeout"] = it }
+        node.params.minIdleSession?.takeIf { it >= 0 }?.let { q["min_idle_session"] = it.toString() }
+        return "anytls://${encodeUriPart(password)}@${formatHost(node.server)}:${node.port}${formatQuery(q)}${formatFragment(node.name)}"
+    }
+
+    private fun encodeWireGuard(node: Node): String? {
+        val priv = node.params.privateKey?.takeIf { it.isNotBlank() } ?: return null
+        val pub = node.params.peerPublicKey?.takeIf { it.isNotBlank() } ?: return null
+        val addrs = node.params.localAddress?.takeIf { it.isNotEmpty() } ?: return null
+        val q = LinkedHashMap<String, String>()
+        q["publickey"] = pub
+        q["address"] = addrs.joinToString(",")
+        node.params.preSharedKey?.takeIf { it.isNotBlank() }?.let { q["presharedkey"] = it }
+        node.params.reserved?.takeIf { it.size == 3 }?.let { q["reserved"] = it.joinToString(",") }
+        node.params.mtu?.takeIf { it in 1280..9000 }?.let { q["mtu"] = it.toString() }
+        return "wireguard://${encodeUriPart(priv)}@${formatHost(node.server)}:${node.port}${formatQuery(q)}${formatFragment(node.name)}"
     }
 
     private fun encodeTuic(node: Node): String? {
@@ -190,6 +223,11 @@ object ShareLinkEncoder {
             }
             "http" -> {
                 q["type"] = "http"
+                tr.path?.takeIf { it.isNotBlank() }?.let { q["path"] = it }
+                tr.host?.takeIf { it.isNotBlank() }?.let { q["host"] = it }
+            }
+            "httpupgrade" -> {
+                q["type"] = "httpupgrade"
                 tr.path?.takeIf { it.isNotBlank() }?.let { q["path"] = it }
                 tr.host?.takeIf { it.isNotBlank() }?.let { q["host"] = it }
             }

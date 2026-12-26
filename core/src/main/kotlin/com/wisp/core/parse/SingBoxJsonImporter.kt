@@ -13,6 +13,7 @@ import com.wisp.core.model.Obfs
 import com.wisp.core.model.ParseOutcome
 import com.wisp.core.model.Reality
 import com.wisp.core.model.Rule
+import com.wisp.core.model.RuleSet
 import com.wisp.core.model.RuleTypes
 import com.wisp.core.model.Targets
 import com.wisp.core.model.TlsConfig
@@ -30,6 +31,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 
 /**
@@ -40,17 +42,18 @@ object SingBoxJsonImporter {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val destMatchFields = setOf("domain", "domain_suffix", "domain_keyword", "ip_cidr")
-    private val extendedMatchFields = setOf("port", "port_range", "network", "protocol", "package_name")
+    private val extendedMatchFields = setOf("port", "port_range", "network", "protocol", "package_name", "rule_set")
     private val allMatchFields = destMatchFields + extendedMatchFields
     private val defaultRuleFields = allMatchFields + setOf("type", "action", "outbound", "invert")
     private val logicalRuleFields = setOf("type", "mode", "rules", "invert", "action", "outbound")
+    private val plumbingActions = setOf("sniff", "hijack-dns", "resolve")
 
     fun isSingBoxJson(text: String): Boolean {
         val trimmed = text.trimStart().removePrefix("\uFEFF").trimStart()
         if (!trimmed.startsWith("{")) return false
         val obj = runCatching { json.parseToJsonElement(trimmed) as? JsonObject }.getOrNull() ?: return false
         if (obj["ir_version"] != null) return false
-        return obj["outbounds"] is JsonArray
+        return obj["outbounds"] is JsonArray || obj["endpoints"] is JsonArray
     }
 
     fun parse(text: String, ctx: ImportContext): ParseOutcome {
@@ -63,10 +66,13 @@ object SingBoxJsonImporter {
             listOf(Diagnostic(Codes.E_IMPORT_001, "input", "不是有效的 sing-box JSON 配置", Diagnostic.SEV_ERROR)),
         )
 
-        val outbounds = root["outbounds"] as? JsonArray
-            ?: return ParseOutcome.fail(
+        val outbounds = root["outbounds"] as? JsonArray ?: JsonArray(emptyList())
+        val endpoints = root["endpoints"] as? JsonArray ?: JsonArray(emptyList())
+        if (outbounds.isEmpty() && endpoints.isEmpty()) {
+            return ParseOutcome.fail(
                 listOf(Diagnostic(Codes.E_IMPORT_001, "outbounds", "缺少 outbounds 节点列表", Diagnostic.SEV_ERROR)),
             )
+        }
 
         val nodes = mutableListOf<Node>()
         val nodeByIdentity = HashMap<String, String>()
@@ -74,6 +80,8 @@ object SingBoxJsonImporter {
         val declaredTags = HashSet<String>()
         val ambiguousTags = HashSet<String>()
         val targets = HashMap<String, String>()
+        val dnsTags = HashSet<String>()
+        val pendingDetourByNodeId = LinkedHashMap<String, String>()
 
         data class RawGroup(
             val tag: String,
@@ -85,6 +93,33 @@ object SingBoxJsonImporter {
         )
         val rawGroups = mutableListOf<RawGroup>()
 
+        // Parse sing-box 1.11+ top-level WireGuard endpoints first.
+        endpoints.forEachIndexed { idx, el ->
+            val obj = el as? JsonObject ?: return@forEachIndexed
+            val where = "endpoints[$idx]"
+            val type = str(obj, "type")?.lowercase().orEmpty()
+            val tag = str(obj, "tag")?.trim().orEmpty()
+            if (tag.isNotEmpty() && !declaredTags.add(tag)) ambiguousTags += tag
+            if (type != "wireguard") {
+                warnings += Diagnostic(Codes.W_IMPORT_NODE_TYPE, where, "不支持的 sing-box endpoint 类型「$type」，已跳过")
+                return@forEachIndexed
+            }
+            val parsed = parseWireGuardEndpoint(obj, tag, where, warnings) ?: return@forEachIndexed
+            val identity = ParseUtil.nodeIdentity(parsed)
+            val existing = nodeByIdentity[identity]
+            if (existing != null) {
+                if (tag.isNotEmpty()) targets[tag] = existing
+                warnings += Diagnostic(Codes.W_IMPORT_DUPLICATE, where, "重复节点「${parsed.name}」已跳过")
+                return@forEachIndexed
+            }
+            val id = ParseUtil.newNodeId(parsed, usedNodeIds, warnings, where)
+            nodeByIdentity[identity] = id
+            val withId = parsed.copy(id = id)
+            nodes += withId
+            if (tag.isNotEmpty()) targets[tag] = id
+            str(obj, "detour")?.trim()?.takeIf { it.isNotEmpty() }?.let { pendingDetourByNodeId[id] = it }
+        }
+
         outbounds.forEachIndexed { idx, el ->
             val obj = el as? JsonObject ?: return@forEachIndexed
             val where = "outbounds[$idx]"
@@ -94,7 +129,7 @@ object SingBoxJsonImporter {
             when (type) {
                 "direct" -> if (tag.isNotEmpty()) targets[tag] = Targets.DIRECT
                 "block", "reject" -> if (tag.isNotEmpty()) targets[tag] = Targets.REJECT
-                "dns" -> Unit
+                "dns" -> if (tag.isNotEmpty()) dnsTags += tag
                 "selector", "urltest" -> {
                     if (tag.isEmpty()) return@forEachIndexed
                     val members = strList(obj["outbounds"])
@@ -124,6 +159,7 @@ object SingBoxJsonImporter {
                     val withId = parsed.copy(id = id)
                     nodes += withId
                     if (tag.isNotEmpty()) targets[tag] = id
+                    str(obj, "detour")?.trim()?.takeIf { it.isNotEmpty() }?.let { pendingDetourByNodeId[id] = it }
                 }
             }
         }
@@ -165,8 +201,24 @@ object SingBoxJsonImporter {
             )
         }
 
+        // Resolve node detours safely (skipping self-loops or non-proxy targets).
+        if (pendingDetourByNodeId.isNotEmpty()) {
+            for (i in nodes.indices) {
+                val n = nodes[i]
+                val rawDetour = pendingDetourByNodeId[n.id] ?: continue
+                val resolved = resolveTarget(rawDetour)
+                if (resolved != null && resolved != n.id && resolved != Targets.DIRECT && resolved != Targets.REJECT) {
+                    nodes[i] = n.copy(detour = resolved)
+                } else {
+                    warnings += Diagnostic(Codes.W_IMPORT_FIELD_IGNORED, "outbounds.${n.name}", "前置 detour「$rawDetour」无效，已忽略")
+                }
+            }
+        }
+
+        val ruleSets = mutableListOf<RuleSet>()
+        val ruleSetTagToId = LinkedHashMap<String, String>()
         val rules = mutableListOf<Rule>()
-        val error = parseRoute(root["route"], ::resolveTarget, rules)
+        val error = parseRoute(root["route"], ::resolveTarget, dnsTags, ruleSets, ruleSetTagToId, rules, warnings)
         if (error != null) return ParseOutcome.fail(listOf(error), warnings)
         if (nodes.isEmpty()) {
             return ParseOutcome.fail(
@@ -176,7 +228,7 @@ object SingBoxJsonImporter {
             )
         }
 
-        val outcome = Normalizer.complete(ctx, nodes, groups, rules, emptyList(), DnsConfig(), warnings)
+        val outcome = Normalizer.complete(ctx, nodes, groups, rules, ruleSets, DnsConfig(), warnings)
         // Normalizer can drop a target during placeholder/keyword filtering and synthesize a new MATCH.
         if (outcome.warnings.any { it.code == Codes.W_IMPORT_TARGET_MISSING }) {
             val lostFinal = rules.lastOrNull()?.type == RuleTypes.MATCH && !outcome.explicitMatch
@@ -192,13 +244,56 @@ object SingBoxJsonImporter {
     private fun routeError(where: String, reason: String) =
         Diagnostic(Codes.E_VALIDATE_004, where, "sing-box $where：$reason", Diagnostic.SEV_ERROR)
 
-    private fun parseRoute(raw: JsonElement?, resolve: (String) -> String?, rules: MutableList<Rule>): Diagnostic? {
+    private fun parseRoute(
+        raw: JsonElement?,
+        resolve: (String) -> String?,
+        dnsTags: Set<String>,
+        ruleSets: MutableList<RuleSet>,
+        ruleSetTagToId: MutableMap<String, String>,
+        rules: MutableList<Rule>,
+        warnings: MutableList<Diagnostic>,
+    ): Diagnostic? {
         if (raw == null) return null
         val route = raw as? JsonObject ?: return routeError("route", "应为对象")
+
+        // Parse remote sing-box route.rule_set definitions (binary .srs / source .json).
+        val usedRsIds = HashSet<String>()
+        (route["rule_set"] as? JsonArray)?.forEachIndexed { idx, el ->
+            val rsObj = el as? JsonObject ?: return@forEachIndexed
+            val where = "route.rule_set[$idx]"
+            val tag = str(rsObj, "tag")?.trim().orEmpty()
+            val rsType = str(rsObj, "type")?.trim()?.lowercase().orEmpty()
+            val url = str(rsObj, "url")?.trim().orEmpty()
+            val rawFormat = str(rsObj, "format")?.trim()?.lowercase().orEmpty()
+            if (tag.isEmpty() || rsType != "remote" || (!url.startsWith("http://") && !url.startsWith("https://"))) {
+                warnings += Diagnostic(Codes.W_IMPORT_PROVIDER_UNSUPPORTED, where, "规则集「${tag.ifEmpty { "#$idx" }}」仅支持远程 HTTP(S) 源，已跳过")
+                return@forEachIndexed
+            }
+            val fmt = when (rawFormat) {
+                "binary", "srs" -> RuleSet.FORMAT_SRS
+                "source", "json", "" -> RuleSet.FORMAT_JSON
+                else -> {
+                    warnings += Diagnostic(Codes.W_IMPORT_PROVIDER_UNSUPPORTED, where, "规则集「$tag」格式 $rawFormat 不受支持，已跳过")
+                    return@forEachIndexed
+                }
+            }
+            val base = Hashing.shortId("rs_", tag)
+            var id = base
+            var n = 2
+            while (!usedRsIds.add(id)) id = "${base}_${n++}"
+            ruleSetTagToId[tag] = id
+            ruleSets += RuleSet(id = id, name = tag, behavior = RuleSet.BEHAVIOR_CLASSICAL, format = fmt, url = url)
+        }
+
         val entries = route["rules"]?.let { it as? JsonArray ?: return routeError("route.rules", "应为数组") }
         entries?.forEachIndexed { index, entry ->
             val where = "route.rules[$index]"
             val rule = entry as? JsonObject ?: return routeError(where, "规则应为对象")
+            val actionName = routeString(rule["action"])?.lowercase()
+            // Benign kernel plumbing actions (sniff / hijack-dns / resolve) are managed by Wisp's Compiler.
+            if (actionName in plumbingActions) return@forEachIndexed
+            if (actionName == null && routeString(rule["outbound"]) in dnsTags) return@forEachIndexed
+
             val target = when (rule["action"]) {
                 null, JsonPrimitive("route") -> {
                     val tag = routeString(rule["outbound"]) ?: return routeError("$where.outbound", "缺少有效的出站目标")
@@ -218,7 +313,7 @@ object SingBoxJsonImporter {
             }
 
             if (isLogical) {
-                val (group, err) = parseLogicalCondition(rule, where, depth = 1, isTopLevel = true)
+                val (group, err) = parseLogicalCondition(rule, where, depth = 1, isTopLevel = true, ruleSetTagToId = ruleSetTagToId)
                 if (err != null) return err
                 val normalized = group?.let { CompositeRuleHelper.normalize(it) }
                     ?: return routeError(where, "组合条件无效")
@@ -233,7 +328,18 @@ object SingBoxJsonImporter {
                 if (unsupported != null) return routeError("$where.${unsupported.take(64)}", "不支持此路由字段，已停止导入以免改变匹配范围")
                 val invertVal = parseInvert(rule, where) ?: return routeError("$where.invert", "invert 必须为布尔值")
                 val hasExtended = extendedMatchFields.any { it in rule }
-                if (!invertVal && !hasExtended) {
+                val onlyRuleSet = !invertVal && "rule_set" in rule &&
+                    (destMatchFields + (extendedMatchFields - "rule_set")).none { it in rule }
+                if (onlyRuleSet) {
+                    val condition = rule["rule_set"]!!
+                    val values = if (condition is JsonArray) condition else listOf(condition)
+                    if (values.isEmpty()) return routeError("$where.rule_set", "规则集列表不能为空")
+                    for (value in values) {
+                        val tag = routeString(value) ?: return routeError("$where.rule_set", "规则集标签无效")
+                        val rsId = ruleSetTagToId[tag] ?: return routeError("$where.rule_set", "规则集「$tag」未在 route.rule_set 中定义或不受支持")
+                        rules += Rule(type = RuleTypes.RULE_SET, value = rsId, target = target)
+                    }
+                } else if (!invertVal && !hasExtended) {
                     // Pure destination alternatives (domain / suffix / keyword / ip_cidr) preserve flat IR rules.
                     val previous = rules.size
                     for (key in destMatchFields) {
@@ -248,7 +354,7 @@ object SingBoxJsonImporter {
                     }
                     if (rules.size == previous) return routeError(where, "缺少匹配条件，兜底目标请使用 route.final")
                 } else {
-                    val (group, err) = parseDefaultCondition(rule, where, isTopLevel = true)
+                    val (group, err) = parseDefaultCondition(rule, where, isTopLevel = true, ruleSetTagToId = ruleSetTagToId)
                     if (err != null) return err
                     val normalized = group?.let { CompositeRuleHelper.normalize(it) }
                         ?: return routeError(where, "匹配条件无效")
@@ -279,6 +385,7 @@ object SingBoxJsonImporter {
         where: String,
         depth: Int,
         isTopLevel: Boolean,
+        ruleSetTagToId: Map<String, String>,
     ): Pair<RuleConditionGroup?, Diagnostic?> {
         if (depth > CompositeRuleHelper.MAX_DEPTH) {
             return null to routeError("$where.rules", "组合规则嵌套超过最大层级（${CompositeRuleHelper.MAX_DEPTH} 层）")
@@ -306,9 +413,9 @@ object SingBoxJsonImporter {
                 return null to routeError("$subWhere.type", "仅支持 default 或 logical 子规则")
             }
             val (subGroup, err) = if (subIsLogical) {
-                parseLogicalCondition(subObj, subWhere, depth + 1, isTopLevel = false)
+                parseLogicalCondition(subObj, subWhere, depth + 1, isTopLevel = false, ruleSetTagToId = ruleSetTagToId)
             } else {
-                parseDefaultCondition(subObj, subWhere, isTopLevel = false)
+                parseDefaultCondition(subObj, subWhere, isTopLevel = false, ruleSetTagToId = ruleSetTagToId)
             }
             if (err != null) return null to err
             if (subGroup == null) return null to routeError(subWhere, "子规则条件无效")
@@ -339,6 +446,7 @@ object SingBoxJsonImporter {
         obj: JsonObject,
         where: String,
         isTopLevel: Boolean,
+        ruleSetTagToId: Map<String, String>,
     ): Pair<RuleConditionGroup?, Diagnostic?> {
         val allowed = if (isTopLevel) defaultRuleFields else (allMatchFields + setOf("type", "invert"))
         val unsupported = obj.keys.firstOrNull { it !in allowed }
@@ -394,11 +502,12 @@ object SingBoxJsonImporter {
         }
         if (portPreds.isNotEmpty()) dimensions += portPreds
 
-        // 3. Network, protocol, package_name (each is its own AND dimension, OR within array)
+        // 3. Network, protocol, package_name, rule_set (each is its own AND dimension, OR within array)
         for ((key, kind) in listOf(
             "network" to RulePredicateKind.NETWORK,
             "protocol" to RulePredicateKind.PROTOCOL,
             "package_name" to RulePredicateKind.PACKAGE_NAME,
+            "rule_set" to RulePredicateKind.RULE_SET,
         )) {
             val el = obj[key] ?: continue
             val values = if (el is JsonArray) el else listOf(el)
@@ -406,7 +515,10 @@ object SingBoxJsonImporter {
             val preds = mutableListOf<RulePredicate>()
             for (v in values) {
                 val s = routeString(v) ?: return null to routeError("$where.$key", "匹配值无效")
-                val norm = CompositeRuleHelper.normalizePredicate(RulePredicate(kind, s))
+                val resolvedVal = if (kind == RulePredicateKind.RULE_SET) {
+                    ruleSetTagToId[s] ?: return null to routeError("$where.rule_set", "规则集「$s」未在 route.rule_set 中定义或不受支持")
+                } else s
+                val norm = CompositeRuleHelper.normalizePredicate(RulePredicate(kind, resolvedVal))
                     ?: return null to routeError("$where.$key", "匹配值无效或不受支持")
                 preds += norm
             }
@@ -465,6 +577,49 @@ object SingBoxJsonImporter {
         return Rule(type = type, value = value.lowercase(), target = target)
     }
 
+    private fun parseWireGuardEndpoint(
+        obj: JsonObject,
+        tag: String,
+        where: String,
+        warnings: MutableList<Diagnostic>,
+    ): Node? {
+        val privateKey = str(obj, "private_key")?.trim().orEmpty()
+        val addrs = strList(obj["address"]).mapNotNull { ParseUtil.normalizeLocalAddress(it) }.distinct()
+        val peer0 = (obj["peers"] as? JsonArray)?.firstOrNull() as? JsonObject
+        val server = (str(peer0, "address") ?: str(obj, "server"))?.trim()?.removeSurrounding("[", "]").orEmpty()
+        val port = intLike(peer0, "port") ?: intLike(obj, "server_port")
+        val publicKey = (str(peer0, "public_key") ?: str(obj, "peer_public_key"))?.trim().orEmpty()
+        val psk = (str(peer0, "pre_shared_key") ?: str(obj, "pre_shared_key"))?.trim()?.ifEmpty { null }
+        val reservedRaw: Any? = (peer0?.get("reserved") ?: obj["reserved"])?.let { el ->
+            when (el) {
+                is JsonArray -> el.mapNotNull { (it as? JsonPrimitive)?.intOrNull }
+                is JsonPrimitive -> el.content
+                else -> null
+            }
+        }
+        val reserved = ParseUtil.parseWireGuardReserved(reservedRaw)
+        val mtu = intLike(obj, "mtu")?.takeIf { it in 1280..9000 }
+        if (privateKey.isEmpty() || publicKey.isEmpty() || addrs.isEmpty() || server.isEmpty() || !NetUtil.isValidHost(server) || !ParseUtil.isValidPort(port)) {
+            warnings += Diagnostic(Codes.W_IMPORT_NODE_INVALID, where, "WireGuard 节点参数不完整，已跳过")
+            return null
+        }
+        val name = ParseUtil.sanitizeName(tag.ifBlank { "$server:$port" })
+        return Node(
+            name = name,
+            type = NodeTypes.WIREGUARD,
+            server = server,
+            port = port!!,
+            params = NodeParams(
+                privateKey = privateKey,
+                peerPublicKey = publicKey,
+                preSharedKey = psk,
+                localAddress = addrs,
+                reserved = reserved,
+                mtu = mtu,
+            ),
+        )
+    }
+
     private fun parseNodeOutbound(
         obj: JsonObject,
         rawType: String,
@@ -472,6 +627,14 @@ object SingBoxJsonImporter {
         where: String,
         warnings: MutableList<Diagnostic>,
     ): Node? {
+        if (rawType == "wireguard") {
+            // Support legacy sing-box wireguard outbounds by mapping cleanly to IR WireGuard.
+            val compat = buildJsonObject {
+                obj.forEach { (k, v) -> put(k, v) }
+                if ("address" !in obj && "local_address" in obj) put("address", obj["local_address"]!!)
+            }
+            return parseWireGuardEndpoint(compat, tag, where, warnings)
+        }
         val type = when (rawType) {
             "shadowsocks", "ss" -> NodeTypes.SHADOWSOCKS
             "vmess" -> NodeTypes.VMESS
@@ -479,6 +642,7 @@ object SingBoxJsonImporter {
             "trojan" -> NodeTypes.TROJAN
             "hysteria2", "hy2" -> NodeTypes.HYSTERIA2
             "tuic" -> NodeTypes.TUIC
+            "anytls" -> NodeTypes.ANYTLS
             "socks", "socks5" -> NodeTypes.SOCKS
             "http" -> NodeTypes.HTTP
             else -> {
@@ -487,13 +651,15 @@ object SingBoxJsonImporter {
             }
         }
         val server = str(obj, "server")?.trim()?.removeSurrounding("[", "]").orEmpty()
+        val rawServerPorts = strList(obj["server_ports"]).flatMap { ParseUtil.parsePortHoppingRanges(it).orEmpty() }.distinct().takeIf { it.isNotEmpty() }
         val port = intLike(obj, "server_port") ?: intLike(obj, "port")
+            ?: rawServerPorts?.firstOrNull()?.substringBefore(':')?.toIntOrNull()
         if (server.isEmpty() || !NetUtil.isValidHost(server) || !ParseUtil.isValidPort(port)) {
             warnings += Diagnostic(Codes.W_IMPORT_NODE_INVALID, where, "节点服务器或端口无效，已跳过")
             return null
         }
         val name = ParseUtil.sanitizeName(tag.ifBlank { "$server:$port" })
-        val tls = parseTls(obj["tls"] as? JsonObject, required = type in setOf(NodeTypes.TROJAN, NodeTypes.HYSTERIA2, NodeTypes.TUIC))
+        val tls = parseTls(obj["tls"] as? JsonObject, required = type in setOf(NodeTypes.TROJAN, NodeTypes.HYSTERIA2, NodeTypes.TUIC, NodeTypes.ANYTLS))
         val transport = if (type in setOf(NodeTypes.VMESS, NodeTypes.VLESS, NodeTypes.TROJAN)) {
             parseTransport(obj["transport"] as? JsonObject)
         } else null
@@ -542,6 +708,18 @@ object SingBoxJsonImporter {
                     obfs = obfs,
                     upMbps = intLike(obj, "up_mbps")?.takeIf { it > 0 },
                     downMbps = intLike(obj, "down_mbps")?.takeIf { it > 0 },
+                    serverPorts = rawServerPorts,
+                    hopInterval = str(obj, "hop_interval")?.trim()?.ifEmpty { null },
+                )
+            }
+            NodeTypes.ANYTLS -> {
+                val password = str(obj, "password").orEmpty()
+                if (password.isEmpty()) return null
+                NodeParams(
+                    password = password,
+                    idleSessionCheckInterval = str(obj, "idle_session_check_interval")?.trim()?.ifEmpty { null },
+                    idleSessionTimeout = str(obj, "idle_session_timeout")?.trim()?.ifEmpty { null },
+                    minIdleSession = intLike(obj, "min_idle_session")?.takeIf { it >= 0 },
                 )
             }
             NodeTypes.TUIC -> {
@@ -614,6 +792,12 @@ object SingBoxJsonImporter {
             "http" -> {
                 val hosts = strList(obj["host"]).joinToString(",").ifEmpty { null }
                 Transport(type = "http", path = str(obj, "path")?.ifBlank { null }, host = hosts)
+            }
+            "httpupgrade" -> {
+                val headersObj = obj["headers"] as? JsonObject
+                val host = str(obj, "host")?.trim()?.ifEmpty { null }
+                    ?: str(headersObj, "Host") ?: str(headersObj, "host")
+                Transport(type = "httpupgrade", path = str(obj, "path")?.ifBlank { "/" } ?: "/", host = host)
             }
             else -> null
         }

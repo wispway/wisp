@@ -64,6 +64,7 @@ data class ChainCompatIssue(
 /** Concrete protocol compatibility matrix for sing-box 1.14 detour chains. */
 object ChainCompatibility {
     private val QUIC_TYPES = setOf(NodeTypes.HYSTERIA2, NodeTypes.TUIC)
+    private val UDP_ONLY_TYPES = setOf(NodeTypes.HYSTERIA2, NodeTypes.TUIC, NodeTypes.WIREGUARD)
 
     fun evaluate(
         frontNodes: List<Node>,
@@ -80,20 +81,21 @@ object ChainCompatibility {
         if (frontNodes.isEmpty() || exitNodes.isEmpty()) return issues
 
         val exitHasQuic = exitNodes.any { it.type in QUIC_TYPES }
-        val exitAllQuic = exitNodes.all { it.type in QUIC_TYPES }
+        val exitHasUdpOnly = exitNodes.any { it.type in UDP_ONLY_TYPES }
+        val exitAllUdpOnly = exitNodes.all { it.type in UDP_ONLY_TYPES }
         val frontHasHttp = frontNodes.any { it.type == NodeTypes.HTTP }
         val frontAllHttp = frontNodes.all { it.type == NodeTypes.HTTP }
         val frontHasQuic = frontNodes.any { it.type in QUIC_TYPES }
 
-        if (exitHasQuic && frontAllHttp) {
+        if (exitHasUdpOnly && frontAllHttp) {
             issues += ChainCompatIssue(
                 ChainCompatSeverity.BLOCK,
-                "HTTP 前置仅支持 TCP，无法承载 Hysteria2 或 TUIC 落地节点",
+                "HTTP 前置仅支持 TCP，无法承载 Hysteria2、TUIC 或 WireGuard 落地节点",
             )
-        } else if (exitHasQuic && frontHasHttp) {
+        } else if (exitHasUdpOnly && frontHasHttp) {
             issues += ChainCompatIssue(
                 ChainCompatSeverity.WARN,
-                "前置组包含 HTTP 节点，选中 HTTP 节点时 QUIC 落地将无法连通",
+                "前置组包含 HTTP 节点，选中 HTTP 节点时 UDP 协议落地将无法连通",
             )
         }
 
@@ -104,23 +106,23 @@ object ChainCompatibility {
             )
         }
 
-        if (exitHasQuic && !frontAllHttp) {
+        if (exitHasUdpOnly && !frontAllHttp) {
             val confirmedNoUdp = frontUdpSupport.values.count { it == false }
             val confirmedUdp = frontUdpSupport.values.count { it == true }
             if (confirmedNoUdp > 0 && confirmedUdp == 0) {
                 issues += ChainCompatIssue(
                     ChainCompatSeverity.WARN,
-                    "前置节点实测不支持 UDP 转发，QUIC 落地可能无法连通",
+                    "前置节点实测不支持 UDP 转发，当前 UDP 协议落地可能无法连通",
                 )
-            } else if (confirmedUdp == 0 && exitAllQuic) {
+            } else if (confirmedUdp == 0 && exitAllUdpOnly) {
                 issues += ChainCompatIssue(
                     ChainCompatSeverity.WARN,
-                    "QUIC 落地依赖前置节点支持 UDP 转发，建议先对前置节点做 UDP 实测",
+                    "当前落地依赖前置节点支持 UDP 转发，建议先对前置节点做 UDP 实测",
                 )
             }
         }
 
-        if (!exitHasQuic && frontAllHttp) {
+        if (!exitHasUdpOnly && frontAllHttp) {
             issues += ChainCompatIssue(
                 ChainCompatSeverity.WARN,
                 "HTTP 前置仅转发 TCP，经此链路的 UDP 流量将不可用",

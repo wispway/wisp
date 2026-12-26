@@ -123,7 +123,10 @@ fun SheetHost(stack: List<SheetSpec>, controller: SheetController) {
                 .padding(top = 56.dp),
             contentAlignment = Alignment.BottomCenter,
         ) {
-            CompositionLocalProvider(LocalPanelColor provides c.sheetCard) {
+            CompositionLocalProvider(
+                LocalPanelColor provides c.sheetCard,
+                LocalInFullScreenRoute provides false,
+            ) {
                 Column(
                     modifier = Modifier
                         .graphicsLayer {
@@ -203,10 +206,34 @@ fun SheetHost(stack: List<SheetSpec>, controller: SheetController) {
     }
 }
 
-/** Sheet header: title on the left, compact circular close button on the right. */
+/** Sheet header: adapts automatically to a full-screen Top Bar when inside a pushed AppRoute. */
 @Composable
 fun SheetHeader(title: String, controller: SheetController, subtitle: String? = null) {
     val c = LocalWispColors.current
+    if (LocalInFullScreenRoute.current) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .padding(bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            WispTopIconButton(
+                icon = WispIcons.Back,
+                contentDescription = "返回",
+                onClick = { controller.close() },
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = WispType.heroTitle, color = c.ink)
+                if (!subtitle.isNullOrBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(subtitle, style = WispType.caption, color = c.mid)
+                }
+            }
+        }
+        return
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()

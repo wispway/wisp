@@ -40,13 +40,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wisp.app.AppGraph
+import com.wisp.app.data.SpeedState
 import com.wisp.app.service.ConnPhase
 import com.wisp.app.service.RunState
+import com.wisp.app.ui.AppRoute
 import com.wisp.app.ui.ChoiceChip
 import com.wisp.app.ui.GroupTitle
 import com.wisp.app.ui.IconTool
 import com.wisp.app.ui.InsetDivider
 import com.wisp.app.ui.LaterButton
+import com.wisp.app.ui.LocalRouteNavigator
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.Panel
 import com.wisp.app.ui.Pressable
@@ -125,33 +128,38 @@ internal fun CustomGroupsSection(
 ) {
     val c = LocalWispColors.current
     val scope = rememberCoroutineScope()
+    val nav = LocalRouteNavigator.current
     val policyState by graph.policyStore.state.collectAsStateWithLifecycle()
-    val index by graph.repository.index.collectAsStateWithLifecycle()
+    val orch by graph.orchestration.state.collectAsStateWithLifecycle()
     val testState by graph.nodeTestStore.state.collectAsStateWithLifecycle()
+    val connectivity by graph.connectivityTester.ui.collectAsStateWithLifecycle()
     val defs = remember(policyState.customGroups) {
         policyState.customGroups.sortedWith(compareBy<CustomGroupDef> { it.order }.thenBy { it.name })
     }
     val connected = state.phase == ConnPhase.CONNECTED && state.runningProfileId == config.id
-    var preview by remember(config.id) { mutableStateOf(CustomGroupResolution()) }
-    LaunchedEffect(config, defs, policyState.proxyChains, index, testState, connected) {
-        if (!connected) preview = graph.repository.resolveOrchestration(config.id, config, defs, policyState.proxyChains).first
-    }
-    val resolution = if (connected) state.activeCustomGroups else preview
+    val resolution = if (connected) state.activeCustomGroups
+    else orch.takeIf { it.profileId == config.id }?.customGroups ?: CustomGroupResolution()
     var expandedId by rememberSaveable(config.id) { mutableStateOf<String?>(null) }
     var probingGroupId by remember { mutableStateOf<String?>(null) }
     val offsets = remember(config.id) { mutableMapOf<String, Int>() }
     var feedback by remember(expandedId, connected) { mutableStateOf<String?>(null) }
+
+    fun openEditor(def: CustomGroupDef?) {
+        if (nav != null) {
+            nav.push(AppRoute.CustomGroupEditor(def?.id))
+        } else {
+            sheets.open(SheetSpec(if (def == null) "custom-group-new" else "custom-group-edit-${def.id}") { ctl ->
+                CustomGroupEditorSheet(graph = graph, hostConfig = config, existing = def, controller = ctl)
+            })
+        }
+    }
 
     Row(
         modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         GroupTitle("自定义策略组", Modifier.weight(1f), top = 0.dp, bottom = 0.dp)
-        RowAction("新建", onClick = {
-            sheets.open(SheetSpec("custom-group-new") { ctl ->
-                CustomGroupEditorSheet(graph = graph, hostConfig = config, existing = null, controller = ctl)
-            })
-        })
+        RowAction("新建", onClick = { openEditor(null) })
     }
 
     if (defs.isEmpty()) {
@@ -159,11 +167,7 @@ internal fun CustomGroupsSection(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .rowPressFeedback(onClick = {
-                        sheets.open(SheetSpec("custom-group-new") { ctl ->
-                            CustomGroupEditorSheet(graph = graph, hostConfig = config, existing = null, controller = ctl)
-                        })
-                    })
+                    .rowPressFeedback(onClick = { openEditor(null) })
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -243,9 +247,7 @@ internal fun CustomGroupsSection(
                             )
                         }
                         IconTool(WispIcons.More, "编辑 ${def.name}", onClick = {
-                            sheets.open(SheetSpec("custom-group-edit-${def.id}") { ctl ->
-                                CustomGroupEditorSheet(graph = graph, hostConfig = config, existing = def, controller = ctl)
-                            })
+                            openEditor(def)
                         }, tint = c.mid)
                     }
                 }
@@ -258,12 +260,15 @@ internal fun CustomGroupsSection(
                     activeTag = activeTag,
                     connected = connected,
                     probing = probingGroupId == def.id,
+                    connectivity = connectivity,
                     testSnapshots = remember(testState) { graph.nodeTestStore.allSnapshots() },
                     onCollapse = { expandedId = null },
-                    onEdit = {
-                        sheets.open(SheetSpec("custom-group-edit-${def.id}") { ctl ->
-                            CustomGroupEditorSheet(graph = graph, hostConfig = config, existing = def, controller = ctl)
-                        })
+                    onEdit = { openEditor(def) },
+                    onPingGroup = {
+                        if (connectivity.running) graph.connectivityTester.cancel()
+                        else graph.connectivityTester.testTargets(
+                            rg.members.mapTo(LinkedHashSet()) { it.sourceProfileId to it.sourceNodeId },
+                        )
                     },
                     onSelectMember = { tag ->
                         feedback = null
@@ -324,9 +329,11 @@ private fun ExpandedCustomGroupCard(
     activeTag: String?,
     connected: Boolean,
     probing: Boolean,
+    connectivity: com.wisp.app.data.ConnectivityUiState,
     testSnapshots: Map<String, com.wisp.core.policy.NodePerformanceSnapshot>,
     onCollapse: () -> Unit,
     onEdit: () -> Unit,
+    onPingGroup: () -> Unit,
     onSelectMember: (String) -> Unit,
     onBatchProbe: () -> Unit,
 ) {
@@ -367,6 +374,14 @@ private fun ExpandedCustomGroupCard(
                         else "${resolved.effectiveNodeCount} 个节点$chainTag$prefTag",
                         style = WispType.caption,
                         color = c.mid,
+                    )
+                }
+                if (resolved.members.isNotEmpty()) {
+                    IconTool(
+                        WispIcons.Gauge,
+                        if (connectivity.running) "取消测速" else "测速本组",
+                        onClick = onPingGroup,
+                        tint = if (connectivity.running) c.accent else c.mid,
                     )
                 }
                 if (connected && resolved.members.isNotEmpty()) {
@@ -444,6 +459,8 @@ private fun ExpandedCustomGroupCard(
                         ) {
                             pair.forEach { m ->
                                 val snap = testSnapshots["${m.sourceProfileId}|${m.sourceNodeId}"]
+                                val pingKey = connectivity.catalog.keyFor(m.sourceProfileId, m.node)
+                                val pingState = connectivity.results[pingKey]
                                 val svcHint = svcId?.let { sid ->
                                     when (snap?.serviceResults?.get(sid)) {
                                         ServiceProbeStatus.REACHABLE -> "可用"
@@ -460,12 +477,16 @@ private fun ExpandedCustomGroupCard(
                                     if (!svcHint.isNullOrBlank()) append("  ").append(svcHint)
                                 }
                                 val isAutoKernel = resolved.compiledGroup.type == com.wisp.core.model.GroupType.URL_TEST
+                                val liveDelay = (pingState as? SpeedState.Success)?.delayMs ?: snap?.avgLatencyMs
+                                val isDown = pingState is SpeedState.Failed ||
+                                    (pingState == null && snap != null && snap.avgLatencyMs == null && snap.lossPercent >= 100)
                                 SurgeNodeTile(
                                     name = m.node.name,
                                     tag = subtitleTag,
                                     selected = activeTag == m.outboundTag,
-                                    delayMs = snap?.avgLatencyMs,
-                                    down = snap != null && snap.avgLatencyMs == null && snap.lossPercent >= 100,
+                                    delayMs = liveDelay,
+                                    down = isDown,
+                                    testing = pingState is SpeedState.Testing,
                                     nested = true,
                                     onClick = { if (!isAutoKernel) onSelectMember(m.outboundTag) },
                                     modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -677,6 +698,8 @@ internal fun CustomGroupEditorSheet(
         NodeTypes.VMESS to "VMess",
         NodeTypes.HYSTERIA2 to "Hysteria2",
         NodeTypes.TUIC to "TUIC",
+        NodeTypes.WIREGUARD to "WireGuard",
+        NodeTypes.ANYTLS to "AnyTLS",
         NodeTypes.SOCKS to "SOCKS5",
         NodeTypes.HTTP to "HTTP",
     )

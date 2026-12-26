@@ -121,6 +121,8 @@ class ConnectivityTester(
     fun retryFailed(): Boolean = requestRun(RunRequest.FailedOnly)
     fun testProfile(profileId: String, nodeIds: List<String>? = null): Boolean =
         requestRun(RunRequest.ByProfile(profileId, nodeIds?.toSet()))
+    fun testTargets(targets: Set<Pair<String, String>>): Boolean =
+        if (targets.isEmpty()) false else requestRun(RunRequest.ByTargets(targets))
     fun testNode(profileId: String, nodeId: String): Boolean = testProfile(profileId, listOf(nodeId))
 
     fun cancel() = stopRun(networkChanged = false)
@@ -151,6 +153,7 @@ class ConnectivityTester(
         data object All : RunRequest
         data object FailedOnly : RunRequest
         data class ByProfile(val profileId: String, val nodeIds: Set<String>?) : RunRequest
+        data class ByTargets(val targets: Set<Pair<String, String>>) : RunRequest
     }
 
     private fun requestRun(request: RunRequest): Boolean {
@@ -193,11 +196,14 @@ class ConnectivityTester(
                 is RunRequest.ByProfile -> catalog.entries.filter { e ->
                     e.key.profileId == request.profileId && (request.nodeIds == null || e.key.nodeId in request.nodeIds)
                 }
+                is RunRequest.ByTargets -> catalog.entries.filter { e ->
+                    (e.key.profileId to e.key.nodeId) in request.targets
+                }
             }
             val sources = when (request) {
                 RunRequest.All -> catalog.subscriptions
                 RunRequest.FailedOnly -> catalog.subscriptions.filter { prev.addresses[it.profileId] is AddressCheckState.Failed }
-                is RunRequest.ByProfile -> emptyList()
+                is RunRequest.ByProfile, is RunRequest.ByTargets -> emptyList()
             }
             _ui.value = prev.copy(
                 preparing = false,
