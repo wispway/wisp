@@ -70,6 +70,15 @@ object EgressChecker {
 
     private fun JsonObject.text(key: String) = (get(key) as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
 
+    private val leadingAsnPrefix = Regex("""^AS\d+\s+""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Normalizes ISP / organization strings across fallback providers so `ipinfo.io` (`"AS54574 DMIT"`)
+     * and `api.ip.sb` (`"DMIT"`) render consistently without raw ASN prefixes on IPv4/IPv6 switches.
+     */
+    internal fun normalizeIsp(raw: String): String =
+        leadingAsnPrefix.replace(raw.trim(), "").trim()
+
     internal fun parseIpSb(raw: String, latencyMs: Int) = parse(raw, latencyMs, "isp")
     internal fun parseIpInfo(raw: String, latencyMs: Int) = parse(raw, latencyMs, "org")
 
@@ -78,11 +87,12 @@ object EgressChecker {
         val ip = LocalNetworkOptions.address(obj.text("ip")) ?: return null
         val country = obj.text("country")
         val code = obj.text("country_code").ifBlank { if (country.length == 2) country else "" }
+        val ispRaw = obj.text(providerKey).ifBlank { obj.text("organization") }
         return EgressInfo(
             ip = ip,
             country = country,
             regionOrCity = obj.text("city").ifBlank { obj.text("region") },
-            isp = obj.text(providerKey).ifBlank { obj.text("organization") },
+            isp = normalizeIsp(ispRaw),
             latencyMs = latencyMs,
             countryCode = code,
         )

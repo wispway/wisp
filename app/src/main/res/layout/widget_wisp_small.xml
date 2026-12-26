@@ -15,8 +15,8 @@
 
         <ImageView
             android:id="@+id/widget_dot"
-            android:layout_width="8dp"
-            android:layout_height="8dp"
+            android:layout_width="7dp"
+            android:layout_height="7dp"
             android:src="@drawable/widget_dot_muted" />
 
         <TextView
@@ -29,7 +29,21 @@
             android:maxLines="1"
             android:text="Wisp"
             android:textColor="@color/widget_mid"
-            android:textSize="12sp"
+            android:textSize="11.5sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/widget_small_mode"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/widget_pill_soft"
+            android:paddingStart="7dp"
+            android:paddingTop="2dp"
+            android:paddingEnd="7dp"
+            android:paddingBottom="2dp"
+            android:text="规则"
+            android:textColor="@color/widget_accent"
+            android:textSize="10sp"
             android:textStyle="bold" />
     </LinearLayout>
 
@@ -37,7 +51,7 @@
         android:id="@+id/widget_status"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="7dp"
         android:ellipsize="end"
         android:maxLines="1"
         android:text="未连接"
@@ -64,7 +78,7 @@
         android:layout_marginTop="8dp"
         android:background="@drawable/widget_pill_accent"
         android:gravity="center"
-        android:text="启动连接"
+        android:text="启动"
         android:textColor="@color/widget_on_accent"
         android:textSize="13sp"
         android:textStyle="bold" />

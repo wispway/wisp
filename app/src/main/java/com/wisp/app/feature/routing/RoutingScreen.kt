@@ -95,6 +95,24 @@ fun RoutingScreen(
     WispPage(
         title = "分流",
         actions = {
+            if (segment == 0) {
+                val hasHidden = settings.hiddenServiceCategories.isNotEmpty() || settings.hiddenServiceIds.isNotEmpty()
+                WispTopIconButton(
+                    icon = WispIcons.Edit,
+                    contentDescription = "编辑显示服务",
+                    active = hasHidden,
+                    tint = c.mid,
+                    onClick = {
+                        sheets.open(SheetSpec("service-visibility") { ctl ->
+                            com.wisp.app.feature.proxy.ServiceVisibilitySheet(
+                                graph = graph,
+                                settings = settings,
+                                controller = ctl,
+                            )
+                        })
+                    },
+                )
+            }
             WispTopIconButton(
                 icon = WispIcons.Search,
                 contentDescription = "网站走向与诊断",
@@ -124,7 +142,7 @@ fun RoutingScreen(
             modifier = Modifier.padding(bottom = 12.dp),
         )
         when (segment) {
-            0 -> ServicesSection(graph, config, config.id, sheets)
+            0 -> ServicesSection(graph, config, config.id, settings, sheets)
             1 -> RulesSection(graph, config, config.id, state, settings, sheets)
             else -> AppsRoutingSection(graph, config, config.id, state, settings, sheets)
         }

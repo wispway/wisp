@@ -451,8 +451,6 @@ fun AppInspectorSheet(
             Spacer(Modifier.width(16.dp))
         }
         RowAction("重置观察", color = c.mid, onClick = { sessionNonce++; observing = true })
-        Spacer(Modifier.weight(1f))
-        Text("关闭即清空记录", style = WispType.caption, color = c.quiet)
     }
 }
 
@@ -588,7 +586,6 @@ private fun AppInspectorPicker(
 
     SheetHeader(
         title = "应用专项排查",
-        subtitle = "仅内存观察，关闭后不保存记录",
         controller = controller,
     )
     WispSearchField(

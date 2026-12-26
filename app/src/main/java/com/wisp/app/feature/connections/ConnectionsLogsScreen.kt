@@ -147,9 +147,22 @@ private fun ActivityLazyPage(
     if (!supportsAppView && connSubMode == 0) connSubMode = 1
 
     val connListState = rememberLazyListState()
+    val dnsListState = rememberLazyListState()
     val statsListState = rememberLazyListState()
     val logListState = rememberLazyListState()
-    val logsState = if (topSection == 2) rememberLogsHostState(graph) else null
+    val logsState = if (topSection == 3) rememberLogsHostState(graph) else null
+    val dnsLogLines by if (topSection == 1) {
+        graph.logStore.lines.collectAsStateWithLifecycle()
+    } else {
+        remember { mutableStateOf(emptyList()) }
+    }
+    val dnsScope = rememberCoroutineScope()
+    val settings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = com.wisp.app.data.AppSettings())
+    var dnsQuery by rememberSaveable { mutableStateOf("") }
+    var dnsKindFilterName by rememberSaveable { mutableStateOf<String?>(null) }
+    val dnsKindFilter = remember(dnsKindFilterName) {
+        dnsKindFilterName?.let { name -> DnsRouteKind.entries.firstOrNull { it.name == name } }
+    }
     val config by graph.repository.currentConfig.collectAsStateWithLifecycle()
     val index by graph.repository.index.collectAsStateWithLifecycle()
     val policyState by graph.policyStore.state.collectAsStateWithLifecycle()
@@ -383,11 +396,17 @@ private fun ActivityLazyPage(
         com.wisp.app.service.health.RoutingVerificationEvaluator.evaluate(watch, allActive, recentClosed, cfg)
     }
 
+    val dnsRecords = remember(topSection, dnsLogLines, allActive, recentClosed, cfg) {
+        if (topSection == 1) DnsInsightEngine.buildRecords(dnsLogLines, allActive + recentClosed, cfg)
+        else emptyList()
+    }
+
     WispLazyPage(
         title = "活动",
         listState = when (topSection) {
-            1 -> statsListState
-            2 -> logListState
+            1 -> dnsListState
+            2 -> statsListState
+            3 -> logListState
             else -> connListState
         },
         actions = {
@@ -398,19 +417,19 @@ private fun ActivityLazyPage(
     ) {
         item(key = "activity-top-segment") {
             WispSegment(
-                options = listOf("连接", "统计", "日志"),
-                selectedIndex = topSection,
+                options = listOf("连接", "DNS", "统计", "日志"),
+                selectedIndex = topSection.coerceIn(0, 3),
                 onSelect = onSelectTopSection,
                 modifier = Modifier.padding(bottom = 10.dp),
             )
         }
 
-        if (topSection == 2) {
+        if (topSection == 3) {
             logsState?.let { inlineLogsItems(it) }
             return@WispLazyPage
         }
 
-        if (topSection == 1) {
+        if (topSection == 2) {
             item(key = "traffic-analysis") {
                 Column(Modifier.fillMaxWidth()) {
                     AppTrafficAnalysisSection(
@@ -423,6 +442,43 @@ private fun ActivityLazyPage(
             return@WispLazyPage
         }
 
+        if (topSection == 1) {
+            val debugDns = settings.logLevel.equals("debug", true) || settings.logLevel.equals("trace", true)
+            inlineDnsInsightItems(
+                records = dnsRecords,
+                query = dnsQuery,
+                onQueryChange = { dnsQuery = it },
+                kindFilter = dnsKindFilter,
+                onSelectKind = { dnsKindFilterName = it?.name },
+                live = live,
+                debugDnsEnabled = debugDns,
+                onToggleDebugDns = {
+                    val nextLvl = if (debugDns) "info" else "debug"
+                    dnsScope.launch {
+                        graph.settingsStore.setLogLevel(nextLvl)
+                        graph.controller.reapplySettings()
+                    }
+                },
+                onInspectDomain = { domain ->
+                    val pid = profileId ?: return@inlineDnsInsightItems
+                    if (nav != null) {
+                        nav.push(AppRoute.SiteDiagnosis(profileId = pid, initialHost = domain))
+                    } else {
+                        sheets.open(SheetSpec("dns-diag-$domain") { ctl ->
+                            com.wisp.app.feature.settings.SiteDiagnosisSheet(
+                                graph = graph,
+                                profileId = pid,
+                                initialHost = domain,
+                                appPackage = null,
+                                controller = ctl,
+                            )
+                        })
+                    }
+                },
+            )
+            return@WispLazyPage
+        }
+
         if (!live) {
             item(key = "disconnected-connections") {
                 Panel(padding = PaddingValues(0.dp)) {
@@ -432,8 +488,8 @@ private fun ActivityLazyPage(
                         Text("历史流量与内核日志可在上方切换查看", style = WispType.caption, color = c.mid)
                         Spacer(Modifier.height(12.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ChoiceChip("查看统计", selected = false, onClick = { onSelectTopSection(1) })
-                            ChoiceChip("查看日志", selected = false, onClick = { onSelectTopSection(2) })
+                            ChoiceChip("查看统计", selected = false, onClick = { onSelectTopSection(2) })
+                            ChoiceChip("查看日志", selected = false, onClick = { onSelectTopSection(3) })
                         }
                     }
                 }

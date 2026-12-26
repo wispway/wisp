@@ -196,7 +196,7 @@ class V140ProFeaturesTest {
         assertNotNull(info)
         assertEquals("198.51.100.7", info!!.ip)
         assertEquals("SG · Singapore", info.locationLabel)
-        assertEquals("AS13335 Cloudflare", info.isp)
+        assertEquals("Cloudflare", info.isp)
     }
 
     @Test

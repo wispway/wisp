@@ -107,10 +107,18 @@ class WispHttp(
         const val UA_MODE_FULL = "clash"
         /** Raw node-link mode: requests minimal/Base64 subscription format. */
         const val UA_MODE_RAW = "base64"
+        /** Subscription fetch routing modes (v2.2.0). */
+        const val FETCH_PROXY_AUTO = "auto"
+        const val FETCH_PROXY_ONLY = "proxy"
+        const val FETCH_PROXY_DIRECT = "direct"
 
-        fun subscriptionUserAgent(uaMode: String? = null): String = when (uaMode) {
-            UA_MODE_RAW -> "Wisp/${com.wisp.app.BuildConfig.VERSION_NAME}"
-            else -> "clash-verge/v2.2.3 (Wisp/${com.wisp.app.BuildConfig.VERSION_NAME}; mihomo)"
+        fun subscriptionUserAgent(uaMode: String? = null, customUa: String? = null): String {
+            val cleaned = customUa?.replace(Regex("[\\r\\n]"), " ")?.trim()?.take(180)
+            if (!cleaned.isNullOrEmpty()) return cleaned
+            return when (uaMode) {
+                UA_MODE_RAW -> "Wisp/${com.wisp.app.BuildConfig.VERSION_NAME}"
+                else -> "clash-verge/v2.2.3 (Wisp/${com.wisp.app.BuildConfig.VERSION_NAME}; mihomo)"
+            }
         }
 
         internal fun isLoopbackUrl(url: String): Boolean {
@@ -132,12 +140,18 @@ class WispHttp(
         val contentType: String? = null,
     )
 
-    suspend fun fetchSubscription(url: String, uaMode: String? = null): String =
-        fetchSubscriptionWithHeader(url, uaMode).text
+    suspend fun fetchSubscription(
+        url: String,
+        uaMode: String? = null,
+        customUa: String? = null,
+        fetchProxyMode: String? = null,
+    ): String = fetchSubscriptionWithHeader(url, uaMode, customUa, fetchProxyMode).text
 
     suspend fun fetchSubscriptionWithHeader(
         url: String,
         uaMode: String? = null,
+        customUa: String? = null,
+        fetchProxyMode: String? = null,
     ): SubscriptionResponse = withContext(Dispatchers.IO) {
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
             throw SubFetchException(Codes.E_SUB_005, "订阅地址必须以 http:// 或 https:// 开头")
@@ -145,17 +159,36 @@ class WispHttp(
         val request = try {
             Request.Builder()
                 .url(url)
-                .header("User-Agent", subscriptionUserAgent(uaMode))
+                .header("User-Agent", subscriptionUserAgent(uaMode, customUa))
                 .build()
         } catch (_: IllegalArgumentException) {
             throw SubFetchException(Codes.E_SUB_005, "订阅地址无效")
         }
         try {
-            withDirectFallback(shouldUseProxy(url)) { viaProxy ->
-                withClient(subscriptionClient, viaProxy) { client ->
-                    execute(client, request, ::parseSubscriptionResponse)
+            when (fetchProxyMode) {
+                FETCH_PROXY_ONLY -> {
+                    if (!shouldUseProxy(url)) {
+                        throw SubFetchException(Codes.E_SUB_005, "请先启动代理连接后再经由代理更新")
+                    }
+                    withClient(subscriptionClient, viaProxy = true) { client ->
+                        execute(client, request, ::parseSubscriptionResponse)
+                    }
+                }
+                FETCH_PROXY_DIRECT -> {
+                    withClient(subscriptionClient, viaProxy = false) { client ->
+                        execute(client, request, ::parseSubscriptionResponse)
+                    }
+                }
+                else -> {
+                    withDirectFallback(shouldUseProxy(url)) { viaProxy ->
+                        withClient(subscriptionClient, viaProxy) { client ->
+                            execute(client, request, ::parseSubscriptionResponse)
+                        }
+                    }
                 }
             }
+        } catch (e: SubFetchException) {
+            throw e
         } catch (e: InterruptedIOException) {
             throw SubFetchException(Codes.E_SUB_001, "订阅请求超时")
         } catch (e: IOException) {

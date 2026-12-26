@@ -435,21 +435,56 @@ fun ProfileDetailSheet(
             )
             InsetDivider(16.dp)
             SheetRow(
+                title = "更新通道",
+                value = when (live.fetchProxyMode) {
+                    com.wisp.app.data.WispHttp.FETCH_PROXY_ONLY -> "仅经由代理"
+                    com.wisp.app.data.WispHttp.FETCH_PROXY_DIRECT -> "仅直连"
+                    else -> "自动优选"
+                },
+                trailing = { com.wisp.app.ui.Chevron() },
+                onClick = {
+                    controller.open(SheetSpec("sub-fetch-proxy-${live.id}") { ctl ->
+                        SubscriptionFetchProxySheet(
+                            controller = ctl,
+                            currentMode = live.fetchProxyMode,
+                            onSelect = { mode ->
+                                ctl.close()
+                                scope.launch {
+                                    graph.controller.updateProfileOptions(
+                                        profileId = live.id,
+                                        fetchProxyMode = mode,
+                                        clearFetchProxyMode = mode == null,
+                                    )
+                                }
+                            },
+                        )
+                    })
+                },
+            )
+            InsetDivider(16.dp)
+            SheetRow(
                 title = "拉取格式",
-                value = if (live.userAgentMode == com.wisp.app.data.WispHttp.UA_MODE_RAW) "仅节点链接" else "完整订阅",
+                value = when {
+                    !live.customUserAgent.isNullOrBlank() -> "自定义 UA"
+                    live.userAgentMode == com.wisp.app.data.WispHttp.UA_MODE_RAW -> "仅节点链接"
+                    else -> "完整订阅"
+                },
                 trailing = { com.wisp.app.ui.Chevron() },
                 onClick = {
                     controller.open(SheetSpec("sub-ua-mode-${live.id}") { ctl ->
                         SubscriptionUaModeSheet(
                             controller = ctl,
                             currentMode = live.userAgentMode,
-                            onSelect = { mode ->
+                            currentCustomUa = live.customUserAgent,
+                            onSave = { mode, customUa ->
                                 ctl.close()
                                 scope.launch {
                                     graph.controller.updateProfileOptions(
                                         profileId = live.id,
                                         userAgentMode = mode,
                                         clearUserAgentMode = mode == null,
+                                        customUserAgent = customUa,
+                                        clearCustomUserAgent = customUa.isNullOrBlank(),
                                     )
                                     graph.controller.updateProfileFromUi(live.id)
                                 }
@@ -459,21 +494,34 @@ fun ProfileDetailSheet(
                 },
             )
             InsetDivider(16.dp)
+            val filterSummary = buildList {
+                if (live.stripInfoNodes) add("去信息节点")
+                if (live.excludeKeywords.isNotEmpty()) add("排除 ${live.excludeKeywords.size} 词")
+                if (!live.excludeRegex.isNullOrBlank()) add("正则")
+                if (live.renameRules.isNotEmpty()) add("重命名 ${live.renameRules.size}")
+            }.joinToString(" · ").ifEmpty { "未设置" }
             SheetRow(
-                title = "节点过滤",
-                value = if (live.excludeKeywords.isEmpty()) "未设置" else "排除 ${live.excludeKeywords.size} 项",
+                title = "节点过滤与重命名",
+                value = filterSummary,
                 trailing = { com.wisp.app.ui.Chevron() },
                 onClick = {
                     controller.open(SheetSpec("sub-filter-${live.id}") { ctl ->
-                        NodeExcludeFilterSheet(
+                        NodePreprocessSheet(
                             controller = ctl,
+                            initialStripInfo = live.stripInfoNodes,
                             initialKeywords = live.excludeKeywords,
-                            onSave = { keywords ->
+                            initialRegex = live.excludeRegex.orEmpty(),
+                            initialRenameRules = live.renameRules,
+                            onSave = { stripInfo, keywords, regex, renameRules ->
                                 ctl.close()
                                 scope.launch {
                                     graph.controller.updateProfileOptions(
                                         profileId = live.id,
                                         excludeKeywords = keywords,
+                                        stripInfoNodes = stripInfo,
+                                        excludeRegex = regex,
+                                        clearExcludeRegex = regex.isNullOrBlank(),
+                                        renameRules = renameRules,
                                     )
                                     graph.controller.updateProfileFromUi(live.id)
                                 }
@@ -724,61 +772,154 @@ fun InvalidPreviewSheet(controller: SheetController, sourceTitle: String, typeTi
 }
 
 @Composable
-private fun SubscriptionUaModeSheet(
+private fun SubscriptionFetchProxySheet(
     controller: SheetController,
     currentMode: String?,
     onSelect: (String?) -> Unit,
 ) {
-    val isRaw = currentMode == com.wisp.app.data.WispHttp.UA_MODE_RAW
-    SheetHeader(title = "拉取格式", controller = controller)
+    SheetHeader(title = "更新通道", controller = controller)
     SheetPanel {
         SheetRow(
-            title = "完整订阅",
-            subtitle = "优先获取策略组、分流规则与完整订阅信息",
-            checked = !isRaw,
+            title = "自动优选",
+            subtitle = "已连接时优先走代理，失败自动回退直连",
+            checked = currentMode == null || currentMode == com.wisp.app.data.WispHttp.FETCH_PROXY_AUTO,
             onClick = { onSelect(null) },
         )
         InsetDivider(16.dp)
         SheetRow(
-            title = "仅节点链接",
-            subtitle = "仅拉取基础节点列表",
-            checked = isRaw,
-            onClick = { onSelect(com.wisp.app.data.WispHttp.UA_MODE_RAW) },
+            title = "仅经由代理",
+            subtitle = "强制通过当前运行中的代理节点拉取订阅",
+            checked = currentMode == com.wisp.app.data.WispHttp.FETCH_PROXY_ONLY,
+            onClick = { onSelect(com.wisp.app.data.WispHttp.FETCH_PROXY_ONLY) },
+        )
+        InsetDivider(16.dp)
+        SheetRow(
+            title = "仅直连",
+            subtitle = "不经过代理，始终直接请求订阅地址",
+            checked = currentMode == com.wisp.app.data.WispHttp.FETCH_PROXY_DIRECT,
+            onClick = { onSelect(com.wisp.app.data.WispHttp.FETCH_PROXY_DIRECT) },
         )
     }
 }
 
 @Composable
-private fun NodeExcludeFilterSheet(
+private fun SubscriptionUaModeSheet(
     controller: SheetController,
-    initialKeywords: List<String>,
-    onSave: (List<String>) -> Unit,
+    currentMode: String?,
+    currentCustomUa: String?,
+    onSave: (mode: String?, customUa: String?) -> Unit,
 ) {
-    var raw by remember { mutableStateOf(initialKeywords.joinToString("\n")) }
-    SheetHeader(title = "节点过滤", controller = controller)
-    Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
+    var mode by remember { mutableStateOf(currentMode) }
+    var customUa by remember { mutableStateOf(currentCustomUa.orEmpty()) }
+    val isRaw = mode == com.wisp.app.data.WispHttp.UA_MODE_RAW
+    SheetHeader(title = "拉取格式", controller = controller)
+    SheetPanel {
+        SheetRow(
+            title = "完整订阅",
+            subtitle = "优先获取策略组、分流规则与完整订阅信息",
+            checked = !isRaw && customUa.isBlank(),
+            onClick = { mode = null; customUa = "" },
+        )
+        InsetDivider(16.dp)
+        SheetRow(
+            title = "仅节点链接",
+            subtitle = "仅拉取基础节点列表",
+            checked = isRaw && customUa.isBlank(),
+            onClick = { mode = com.wisp.app.data.WispHttp.UA_MODE_RAW; customUa = "" },
+        )
+    }
+    Spacer(Modifier.height(12.dp))
+    WispTextField(
+        value = customUa,
+        onValueChange = { customUa = it },
+        label = "自定义 User-Agent",
+        placeholder = "留空则使用上方预设格式",
+        singleLine = true,
+    )
+    PrimaryButton(
+        text = "保存并刷新",
+        onClick = { onSave(mode, customUa.trim().takeIf { it.isNotEmpty() }) },
+        modifier = Modifier.padding(top = 14.dp),
+    )
+}
+
+@Composable
+private fun NodePreprocessSheet(
+    controller: SheetController,
+    initialStripInfo: Boolean,
+    initialKeywords: List<String>,
+    initialRegex: String,
+    initialRenameRules: List<com.wisp.core.parse.NodeRenameRule>,
+    onSave: (Boolean, List<String>, String?, List<com.wisp.core.parse.NodeRenameRule>) -> Unit,
+) {
+    val c = LocalWispColors.current
+    var stripInfo by remember { mutableStateOf(initialStripInfo) }
+    var rawKeywords by remember { mutableStateOf(initialKeywords.joinToString("\n")) }
+    var rawRegex by remember { mutableStateOf(initialRegex) }
+    var rawRename by remember { mutableStateOf(com.wisp.core.parse.NodeRenameRule.formatLines(initialRenameRules)) }
+    val regexInvalid = remember(rawRegex) {
+        val t = rawRegex.trim()
+        t.isNotEmpty() && runCatching { Regex(t) }.isFailure
+    }
+
+    SheetHeader(title = "节点过滤与重命名", controller = controller)
+    SheetPanel {
+        ToggleRow(
+            title = "过滤套餐信息节点",
+            subtitle = "自动隐藏剩余流量、到期时间、官网等提示节点",
+            checked = stripInfo,
+            onChange = { stripInfo = it },
+        )
+    }
+    Spacer(Modifier.height(12.dp))
+    Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         WispTextField(
-            value = raw,
-            onValueChange = { raw = it },
+            value = rawKeywords,
+            onValueChange = { rawKeywords = it },
             label = "排除关键词",
-            placeholder = "每行或逗号分隔，名称包含任一词的节点将被隐藏",
+            placeholder = "每行或逗号分隔，命中任一词即隐藏",
             singleLine = false,
-            minLines = 3,
-            maxLines = 6,
+            minLines = 2,
+            maxLines = 4,
+        )
+        WispTextField(
+            value = rawRegex,
+            onValueChange = { rawRegex = it },
+            label = "排除正则",
+            placeholder = "例如：倍率|实验|0\\.1x",
+            singleLine = true,
+        )
+        if (regexInvalid) {
+            Text("正则表达式语法有误", style = WispType.caption, color = c.red)
+        }
+        WispTextField(
+            value = rawRename,
+            onValueChange = { rawRename = it },
+            label = "节点重命名",
+            placeholder = "每行一条：原文本 => 替换文本（留空右侧即删除前缀）",
+            singleLine = false,
+            minLines = 2,
+            maxLines = 4,
         )
     }
     PrimaryButton(
         text = "保存并刷新",
+        enabled = !regexInvalid,
         onClick = {
-            val keywords = raw.split('\n', ',', '，', ';', '；')
+            val keywords = rawKeywords.split('\n', ',', '，', ';', '；')
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
                 .distinct()
-            onSave(keywords)
+            val rx = rawRegex.trim().takeIf { it.isNotEmpty() }
+            val renames = com.wisp.core.parse.NodeRenameRule.parseLines(rawRename)
+            onSave(stripInfo, keywords, rx, renames)
         },
         modifier = Modifier.padding(top = 16.dp),
     )
-    if (initialKeywords.isNotEmpty()) {
-        LaterButton(text = "清空过滤条件", onClick = { onSave(emptyList()) })
+    if (initialStripInfo || initialKeywords.isNotEmpty() || initialRegex.isNotBlank() || initialRenameRules.isNotEmpty()) {
+        LaterButton(
+            text = "清空所有预处理规则",
+            onClick = { onSave(false, emptyList(), null, emptyList()) },
+        )
     }
 }
