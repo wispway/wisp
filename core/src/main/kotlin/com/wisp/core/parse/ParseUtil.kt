@@ -13,6 +13,7 @@ data class ImportContext(
     val updatedAt: String,
     val source: ProfileSource,
     val externalProviders: Map<String, String> = emptyMap(),
+    val excludeKeywords: List<String> = emptyList(),
 )
 
 data class RawLink(
@@ -139,7 +140,7 @@ object ParseUtil {
         val t = node.transport
         return listOf(
             node.type, node.server.lowercase(), node.port.toString(),
-            p.method ?: "", p.password ?: "", p.uuid ?: "", p.alterId?.toString() ?: "",
+            p.method ?: "", p.username ?: "", p.password ?: "", p.uuid ?: "", p.alterId?.toString() ?: "",
             p.security ?: "", p.flow ?: "", p.plugin ?: "", p.pluginOpts ?: "",
             p.obfs?.let { "${it.type}:${it.password}" } ?: "",
             p.upMbps?.toString() ?: "", p.downMbps?.toString() ?: "",

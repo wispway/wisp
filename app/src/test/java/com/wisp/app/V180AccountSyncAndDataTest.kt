@@ -271,10 +271,11 @@ class V180AccountSyncAndDataTest {
         }
         try {
             var appliedCallbacks = 0
+            var runtimeAccepts = false
             val updater = PolicyDataUpdater(
                 filesDir = dir,
                 manifestUrls = listOf("${server.baseUrl}/manifest.json"),
-                onDataApplied = { appliedCallbacks++ },
+                onDataApplied = { appliedCallbacks++; runtimeAccepts },
             )
             updater.initialize()
             assertFalse(BundledPolicyData.isOverridden)
@@ -286,15 +287,36 @@ class V180AccountSyncAndDataTest {
             assertFalse(BundledPolicyData.isOverridden)
             assertEquals(BundledPolicyData.VERSION, BundledPolicyData.data.version)
 
-            // 2. Valid SHA-256 update installs atomically and triggers callback
+            // Losing Wi-Fi before installation must not replace local data.
             tamperAd = false
+            var allowedChecks = 0
+            val interrupted = updater.checkAndUpdate { ++allowedChecks <= 3 }
+            assertTrue(interrupted is PolicyDataUpdateResult.Error)
+            assertFalse(updater.state.value.checking)
+            assertFalse(BundledPolicyData.isOverridden)
+            assertEquals(0, appliedCallbacks)
+
+            // Persisted is not synonymous with active; a subsequent check retries the handoff.
+            val savedOnly = updater.checkAndUpdate()
+            assertTrue(savedOnly is PolicyDataUpdateResult.Error)
+            assertTrue(updater.state.value.isError)
+            assertTrue(updater.state.value.statusMessage!!.contains("当前连接未应用"))
+            assertEquals(1, appliedCallbacks)
+            runtimeAccepts = true
+            assertTrue(updater.checkAndUpdate() is PolicyDataUpdateResult.UpToDate)
+            assertEquals(2, appliedCallbacks)
+            assertFalse(updater.state.value.isError)
+            assertTrue(updater.resetToBundled())
+            assertEquals(3, appliedCallbacks)
+
+            // Valid update installs and reloads on the first try.
             val ok = updater.checkAndUpdate()
             assertTrue("Expected Updated but got $ok", ok is PolicyDataUpdateResult.Updated)
             assertEquals("2027-01-15", (ok as PolicyDataUpdateResult.Updated).version)
             assertTrue(BundledPolicyData.isOverridden)
             assertEquals("2027-01-15", BundledPolicyData.data.version)
             assertTrue(BundledPolicyData.data.domesticDomains.matches("sub.cn-site-5.cn"))
-            assertEquals(1, appliedCallbacks)
+            assertEquals(4, appliedCallbacks)
 
             // 3. Re-checking immediately reports UpToDate
             val same = updater.checkAndUpdate()

@@ -43,6 +43,9 @@ data class SubscriptionUserinfo(
 
     val hasExpire: Boolean get() = expireEpochSec != null && expireEpochSec in 1..MAX_EXPIRY
 
+    fun isExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
+        hasExpire && expireEpochSec!! <= nowMs / 1000L
+
     val isEmpty: Boolean
         get() = upload == null && download == null && total == null && expireEpochSec == null
 

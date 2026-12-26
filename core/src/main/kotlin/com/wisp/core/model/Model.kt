@@ -29,9 +29,10 @@ data class ProfileSource(
 )
 object SourceKind {
     const val CLASH = "clash"
+    const val SING_BOX = "sing_box"
     const val SHARE_LINKS = "share_links"
     const val WISP = "wisp"
-    val ALL = setOf(CLASH, SHARE_LINKS, WISP)
+    val ALL = setOf(CLASH, SING_BOX, SHARE_LINKS, WISP)
 }
 
 @Serializable
@@ -49,6 +50,7 @@ data class Node(
 @Serializable
 data class NodeParams(
     val method: String? = null,
+    val username: String? = null,
     val password: String? = null,
     val uuid: String? = null,
     @SerialName("alter_id") val alterId: Int? = null,
@@ -171,7 +173,9 @@ object NodeTypes {
     const val TROJAN = "trojan"
     const val HYSTERIA2 = "hysteria2"
     const val TUIC = "tuic"
-    val ALL = setOf(SHADOWSOCKS, VMESS, VLESS, TROJAN, HYSTERIA2, TUIC)
+    const val SOCKS = "socks"
+    const val HTTP = "http"
+    val ALL = setOf(SHADOWSOCKS, VMESS, VLESS, TROJAN, HYSTERIA2, TUIC, SOCKS, HTTP)
 }
 
 /** Reserved IDs for auto-generated groups. */

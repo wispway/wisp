@@ -79,6 +79,12 @@ object Validator {
                     if (p.password.isNullOrBlank()) err(Codes.E_VALIDATE_002, where, "缺少密码")
                     if (node.tls?.reality != null) err(Codes.E_VALIDATE_002, where, "Reality 仅支持 VLESS")
                 }
+                NodeTypes.SOCKS -> {
+                    if (node.tls?.enabled == true) err(Codes.E_VALIDATE_002, where, "SOCKS 不支持 TLS")
+                }
+                NodeTypes.HTTP -> {
+                    if (node.tls?.reality != null) err(Codes.E_VALIDATE_002, where, "Reality 仅支持 VLESS")
+                }
             }
             node.tls?.let { tls ->
                 if (node.type in setOf(NodeTypes.TROJAN, NodeTypes.HYSTERIA2, NodeTypes.TUIC) && !tls.enabled) {

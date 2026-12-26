@@ -554,6 +554,15 @@ object Compiler {
                 p.congestionControl?.let { put("congestion_control", it) }
                 p.udpRelayMode?.let { put("udp_relay_mode", it) }
             }
+            NodeTypes.SOCKS -> {
+                put("version", "5")
+                if (!p.username.isNullOrEmpty()) put("username", p.username)
+                if (!p.password.isNullOrEmpty()) put("password", p.password)
+            }
+            NodeTypes.HTTP -> {
+                if (!p.username.isNullOrEmpty()) put("username", p.username)
+                if (!p.password.isNullOrEmpty()) put("password", p.password)
+            }
         }
         val tlsRequired = node.type in setOf(NodeTypes.TROJAN, NodeTypes.HYSTERIA2, NodeTypes.TUIC)
         node.tls?.let { tls ->

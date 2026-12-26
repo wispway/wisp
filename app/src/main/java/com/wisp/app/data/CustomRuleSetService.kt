@@ -181,6 +181,9 @@ class CustomRuleSetService(
                     }
                     try {
                         val text = bytes.toString(Charsets.UTF_8)
+                        if (com.wisp.core.parse.SubscriptionIntelligence.looksLikeHtml(text)) {
+                            return ValidationResult.Invalid("远程地址返回了网页内容")
+                        }
                         val converted = RuleSetConverter.convertRules(behavior, format, text)
                         ValidationResult.Ok(entryCount = converted.entryCount, sizeBytes = bytes.size.toLong())
                     } catch (e: Throwable) {

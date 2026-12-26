@@ -40,6 +40,7 @@ class NetworkRecoveryCoordinator(
         val appliedScheme: String,
         val activeNodeId: String?,
         val scenesManaged: Boolean = false,
+        val selectionToken: Any? = null,
     ) {
         // Once migrated, only scene evaluation may change the scheme. Recovery repairs
         // the running policy rather than restoring the old Wi-Fi map or saved default.
@@ -62,6 +63,8 @@ class NetworkRecoveryCoordinator(
         fun onNetworkAvailabilityChanged(available: Boolean) = Unit
         /** Hints multi-node failover to evaluate backups immediately when the active node stops answering. */
         fun onActiveNodeProbingFailed(epoch: Long, nodeId: String) = Unit
+        /** Inline with this cycle so a link change, traffic proof or disconnect cancels backup probes. */
+        suspend fun tryAutoFailover(session: ActiveRecoverySession, networkCurrent: () -> Boolean): Boolean = false
     }
 
     private val _state = MutableStateFlow(RecoveryUiState())
@@ -360,7 +363,7 @@ class NetworkRecoveryCoordinator(
         var backoffIndex = 0
         var reloads = 0
         var didReload = false
-        var passiveRetried = false
+        var lastFailure: ActiveRecoverySession? = null
         var failoverHinted = false
         val wasHealthyBefore = lastHealthyKey == netKey && !repair && !force
         val settingsAtStart = settingsProvider()
@@ -497,18 +500,40 @@ class NetworkRecoveryCoordinator(
                 return
             }
 
+            // Count failures of the same route, not scheme reload errors or a previous user pick.
+            // The key alone cannot distinguish A -> offline -> A; retain the original generation too.
+            fun networkCurrent(): Boolean {
+                if (!isCurrent(gen, session.epoch) || observedNetworkKey != netKey) return false
+                val link = env.current() ?: return false
+                return link.connected && !link.captivePortal && link.changeKey == netKey
+            }
+
+            fun stillFailedRoute(): Boolean {
+                if (networkCurrent() && host.activeSession() == session) return true
+                // A new pick or a changed OS snapshot can precede the corresponding callback.
+                if (isCurrent(gen, session.epoch)) notifySettingsChanged()
+                return false
+            }
+            if (!stillFailedRoute()) return
+            if (!failoverHinted && lastFailure == session) {
+                failoverHinted = true
+                host.onActiveNodeProbingFailed(session.epoch, nodeId)
+                if (settings.autoFailover && host.tryAutoFailover(session, ::networkCurrent)) {
+                    // Never soft-reload the failed route over an acknowledged switch.
+                    onGroupsChanged()
+                    return
+                }
+                if (!stillFailedRoute()) return
+            }
+            lastFailure = session
+
             // Test sites can be unavailable even while the user's connections work. A passive
             // check (including first connect, wake check or new outbound) must not restart the service.
             if (!repair) {
                 // Give a cold kernel / TLS handshake one more chance without reloading the VPN.
-                if (!passiveRetried) {
-                    passiveRetried = true
+                if (!failoverHinted) {
                     if (!backoffOrInterrupt(NetworkPolicyRules.PASSIVE_RETRY_DELAY_MS)) return
                     continue
-                }
-                if (!failoverHinted) {
-                    failoverHinted = true
-                    host.onActiveNodeProbingFailed(session.epoch, nodeId)
                 }
                 _state.update { it.copy(
                     phase = RecoveryPhase.UNCONFIRMED,
@@ -520,10 +545,6 @@ class NetworkRecoveryCoordinator(
             lastHealthyKey = null
             // Probe failed: retry with backoff and guarded soft reloads; never fall back silently to DIRECT.
             retries++
-            if (retries >= 2 && !failoverHinted) {
-                failoverHinted = true
-                host.onActiveNodeProbingFailed(session.epoch, nodeId)
-            }
             if (retries >= NetworkPolicyRules.MAX_ROUNDS) break
             val reloadCooldownOk = lastReloadAtMs == null || (clock() - lastReloadAtMs!!) >= NetworkPolicyRules.MIN_RELOAD_INTERVAL_MS
             if (retries >= 2 && reloads < NetworkPolicyRules.MAX_RELOADS_PER_CYCLE && (retries - 2) % 3 == 0 && reloadCooldownOk) {

@@ -31,7 +31,7 @@ object ClashImporter {
     data class ProviderRef(val name: String, val url: String)
 
     private val knownProxyKeys = setOf(
-        "name", "type", "server", "port", "cipher", "password", "uuid", "alterId", "alterid", "flow",
+        "name", "type", "server", "port", "cipher", "username", "password", "uuid", "alterId", "alterid", "flow",
         "tls", "sni", "servername", "skip-cert-verify", "alpn", "client-fingerprint", "fingerprint",
         "reality-opts", "network", "ws-opts", "grpc-opts", "h2-opts", "http-opts",
         "plugin", "plugin-opts", "obfs", "obfs-password", "up", "down",
@@ -109,11 +109,15 @@ object ClashImporter {
 
     fun parse(yamlText: String, ctx: ImportContext): ParseOutcome {
         val warnings = mutableListOf<Diagnostic>()
+        val inlineMeta = SubscriptionIntelligence.parseInlineMeta(yamlText)
+        val inlineNotices = SubscriptionIntelligence.noticesFromInlineMeta(inlineMeta)
         val root = asMap(try { safeLoadYaml(yamlText) } catch (_: Exception) { null })
         if (root == null) {
             return ParseOutcome.fail(
                 listOf(Diagnostic(Codes.E_IMPORT_001, "input", "Clash YAML 解析失败", Diagnostic.SEV_ERROR)),
                 warnings,
+                notices = inlineNotices,
+                inlineMeta = inlineMeta,
             )
         }
         val nodes = mutableListOf<Node>()
@@ -439,11 +443,14 @@ object ClashImporter {
 
         if (nodes.isEmpty()) {
             return ParseOutcome.fail(
-                listOf(Diagnostic(Codes.E_IMPORT_001, "proxies", "没有可用节点：所有节点均被跳过", Diagnostic.SEV_ERROR)),
+                listOf(Diagnostic(Codes.E_SUB_EMPTY_NODES, "proxies", "订阅未包含可用节点", Diagnostic.SEV_ERROR)),
                 warnings,
+                notices = inlineNotices,
+                inlineMeta = inlineMeta,
+                validFormatEmptyNodes = true,
             )
         }
-        return Normalizer.complete(ctx, nodes, groups, rules, ruleSets, dns, warnings)
+        return Normalizer.complete(ctx, nodes, groups, rules, ruleSets, dns, warnings, inlineMeta = inlineMeta)
     }
 
     private fun resolveTarget(name: String, nameToNode: Map<String, String>, groupIds: Map<String, String>): String? {
@@ -508,6 +515,8 @@ object ClashImporter {
             "trojan" -> NodeTypes.TROJAN
             "hysteria2", "hy2" -> NodeTypes.HYSTERIA2
             "tuic" -> NodeTypes.TUIC
+            "socks5", "socks" -> NodeTypes.SOCKS
+            "http" -> NodeTypes.HTTP
             else -> {
                 warn(warnings, Codes.W_IMPORT_NODE_TYPE, where, "不支持的节点类型「$rawType」，已跳过")
                 return null
@@ -649,6 +658,24 @@ object ClashImporter {
                     uuid = uuid, password = password,
                     congestionControl = asString(map["congestion-controller"])?.trim()?.ifEmpty { null },
                     udpRelayMode = asString(map["udp-relay-mode"])?.trim()?.ifEmpty { null },
+                )
+                run {
+                    val r = parseClashTls(map, type, where, warnings)
+                    if (r === SKIP) return null
+                    tls = r as? TlsConfig
+                }
+            }
+            NodeTypes.SOCKS -> {
+                params = NodeParams(
+                    username = asString(map["username"])?.takeIf { it.isNotEmpty() },
+                    password = asString(map["password"])?.takeIf { it.isNotEmpty() },
+                )
+                tls = null
+            }
+            NodeTypes.HTTP -> {
+                params = NodeParams(
+                    username = asString(map["username"])?.takeIf { it.isNotEmpty() },
+                    password = asString(map["password"])?.takeIf { it.isNotEmpty() },
                 )
                 run {
                     val r = parseClashTls(map, type, where, warnings)

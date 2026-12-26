@@ -3,6 +3,7 @@ package com.wisp.app.service.health
 import com.wisp.app.feature.connections.recordedExit
 import com.wisp.app.feature.connections.singleAppPackage
 import com.wisp.app.service.ConnectionUi
+import com.wisp.core.model.RuleTypes
 import com.wisp.core.model.Targets
 import com.wisp.core.model.WispConfig
 import com.wisp.core.policy.PolicyTarget
@@ -39,6 +40,7 @@ data class RoutingVerificationWatch(
     val expectedLabel: String,
     val appliedGen: Int,
     val createdAtMs: Long = System.currentTimeMillis(),
+    val domainRuleType: String = RuleTypes.DOMAIN,
 )
 
 data class RoutingVerificationSummary(
@@ -106,8 +108,8 @@ object RoutingVerificationEvaluator {
             }
         }
 
-        val matchedNew = postEdit.filter { matchesExpectedExit(it, expectedTarget, config) }
-        val mismatchedNew = postEdit.filter { !matchesExpectedExit(it, expectedTarget, config) }
+        val (matchedNew, mismatchedNew) = postEdit.filter { recordedExit(config, it).kind != 0 }
+            .partition { matchesExpectedExit(it, expectedTarget, config) }
 
         return when {
             mismatchedNew.isNotEmpty() -> {
@@ -172,7 +174,7 @@ object RoutingVerificationEvaluator {
             val want = watch.targetKey.trim().lowercase().trimEnd('.')
             val rawHost = conn.domain.ifBlank { conn.destination.substringBefore(':') }
             val host = rawHost.trim().lowercase().trimEnd('.')
-            want.isNotEmpty() && (host == want || host.endsWith(".$want"))
+            want.isNotEmpty() && (host == want || (watch.domainRuleType == RuleTypes.DOMAIN_SUFFIX && host.endsWith(".$want")))
         }
     }
 
@@ -237,6 +239,7 @@ class RoutingVerificationTracker {
         expectedRawTarget: String,
         expectedLabel: String,
         appliedGen: Int,
+        ruleType: String = RuleTypes.DOMAIN,
     ) {
         val clean = domain.trim().lowercase().trimEnd('.')
         if (clean.isEmpty()) return
@@ -244,6 +247,7 @@ class RoutingVerificationTracker {
             profileId = profileId,
             kind = VerificationScopeKind.DOMAIN,
             targetKey = clean,
+            domainRuleType = ruleType,
             displayName = clean,
             expectedRawTarget = expectedRawTarget,
             expectedLabel = expectedLabel,

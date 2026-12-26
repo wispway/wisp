@@ -21,6 +21,8 @@ import com.wisp.app.WispApplication
 import com.wisp.app.data.AutoUpdatePrefs
 import com.wisp.app.data.MaintenanceStore
 import com.wisp.app.data.ReminderTrigger
+import com.wisp.app.data.PolicyDataUpdateResult
+import com.wisp.app.service.health.PolicyDataAutoCheckPolicy
 import com.wisp.app.ui.MainActivity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -126,11 +128,65 @@ internal class UpdateJobs {
     fun stop(id: Int) { running.remove(id)?.cancel() }
 }
 
+// Separate from per-profile jobs (8100+) and the pause deadline. One wake-up per successful week.
+private const val POLICY_CHECK_JOB = 8050
+
+internal fun policyCheckDelay(now: Long, lastSuccess: Long): Long =
+    PolicyDataAutoCheckPolicy.delayUntilNextCheck(now, lastSuccess)
+
+internal fun schedulePolicyCheck(context: Context, lastSuccess: Long, replace: Boolean = false) {
+    val scheduler = checkNotNull(context.getSystemService(JobScheduler::class.java))
+    if (!replace && scheduler.getPendingJob(POLICY_CHECK_JOB) != null) return
+    val builder = JobInfo.Builder(POLICY_CHECK_JOB, ComponentName(context, AutoUpdateJobService::class.java))
+        .setPersisted(true)
+        .setMinimumLatency(policyCheckDelay(System.currentTimeMillis(), lastSuccess))
+        .setBackoffCriteria(3_600_000L, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
+    if (Build.VERSION.SDK_INT >= 28) {
+        builder.setRequiredNetwork(NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build())
+    } else {
+        builder.setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED)
+    }
+    check(scheduler.schedule(builder.build()) == JobScheduler.RESULT_SUCCESS)
+}
+
 class AutoUpdateJobService : JobService() {
     private val jobs = UpdateJobs()
 
     override fun onStartJob(params: JobParameters): Boolean {
         val graph = (application as? WispApplication)?.graph ?: return false
+        if (params.jobId == POLICY_CHECK_JOB) {
+            var lastSuccess: Long? = null
+            jobs.start(CoroutineScope(graph.scope.coroutineContext + Dispatchers.Main), params.jobId, finish = {
+                jobFinished(params, lastSuccess == null)
+                lastSuccess?.let { checkedAt ->
+                    runCatching { schedulePolicyCheck(this, checkedAt, replace = true) }
+                        .onFailure { graph.logStore.add(com.wisp.app.data.LogStore.LEVEL_WARN, "规则数据检查计划恢复失败") }
+                }
+            }) {
+                try {
+                    graph.ready.await()
+                    val previous = graph.settingsStore.current().lastPolicyDataAutoCheckAtMs
+                    val now = System.currentTimeMillis()
+                    if (!PolicyDataAutoCheckPolicy.shouldCheck(now, previous, isOnWifi(this))) {
+                        if (policyCheckDelay(now, previous) > 0) lastSuccess = previous
+                        return@start
+                    }
+                    val result = graph.policyDataUpdater.checkAndUpdate { isOnWifi(this) }
+                    if (result !is PolicyDataUpdateResult.Error) {
+                        val checkedAt = System.currentTimeMillis()
+                        graph.settingsStore.recordPolicyDataChecked(checkedAt)
+                        lastSuccess = checkedAt
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    graph.logStore.add(com.wisp.app.data.LogStore.LEVEL_WARN, "规则数据检查未完成：${e.javaClass.simpleName}")
+                }
+            }
+            return true
+        }
         // Dispatch even on a warm start so jobFinished always follows onStartJob's return.
         jobs.start(CoroutineScope(graph.scope.coroutineContext + Dispatchers.Main), params.jobId,
             finish = { jobFinished(params, false) }) {
@@ -154,7 +210,7 @@ class AutoUpdateJobService : JobService() {
 
     override fun onStopJob(params: JobParameters): Boolean {
         jobs.stop(params.jobId)
-        return false
+        return params.jobId == POLICY_CHECK_JOB
     }
 }
 

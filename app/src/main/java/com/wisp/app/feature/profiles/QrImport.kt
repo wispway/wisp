@@ -156,14 +156,19 @@ internal sealed interface PreviewPlan {
 /** Pure classification of scanned, picked, pasted or shared text; JVM testable without Android UI. */
 internal object ImportRecognizer {
     private val httpUrl = Regex("""^https?://[^\s]+$""", RegexOption.IGNORE_CASE)
-    private val shareScheme = Regex("""^(vmess|vless|trojan|ss|hysteria2|hy2|tuic)://""", RegexOption.IGNORE_CASE)
+    private val shareScheme = Regex("""^(vmess|vless|trojan|ss|hysteria2|hy2|tuic|socks|socks5|socks5h)://""", RegexOption.IGNORE_CASE)
 
-    fun plan(sourceTitle: String, raw: String, name: String? = null): PreviewPlan {
+    fun plan(sourceTitle: String, raw: String, name: String? = null, preferSubscription: Boolean = false): PreviewPlan {
         val text = raw.trim().removePrefix("\uFEFF").trim()
         if (text.isEmpty()) {
             return PreviewPlan.Invalid(sourceTitle, "没有可导入的内容", "内容为空")
         }
         if (httpUrl.matches(text)) {
+            when (ProfileParser.httpLinkKind(text, preferSubscription)) {
+                ProfileParser.HttpLinkKind.INVALID -> return PreviewPlan.Invalid(sourceTitle, "链接无效", "请检查地址和端口")
+                ProfileParser.HttpLinkKind.PROXY -> return nodePreview(sourceTitle, text, name, 1)
+                ProfileParser.HttpLinkKind.SUBSCRIPTION -> Unit
+            }
             val scheme = text.substringBefore("://").lowercase()
             val host = hostOfUrl(text) ?: "订阅"
             return PreviewPlan.Subscription(
@@ -197,28 +202,18 @@ internal object ImportRecognizer {
                 )
             }
         }
-        if (!text.contains("://") && looksLikeBase64(text)) {
-            val decoded = decodeBase64(text)
-            if (decoded != null && decoded.contains("://")) {
-                val lines = decoded.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
-                val known = lines.count { shareScheme.containsMatchIn(it) }
-                if (known > 0) {
-                    return PreviewPlan.Content(
-                        sourceTitle = sourceTitle,
-                        typeTitle = if (known == 1) "节点链接" else "$known 个节点链接",
-                        summary = "仅在本机解析，凭据不会显示或上传",
-                        text = decoded,
-                        name = name,
-                    )
-                }
-            }
-            return PreviewPlan.Invalid(sourceTitle, "无法识别该内容", "支持订阅地址、节点链接、配置文件和个人策略备份")
-        }
         return when (ProfileParser.detect(text)) {
             ProfileParser.Format.WISP_JSON -> PreviewPlan.Content(
                 sourceTitle = sourceTitle,
                 typeTitle = "Wisp 配置文件",
                 summary = "完整配置副本，不含原订阅地址",
+                text = text,
+                name = name,
+            )
+            ProfileParser.Format.SING_BOX_JSON -> PreviewPlan.Content(
+                sourceTitle = sourceTitle,
+                typeTitle = "sing-box 配置",
+                summary = "仅在本机解析，导入时自动补全默认代理与兜底规则",
                 text = text,
                 name = name,
             )
@@ -236,42 +231,28 @@ internal object ImportRecognizer {
                 )
             }
             ProfileParser.Format.SHARE_LINKS -> {
-                val lines = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
-                val known = lines.count { shareScheme.containsMatchIn(it) }
+                val content = ProfileParser.shareLinkContent(text)
+                val known = content.lineSequence().map { it.trim() }.count { line ->
+                    shareScheme.containsMatchIn(line) ||
+                        ((line.startsWith("http://", true) || line.startsWith("https://", true)) &&
+                            ProfileParser.httpLinkKind(line) == ProfileParser.HttpLinkKind.PROXY)
+                }
                 if (known == 0) {
                     PreviewPlan.Invalid(sourceTitle, "无法识别该内容", "支持订阅地址、节点链接、配置文件和个人策略备份")
                 } else {
-                    PreviewPlan.Content(
-                        sourceTitle = sourceTitle,
-                        typeTitle = if (known == 1) "节点链接" else "$known 个节点链接",
-                        summary = "仅在本机解析，凭据不会显示或上传",
-                        text = text,
-                        name = name,
-                    )
+                    nodePreview(sourceTitle, content, name, known)
                 }
             }
         }
     }
 
-    private fun looksLikeBase64(s: String): Boolean =
-        s.length >= 16 && s.all {
-            it.isWhitespace() || it.isLetterOrDigit() || it == '+' || it == '/' || it == '=' || it == '-' || it == '_'
-        }
-
-    private fun decodeBase64(s: String): String? {
-        val cleaned = s.filterNot { it.isWhitespace() }
-        val padded = cleaned + "=".repeat((4 - cleaned.length % 4) % 4)
-        val bytes = try {
-            java.util.Base64.getDecoder().decode(padded)
-        } catch (_: IllegalArgumentException) {
-            try {
-                java.util.Base64.getUrlDecoder().decode(padded)
-            } catch (_: IllegalArgumentException) {
-                return null
-            }
-        }
-        return String(bytes, Charsets.UTF_8)
-    }
+    private fun nodePreview(sourceTitle: String, text: String, name: String?, count: Int) = PreviewPlan.Content(
+        sourceTitle = sourceTitle,
+        typeTitle = if (count == 1) "节点链接" else "$count 个节点链接",
+        summary = "仅在本机解析，凭据不会显示或上传",
+        text = text,
+        name = name,
+    )
 
     /** Redacted, length-limited preview text (never shows share-link credentials or URL paths). */
     fun safeSummary(raw: String, maxLines: Int = 3): String {

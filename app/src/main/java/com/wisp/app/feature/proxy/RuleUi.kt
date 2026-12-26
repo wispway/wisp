@@ -327,6 +327,7 @@ fun PersonalRuleSheet(
                     graph.controller.verificationTracker.watchDomain(
                         profileId = profileId,
                         domain = normalized,
+                        ruleType = rule.type,
                         expectedRawTarget = target,
                         expectedLabel = policyTargetLabel(config, target, attachedRefs),
                         appliedGen = appliedGen,

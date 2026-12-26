@@ -116,9 +116,7 @@ class AppGraph(val app: Application) {
         filesDir = app.filesDir,
         probeTransport = probeTransport,
         activeProxyNodeId = { controller.activeProxyForDiagnostics()?.nodeId },
-        onDataApplied = {
-            controller.reapplySettings()
-        },
+        onDataApplied = controller::applyPolicyData,
     )
     val cloudService = com.wisp.app.service.cloud.WispCloudService(
         accountStore = accountStore,
@@ -173,6 +171,10 @@ class AppGraph(val app: Application) {
     )
     val ready = CompletableDeferred<Unit>()
 
+    init {
+        http.attachProxyTransport(probeTransport) { controller.activeProxyForDiagnostics()?.nodeId }
+    }
+
     fun start() {
         notifications.createChannel()
         maintenanceNotifications.createChannel()
@@ -208,6 +210,9 @@ class AppGraph(val app: Application) {
                 updateCoordinator.start(
                     vpnConnectedFlow = controller.state.map { it.phase == com.wisp.app.service.ConnPhase.CONNECTED },
                 )
+                runCatching {
+                    com.wisp.app.service.schedulePolicyCheck(app, settingsStore.current().lastPolicyDataAutoCheckAtMs)
+                }.onFailure { logStore.add(LogStore.LEVEL_WARN, "规则数据检查计划恢复失败") }
             } catch (t: Throwable) {
                 Log.w("Wisp", "init failed: ${t.javaClass.simpleName}")
                 logStore.add(LogStore.LEVEL_ERROR, "启动初始化失败：${t.message ?: t.javaClass.simpleName}")

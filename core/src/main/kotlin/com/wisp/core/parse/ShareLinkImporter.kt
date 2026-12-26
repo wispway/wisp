@@ -29,16 +29,17 @@ object ShareLinkImporter {
         val identities = HashSet<String>()
         val usedIds = HashSet<String>()
 
-        var content = text.trim()
-        if (content.isNotEmpty() && !content.contains("://") && looksLikeBase64(content)) {
-            val decoded = ParseUtil.decodeBase64Text(content)
-            if (decoded != null && decoded.contains("://")) content = decoded.trim().removePrefix("\uFEFF")
-        }
+        val content = ProfileParser.shareLinkContent(text)
+        val inlineMeta = SubscriptionIntelligence.parseInlineMeta(content)
 
         var lineNo = 0
         for (rawLine in content.lineSequence()) {
             val line = rawLine.trim()
             if (line.isEmpty()) continue
+            if (line.startsWith("#") || line.startsWith("//") ||
+                line.startsWith("STATUS=", ignoreCase = true) ||
+                line.startsWith("REMARKS=", ignoreCase = true)
+            ) continue
             lineNo++
             val where = "line[$lineNo]"
             val idx = line.indexOf("://")
@@ -54,6 +55,8 @@ object ShareLinkImporter {
                 "ss" -> parseShadowsocks(line, where, warnings)
                 "hysteria2", "hy2" -> parseHysteria2(line, where, warnings)
                 "tuic" -> parseTuic(line, where, warnings)
+                "socks", "socks5", "socks5h" -> parseSocksOrHttp(line, NodeTypes.SOCKS, where, warnings)
+                "http", "https" -> parseSocksOrHttp(line, NodeTypes.HTTP, where, warnings)
                 else -> {
                     warnings += Diagnostic(Codes.W_IMPORT_UNKNOWN_LINK, where, "不支持的链接协议，已跳过")
                     null
@@ -71,16 +74,66 @@ object ShareLinkImporter {
         }
 
         if (nodes.isEmpty()) {
+            val inlineNotices = SubscriptionIntelligence.noticesFromInlineMeta(inlineMeta)
             val errors = listOf(Diagnostic(Codes.E_IMPORT_001, "input", "没有可用节点：所有链接均无法解析", Diagnostic.SEV_ERROR))
-            return ParseOutcome.fail(errors, warnings)
+            return ParseOutcome.fail(
+                errors,
+                warnings,
+                notices = inlineNotices,
+                inlineMeta = inlineMeta,
+                validFormatEmptyNodes = inlineMeta != null,
+            )
         }
-        return Normalizer.complete(ctx, nodes, emptyList(), emptyList(), emptyList(), DnsConfig(), warnings)
+        return Normalizer.complete(ctx, nodes, emptyList(), emptyList(), emptyList(), DnsConfig(), warnings, inlineMeta = inlineMeta)
+    }
+
+    private fun parseSocksOrHttp(line: String, nodeType: String, where: String, warnings: MutableList<Diagnostic>): ParsedNode? {
+        val link = ParseUtil.parseLink(line) ?: run {
+            warn(warnings, Codes.W_IMPORT_LINK_PARSE, where, "$nodeType 链接格式无效")
+            return null
+        }
+        if (nodeType == NodeTypes.HTTP && ProfileParser.httpLinkKind(link) != ProfileParser.HttpLinkKind.PROXY) {
+            warn(warnings, Codes.W_IMPORT_UNKNOWN_LINK, where, "不是明确的 HTTP(S) 代理链接，已跳过")
+            return null
+        }
+        val port = link.port
+        if (!NetUtil.isValidHost(link.host) || !ParseUtil.isValidPort(port)) {
+            warn(warnings, Codes.W_IMPORT_NODE_INVALID, where, "$nodeType 服务器或端口无效，已跳过")
+            return null
+        }
+        val tls = if (nodeType == NodeTypes.HTTP && link.scheme == "https") {
+            val parsed = tlsFromQuery(link.query, warnings, where)
+            if (parsed.insecure == null && link.query["allowInsecure"] == "0") parsed.copy(insecure = false) else parsed
+        } else null
+        val node = Node(
+            name = ParseUtil.displayName(link.fragment, null, link.host, port!!),
+            type = nodeType,
+            server = link.host,
+            port = port,
+            params = proxyCredentials(line, link),
+            tls = tls,
+        )
+        return ParsedNode(node)
+    }
+
+    private fun proxyCredentials(line: String, link: RawLink): NodeParams {
+        val userInfo = link.userInfo ?: return NodeParams()
+        // Split before percent-decoding: an escaped colon may belong to the username.
+        val raw = line.substringAfter("://").substringBefore('/').substringBefore('?').substringBefore('#').substringBeforeLast('@')
+        if (':' in raw || link.query[ProfileParser.HTTP_PROXY_MARKER] == "1") {
+            return NodeParams(
+                username = ParseUtil.percentDecode(raw.substringBefore(':')).ifEmpty { null },
+                password = ParseUtil.percentDecode(raw.substringAfter(':', "")).ifEmpty { null },
+            )
+        }
+        val decoded = if (':' in userInfo) userInfo else ParseUtil.decodeBase64Text(userInfo)?.takeIf { ':' in it } ?: userInfo
+        return NodeParams(
+            username = decoded.substringBefore(':').ifEmpty { null },
+            password = decoded.substringAfter(':', "").ifEmpty { null },
+        )
     }
 
     private data class ParsedNode(val node: Node)
-
-    private fun looksLikeBase64(s: String): Boolean =
-        s.length >= 16 && s.all { it.isWhitespace() || it.isLetterOrDigit() || it == '+' || it == '/' || it == '=' || it == '-' || it == '_' }
 
     private fun warn(warnings: MutableList<Diagnostic>, code: String, where: String, message: String) {
         warnings += Diagnostic(code, where, message)

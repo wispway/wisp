@@ -66,7 +66,7 @@ object IncomingImportBus {
                 val uri = intent.data ?: return null
                 val scheme = uri.scheme?.lowercase().orEmpty()
                 when (scheme) {
-                    "vless", "vmess", "trojan", "ss", "hysteria2", "hy2", "tuic" ->
+                    "vless", "vmess", "trojan", "ss", "hysteria2", "hy2", "tuic", "socks", "socks5", "socks5h" ->
                         IncomingImport.Text(id, "外部链接", uri.toString(), null)
                     "content", "file" ->
                         IncomingImport.FileUri(id, "打开文件", uri, null)

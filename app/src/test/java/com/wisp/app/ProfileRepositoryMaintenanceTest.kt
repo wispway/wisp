@@ -22,6 +22,7 @@ import com.wisp.app.service.network.withRouting
 import com.wisp.core.compile.Compiler
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.ProxyMode
+import com.wisp.core.model.Codes
 import com.wisp.core.model.RuleTypes
 import com.wisp.core.policy.CustomRuleSet
 import com.wisp.core.policy.PersonalRule
@@ -67,6 +68,7 @@ class ProfileRepositoryMaintenanceTest {
         private val socket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
         @Volatile var body: String = ""
         @Volatile var header: String? = null
+        @Volatile var interval: Int? = null
         val requests = AtomicInteger()
         @Volatile private var running = true
 
@@ -98,6 +100,7 @@ class ProfileRepositoryMaintenanceTest {
                                 append("Content-Length: ${bytes.size}\r\n")
                                 append("Connection: close\r\n")
                                 header?.let { append("Subscription-Userinfo: $it\r\n") }
+                                interval?.let { append("Profile-Update-Interval: $it\r\n") }
                                 append("\r\n")
                             }
                             out.write(responseHead.toByteArray(Charsets.ISO_8859_1))
@@ -128,6 +131,7 @@ class ProfileRepositoryMaintenanceTest {
         val settings = FakeSettings()
         val policy = com.wisp.app.data.PolicyStore(root)
         val nodePrefs = NodePrefsStore(root)
+        var rejectKernel = false
         val repo = ProfileRepository(
             store = store,
             resources = resources,
@@ -135,7 +139,7 @@ class ProfileRepositoryMaintenanceTest {
             settingsStore = settings,
             policyStore = policy,
             nodePrefs = nodePrefs,
-            kernelCheck = { },
+            kernelCheck = { check(!rejectKernel) { "test rejection" } },
         )
         suspend fun init(): Env {
             policy.initialize()
@@ -482,6 +486,74 @@ class ProfileRepositoryMaintenanceTest {
             assertNull(repo.index.value.profiles.single().pendingUpdate)
             assertEquals(setOf(manual.revision), revisionsOf(dir.root, id))
             assertTrue(repo.currentConfig.value!!.rules.any { it.value == "auto.example.com" })
+        }
+    }
+
+    @Test fun confirmationSurvivesRestartAndRepeatedManualRefresh() = runBlocking {
+        SubServer().use { sub ->
+            val repo = Env(dir.root).init().repo
+            val first = (repo.prepareNew(yaml(), "订阅", sub.url) as PrepareOutcome.Ready).prepared
+            val id = first.profileId
+            repo.promote(first, noSelection(first.config))
+            sub.interval = 12
+            sub.body = yaml().replace("a.example.com", "new.example.com")
+            val pending = (repo.prepareUpdate(id, null) as PrepareOutcome.Ready).prepared
+            assertTrue(repo.stagePending(pending, requiresConfirmation = true))
+            repo.discardIfUncommitted(pending)
+            val restarted = Env(dir.root).init().repo
+            assertTrue(restarted.loadPending(id)!!.pending.requiresConfirmation)
+            assertEquals(12, restarted.loadProfile(id)!!.summary.suggestedIntervalHours)
+            assertTrue((restarted.prepareUpdate(id, null, applyIfPending = true) as PrepareOutcome.Unchanged).pendingKept)
+            assertFalse(restarted.promotePending(id, pending.revision))
+            assertFalse(restarted.promotePending(id, "stale", confirmed = true))
+            assertFalse(restarted.clearPending(id, "stale"))
+            assertEquals(first.revision, restarted.loadProfile(id)!!.summary.revision)
+            assertTrue(restarted.promotePending(id, pending.revision, confirmed = true))
+            assertEquals(pending.revision, restarted.loadProfile(id)!!.summary.revision)
+        }
+    }
+
+    @Test fun freshStatusOverridesStaleNumbersAndLocalErrorsStayActionable() = runBlocking {
+        SubServer().use { sub ->
+            val repo = Env(dir.root).init().repo
+            val first = (repo.prepareNew(yaml(), "订阅", sub.url, userinfo(50, 50, 1), true) as PrepareOutcome.Ready).prepared
+            repo.promote(first, noSelection(first.config))
+            val id = first.profileId
+            sub.header = infoHeader(1, 100, 4_102_444_800L)
+            suspend fun reason(body: String): com.wisp.core.model.Diagnostic {
+                sub.body = body
+                return (repo.prepareUpdate(id, null) as PrepareOutcome.Failed).errors.first()
+            }
+            assertEquals(Codes.E_SUB_HTML, reason("<html><body>not config</body></html>").code)
+            assertEquals(Codes.E_SUB_004, reason("").code)
+            val route = reason("""{"outbounds":[{"tag":"P","type":"socks","server":"gw.demo.test","server_port":1080}],"route":{"rules":[{"domain":"shop.demo.test","port":443,"outbound":"P"}]}}""")
+            assertTrue(route.message, route.message.contains("port"))
+            repo.updateProfileOptions(id, excludeKeywords = listOf("01"))
+            assertEquals(Codes.E_SUB_FILTERED, reason(yaml()).code)
+            assertEquals(first.revision, repo.loadProfile(id)!!.summary.revision)
+        }
+    }
+
+    @Test fun kernelRejectionCarriesNewMetadataWithoutAdvancingRevision() = runBlocking {
+        SubServer().use { sub ->
+            val env = Env(dir.root).init()
+            val repo = env.repo
+            val first = (repo.prepareNew(yaml(), "订阅", sub.url, headerAnnounce = "old") as PrepareOutcome.Ready).prepared
+            repo.promote(first, noSelection(first.config))
+            val id = first.profileId
+            env.rejectKernel = true
+            sub.header = infoHeader(22, 100, 4_102_444_800L)
+            sub.body = yaml(rule = "DOMAIN-SUFFIX,kernel.example.com,DIRECT")
+            val failed = repo.prepareUpdate(id, null) as PrepareOutcome.Failed
+            assertEquals(Codes.E_CORE_002, failed.errors.first().code)
+            assertEquals(id, failed.profileId)
+            assertTrue(failed.refreshUserinfo)
+            assertTrue(failed.updatedNotices!!.isEmpty())
+            repo.updateMetadataOnFailure(id, failed.updatedUserinfo, failed.refreshUserinfo, failed.updatedNotices, failed.webPageUrl)
+            val saved = repo.loadProfile(id)!!.summary
+            assertEquals(first.revision, saved.revision)
+            assertEquals(22L, saved.userinfo?.usedBytes)
+            assertTrue(saved.notices.isEmpty())
         }
     }
 

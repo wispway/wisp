@@ -67,19 +67,32 @@ object ConfigDiff {
         var ra = 0; var rr = 0; var rc = 0
         val oldRules = old.rules.map { ruleCanonical(it) }
         val newRules = new.rules.map { ruleCanonical(it) }
+        // Compare the relative order of shared occurrences only: inserting a rule at the
+        // top must not make every rule below it look modified. Duplicates retain FIFO order.
+        val shared = ArrayList<String>(minOf(oldRules.size, newRules.size))
         val oldCounts = oldRules.groupingBy { it }.eachCount().toMutableMap()
         for (r in newRules) {
             val k = oldCounts[r] ?: 0
-            if (k > 0) oldCounts[r] = k - 1 else {
+            if (k > 0) {
+                oldCounts[r] = k - 1
+                shared += r
+            } else {
                 ra++
                 add("rule", "added", ruleLabel(r))
             }
         }
         val newCounts = newRules.groupingBy { it }.eachCount()
         val residualNew = newCounts.toMutableMap()
+        var position = 0
         for (r in oldRules) {
             val k = residualNew[r] ?: 0
-            if (k > 0) residualNew[r] = k - 1 else {
+            if (k > 0) {
+                residualNew[r] = k - 1
+                if (r != shared[position++]) {
+                    rc++
+                    add("rule", "changed", "顺序调整  ${ruleLabel(r)}")
+                }
+            } else {
                 rr++
                 add("rule", "removed", ruleLabel(r))
             }

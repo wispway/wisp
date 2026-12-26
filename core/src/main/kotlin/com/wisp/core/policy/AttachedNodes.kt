@@ -347,6 +347,7 @@ object AttachedNodeLifecycle {
         allProfilePolicies: Map<String, ProfilePolicy>,
         profileNames: Map<String, String>,
         sceneOverridesByProfile: Map<String, Map<String, Map<String, String>>> = emptyMap(),
+        previousConfig: WispConfig? = null,
     ): AttachedImpactSummary {
         val impacts = mutableListOf<AttachedProfileImpact>()
         val sourceMap = mapOf(sourceProfileId to candidateConfig)
@@ -357,7 +358,12 @@ object AttachedNodeLifecycle {
             if (refsFromSource.isEmpty()) continue
             val res = AttachedNodeResolver.resolve(hostId, refsFromSource, sourceMap, nameMap)
             if (res.missing.isEmpty()) continue
-            val brokenRefs = res.missing.map { it.ref }
+            // A missing reference already acknowledged in a prior refresh must not block every future one.
+            val alreadyMissing = if (previousConfig == null) emptySet() else AttachedNodeResolver.resolve(
+                hostId, res.missing.map { it.ref }, mapOf(sourceProfileId to previousConfig), nameMap,
+            ).missing.mapTo(hashSetOf()) { it.ref.id }
+            val brokenRefs = res.missing.map { it.ref }.filterNot { it.id in alreadyMissing }
+            if (brokenRefs.isEmpty()) continue
             val scenes = sceneOverridesByProfile[hostId].orEmpty()
             var rCount = 0
             var aCount = 0

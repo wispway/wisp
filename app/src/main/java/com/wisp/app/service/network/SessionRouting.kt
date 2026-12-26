@@ -5,6 +5,7 @@ import com.wisp.app.data.CachedResource
 import com.wisp.app.data.DefaultProxyResolver
 import com.wisp.app.data.DefaultProxyView
 import com.wisp.app.data.FallbackPicker
+import com.wisp.app.data.GroupStrategy
 import com.wisp.app.data.MissingNodeNotice
 import com.wisp.app.data.NetworkSceneResolver
 import com.wisp.app.data.NetworkSceneState
@@ -92,7 +93,15 @@ internal data class SessionRouting(
     val selections = baseSelections + plan.selectionPath + manualSelections
     val overridden = manualMode != null || manualScheme != null || manualSelections.isNotEmpty()
 
+    // A fresh pick (even picking the same node again) invalidates probes of the old route.
+    // Keep the token out of data-class equality used by scene reconciliation.
+    val selectionToken = Any()
+
     fun pins(group: String) = group in plan.selectionPath || group in manualSelections
+
+    fun allowsAutoFailover(group: String, strategy: GroupStrategy?, enabled: Boolean): Boolean =
+        enabled && mode != ProxyMode.DIRECT && !pins(group) &&
+            (strategy == null || strategy.mode == GroupStrategy.MODE_INHERIT)
 
     fun select(group: String, member: String, manual: Boolean): SessionRouting =
         if (manual && plan.hasScene) copy(manualSelections = manualSelections + (group to member))

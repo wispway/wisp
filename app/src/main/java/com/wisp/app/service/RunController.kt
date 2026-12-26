@@ -74,7 +74,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -280,6 +282,7 @@ class RunController(
                 appliedScheme = applied,
                 activeNodeId = nodeId,
                 scenesManaged = networkSceneStore != null,
+                selectionToken = session.routing.selectionToken,
             )
         }
 
@@ -323,6 +326,86 @@ class RunController(
         override fun onActiveNodeProbingFailed(epoch: Long, nodeId: String) {
             if (sessionEpoch != epoch || _state.value.phase != ConnPhase.CONNECTED) return
             groupSelectionCoordinator?.triggerImmediateCheck()
+        }
+
+        override suspend fun tryAutoFailover(
+            session: NetworkRecoveryCoordinator.ActiveRecoverySession,
+            networkCurrent: () -> Boolean,
+        ): Boolean = try {
+            maybeAutoFailover(session, networkCurrent)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            logStore.add(LogStore.LEVEL_WARN, "节点异常自动切换失败：${Redactor.sanitize(e.message ?: "未知错误")}")
+            false
+        }
+    }
+
+    private val nodeFailoverGuard = com.wisp.app.service.health.NodeFailoverGuard()
+
+    // Serialize strategy edits with manual picks and the final check/command, not with network probes.
+    internal suspend fun setGroupStrategy(profileId: String, groupId: String, strategy: GroupStrategy) = gate.withLock {
+        groupStrategyStore?.setStrategy(profileId, groupId, strategy)
+        groupSelectionCoordinator?.notifyStrategyChanged()
+    }
+
+    private suspend fun maybeAutoFailover(
+        failure: NetworkRecoveryCoordinator.ActiveRecoverySession,
+        networkCurrent: () -> Boolean,
+    ): Boolean {
+        val probe = nodeProbe ?: return false
+        val failedNodeId = failure.activeNodeId ?: return false
+        val epoch = failure.epoch
+        val session = active ?: return false
+        val config = session.compiled.appliedConfig
+        if (session.routing.selectionToken !== failure.selectionToken || config.id != failure.profileId) return false
+
+        fun current(): Boolean = active === session && isEpochCurrent(epoch) &&
+            _state.value.phase == ConnPhase.CONNECTED && _state.value.runningProfileId == config.id && networkCurrent()
+
+        fun candidate() = nodeFailoverGuard.findCandidateGroup(config, _state.value.groups, session.selections, failedNodeId)
+        if (!current() || nodeFailoverGuard.isInCooldown(epoch)) return false
+        val candidateGroup = candidate() ?: return false
+        val groupId = candidateGroup.group.id
+        val strategyKey = GroupStrategy.keyFor(config.id, groupId)
+        suspend fun permitted() = session.routing.allowsAutoFailover(
+            groupId, groupStrategyStore?.current()?.get(strategyKey), settingsStore.current().autoFailover,
+        )
+        if (!permitted()) return false
+
+        val summaries = nodeQualityStore?.summariesFor(config.id).orEmpty()
+        val decision = nodeFailoverGuard.evaluate(
+            epoch = epoch,
+            candidateGroup = candidateGroup,
+            config = config,
+            qualitySummaries = summaries,
+            probeCandidate = { candId ->
+                runCatching { probe.testNode(candId, NodeProbe.SPEED_TARGETS, 3_500L) }
+                    .getOrElse { e ->
+                        if (e is CancellationException) throw e
+                        null
+                    }
+            },
+        ) ?: return false
+
+        return gate.withLock {
+            // Both stores suspend. Recheck the original session and entire live selector path *after* reading them.
+            if (!permitted()) return@withLock false
+            currentCoroutineContext().ensureActive()
+            if (!current() || nodeFailoverGuard.isInCooldown(epoch) || candidate() != candidateGroup) return@withLock false
+            bridge.selectOutbound(groupId, decision.targetNodeId)
+            val confirmed = withTimeoutOrNull(3_000L) {
+                _state.first { st -> st.groups.any { it.tag == groupId && it.selected == decision.targetNodeId } }
+            } != null
+            currentCoroutineContext().ensureActive()
+            if (!confirmed || !current() ||
+                !nodeFailoverGuard.confirmSwitch(epoch, candidateGroup, decision, _state.value.groups)
+            ) return@withLock false
+            active = session.copy(routing = session.routing.select(groupId, decision.targetNodeId, manual = false))
+            val failedName = resolveMemberName(config, decision.failedNodeId)
+            logStore.add(LogStore.LEVEL_INFO, "原节点无响应，已自动切换：$failedName → ${decision.targetNodeName}（${decision.latencyMs} ms）")
+            _state.update { it.copy(banner = "原节点无响应，已切换至 ${decision.targetNodeName}") }
+            true
         }
     }
 
@@ -368,6 +451,8 @@ class RunController(
             ) return@withLock false
             try {
                 bridge.selectOutbound(groupId, nodeId)
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 logStore.add(LogStore.LEVEL_WARN, "自动切换出站失败：${Redactor.sanitize(t.message ?: "未知错误")}")
                 return@withLock false
@@ -743,7 +828,9 @@ class RunController(
             scope.launch {
                 _state.map { it.groups }.distinctUntilChanged().collect { groups ->
                     // During a kernel reload the empty group list is a transient reset, not a switch.
-                    if (groups.isNotEmpty()) rc.onGroupsChanged()
+                    // The kernel emits the new group before selectOutbound returns. Don't cancel the
+                    // recovery coroutine on its own acknowledgement before it publishes the route.
+                    if (groups.isNotEmpty()) gate.withLock { rc.onGroupsChanged() }
                 }
             }
             scope.launch {
@@ -979,8 +1066,10 @@ class RunController(
             val settings = settingsStore.current()
             val scenes = networkSceneStore?.current() ?: NetworkSceneState()
             val network = if (scenes.enabled) runCatching { networkEnv?.current() }.getOrNull() else null
-            val pending = if (loaded.summary.pendingUpdate != null) {
-                repository.loadPending(profileId)?.config
+            val pending = if (loaded.summary.pendingUpdate?.requiresConfirmation == false) {
+                repository.loadPending(profileId)?.takeIf {
+                    it.pending == loaded.summary.pendingUpdate && attachedNodes.updateImpact(profileId, it.config).isEmpty
+                }?.config
             } else null
             val attached = repository.resolveAttachedNodes(profileId)
             SessionRouting.resolveNextLaunch(
@@ -1533,6 +1622,7 @@ class RunController(
             nodeQualityStore = nodeQualityStore,
             profileWrites = profileWrites,
             gate = gate,
+            attachedNodes = attachedNodes,
             host = ProfileMaintenanceHost(),
         )
     }
@@ -1707,8 +1797,9 @@ class RunController(
     suspend fun runAutoUpdate(profileId: String) = profileMaintenance.runAutoUpdate(profileId)
     suspend fun setAutoUpdate(profileId: String, change: (AutoUpdatePrefs) -> AutoUpdatePrefs): Boolean =
         profileMaintenance.setAutoUpdate(profileId, change)
-    fun applyPending(profileId: String) = profileMaintenance.applyPending(profileId)
-    fun discardPending(profileId: String) = profileMaintenance.discardPending(profileId)
+    fun applyPending(profileId: String, revision: String, reviewed: com.wisp.core.policy.AttachedImpactSummary) =
+        profileMaintenance.applyPending(profileId, revision, reviewed)
+    fun discardPending(profileId: String, revision: String) = profileMaintenance.discardPending(profileId, revision)
 
     /**
      * Saves local node markings (alias / favorite / pinned / local edit). Preferences never modify
@@ -1823,6 +1914,16 @@ class RunController(
         }
     }.await()
 
+    /** A verified dataset is not active until the running kernel accepts the reload. */
+    internal suspend fun applyPolicyData(): Boolean = withContext(Dispatchers.Main.immediate) {
+        cleanupJob?.join()
+        gate.withLock {
+            if (_state.value.phase == ConnPhase.DISCONNECTED) return@withLock true
+            val session = active ?: return@withLock false
+            _state.value.phase == ConnPhase.CONNECTED && isEpochCurrent(session.epoch) && reloadSettingsLocked(session)
+        }
+    }
+
     fun reapplySettings() {
         if (_state.value.phase != ConnPhase.CONNECTED) return
         if (transitionJob?.isActive == true) return
@@ -1899,7 +2000,20 @@ class RunController(
         sourceUrl: String?,
         userinfo: SubscriptionUserinfo? = null,
         refreshUserinfo: Boolean = false,
-    ): ImportReport = profileMaintenance.importProfile(text, name, sourceUrl, userinfo, refreshUserinfo)
+        contentType: String? = null,
+        headerAnnounce: String? = null,
+        headerWebUrl: String? = null,
+        suggestedIntervalHours: Int? = null,
+    ): ImportReport = profileMaintenance.importProfile(
+        text, name, sourceUrl, userinfo, refreshUserinfo, contentType, headerAnnounce, headerWebUrl, suggestedIntervalHours,
+    )
+
+    suspend fun updateProfileOptions(
+        profileId: String,
+        excludeKeywords: List<String>? = null,
+        userAgentMode: String? = null,
+        clearUserAgentMode: Boolean = false,
+    ): Boolean = repository.updateProfileOptions(profileId, excludeKeywords, userAgentMode, clearUserAgentMode)
 
     // Parameter comparison can involve hundreds of nodes. Keep it off the UI thread.
     private suspend fun reconcileUpdate(next: WispConfig, settings: AppSettings, previous: WispConfig?) =
@@ -2031,12 +2145,14 @@ class RunController(
         // so a failed start keeps the old revision intact.
         var pendingRevision: String? = null
         var pendingSelection: SelectionResult? = null
-        val pending = profile.summary.pendingUpdate
+        val pending = profile.summary.pendingUpdate?.takeUnless { it.requiresConfirmation }
         if (pending != null) {
             val payload = repository.loadPending(profile.summary.id)
             if (payload == null) {
                 repository.clearPending(profile.summary.id, pending.revision)
                 logStore.add(LogStore.LEVEL_WARN, "待应用更新已失效，继续使用当前配置")
+            } else if (payload.pending != pending || !attachedNodes.updateImpact(profile.summary.id, payload.config).isEmpty) {
+                logStore.add(LogStore.LEVEL_INFO, "更新需要确认，继续使用当前配置")
             } else {
                 val previous = repository.loadProfile(profile.summary.id, applyPrefs = false)?.config
                 val candSel = reconcileUpdate(payload.config, settings, previous)

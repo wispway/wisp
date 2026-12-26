@@ -688,7 +688,7 @@ private fun GroupsSection(graph: AppGraph, config: WispConfig, state: RunState, 
                             selectedLabel = selectedLabel,
                             isDefault = isDefault,
                             isAuto = isAuto,
-                            strategyMode = gStrategy.mode,
+                            strategy = gStrategy,
                             allDown = groupSelectionUi[group.id]?.allDown == true,
                             onClick = { expandedGroupId = group.id },
                             modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -717,27 +717,26 @@ private fun CollapsedPolicyGroupCard(
     selectedLabel: String,
     isDefault: Boolean,
     isAuto: Boolean,
-    strategyMode: String,
+    strategy: GroupStrategy,
     allDown: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalWispColors.current
     val icon = when {
-        isAuto || strategyMode == GroupStrategy.MODE_AUTO -> WispIcons.Bolt
-        strategyMode == GroupStrategy.MODE_FALLBACK -> WispIcons.Layers
+        isAuto || strategy.mode == GroupStrategy.MODE_AUTO -> WispIcons.Bolt
+        strategy.mode == GroupStrategy.MODE_FALLBACK -> WispIcons.Layers
         isDefault -> WispIcons.Globe
         else -> WispIcons.NodesOutline
     }
     val iconBg = when {
         allDown -> c.warnBg
-        isAuto || strategyMode != GroupStrategy.MODE_MANUAL -> c.focus
-        isDefault -> c.focus
+        isAuto || strategy.isAutoManaged || isDefault -> c.focus
         else -> c.neutralBg
     }
     val iconTint = when {
         allDown -> c.warn
-        isAuto || strategyMode != GroupStrategy.MODE_MANUAL || isDefault -> c.accent
+        isAuto || strategy.isAutoManaged || isDefault -> c.accent
         else -> c.mid
     }
     Panel(modifier = modifier, padding = PaddingValues(0.dp)) {
@@ -760,7 +759,7 @@ private fun CollapsedPolicyGroupCard(
                 val badgeText = when {
                     allDown -> "异常"
                     isAuto -> "自动"
-                    strategyMode != GroupStrategy.MODE_MANUAL -> GroupStrategy.labelShort(strategyMode)
+                    strategy.mode != GroupStrategy.MODE_INHERIT -> GroupStrategy.labelShort(strategy.mode)
                     isDefault -> "默认"
                     else -> "${group.members.size}"
                 }
@@ -768,7 +767,7 @@ private fun CollapsedPolicyGroupCard(
                     text = badgeText,
                     tone = when {
                         allDown -> StatusTone.WARN
-                        isDefault || isAuto || strategyMode != GroupStrategy.MODE_MANUAL -> StatusTone.ACCENT
+                        isDefault || isAuto || strategy.isAutoManaged -> StatusTone.ACCENT
                         else -> StatusTone.NEUTRAL
                     },
                 )

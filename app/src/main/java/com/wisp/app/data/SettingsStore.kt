@@ -33,6 +33,8 @@ data class AppSettings(
     val fakeIpOverride: Boolean? = null,
     val bootConnect: Boolean = false,
     val autoReconnect: Boolean = true,
+    /** v1.9.0: automatically switch active manual SELECT node when health probing fails on a healthy link. */
+    val autoFailover: Boolean = true,
     /** Legacy `speedtest_url` preference is intentionally not read anymore (v0.3.0). */
     val probeSecret: String = "",
     val logLevel: String = "info",
@@ -50,6 +52,8 @@ data class AppSettings(
     /** v1.7.0: active update check cooldown & once-per-version dismissal (no user toggle needed). */
     val lastUpdateCheckAtMs: Long = 0L,
     val dismissedUpdateVersion: String? = null,
+    /** v1.9.0: weekly Wi-Fi-only silent rule dataset check watermark. */
+    val lastPolicyDataAutoCheckAtMs: Long = 0L,
 ) {
     companion object {
         const val MODE_RULE = "rule"
@@ -96,6 +100,7 @@ class SettingsStore(context: Context) : SettingsPort {
         val fakeIpOverride = intPreferencesKey("fake_ip_override")
         val bootConnect = booleanPreferencesKey("boot_connect")
         val autoReconnect = booleanPreferencesKey("auto_reconnect")
+        val autoFailover = booleanPreferencesKey("auto_failover")
         val probeSecret = stringPreferencesKey("probe_secret")
         val logLevel = stringPreferencesKey("log_level")
         val startNotice = stringPreferencesKey("start_notice")
@@ -108,6 +113,7 @@ class SettingsStore(context: Context) : SettingsPort {
         val customHosts = stringPreferencesKey("custom_hosts")
         val lastUpdateCheckAtMs = longPreferencesKey("last_update_check_at_ms")
         val dismissedUpdateVersion = stringPreferencesKey("dismissed_update_version")
+        val lastPolicyDataAutoCheckAtMs = longPreferencesKey("last_policy_data_auto_check_at_ms")
     }
 
     private fun validSchemeOrNull(value: String?): String? =
@@ -135,6 +141,7 @@ class SettingsStore(context: Context) : SettingsPort {
             },
             bootConnect = p[Keys.bootConnect] ?: false,
             autoReconnect = p[Keys.autoReconnect] ?: true,
+            autoFailover = p[Keys.autoFailover] ?: true,
             probeSecret = p[Keys.probeSecret]?.takeIf { it.isNotBlank() }.orEmpty(),
             logLevel = p[Keys.logLevel] ?: "info",
             startNotice = p[Keys.startNotice]?.takeIf { it.isNotBlank() },
@@ -157,6 +164,7 @@ class SettingsStore(context: Context) : SettingsPort {
             }.getOrDefault(emptyMap()).filter { it.key.isNotBlank() && it.value.isNotBlank() },
             lastUpdateCheckAtMs = p[Keys.lastUpdateCheckAtMs] ?: 0L,
             dismissedUpdateVersion = p[Keys.dismissedUpdateVersion]?.takeIf { it.isNotBlank() },
+            lastPolicyDataAutoCheckAtMs = p[Keys.lastPolicyDataAutoCheckAtMs] ?: 0L,
         )
     }
 
@@ -233,6 +241,8 @@ class SettingsStore(context: Context) : SettingsPort {
 
     suspend fun setAutoReconnect(enabled: Boolean) = appContext.wispDataStore.edit { it[Keys.autoReconnect] = enabled }
 
+    suspend fun setAutoFailover(enabled: Boolean) = appContext.wispDataStore.edit { it[Keys.autoFailover] = enabled }
+
     suspend fun setNetworkAutoScheme(enabled: Boolean) =
         appContext.wispDataStore.edit { it[Keys.networkAutoScheme] = enabled }
 
@@ -285,5 +295,9 @@ class SettingsStore(context: Context) : SettingsPort {
     suspend fun dismissUpdateVersion(versionName: String?) = appContext.wispDataStore.edit {
         if (versionName.isNullOrBlank()) it.remove(Keys.dismissedUpdateVersion)
         else it[Keys.dismissedUpdateVersion] = versionName.trim()
+    }
+
+    suspend fun recordPolicyDataChecked(atMs: Long) = appContext.wispDataStore.edit {
+        it[Keys.lastPolicyDataAutoCheckAtMs] = atMs
     }
 }

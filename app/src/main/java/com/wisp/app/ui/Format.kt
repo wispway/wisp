@@ -47,6 +47,8 @@ fun nodeProtocolLabel(node: Node): String {
         NodeTypes.TROJAN -> "Trojan"
         NodeTypes.HYSTERIA2 -> "Hysteria2"
         NodeTypes.TUIC -> "TUIC"
+        NodeTypes.SOCKS -> "SOCKS5"
+        NodeTypes.HTTP -> "HTTP"
         else -> node.type.uppercase(Locale.US)
     }
     return if (node.tls?.reality != null) "$base · Reality" else base

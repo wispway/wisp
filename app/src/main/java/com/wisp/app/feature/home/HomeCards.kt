@@ -356,7 +356,8 @@ internal fun ConfigRow(
             val (line, color) = when {
                 failed -> (update?.failureText ?: "更新失败，已保留当前配置") to c.warn
                 busy -> "正在更新…" to c.mid
-                pending -> "后台更新待应用" to c.accent
+                summary?.pendingUpdate?.requiresConfirmation == true -> "附加节点变更待确认" to c.warn
+                pending -> "更新待应用" to c.accent
                 hasResourceIssue -> "部分资源需要处理" to c.warn
                 else -> configSubline(summary, isSubscription) to c.mid
             }

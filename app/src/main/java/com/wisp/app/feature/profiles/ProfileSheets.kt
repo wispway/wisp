@@ -160,6 +160,7 @@ fun ImportResultSheet(
     val counts = report.counts
     val title = when {
         !outcome.ok -> "导入未成功"
+        report.pendingConfirmation -> "更新待确认"
         outcome.unchanged -> "订阅无变化"
         counts != null -> "已导入 ${counts.nodes} 个节点"
         else -> "导入完成"
@@ -172,6 +173,11 @@ fun ImportResultSheet(
             color = c.mid,
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
         )
+    }
+    if (report.pendingConfirmation) {
+        Text("更新会影响附加节点，请在配置详情中确认", style = WispType.body, color = c.warn)
+        LaterButton(text = "关闭", onClick = { controller.close() })
+        return
     }
     if (!outcome.ok) {
         val first = report.errors.firstOrNull()
@@ -359,12 +365,44 @@ fun ProfileDetailSheet(
             Spacer(Modifier.height(12.dp))
         }
     }
+    if (live.notices.isNotEmpty()) {
+        val pad = LocalPageHorizontalPadding.current
+        SheetPanel {
+            Column(Modifier.fillMaxWidth().padding(horizontal = pad, vertical = 12.dp)) {
+                Text("订阅信息", style = WispType.bodyStrong, color = c.ink)
+                Spacer(Modifier.height(6.dp))
+                live.notices.forEachIndexed { i, notice ->
+                    if (i > 0) Spacer(Modifier.height(4.dp))
+                    Text(notice.text, style = WispType.caption, color = c.mid, lineHeight = 19.sp)
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+    }
+    val context = androidx.compose.ui.platform.LocalContext.current
     SheetPanel {
         SheetRow(title = if (isSubscription) "上次更新" else "上次导入", value = relativeTime(live.lastSuccessAt ?: live.updatedAt))
         if (isSubscription) {
+            if (!live.webPageUrl.isNullOrBlank()) {
+                InsetDivider(16.dp)
+                SheetRow(
+                    title = "打开订阅官网",
+                    trailing = { com.wisp.app.ui.Chevron() },
+                    onClick = {
+                        runCatching {
+                            val intent = android.content.Intent(
+                                android.content.Intent.ACTION_VIEW,
+                                android.net.Uri.parse(live.webPageUrl),
+                            ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            context.startActivity(intent)
+                        }
+                    },
+                )
+            }
             InsetDivider(16.dp)
             ToggleRow(
                 title = "自动更新",
+                subtitle = live.suggestedIntervalHours?.let { "服务商建议每 $it 小时更新" },
                 checked = prefs.enabled,
                 onChange = { on -> updatePrefs { it.copy(enabled = on) } },
             )
@@ -394,6 +432,55 @@ fun ProfileDetailSheet(
                 subtitle = "剩余不足 10%",
                 checked = prefs.lowQuotaReminder,
                 onChange = { on -> updatePrefs { it.copy(lowQuotaReminder = on) } },
+            )
+            InsetDivider(16.dp)
+            SheetRow(
+                title = "拉取格式",
+                value = if (live.userAgentMode == com.wisp.app.data.WispHttp.UA_MODE_RAW) "仅节点链接" else "完整订阅",
+                trailing = { com.wisp.app.ui.Chevron() },
+                onClick = {
+                    controller.open(SheetSpec("sub-ua-mode-${live.id}") { ctl ->
+                        SubscriptionUaModeSheet(
+                            controller = ctl,
+                            currentMode = live.userAgentMode,
+                            onSelect = { mode ->
+                                ctl.close()
+                                scope.launch {
+                                    graph.controller.updateProfileOptions(
+                                        profileId = live.id,
+                                        userAgentMode = mode,
+                                        clearUserAgentMode = mode == null,
+                                    )
+                                    graph.controller.updateProfileFromUi(live.id)
+                                }
+                            },
+                        )
+                    })
+                },
+            )
+            InsetDivider(16.dp)
+            SheetRow(
+                title = "节点过滤",
+                value = if (live.excludeKeywords.isEmpty()) "未设置" else "排除 ${live.excludeKeywords.size} 项",
+                trailing = { com.wisp.app.ui.Chevron() },
+                onClick = {
+                    controller.open(SheetSpec("sub-filter-${live.id}") { ctl ->
+                        NodeExcludeFilterSheet(
+                            controller = ctl,
+                            initialKeywords = live.excludeKeywords,
+                            onSave = { keywords ->
+                                ctl.close()
+                                scope.launch {
+                                    graph.controller.updateProfileOptions(
+                                        profileId = live.id,
+                                        excludeKeywords = keywords,
+                                    )
+                                    graph.controller.updateProfileFromUi(live.id)
+                                }
+                            },
+                        )
+                    })
+                },
             )
         }
     }
@@ -456,10 +543,16 @@ private fun PendingUpdatePanel(
 ) {
     val c = LocalWispColors.current
     val pad = LocalPageHorizontalPadding.current
-    var attachedImpactWarning by remember(profileId, pending.revision) { mutableStateOf<String?>(null) }
-    androidx.compose.runtime.LaunchedEffect(profileId, pending.revision) {
-        attachedImpactWarning = graph.controller.attachedNodes.pendingUpdateImpact(profileId).formatWarning("应用本次更新")
+    val policies by graph.policyStore.state.collectAsStateWithLifecycle()
+    val scenes by graph.networkSceneStore.state.collectAsStateWithLifecycle()
+    var reviewed by remember(profileId, pending.revision, policies, scenes) {
+        mutableStateOf<com.wisp.core.policy.AttachedImpactSummary?>(null)
     }
+    androidx.compose.runtime.LaunchedEffect(profileId, pending.revision, policies, scenes) {
+        reviewed = graph.controller.attachedNodes.pendingUpdateImpact(profileId)
+    }
+    val attachedImpactWarning = reviewed?.formatWarning("应用本次更新")
+    val needsReview = pending.requiresConfirmation || attachedImpactWarning != null
     SheetPanel {
         Column(Modifier.fillMaxWidth().padding(horizontal = pad, vertical = 14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -470,11 +563,16 @@ private fun PendingUpdatePanel(
             Text(changeSummaryText(pending.changes), style = WispType.label, color = c.mid, lineHeight = 22.sp)
             if (attachedImpactWarning != null) {
                 Spacer(Modifier.height(6.dp))
-                Text(attachedImpactWarning!!, style = WispType.caption, color = c.warn, lineHeight = 19.sp)
+                Text(attachedImpactWarning, style = WispType.caption, color = c.warn, lineHeight = 19.sp)
             }
             ChangeItemsToggle(pending.changes)
             Spacer(Modifier.height(4.dp))
-            Text("下次连接前自动生效，立即应用会重新加载", style = WispType.caption, color = c.mid, lineHeight = 20.sp)
+            val hint = when {
+                reviewed == null -> "正在检查引用关系…"
+                needsReview -> "确认前继续使用当前配置"
+                else -> "下次连接前自动生效，立即应用会重新加载"
+            }
+            Text(hint, style = WispType.caption, color = c.mid, lineHeight = 20.sp)
             Spacer(Modifier.height(4.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -486,15 +584,17 @@ private fun PendingUpdatePanel(
                     color = c.mid,
                     onClick = {
                         controller.close()
-                        graph.controller.discardPending(profileId)
+                        graph.controller.discardPending(profileId, pending.revision)
                     },
                 )
                 Spacer(Modifier.width(16.dp))
                 RowAction(
-                    text = "立即应用",
+                    text = if (needsReview) "确认应用" else "立即应用",
+                    enabled = reviewed != null,
                     onClick = {
+                        val impact = reviewed ?: return@RowAction
                         controller.close()
-                        graph.controller.applyPending(profileId)
+                        graph.controller.applyPending(profileId, pending.revision, impact)
                     },
                 )
             }
@@ -623,4 +723,65 @@ fun InvalidPreviewSheet(controller: SheetController, sourceTitle: String, typeTi
         }
     }
     LaterButton(text = "关闭", onClick = { controller.close() }, modifier = Modifier.padding(top = 8.dp))
+}
+
+@Composable
+private fun SubscriptionUaModeSheet(
+    controller: SheetController,
+    currentMode: String?,
+    onSelect: (String?) -> Unit,
+) {
+    val isRaw = currentMode == com.wisp.app.data.WispHttp.UA_MODE_RAW
+    SheetHeader(title = "拉取格式", controller = controller)
+    SheetPanel {
+        SheetRow(
+            title = "完整订阅",
+            subtitle = "优先获取策略组、分流规则与完整订阅信息",
+            checked = !isRaw,
+            onClick = { onSelect(null) },
+        )
+        InsetDivider(16.dp)
+        SheetRow(
+            title = "仅节点链接",
+            subtitle = "仅拉取基础节点列表",
+            checked = isRaw,
+            onClick = { onSelect(com.wisp.app.data.WispHttp.UA_MODE_RAW) },
+        )
+    }
+    SheetHint("保存后将立即刷新一次订阅")
+}
+
+@Composable
+private fun NodeExcludeFilterSheet(
+    controller: SheetController,
+    initialKeywords: List<String>,
+    onSave: (List<String>) -> Unit,
+) {
+    var raw by remember { mutableStateOf(initialKeywords.joinToString("\n")) }
+    SheetHeader(title = "节点过滤", controller = controller)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
+        WispTextField(
+            value = raw,
+            onValueChange = { raw = it },
+            label = "排除关键词",
+            placeholder = "每行或逗号分隔，名称包含任一词的节点将被隐藏",
+            singleLine = false,
+            minLines = 3,
+            maxLines = 6,
+        )
+    }
+    PrimaryButton(
+        text = "保存并刷新",
+        onClick = {
+            val keywords = raw.split('\n', ',', '，', ';', '；')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+            onSave(keywords)
+        },
+        modifier = Modifier.padding(top = 16.dp),
+    )
+    if (initialKeywords.isNotEmpty()) {
+        LaterButton(text = "清空过滤条件", onClick = { onSave(emptyList()) })
+    }
 }

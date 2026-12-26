@@ -3,8 +3,10 @@ package com.wisp.app.data
 import com.wisp.core.model.WispJson
 import com.wisp.core.policy.BundledPolicyData
 import com.wisp.core.util.Hashing
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -12,9 +14,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -62,7 +62,7 @@ sealed interface PolicyDataUpdateResult {
 
 /**
  * Verified online hot-updater for built-in routing & ad-block datasets (v1.8.0):
- * - Fetches a SHA-256-pinned manifest (GitHub raw by default; pluggable for future cloud server).
+ * - Fetches a manifest with per-dataset SHA-256 checksums (GitHub raw by default; pluggable for future cloud server).
  * - Routes downloads through the active proxy node over loopback SOCKS5 when VPN is connected,
  *   with automatic direct fallback.
  * - Verifies exact SHA-256 hash and minimum parsed entry count for every dataset before atomic commit.
@@ -71,15 +71,19 @@ sealed interface PolicyDataUpdateResult {
 class PolicyDataUpdater(
     filesDir: File,
     private val manifestUrls: List<String> = listOf(WISP_POLICY_DATA_MANIFEST_URL),
-    private val probeTransport: ProbeTransport? = null,
-    private val activeProxyNodeId: () -> String? = { null },
-    private val onDataApplied: suspend () -> Unit = {},
+    probeTransport: ProbeTransport? = null,
+    activeProxyNodeId: () -> String? = { null },
+    private val onDataApplied: suspend () -> Boolean = { true },
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
     private val dir = File(filesDir, "policy_data")
     private val metaFile = File(dir, "meta.json")
     private val mutex = Mutex()
+    private val http = WispHttp(probeTransport, activeProxyNodeId)
+    private var activationPending = false
     private val directClient = OkHttpClient.Builder()
+        .followSslRedirects(false)
+        .callTimeout(45, TimeUnit.SECONDS)
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .build()
@@ -97,120 +101,146 @@ class PolicyDataUpdater(
         }
     }
 
-    suspend fun checkAndUpdate(): PolicyDataUpdateResult = withContext(Dispatchers.IO) {
+    suspend fun checkAndUpdate(allowed: () -> Boolean = { true }): PolicyDataUpdateResult = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            try {
+                updateLocked(allowed)
+            } finally {
+                if (_state.value.checking) _state.value = _state.value.copy(checking = false)
+            }
+        }
+    }
+
+    private suspend fun updateLocked(allowed: () -> Boolean): PolicyDataUpdateResult {
         if (manifestUrls.isEmpty()) {
             val msg = "未配置规则数据更新源"
             _state.value = _state.value.copy(checking = false, statusMessage = msg, isError = true)
-            return@withContext PolicyDataUpdateResult.Error(msg)
+            return PolicyDataUpdateResult.Error(msg)
         }
-        mutex.withLock {
-            _state.value = _state.value.copy(checking = true, statusMessage = null, isError = false)
-            var lastErr = "无法获取最新规则数据，请检查网络或代理"
-            for (manifestUrl in manifestUrls) {
-                val manifestText = fetchText(manifestUrl)
-                if (manifestText == null) continue
-                val manifest = parseManifest(manifestText)
-                if (manifest == null) {
-                    lastErr = "规则数据清单格式无效"
-                    continue
-                }
-                val currentVer = BundledPolicyData.data.version
-                if (!isNewerDatasetVersion(manifest.version, currentVer)) {
-                    _state.value = snapshotState(
-                        updatedAtMs = readMetaLocked()?.updatedAtMs ?: 0L,
-                        statusMessage = "已是最新版本",
-                        isError = false,
-                    )
-                    return@withContext PolicyDataUpdateResult.UpToDate(currentVer)
-                }
-
-                val requiredNames = listOf(FILE_DOMESTIC_DOMAINS, FILE_DOMESTIC_IPS, FILE_AD_DOMAINS)
-                val entriesByName = manifest.files.associateBy { it.name }
-                if (requiredNames.any { it !in entriesByName }) {
-                    lastErr = "规则数据清单不完整"
-                    continue
-                }
-
-                val downloaded = LinkedHashMap<String, ByteArray>()
-                val hashes = LinkedHashMap<String, String>()
-                var failedMsg: String? = null
-                for (name in requiredNames) {
-                    val spec = entriesByName[name]!!
-                    val bytes = fetchBytes(spec.url)
-                    if (bytes == null) {
-                        failedMsg = "下载规则数据失败，已保留当前版本"
-                        break
-                    }
-                    val actualSha = Hashing.sha256Hex(bytes)
-                    if (!actualSha.equals(spec.sha256, ignoreCase = true)) {
-                        failedMsg = "规则数据校验未通过，已自动放弃"
-                        break
-                    }
-                    downloaded[name] = bytes
-                    hashes[name] = actualSha
-                }
-                if (failedMsg != null) {
-                    lastErr = failedMsg
-                    continue
-                }
-
-                val domText = downloaded[FILE_DOMESTIC_DOMAINS]!!.toString(Charsets.UTF_8)
-                val ipsText = downloaded[FILE_DOMESTIC_IPS]!!.toString(Charsets.UTF_8)
-                val adText = downloaded[FILE_AD_DOMAINS]!!.toString(Charsets.UTF_8)
-                val domMin = entriesByName[FILE_DOMESTIC_DOMAINS]!!.minEntries.coerceAtLeast(1)
-                val ipsMin = entriesByName[FILE_DOMESTIC_IPS]!!.minEntries.coerceAtLeast(1)
-                val adMin = entriesByName[FILE_AD_DOMAINS]!!.minEntries.coerceAtLeast(1)
-
-                val applied = BundledPolicyData.installOverride(
-                    version = manifest.version,
-                    domesticDomainsText = domText,
-                    domesticIpsText = ipsText,
-                    adDomainsText = adText,
-                    minDomesticDomains = domMin,
-                    minDomesticIps = ipsMin,
-                    minAdDomains = adMin,
-                )
-                if (applied == null) {
-                    lastErr = "规则数据内容异常，已保留当前版本"
-                    continue
-                }
-
-                val now = clock()
-                val persisted = persistOverrideLocked(manifest.version, now, downloaded, hashes)
-                if (!persisted) {
-                    // Reload previous verified state or bundled baseline so memory matches disk.
-                    if (!loadVerifiedFromDiskLocked()) BundledPolicyData.clearOverride()
-                    lastErr = "规则数据写入本机失败"
-                    continue
+        _state.value = _state.value.copy(checking = true, statusMessage = null, isError = false)
+        var lastErr = "无法获取最新规则数据，请检查网络或代理"
+        for (manifestUrl in manifestUrls) {
+            val manifestText = fetchBytes(manifestUrl, allowed)?.toString(Charsets.UTF_8)
+            if (manifestText == null) continue
+            val manifest = parseManifest(manifestText)
+            if (manifest == null) {
+                lastErr = "规则数据清单格式无效"
+                continue
+            }
+            val currentVer = BundledPolicyData.data.version
+            if (!isNewerDatasetVersion(manifest.version, currentVer)) {
+                if (activationPending && !activate(readMetaLocked()?.updatedAtMs ?: 0L, "已应用当前版本")) {
+                    return PolicyDataUpdateResult.Error(ACTIVATION_FAILED)
                 }
                 _state.value = snapshotState(
-                    updatedAtMs = now,
-                    statusMessage = "已更新至 ${manifest.version}",
+                    updatedAtMs = readMetaLocked()?.updatedAtMs ?: 0L,
+                    statusMessage = "已是最新版本",
                     isError = false,
                 )
-                runCatching { onDataApplied() }
-                return@withContext PolicyDataUpdateResult.Updated(manifest.version)
+                return PolicyDataUpdateResult.UpToDate(currentVer)
             }
-            _state.value = snapshotState(
-                updatedAtMs = readMetaLocked()?.updatedAtMs ?: 0L,
-                statusMessage = lastErr,
-                isError = true,
+
+            val requiredNames = listOf(FILE_DOMESTIC_DOMAINS, FILE_DOMESTIC_IPS, FILE_AD_DOMAINS)
+            val entriesByName = manifest.files.associateBy { it.name }
+            if (requiredNames.any { it !in entriesByName }) {
+                lastErr = "规则数据清单不完整"
+                continue
+            }
+
+            val downloaded = LinkedHashMap<String, ByteArray>()
+            val hashes = LinkedHashMap<String, String>()
+            var failedMsg: String? = null
+            for (name in requiredNames) {
+                val spec = entriesByName[name]!!
+                val bytes = fetchBytes(spec.url, allowed)
+                if (bytes == null) {
+                    failedMsg = "下载规则数据失败，已保留当前版本"
+                    break
+                }
+                val actualSha = Hashing.sha256Hex(bytes)
+                if (!actualSha.equals(spec.sha256, ignoreCase = true)) {
+                    failedMsg = "规则数据校验未通过，已自动放弃"
+                    break
+                }
+                downloaded[name] = bytes
+                hashes[name] = actualSha
+            }
+            if (failedMsg != null) {
+                lastErr = failedMsg
+                continue
+            }
+
+            val domText = downloaded[FILE_DOMESTIC_DOMAINS]!!.toString(Charsets.UTF_8)
+            val ipsText = downloaded[FILE_DOMESTIC_IPS]!!.toString(Charsets.UTF_8)
+            val adText = downloaded[FILE_AD_DOMAINS]!!.toString(Charsets.UTF_8)
+            val domMin = entriesByName[FILE_DOMESTIC_DOMAINS]!!.minEntries.coerceAtLeast(1)
+            val ipsMin = entriesByName[FILE_DOMESTIC_IPS]!!.minEntries.coerceAtLeast(1)
+            val adMin = entriesByName[FILE_AD_DOMAINS]!!.minEntries.coerceAtLeast(1)
+
+            currentCoroutineContext().ensureActive()
+            if (!allowed()) {
+                lastErr = "网络已变化，已暂停更新"
+                break
+            }
+            val applied = BundledPolicyData.installOverride(
+                version = manifest.version,
+                domesticDomainsText = domText,
+                domesticIpsText = ipsText,
+                adDomainsText = adText,
+                minDomesticDomains = domMin,
+                minDomesticIps = ipsMin,
+                minAdDomains = adMin,
             )
-            PolicyDataUpdateResult.Error(lastErr)
+            if (applied == null) {
+                lastErr = "规则数据内容异常，已保留当前版本"
+                continue
+            }
+
+            val now = clock()
+            val persisted = persistOverrideLocked(manifest.version, now, downloaded, hashes)
+            if (!persisted) {
+                // Reload previous verified state or bundled baseline so memory matches disk.
+                if (!loadVerifiedFromDiskLocked()) BundledPolicyData.clearOverride()
+                lastErr = "规则数据写入本机失败"
+                continue
+            }
+            return if (activate(now, "已更新至 ${manifest.version}")) {
+                PolicyDataUpdateResult.Updated(manifest.version)
+            } else PolicyDataUpdateResult.Error(ACTIVATION_FAILED)
         }
+        _state.value = snapshotState(
+            updatedAtMs = readMetaLocked()?.updatedAtMs ?: 0L,
+            statusMessage = lastErr,
+            isError = true,
+        )
+        return PolicyDataUpdateResult.Error(lastErr)
+    }
+
+    // Once committed, finish the runtime handoff even if the sheet closes or the job stops.
+    private suspend fun activate(updatedAtMs: Long, success: String): Boolean = withContext(NonCancellable) {
+        activationPending = try {
+            !onDataApplied()
+        } catch (_: Exception) {
+            true
+        }
+        _state.value = snapshotState(
+            updatedAtMs = updatedAtMs,
+            statusMessage = if (activationPending) ACTIVATION_FAILED else success,
+            isError = activationPending,
+        )
+        !activationPending
     }
 
     suspend fun resetToBundled(): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
-            runCatching {
-                listOf(FILE_DOMESTIC_DOMAINS, FILE_DOMESTIC_IPS, FILE_AD_DOMAINS, "meta.json").forEach {
-                    File(dir, it).delete()
-                }
+            if (metaFile.exists() && !metaFile.delete()) {
+                _state.value = _state.value.copy(statusMessage = "无法移除本机规则数据", isError = true)
+                return@withLock false
             }
+            _state.value = _state.value.copy(checking = true)
+            listOf(FILE_DOMESTIC_DOMAINS, FILE_DOMESTIC_IPS, FILE_AD_DOMAINS).forEach { File(dir, it).delete() }
             BundledPolicyData.clearOverride()
-            _state.value = snapshotState(statusMessage = "已恢复随包版本", isError = false)
-            runCatching { onDataApplied() }
-            true
+            activate(0L, "已恢复随包版本")
         }
     }
 
@@ -284,62 +314,14 @@ class PolicyDataUpdater(
         )
     }
 
-    private suspend fun fetchText(url: String): String? = fetchBytes(url)?.toString(Charsets.UTF_8)
-
-    private suspend fun fetchBytes(url: String): ByteArray? {
-        val isLoopback = url.startsWith("http://127.0.0.1") || url.startsWith("http://localhost")
-        val hasProxy = !isLoopback && probeTransport != null && !activeProxyNodeId().isNullOrBlank()
-        val first = fetchBytesOnce(url, allowProxy = hasProxy)
-        if (first != null) return first
-        if (hasProxy) return fetchBytesOnce(url, allowProxy = false)
-        return null
-    }
-
-    private suspend fun fetchBytesOnce(url: String, allowProxy: Boolean): ByteArray? {
-        return try {
-            val nodeId = if (allowProxy) activeProxyNodeId()?.takeIf { it.isNotBlank() } else null
-            val transport = probeTransport
-            if (transport != null && nodeId != null) {
-                transport.withNode(nodeId) { endpoint ->
-                    val pool = ConnectionPool(2, 10, TimeUnit.SECONDS)
-                    val proxied = directClient.newBuilder()
-                        .connectionPool(pool)
-                        .socketFactory(Socks5TunnelSocketFactory(endpoint))
-                        .dns(ProxyRemoteDns)
-                        .build()
-                    try {
-                        downloadBytes(proxied, url)
-                    } finally {
-                        pool.evictAll()
-                    }
-                }
-            } else {
-                downloadBytes(directClient, url)
-            }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun downloadBytes(client: OkHttpClient, url: String): ByteArray? {
-        val req = Request.Builder()
-            .url(url)
-            .header("User-Agent", "Wisp-Android")
-            .build()
-        return client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return null
-            val bytes = resp.body?.bytes() ?: return null
-            if (bytes.size > MAX_DATASET_BYTES) return null
-            bytes
-        }
-    }
+    private suspend fun fetchBytes(url: String, allowed: () -> Boolean): ByteArray? =
+        http.fetchBounded(url, directClient, MAX_DATASET_BYTES, "Wisp-Android", allowed)
 
     companion object {
         const val FILE_DOMESTIC_DOMAINS = "domestic_domains.txt"
         const val FILE_DOMESTIC_IPS = "domestic_ips.txt"
         const val FILE_AD_DOMAINS = "ad_domains.txt"
+        private const val ACTIVATION_FAILED = "规则数据已保存，当前连接未应用，请重新检查或重连"
         private const val MAX_DATASET_BYTES = 16 * 1024 * 1024
         private val sha256Regex = Regex("""^[0-9a-fA-F]{64}$""")
 

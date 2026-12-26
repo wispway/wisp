@@ -1,17 +1,13 @@
 # Wisp｜当前交接
 
-Android 个人代理客户端，Kotlin + Compose + sing-box（libbox 1.14.10），`:core` 为纯 JVM。先看 `git status -sb`、`git log -3 --oneline`，按需读代码与 [CHANGELOG](../CHANGELOG.md)。
+Android 个人代理客户端，Kotlin + Compose + libbox 1.14.10，`:core` 纯 JVM。先看 `git status -sb`、`git log -3 --oneline`，按需读 [CHANGELOG](../CHANGELOG.md) 与代码。
 
-## 当前落点
-- **`main`** 位于 **`v1.8.0`（Build 33，含 `v1.7.0 + v1.8.0` 全部改动）**，已合入并打 `v1.8.0` Tag：
-  1. **附加节点生命周期与改后验证（源自 `v1.7.0`）**：支持无损替换指向 / 重新绑定、单节点级失效拒绝（防泄漏）、反向引用查看、删除/更新前影响预警、域名规则「保存并实测」、连接页改后追踪验证条（一键断开旧长连接 / 一键排查），以及默认开启的全局主动静默更新检查（支持 GitHub Releases 与未来服务端 JSON 清单双源解析与强更可控）。
-  2. **Wisp 账号与跨端云同步基础架构（`v1.8.0`）**：纯 `:core` 三级数据分层（`STANDARD_SYNC` / `E2EE_VAULT` / `LOCAL_ONLY`）、`SyncMergeEngine`（确定性 LWW + 软删除墓碑合并，Android 与桌面端应用策略隔离）与 `CloudVaultCrypto`（AES-256-GCM + PBKDF2 + 账号 AAD 本机零知识加密）；`:app` 落地 `WispAccountStore`、`WispCloudService`（预留代码级 `WispCloudConfig` 供自建/官方服务端接入，已连代理走活动节点，退出仅清云端凭据不碰本机数据）、设置页 iOS 18 风格雕塑感头像卡片与全画布主次渐进式账号页（用户名 → 继续 → 原位展开密码）。
-  3. **内置规则数据在线热更新**：`BundledPolicyData` 支持原子运行时覆盖与条目数安全下限校验；`PolicyDataUpdater` 支持 SHA-256 清单校验、代理加速下载、原子落盘与损坏自动回退随包基线；入口收敛在「代理 → 规则 → 规则详情 → 内置数据 → 检查数据更新」。
-  4. **全局大厂细节精修与瘦身**：全量清理多余 `·`、句号、括号与说教文案并建立 `uiCopyDiscipline` 单测守门；设置二级子页自动收起底部悬浮导航栏；修复 `PrimaryButton` 禁用态对比度；`HomeScreen`（1,300 行）拆分为 `HomeScreen` + `HomeCards` + `ChargeConnectSlider`。
+- 本地 `main` 已快进合入 `feat/v1.9.0`（1.9.0，Build 34），修复已验收。尚未推送、打 Tag 或发布；上一发布版 `v1.8.0` 为 `e2b3b1e`。
+- 订阅支持格式协商、元数据、占位节点分离和失败保留旧配置；HTTP(S) 节点与订阅分开识别。sing-box JSON 仅支持部分路由，无法保留的匹配条件直接报字段错误。
+- 会使跨配置附加节点失效的更新只暂存，刷新与重连均不代替确认。精确域名与后缀分开验证，纯规则调序计入变更。
+- 多节点异常切换由网络恢复等事件触发，不是常驻轮询。手动与跟随全局分开存储，连续失败两次并验证备用后才切换，内核确认后冷却 90 秒。Wi-Fi 规则周检成功才计时，失败退避；账号服务未配置且未登录时隐藏入口。
+- JDK 21：`:core:test` 120 + `:app:testDebugUnitTest` 396 = **516 全通过**；`lintDebug` 0 错误 / 22 警告，`lintVitalRelease` 通过。`:app:assembleRelease -PwispAbiSplits` 三架构正式签名 v2/v3 已核验。
+- Android 14 x86_64 模拟器：正式包从 1.8 覆盖升级保留配置；本地订阅移除被引用节点，重复刷新及冷启动仍待确认，确认后应用。另验 HTTPS / SOCKS5 导入、端口条件拒绝、Wi-Fi 七天调度。真机弱网切换待验。
+- 修复包与 SHA-256：`.local/candidates/1.9.0-audit-fixed-20261226-131326/`。上层同版本 APK 是修复前候选，勿混用。
 
-## 验证与下一步
-- 106 core + 371 app = **477 项全通过（0 失败/跳过）**；`lintDebug`（0 错误）、`lintVitalRelease`、Debug 与三架构正式签名 Release 全通过；证书 `CN=Wisp Release`（`3ceafd53...88c65e6`，v2/v3）。
-- Android 14 x86_64 模拟器 + 真实 `libbox 1.14.10` 多轮实测：全画布主次账号页深浅色两步交互（含软键盘托举底部主按钮）、雕塑感设置头像、子页自动隐藏底栏、规则详情蓝色数据更新入口与实时 VPN 启动（0 崩溃、0 内核报错）。
-- 本机现场已清理（移除 `audit110`–`audit160`、`build/`、`mitm_mcp_traffic.db` 与已合并旧分支）；`.local/candidates/` 仅保留正式签名 `Wisp-1.8.0-<abi>.apk` 与用于在线升级验证的 `Wisp-1.7.0-9a5e906-arm64-v8a.apk`。
-
-偏好：专业克制、对齐 Surge 6 与 Apple 原生主次质感并保持 Wisp 原创、无多余绿色/紫色/说教文案与标点；新功能先沟通再开发。本文滚动替换，不追加历史。
+下一版方向待定：优先讨论用户能新增哪些用法，不把回滚、诊断等维护工作当版本主题。保持原生、克制，本文滚动替换，不追加历史。

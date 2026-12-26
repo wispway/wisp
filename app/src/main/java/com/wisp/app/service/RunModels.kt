@@ -48,6 +48,13 @@ object ErrorCatalog {
             Codes.E_SUB_003 -> UiError(code, "订阅内容过大", "超过 10 MB 上限，原配置不变")
             Codes.E_SUB_004 -> UiError(code, "订阅内容为空", "服务器返回空内容，原配置不变")
             Codes.E_SUB_005 -> UiError(code, "订阅下载失败", "无法访问订阅地址，原配置不变")
+            Codes.E_SUB_EXPIRED -> UiError(code, "订阅已到期", "请续费后重新更新，原配置不变")
+            Codes.E_SUB_EXHAUSTED -> UiError(code, "订阅流量已用尽", "请重置流量或续费后更新，原配置不变")
+            Codes.E_SUB_EMPTY_NODES -> UiError(code, "订阅暂无可用节点", "服务器未返回可用代理节点，原配置不变")
+            Codes.E_SUB_FILTERED -> UiError(code, "全部节点已被过滤", "请调整节点过滤关键词")
+            Codes.E_SUB_HTML -> UiError(code, "订阅返回了网页内容", "地址可能已失效或需要验证，原配置不变")
+            Codes.E_SUB_AUTH -> UiError(code, "订阅地址已失效", "服务器拒绝访问或链接已失效，原配置不变")
+            Codes.E_SUB_SERVER_MSG -> UiError(code, "订阅服务返回提示", "原配置保持不变")
             Codes.E_IMPORT_001, Codes.E_IMPORT_002 -> UiError(code, "无法解析配置", "请检查内容格式")
             else -> if (code.startsWith("E-VALIDATE-")) {
                 UiError(code, "配置校验未通过", "请检查配置内容")
@@ -75,6 +82,10 @@ data class UpdateUi(
 ) {
     val failureText: String get() = when {
         error?.code == Codes.E_APP_004 -> "恢复失败，已断开连接"
+        error?.code == Codes.E_VALIDATE_004 && !error.detail.isNullOrBlank() -> "${error.detail}，已保留原配置"
+        error?.code == Codes.E_SUB_SERVER_MSG && !error.detail.isNullOrBlank() -> "${error.detail}，已保留原配置"
+        error?.code == Codes.E_SUB_EMPTY_NODES && !error.detail.isNullOrBlank() -> "${error.detail}，已保留原配置"
+        error?.code == Codes.E_SUB_FILTERED -> "全部节点已被过滤，请调整过滤条件"
         error != null -> "${error.title}，已保留原配置"
         else -> "部分资源仍不可用"
     }

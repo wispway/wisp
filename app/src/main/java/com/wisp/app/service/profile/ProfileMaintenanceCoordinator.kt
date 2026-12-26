@@ -27,6 +27,8 @@ import com.wisp.app.service.ReloadOutcome
 import com.wisp.app.service.RunState
 import com.wisp.app.service.UpdateUi
 import com.wisp.app.service.isOnWifi
+import com.wisp.app.service.policy.AttachedNodeCoordinator
+import com.wisp.core.policy.AttachedImpactSummary
 import com.wisp.app.service.savePlan
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.PerAppMode
@@ -67,6 +69,7 @@ internal class ProfileMaintenanceCoordinator(
     private val nodeQualityStore: NodeQualityStore?,
     private val profileWrites: Mutex,
     private val gate: Mutex,
+    private val attachedNodes: AttachedNodeCoordinator,
     private val host: Host,
 ) {
     internal interface Host {
@@ -156,6 +159,15 @@ internal class ProfileMaintenanceCoordinator(
                     when (val outcome = repository.prepareUpdate(profileId, null)) {
                         is PrepareOutcome.Failed -> {
                             if (!stillWanted()) return@withLock
+                            outcome.profileId?.let { pid ->
+                                runCatching {
+                                    repository.updateMetadataOnFailure(
+                                        pid, outcome.updatedUserinfo, outcome.refreshUserinfo,
+                                        outcome.updatedNotices, outcome.webPageUrl,
+                                    )
+                                }
+                                runCatching { evaluateReminders(pid) }
+                            }
                             val issue = outcome.errors.firstOrNull()
                             logStore.add(LogStore.LEVEL_WARN, "后台更新失败，保留原配置：${issue?.code ?: "未知错误"}")
                             autoResult(
@@ -188,8 +200,10 @@ internal class ProfileMaintenanceCoordinator(
                                     if (!stillWanted()) return@publish
                                     val isCurrent = repository.index.value.currentId == profileId
                                     val runningThis = isCurrent && host.isRunningProfile(profileId)
-                                    if (runningThis) {
-                                        if (!repository.stagePending(prepared)) {
+                                    val needsReview = !attachedNodes.updateImpact(profileId, prepared.config).isEmpty
+                                    if (!stillWanted()) return@publish
+                                    if (runningThis || needsReview) {
+                                        if (!repository.stagePending(prepared, requiresConfirmation = needsReview)) {
                                             autoResult(
                                                 profileId,
                                                 UpdateUi(
@@ -271,24 +285,28 @@ internal class ProfileMaintenanceCoordinator(
         }
 
     /** User chooses to apply a staged background update now. Failure keeps the old running config. */
-    fun applyPending(profileId: String) {
+    fun applyPending(profileId: String, revision: String, reviewed: AttachedImpactSummary) {
         scope.launch {
             if (host.isTransitionBusy()) return@launch
             withContext(Dispatchers.Main.immediate) {
                 profileWrites.withLock {
                     gate.withLock {
-                        applyPendingLocked(profileId)
+                        applyPendingLocked(profileId, revision, reviewed)
                     }
                 }
             }
         }
     }
 
-    private suspend fun applyPendingLocked(profileId: String) {
+    private suspend fun applyPendingLocked(profileId: String, revision: String, reviewed: AttachedImpactSummary) {
         val payload = repository.loadPending(profileId)
         if (payload == null) {
-            repository.clearPending(profileId)
-            host.state.update { it.copy(banner = "没有可应用的后台更新") }
+            repository.clearPending(profileId, revision)
+            host.state.update { it.copy(banner = "没有可应用的更新") }
+            return
+        }
+        if (payload.pending.revision != revision || attachedNodes.updateImpact(profileId, payload.config) != reviewed) {
+            host.state.update { it.copy(banner = "更新内容或引用已变化，请重新查看配置详情") }
             return
         }
         val settings = settingsStore.current()
@@ -310,7 +328,7 @@ internal class ProfileMaintenanceCoordinator(
                 pendingFailed(t)
                 return
             }
-            if (!repository.promotePending(profileId, payload.pending.revision)) {
+            if (!repository.promotePending(profileId, payload.pending.revision, confirmed = true)) {
                 host.state.update { it.copy(error = ErrorCatalog.describe(Codes.E_APP_003, "待应用更新未能保存")) }
                 return
             }
@@ -338,7 +356,7 @@ internal class ProfileMaintenanceCoordinator(
                 effective = eff,
                 selection = selRes,
             ) {
-                val ok = repository.promotePending(profileId, expected)
+                val ok = repository.promotePending(profileId, expected, confirmed = true)
                 check(ok) { "待应用更新已失效" }
                 host.migrateRemappedIds(profileId, selRes)
                 if (selRes.changed) runCatching { settingsStore.replaceSelections(profileId, selRes.selections) }
@@ -378,10 +396,10 @@ internal class ProfileMaintenanceCoordinator(
     }
 
     /** Drops the staged background update without touching the running session. */
-    fun discardPending(profileId: String) {
+    fun discardPending(profileId: String, revision: String) {
         scope.launch {
             profileWrites.withLock {
-                if (repository.clearPending(profileId)) {
+                if (repository.clearPending(profileId, revision)) {
                     host.state.update { it.copy(banner = "已忽略更新") }
                     logStore.add(LogStore.LEVEL_INFO, "已忽略待应用更新")
                 }
@@ -424,18 +442,37 @@ internal class ProfileMaintenanceCoordinator(
         sourceUrl: String?,
         userinfo: SubscriptionUserinfo? = null,
         refreshUserinfo: Boolean = false,
+        contentType: String? = null,
+        headerAnnounce: String? = null,
+        headerWebUrl: String? = null,
+        suggestedIntervalHours: Int? = null,
     ): ImportReport =
-        changeProfile { repository.prepareNew(text, name, sourceUrl, userinfo, refreshUserinfo) }
+        changeProfile {
+            repository.prepareNew(text, name, sourceUrl, userinfo, refreshUserinfo, contentType, headerAnnounce, headerWebUrl, suggestedIntervalHours)
+        }
 
     private suspend fun changeProfile(prepare: suspend () -> PrepareOutcome): ImportReport =
         withContext(Dispatchers.Main.immediate) {
             profileWrites.withLock {
                 try {
                     when (val outcome = prepare()) {
-                        is PrepareOutcome.Failed -> ImportReport(false, warnings = outcome.warnings, errors = outcome.errors)
+                        is PrepareOutcome.Failed -> {
+                            outcome.profileId?.let { pid ->
+                                runCatching {
+                                    repository.updateMetadataOnFailure(
+                                        pid, outcome.updatedUserinfo, outcome.refreshUserinfo,
+                                        outcome.updatedNotices, outcome.webPageUrl,
+                                    )
+                                }
+                                runCatching { evaluateReminders(pid) }
+                            }
+                            ImportReport(false, warnings = outcome.warnings, errors = outcome.errors)
+                        }
                         is PrepareOutcome.Unchanged -> {
                             gate.withLock { repository.markUnchanged(outcome) }
-                            ImportReport(true, profileId = outcome.profileId, warnings = outcome.warnings)
+                            val staged = outcome.pendingKept && repository.index.value.profiles
+                                .firstOrNull { it.id == outcome.profileId }?.pendingUpdate?.requiresConfirmation == true
+                            ImportReport(true, profileId = outcome.profileId, warnings = outcome.warnings, pendingConfirmation = staged)
                         }
                         is PrepareOutcome.Ready -> {
                             val candidate = outcome.prepared
@@ -457,6 +494,11 @@ internal class ProfileMaintenanceCoordinator(
 
     private suspend fun commitProfile(prepared: PreparedProfile): ImportReport {
         val id = prepared.profileId
+        if (prepared.baseRevision != null && !prepared.resourceRetry && !attachedNodes.updateImpact(id, prepared.config).isEmpty) {
+            check(repository.stagePending(prepared, requiresConfirmation = true)) { "待确认更新保存失败" }
+            host.state.update { it.copy(banner = "更新会影响附加节点，请在配置详情中确认") }
+            return repository.reportFor(prepared).copy(pendingConfirmation = true)
+        }
         val settings = settingsStore.current()
         val previousConfig = repository.loadProfile(id, applyPrefs = false)?.config
         val sel = host.reconcileUpdate(prepared.config, settings, previousConfig)

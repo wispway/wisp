@@ -39,6 +39,16 @@ data class ProfileSummary(
     val pendingUpdate: PendingUpdate? = null,
     /** Add/remove/change summary of the last applied content update (never credentials/URLs). */
     val lastChanges: ChangeSummary? = null,
+    /** v1.9.0: verbatim notices from Announce header, inline STATUS=, or structural placeholder nodes. */
+    val notices: List<com.wisp.core.parse.SubscriptionNotice> = emptyList(),
+    /** v1.9.0: subscription provider web portal URL (`Profile-Web-Page-Url` / `Support-Url`). */
+    val webPageUrl: String? = null,
+    /** v1.9.0: optional user-defined node exclusion keywords applied during import/refresh. */
+    val excludeKeywords: List<String> = emptyList(),
+    /** v1.9.0: optional per-subscription request mode (`clash` full vs `base64` raw links). */
+    val userAgentMode: String? = null,
+    /** Provider advice only, never changes the user's update schedule. */
+    val suggestedIntervalHours: Int? = null,
 )
 
 @Serializable
@@ -48,6 +58,7 @@ data class PendingUpdate(
     val changes: ChangeSummary = ChangeSummary(),
     val warnings: List<Diagnostic> = emptyList(),
     val fetchedAt: String? = null,
+    val requiresConfirmation: Boolean = false,
 )
 
 @Serializable

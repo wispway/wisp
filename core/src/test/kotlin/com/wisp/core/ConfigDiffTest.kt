@@ -85,18 +85,31 @@ class ConfigDiffTest {
             Rule("r_002", RuleTypes.MATCH, null, "g_default"),
         )
         val old = config(rules = base)
-        val reorderSame = config(rules = listOf(base[1].copy(), base[0].copy()))
-        assertEquals(0, ConfigDiff.between(old, reorderSame).rulesChanged + ConfigDiff.between(old, reorderSame).rulesAdded)
 
         val withDuplicate = config(rules = listOf(base[0].copy(id = "r_001"), base[0].copy(id = "r_009"), base[1]))
         val added = ConfigDiff.between(old, withDuplicate)
         assertEquals(1, added.rulesAdded)
+        assertEquals(0, added.rulesChanged)
         assertEquals(0, added.rulesRemoved)
         assertTrue(added.items.any { it.kind == "rule" && it.action == "added" && it.label == "DOMAIN_SUFFIX example.com" })
 
         val removed = ConfigDiff.between(withDuplicate, config(rules = listOf(base[0], base[1])))
         assertEquals(1, removed.rulesRemoved)
         assertEquals(0, removed.rulesAdded)
+    }
+
+    @Test fun changedPrecedenceCountsEvenWhenTheSetIsIdentical() {
+        val exact = Rule("r1", RuleTypes.DOMAIN, "shop.demo.test", "g_default")
+        val suffix = Rule("r2", RuleTypes.DOMAIN_SUFFIX, "demo.test", "DIRECT")
+        val match = Rule("r3", RuleTypes.MATCH, null, "g_default")
+        val before = config(rules = listOf(exact, suffix, match))
+        val after = config(rules = listOf(suffix, exact, match))
+        val delta = ConfigDiff.between(before, after)
+        assertEquals(2, delta.rulesChanged)
+        assertEquals(2, delta.total)
+        assertTrue(delta.items.all { it.action == "changed" && it.label.contains("顺序调整") })
+        val inserted = config(rules = listOf(exact.copy(value = "other.test"), exact, suffix, match))
+        assertEquals(0, ConfigDiff.between(before, inserted).rulesChanged)
     }
 
     @Test fun ruleTargetOrNoResolveChangeCountsAsDifferentRule() {

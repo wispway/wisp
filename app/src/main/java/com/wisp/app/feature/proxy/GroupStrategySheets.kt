@@ -1,8 +1,6 @@
 package com.wisp.app.feature.proxy
 
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
@@ -13,10 +11,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.wisp.app.AppGraph
+import com.wisp.app.data.AppSettings
 import com.wisp.app.data.CrossNodeHit
 import com.wisp.app.data.DefaultProxyResolver
 import com.wisp.app.data.GroupStrategy
-import com.wisp.app.service.ConnPhase
 import com.wisp.app.ui.IconTool
 import com.wisp.app.ui.InsetDivider
 import com.wisp.app.ui.LocalWispColors
@@ -45,20 +43,33 @@ fun GroupStrategySheet(
 ) {
     val c = LocalWispColors.current
     val scope = rememberCoroutineScope()
-    val strategies by graph.groupStrategyStore.flow.collectAsStateWithLifecycle(initialValue = emptyMap())
+    val strategies by graph.groupStrategyStore.flow.collectAsStateWithLifecycle<Map<String, GroupStrategy>?>(initialValue = null)
+    val settings by graph.settingsStore.flow.collectAsStateWithLifecycle<AppSettings?>(initialValue = null)
     val state by graph.controller.state.collectAsStateWithLifecycle()
-    val key = GroupStrategy.keyFor(config.id, group.id)
-    val stored = strategies[key] ?: GroupStrategy()
+    SheetHeader(
+        title = group.name,
+        subtitle = "优先级或优选模式下，手选节点将切回手动模式",
+        controller = controller,
+    )
 
-    val nodeMembers = group.members.filter { m -> config.nodes.any { it.id == m } }
+    val nodeMembers = group.members.filter { m -> config.nodes.any { it.id == m } }.distinct()
+    if (group.type != GroupType.SELECT || nodeMembers.size < 2) {
+        SheetHint("仅包含多个节点的策略组支持分组策略")
+        return
+    }
+
+    // Do not display a checked inherited strategy while DataStore is still loading an explicit override.
+    val globalEnabled = settings?.autoFailover ?: return
+    val key = GroupStrategy.keyFor(config.id, group.id)
+    val stored = (strategies ?: return)[key] ?: GroupStrategy()
+
     val kernelSelected = state.groups.firstOrNull { it.tag == group.id }?.selected
     val currentNodeId = DefaultProxyResolver.resolveNodeDown(config, state.groups, emptyMap(), kernelSelected ?: group.members.firstOrNull())
     val priority = GroupStrategy.sanitizedPriority(stored.priorityIds, nodeMembers)
 
     fun save(next: GroupStrategy) {
         scope.launch {
-            graph.groupStrategyStore.setStrategy(config.id, group.id, next)
-            graph.controller.groupSelectionCoordinator?.notifyStrategyChanged()
+            graph.controller.setGroupStrategy(config.id, group.id, next)
         }
     }
 
@@ -69,32 +80,24 @@ fun GroupStrategySheet(
         save(stored.copy(mode = GroupStrategy.MODE_FALLBACK, priorityIds = nextList))
     }
 
-    SheetHeader(
-        title = group.name,
-        subtitle = "手选节点将切回手动模式",
-        controller = controller,
-    )
-
-    if (group.type != GroupType.SELECT || nodeMembers.size < 2) {
-        SheetHint("仅包含多个节点的策略组支持分组策略")
-        return
-    }
-
     SheetPanel {
         val options = listOf(
-            Triple(GroupStrategy.MODE_MANUAL, "手动选择", "不自动切换"),
-            Triple(GroupStrategy.MODE_FALLBACK, "优先级故障转移", "按顺序切换，恢复后优先切回靠前节点"),
-            Triple(GroupStrategy.MODE_AUTO, "延迟自动优选", "优先使用延迟更低的可用节点"),
+            GroupStrategy.MODE_INHERIT to if (globalEnabled) "节点异常自动切换已开启，失联时切换到实测可用的备用节点"
+                else "节点异常自动切换已关闭，此组不会自动切换",
+            GroupStrategy.MODE_MANUAL to "不自动切换，不受全局开关影响",
+            GroupStrategy.MODE_FALLBACK to "按顺序切换，恢复后优先切回靠前节点",
+            GroupStrategy.MODE_AUTO to "优先使用延迟更低的可用节点",
         )
-        options.forEachIndexed { i, (mode, title, sub) ->
+        options.forEachIndexed { i, (mode, sub) ->
             if (i > 0) InsetDivider(16.dp)
             SheetRow(
-                title = title,
+                title = GroupStrategy.label(mode),
                 subtitle = sub,
                 checked = stored.mode == mode,
                 onClick = {
                     if (mode == stored.mode) return@SheetRow
                     when (mode) {
+                        GroupStrategy.MODE_INHERIT -> save(GroupStrategy())
                         GroupStrategy.MODE_MANUAL -> save(GroupStrategy.manual())
                         GroupStrategy.MODE_FALLBACK -> {
                             // Seed priority with the current node first so enabling fallback never jumps unexpectedly.

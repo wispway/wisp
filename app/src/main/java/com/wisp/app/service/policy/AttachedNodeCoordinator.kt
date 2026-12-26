@@ -4,6 +4,9 @@ import com.wisp.app.data.CompiledRuntime
 import com.wisp.app.data.NetworkSceneStore
 import com.wisp.app.data.ProfileRepository
 import com.wisp.core.model.Node
+import com.wisp.core.model.WispConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.wisp.core.policy.AttachedImpactSummary
 import com.wisp.core.policy.AttachedNodeLifecycle
 import com.wisp.core.policy.AttachedNodeResolution
@@ -95,20 +98,24 @@ class AttachedNodeCoordinator(
         return AttachedNodeLifecycle.profileDeletionImpact(sourceProfileId, allPolicies, names, scenesByProfile)
     }
 
-    /** Predicts cross-profile impact of applying a staged pending subscription update on [sourceProfileId]. */
     suspend fun pendingUpdateImpact(sourceProfileId: String): AttachedImpactSummary {
         val pending = repository.loadPending(sourceProfileId) ?: return AttachedImpactSummary()
-        val allPolicies = repository.exposePolicyStore().current().profiles
-        val names = repository.index.value.profiles.associate { it.id to it.name }
-        val scenesByProfile = allSceneOverridesByProfile()
-        return AttachedNodeLifecycle.sourceUpdateImpact(
-            sourceProfileId = sourceProfileId,
-            candidateConfig = pending.config,
-            allProfilePolicies = allPolicies,
-            profileNames = names,
-            sceneOverridesByProfile = scenesByProfile,
-        )
+        return updateImpact(sourceProfileId, pending.config)
     }
+
+    suspend fun updateImpact(sourceProfileId: String, candidate: WispConfig): AttachedImpactSummary =
+        withContext(Dispatchers.Default) {
+            val policies = repository.exposePolicyStore().current().profiles
+            if (policies.values.none { p -> p.attachedNodes.any { it.sourceProfileId == sourceProfileId } }) {
+                return@withContext AttachedImpactSummary()
+            }
+            AttachedNodeLifecycle.sourceUpdateImpact(
+                sourceProfileId, candidate, policies,
+                profileNames = repository.index.value.profiles.associate { it.id to it.name },
+                sceneOverridesByProfile = allSceneOverridesByProfile(),
+                previousConfig = repository.loadProfile(sourceProfileId, applyPrefs = false)?.config,
+            )
+        }
 
     /** Returns host profile names currently referencing [node] from [sourceProfileId]. */
     fun referencingHosts(sourceProfileId: String, node: Node): List<String> {

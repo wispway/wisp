@@ -8,7 +8,7 @@ import java.net.URLEncoder
 import java.util.Base64
 
 /**
- * Pure JVM single-node share-link encoder (v1.0.0) covering all six Wisp protocols.
+ * Pure JVM single-node share-link encoder for Wisp protocols.
  * Encoded links round-trip through [ShareLinkImporter] without losing supported fields.
  */
 object ShareLinkEncoder {
@@ -22,8 +22,31 @@ object ShareLinkEncoder {
             NodeTypes.SHADOWSOCKS -> encodeShadowsocks(node)
             NodeTypes.HYSTERIA2 -> encodeHysteria2(node)
             NodeTypes.TUIC -> encodeTuic(node)
+            NodeTypes.SOCKS -> encodeSocksOrHttp(node, "socks5")
+            NodeTypes.HTTP -> encodeSocksOrHttp(node, if (node.tls?.enabled == true) "https" else "http")
             else -> null
         }
+    }
+
+    private fun encodeSocksOrHttp(node: Node, scheme: String): String {
+        val user = node.params.username?.takeIf { it.isNotEmpty() }
+        val pass = node.params.password?.takeIf { it.isNotEmpty() }
+        val auth = when {
+            pass != null -> "${encodeUriPart(user.orEmpty())}:${encodeUriPart(pass)}@"
+            user != null -> "${encodeUriPart(user)}@"
+            else -> ""
+        }
+        val q = LinkedHashMap<String, String>()
+        if (node.type == NodeTypes.HTTP) {
+            q[ProfileParser.HTTP_PROXY_MARKER] = "1"
+            node.tls?.takeIf { it.enabled }?.let { tls ->
+                tls.sni?.takeIf { it.isNotBlank() }?.let { q["sni"] = it }
+                tls.alpn?.takeIf { it.isNotEmpty() }?.let { q["alpn"] = it.joinToString(",") }
+                tls.fingerprint?.takeIf { it.isNotBlank() }?.let { q["fp"] = it }
+                tls.insecure?.let { q["allowInsecure"] = if (it) "1" else "0" }
+            }
+        }
+        return "$scheme://$auth${formatHost(node.server)}:${node.port}${formatQuery(q)}${formatFragment(node.name)}"
     }
 
     private fun encodeVless(node: Node): String? {

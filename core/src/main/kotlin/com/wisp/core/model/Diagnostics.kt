@@ -42,6 +42,7 @@ data class ImportReport(
     val errors: List<Diagnostic> = emptyList(),
     /** Added/removed/changed summary for updates; empty for new imports. */
     val changes: ChangeSummary = ChangeSummary(),
+    val pendingConfirmation: Boolean = false,
 ) {
     companion object {
         fun failure(errors: List<Diagnostic>, warnings: List<Diagnostic> = emptyList()) =
@@ -81,15 +82,32 @@ data class ParseOutcome(
     val resourceNeeds: List<ResourceNeed> = emptyList(),
     /** True when the input itself provided a valid MATCH rule (not auto-completed). */
     val explicitMatch: Boolean = false,
+    /** Extracted verbatim notices from headers, inline metadata, or placeholder nodes. */
+    val notices: List<com.wisp.core.parse.SubscriptionNotice> = emptyList(),
+    /** Optional inline metadata parsed from subscription header comments or STATUS=/REMARKS=. */
+    val inlineMeta: com.wisp.core.parse.SubscriptionInlineMeta? = null,
+    /** True when the input was a syntactically valid config format that contained zero usable nodes. */
+    val validFormatEmptyNodes: Boolean = false,
 ) {
     val ok: Boolean get() = config != null && errors.isEmpty()
 
     companion object {
-        fun fail(errors: List<Diagnostic>, warnings: List<Diagnostic> = emptyList()) =
-            ParseOutcome(null, warnings, errors)
+        fun fail(
+            errors: List<Diagnostic>,
+            warnings: List<Diagnostic> = emptyList(),
+            notices: List<com.wisp.core.parse.SubscriptionNotice> = emptyList(),
+            inlineMeta: com.wisp.core.parse.SubscriptionInlineMeta? = null,
+            validFormatEmptyNodes: Boolean = false,
+        ) = ParseOutcome(null, warnings, errors, notices = notices, inlineMeta = inlineMeta, validFormatEmptyNodes = validFormatEmptyNodes)
 
-        fun success(config: WispConfig, warnings: List<Diagnostic>, needs: List<ResourceNeed>, explicitMatch: Boolean = false) =
-            ParseOutcome(config, warnings, emptyList(), needs, explicitMatch)
+        fun success(
+            config: WispConfig,
+            warnings: List<Diagnostic>,
+            needs: List<ResourceNeed>,
+            explicitMatch: Boolean = false,
+            notices: List<com.wisp.core.parse.SubscriptionNotice> = emptyList(),
+            inlineMeta: com.wisp.core.parse.SubscriptionInlineMeta? = null,
+        ) = ParseOutcome(config, warnings, emptyList(), needs, explicitMatch, notices, inlineMeta)
     }
 }
 
@@ -148,6 +166,13 @@ object Codes {
     const val E_SUB_003 = "E-SUB-003"
     const val E_SUB_004 = "E-SUB-004"
     const val E_SUB_005 = "E-SUB-005"
+    const val E_SUB_EXPIRED = "E-SUB-006"
+    const val E_SUB_EXHAUSTED = "E-SUB-007"
+    const val E_SUB_EMPTY_NODES = "E-SUB-008"
+    const val E_SUB_HTML = "E-SUB-009"
+    const val E_SUB_AUTH = "E-SUB-010"
+    const val E_SUB_SERVER_MSG = "E-SUB-011"
+    const val E_SUB_FILTERED = "E-SUB-012"
 
     // Core errors
     const val E_CORE_001 = "E-CORE-001"

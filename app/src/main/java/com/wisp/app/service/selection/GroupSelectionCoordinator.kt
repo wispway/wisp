@@ -252,7 +252,7 @@ class GroupSelectionCoordinator(
         val roundResults = mutableMapOf<String, Int?>()
         for (group in due) {
             if (!isSessionCurrent(gen, session.epoch, session.profileId)) return
-            val st = allStrategies[GroupStrategy.keyFor(session.profileId, group.id)] ?: GroupStrategy.manual()
+            val st = allStrategies[GroupStrategy.keyFor(session.profileId, group.id)] ?: GroupStrategy()
             val members = group.members.filter { it in nodeIds }
             val policy = policies[group.id]?.takeIf { it.memberNodeIds == members }
                 ?: GroupHealthPolicy(group.id, members).also { policies[group.id] = it }

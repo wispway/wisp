@@ -199,6 +199,12 @@ class V170AttachedLifecycleTest {
         val removedCfg = WispConfig(id = "p_src", name = "独享来源", nodes = listOf(jpNode), groups = emptyList(), defaultProxy = "jp1")
         val removedImpact = AttachedNodeLifecycle.sourceUpdateImpact("p_src", removedCfg, allPolicies, names, scenes)
         assertFalse(removedImpact.isEmpty)
+        assertEquals(removedImpact, AttachedNodeLifecycle.sourceUpdateImpact(
+            "p_src", removedCfg, allPolicies, names, scenes, previousConfig = renamedCfg,
+        ))
+        assertTrue(AttachedNodeLifecycle.sourceUpdateImpact(
+            "p_src", removedCfg, allPolicies, names, scenes, previousConfig = removedCfg,
+        ).isEmpty)
         assertEquals(1, removedImpact.totalNodes)
         assertEquals(2, removedImpact.totalRules)
     }

@@ -257,6 +257,21 @@ class V170LifecycleUpdateAndVerificationTest {
     )
 
     @Test
+    fun domainVerificationUsesTheSavedMatchTypeAndRequiresKnownExit() {
+        val tracker = com.wisp.app.service.health.RoutingVerificationTracker()
+        fun status(type: String, host: String, outbound: String = "direct"): VerificationStatus {
+            tracker.watchDomain("p1", "demo.test", Targets.DIRECT, "直连", 5, type)
+            val fresh = conn("new", "demo", host, outbound, gen = 5, active = true)
+            return RoutingVerificationEvaluator.evaluate(tracker.watch.value!!, listOf(fresh), emptyList(), null).status
+        }
+        assertEquals(VerificationStatus.WAITING, status(RuleTypes.DOMAIN, "cdn.demo.test"))
+        assertEquals(VerificationStatus.WAITING, status(RuleTypes.DOMAIN, "demo.test", ""))
+        assertEquals(VerificationStatus.VERIFIED, status(RuleTypes.DOMAIN, "DEMO.TEST."))
+        assertEquals(VerificationStatus.VERIFIED, status(RuleTypes.DOMAIN_SUFFIX, "cdn.demo.test"))
+        assertEquals(VerificationStatus.WAITING, status(RuleTypes.DOMAIN_SUFFIX, "otherdemo.test"))
+    }
+
+    @Test
     fun routingVerificationEvaluator_distinguishesWaitingStaleVerifiedAndMismatched() {
         val cfg = WispConfig(
             id = "p1",

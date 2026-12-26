@@ -180,7 +180,20 @@ fun ProfilesScreen(
             val report = try {
                 val response = graph.http.fetchSubscriptionWithHeader(url)
                 val info = SubscriptionUserinfo.parse(response.userinfoHeader)
-                graph.controller.importProfile(response.text, name, url, info, true)
+                val resolvedName = name?.takeIf { it.isNotBlank() }
+                    ?: response.suggestedName
+                    ?: com.wisp.core.parse.SubscriptionIntelligence.parseInlineMeta(response.text)?.title
+                graph.controller.importProfile(
+                    text = response.text,
+                    name = resolvedName,
+                    sourceUrl = url,
+                    userinfo = info,
+                    refreshUserinfo = true,
+                    contentType = response.contentType,
+                    headerAnnounce = response.announce,
+                    headerWebUrl = response.webPageUrl,
+                    suggestedIntervalHours = response.updateIntervalHours,
+                )
             } catch (e: SubFetchException) {
                 ImportReport(false, errors = listOf(Diagnostic(e.code, "subscription", e.message ?: "订阅下载失败")))
             } catch (e: CancellationException) {
@@ -364,7 +377,7 @@ fun ProfilesScreen(
             ImportKind.URL -> sheets.open(SheetSpec("import-url") { ctl ->
                 UrlInputSheet(ctl) { url, name ->
                     ctl.close()
-                    showPreview(ImportRecognizer.plan("订阅地址", url, name))
+                    showPreview(ImportRecognizer.plan("订阅地址", url, name, preferSubscription = true))
                 }
             })
             ImportKind.PASTE -> qrFlow.launchPaste()
@@ -473,7 +486,6 @@ fun ProfilesScreen(
                     issues = issues,
                     onSelect = { graph.controller.selectProfile(p.id) },
                     onUpdate = { graph.controller.updateProfileFromUi(p.id) },
-                    onApplyPending = { graph.controller.applyPending(p.id) },
                     onShowIssues = {
                         val specId = "issues-${p.id}"
                         sheets.open(SheetSpec(specId) { ctl -> ResourceIssueSheet(ctl, p, issues, onRetry = {
@@ -615,7 +627,6 @@ private fun ProfileCard(
     issues: List<ResourceIssue>,
     onSelect: () -> Unit,
     onUpdate: () -> Unit,
-    onApplyPending: () -> Unit,
     onShowIssues: () -> Unit,
     onManage: () -> Unit,
 ) {
@@ -680,6 +691,24 @@ private fun ProfileCard(
             InsetDivider(16.dp)
             QuotaBlock(userinfo)
         }
+        // Verbatim provider notices from Announce header, inline STATUS=, or structural placeholder nodes.
+        if (profile.notices.isNotEmpty()) {
+            InsetDivider(16.dp)
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            ) {
+                profile.notices.take(2).forEachIndexed { idx, notice ->
+                    if (idx > 0) Spacer(Modifier.height(3.dp))
+                    Text(
+                        notice.text,
+                        style = WispType.caption,
+                        color = c.mid,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
         profile.pendingUpdate?.let { pending ->
             InsetDivider(16.dp)
             Row(
@@ -687,7 +716,7 @@ private fun ProfileCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("下次连接生效", style = WispType.bodyStrong, color = c.ink)
+                    Text(if (pending.requiresConfirmation) "附加节点变更待确认" else "待应用更新", style = WispType.bodyStrong, color = c.ink)
                     Spacer(Modifier.height(3.dp))
                     Text(
                         changeSummaryText(pending.changes),
@@ -697,7 +726,7 @@ private fun ProfileCard(
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     )
                 }
-                RowAction("立即应用", onClick = onApplyPending, enabled = !busy)
+                RowAction("查看更新", onClick = onManage, enabled = !busy)
             }
         }
         // resource issue row (e.g. geosite-cn missing)
@@ -745,10 +774,11 @@ private fun QuotaBlock(userinfo: com.wisp.app.data.SubscriptionUserinfo) {
             }
             Spacer(Modifier.weight(1f))
             if (userinfo.hasExpire) {
+                val expired = userinfo.isExpired()
                 Text(
                     expireLabel(userinfo.expireEpochSec!!),
                     style = WispType.caption,
-                    color = c.mid,
+                    color = if (expired) c.warn else c.mid,
                     textAlign = TextAlign.End,
                     modifier = Modifier.padding(start = 10.dp),
                 )

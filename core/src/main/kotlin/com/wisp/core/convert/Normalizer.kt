@@ -27,15 +27,49 @@ object Normalizer {
 
     fun complete(
         ctx: ImportContext,
-        nodes: List<com.wisp.core.model.Node>,
+        rawNodes: List<com.wisp.core.model.Node>,
         inputGroups: List<Group>,
         inputRules: List<Rule>,
         ruleSets: List<RuleSet>,
         dns: DnsConfig,
         inputWarnings: List<Diagnostic>,
+        inlineMeta: com.wisp.core.parse.SubscriptionInlineMeta? = null,
     ): ParseOutcome {
         val warnings = inputWarnings.toMutableList()
-        val groups = inputGroups.toMutableList()
+        val filtered = com.wisp.core.parse.SubscriptionIntelligence.extractPlaceholderNodesAndFilter(
+            nodes = rawNodes,
+            groups = inputGroups,
+            sourceUrl = ctx.source.url,
+            excludeKeywords = ctx.excludeKeywords,
+        )
+        val inlineNotices = buildList {
+            addAll(filtered.notices)
+            com.wisp.core.parse.SubscriptionIntelligence.noticesFromInlineMeta(inlineMeta).forEach { n ->
+                if (none { it.text.equals(n.text, ignoreCase = true) }) add(n)
+            }
+        }
+        val nodes = filtered.nodes
+        if (nodes.isEmpty()) {
+            val diag = when {
+                filtered.placeholderNodesRemoved > 0 && filtered.keywordFilteredCount == 0 -> {
+                    val firstNotice = inlineNotices.firstOrNull()?.text
+                    val msg = if (!firstNotice.isNullOrBlank()) "订阅暂无可用节点  $firstNotice" else "订阅未包含可用节点"
+                    Diagnostic(Codes.E_SUB_EMPTY_NODES, "subscription", msg, Diagnostic.SEV_ERROR)
+                }
+                filtered.keywordFilteredCount > 0 ->
+                    Diagnostic(Codes.E_SUB_FILTERED, "nodes", "全部节点已被过滤关键词排除，请调整过滤条件", Diagnostic.SEV_ERROR)
+                else ->
+                    Diagnostic(Codes.E_SUB_EMPTY_NODES, "nodes", "订阅未包含可用节点", Diagnostic.SEV_ERROR)
+            }
+            return ParseOutcome.fail(
+                listOf(diag),
+                warnings,
+                notices = inlineNotices,
+                inlineMeta = inlineMeta,
+                validFormatEmptyNodes = true,
+            )
+        }
+        val groups = filtered.groups.toMutableList()
         val rules = inputRules.toMutableList()
         val nodeIds = nodes.map { it.id }.toSet()
         val ruleSetRefs = ruleSets.map { it.id }.toSet()
@@ -203,10 +237,17 @@ object Normalizer {
         )
         val errors = Validator.validate(config)
         if (errors.isNotEmpty()) {
-            return ParseOutcome.fail(errors, warnings)
+            return ParseOutcome.fail(errors, warnings, notices = inlineNotices, inlineMeta = inlineMeta)
         }
         val needs = buildResourceNeeds(config)
-        return ParseOutcome.success(config, warnings.distinctBy { it.code to it.where }, needs, explicitMatch = userMatch)
+        return ParseOutcome.success(
+            config,
+            warnings.distinctBy { it.code to it.where },
+            needs,
+            explicitMatch = userMatch,
+            notices = inlineNotices,
+            inlineMeta = inlineMeta,
+        )
     }
 
     fun buildResourceNeeds(config: WispConfig): List<ResourceNeed> {

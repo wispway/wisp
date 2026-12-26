@@ -1,6 +1,13 @@
 package com.wisp.app
 
+import com.wisp.app.data.SubFetchException
 import com.wisp.app.data.WispHttp
+import com.wisp.app.data.withDirectFallback
+import com.wisp.app.service.policyCheckDelay
+import com.wisp.core.model.Codes
+import kotlinx.coroutines.CancellationException
+import java.io.IOException
+import javax.net.ssl.SSLException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -76,6 +83,55 @@ class SubscriptionAddressCheckTest {
         } finally {
             server.close()
         }
+    }
+
+    @Test
+    fun onlyTransportOrTransientStatusCanRetryDirect() = runBlocking {
+        for (error in listOf(
+            SubFetchException(Codes.E_SUB_005, "invalid"),
+            SubFetchException(Codes.E_SUB_003, "oversized", 200),
+            SubFetchException(Codes.E_SUB_EXPIRED, "expired", 403),
+            SubFetchException(Codes.E_SUB_EXHAUSTED, "quota", 503),
+            SubFetchException(Codes.E_SUB_AUTH, "notice", 403, announce = "account notice"),
+            SubFetchException(Codes.E_SUB_AUTH, "account", 403, bodySample = """{"message":"provider notice"}"""),
+            SubFetchException(Codes.E_SUB_002, "provider", 503, bodySample = """{"error":"account suspended"}"""),
+            SubFetchException(Codes.E_SUB_AUTH, "not found", 404),
+            SubFetchException(Codes.E_SUB_002, "rate limit", 429),
+            SSLException("tls"), CancellationException("stopped"),
+        )) {
+            val paths = mutableListOf<Boolean>()
+            val result = runCatching { withDirectFallback(true) { via -> paths += via; throw error } }
+            assertEquals(error, result.exceptionOrNull())
+            assertEquals(listOf(true), paths)
+        }
+        for (error in listOf(
+            IOException("offline"), SubFetchException("", "blocked", 403), SubFetchException("", "retry", 503),
+            SubFetchException("", "blocked", 403, bodySample = "403 Forbidden"),
+            SubFetchException("", "retry", 502, bodySample = "Bad Gateway"),
+        )) {
+            val paths = mutableListOf<Boolean>()
+            val result = withDirectFallback(true) { via ->
+                paths += via
+                if (via) throw error
+                "ok"
+            }
+            assertEquals("ok", result)
+            assertEquals(listOf(true, false), paths)
+        }
+        val reply = SubFetchException(Codes.E_SUB_002, "server unavailable", 502)
+        val result = runCatching { withDirectFallback(true) { if (it) throw reply else throw IOException() } }
+        assertEquals(reply, result.exceptionOrNull())
+        assertFalse(WispHttp.isLoopbackUrl("https://127.gw.demo.test/sub"))
+        assertTrue(WispHttp.isLoopbackUrl("https://127.0.0.5/sub"))
+        assertTrue(WispHttp.isLoopbackUrl("https://[0:0:0:0:0:0:0:1]/sub"))
+    }
+
+    @Test fun policyCheckUsesLastSuccessAndHandlesClockRollback() {
+        val day = 86_400_000L
+        assertEquals(0L, policyCheckDelay(day, 0L))
+        assertEquals(0L, policyCheckDelay(day, 2 * day))
+        assertEquals(5 * day, policyCheckDelay(3 * day, day))
+        assertEquals(0L, policyCheckDelay(8 * day, day))
     }
 
     @Test

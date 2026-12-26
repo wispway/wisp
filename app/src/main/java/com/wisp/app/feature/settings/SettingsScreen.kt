@@ -104,14 +104,15 @@ fun SettingsScreen(
     var showRuntime by rememberSaveable { mutableStateOf(false) }
     var showPolicyTransfer by rememberSaveable { mutableStateOf(false) }
     var showNetworkScenes by rememberSaveable { mutableStateOf(false) }
-    val inSubPage = showAccount || showNetworkScenes || showDiagnostics || showRuntime || showPolicyTransfer || showAbout
+    val accountState by graph.accountStore.state.collectAsStateWithLifecycle()
+    val accountAvailable = graph.cloudService.isServiceConfigured || accountState.session != null
+    val inSubPage = (showAccount && accountAvailable) || showNetworkScenes || showDiagnostics || showRuntime || showPolicyTransfer || showAbout
     androidx.compose.runtime.DisposableEffect(inSubPage) {
         onSubPageActive(inSubPage)
         onDispose { onSubPageActive(false) }
     }
     val sceneState by graph.networkSceneStore.state.collectAsStateWithLifecycle()
-    val accountState by graph.accountStore.state.collectAsStateWithLifecycle()
-    if (showAccount) {
+    if (showAccount && accountAvailable) {
         com.wisp.app.feature.account.AccountScreen(
             graph = graph,
             sheets = sheets,
@@ -161,12 +162,13 @@ fun SettingsScreen(
     }
     val c = LocalWispColors.current
     WispPage(title = "设置") {
-        // Apple ID-style top Account & Cloud Sync card
-        com.wisp.app.feature.account.AccountSettingsCard(
-            accountState = accountState,
-            onClick = { showAccount = true },
-            modifier = Modifier.padding(bottom = 14.dp),
-        )
+        if (accountAvailable) {
+            com.wisp.app.feature.account.AccountSettingsCard(
+                accountState = accountState,
+                onClick = { showAccount = true },
+                modifier = Modifier.padding(bottom = 14.dp),
+            )
+        }
 
         // Surge 6-inspired top Configure card with direct inline pills (zero duplicate rows below)
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
@@ -319,6 +321,15 @@ private fun NetworkRuntimeScreen(
         onBack = onBack,
     ) {
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
+            ToggleRow(
+                title = "节点异常自动切换",
+                subtitle = "当前节点无响应时自动切换到可用节点",
+                checked = settings.autoFailover,
+                onChange = { on ->
+                    scope.launch { graph.settingsStore.setAutoFailover(on) }
+                },
+            )
+            InsetDivider(16.dp)
             ToggleRow(
                 title = "离开直连时自动连接",
                 checked = settings.autoReconnect,

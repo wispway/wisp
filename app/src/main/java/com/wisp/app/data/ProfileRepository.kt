@@ -26,7 +26,9 @@ import com.wisp.core.policy.Scheme
 import com.wisp.core.parse.ClashImporter
 import com.wisp.core.parse.ProfileParser
 import com.wisp.core.parse.WispJsonImporter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -98,6 +100,11 @@ data class PreparedProfile(
     /** Current revision observed before preparing; staging aborts if it moved. */
     val baseRevision: String? = null,
     val fetchedAt: String? = null,
+    /** v1.9.0: verbatim notices from Announce header, inline STATUS=, or placeholder nodes. */
+    val notices: List<com.wisp.core.parse.SubscriptionNotice> = emptyList(),
+    val refreshNotices: Boolean = false,
+    val webPageUrl: String? = null,
+    val suggestedIntervalHours: Int? = null,
 )
 
 sealed class PrepareOutcome {
@@ -114,8 +121,26 @@ sealed class PrepareOutcome {
         /** Incoming matches the already staged pending revision: keep it, refresh metadata only. */
         val pendingKept: Boolean = false,
         val baseRevision: String? = null,
+        val notices: List<com.wisp.core.parse.SubscriptionNotice> = emptyList(),
+        val refreshNotices: Boolean = false,
+        val webPageUrl: String? = null,
+        val suggestedIntervalHours: Int? = null,
     ) : PrepareOutcome()
-    data class Failed(val errors: List<Diagnostic>, val warnings: List<Diagnostic> = emptyList()) : PrepareOutcome()
+    data class Failed(
+        val errors: List<Diagnostic>,
+        val warnings: List<Diagnostic> = emptyList(),
+        val profileId: String? = null,
+        val updatedUserinfo: SubscriptionUserinfo? = null,
+        val refreshUserinfo: Boolean = false,
+        val updatedNotices: List<com.wisp.core.parse.SubscriptionNotice>? = null,
+        val webPageUrl: String? = null,
+    ) : PrepareOutcome()
+}
+
+private fun PrepareOutcome.withProviderInterval(hours: Int?): PrepareOutcome = when (this) {
+    is PrepareOutcome.Ready -> copy(prepared = prepared.copy(suggestedIntervalHours = hours))
+    is PrepareOutcome.Unchanged -> copy(suggestedIntervalHours = hours)
+    is PrepareOutcome.Failed -> this
 }
 
 data class PendingPayload(
@@ -288,7 +313,9 @@ class ProfileRepository(
                     semaphore.withPermit {
                         val content = try {
                             http.fetchSubscription(ref.url)
-                        } catch (_: Throwable) {
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
                             null
                         }
                         ref.name to content
@@ -324,6 +351,12 @@ class ProfileRepository(
         pendingManifest: List<CachedResource> = emptyList(),
         baseRevision: String? = null,
         applyIfPending: Boolean = false,
+        excludeKeywords: List<String> = emptyList(),
+        contentType: String? = null,
+        headerAnnounce: String? = null,
+        headerWebUrl: String? = null,
+        existingExpired: Boolean = false,
+        existingExhausted: Boolean = false,
     ): PrepareOutcome {
         val format = ProfileParser.detect(text)
         var providerWarnings: List<Diagnostic> = emptyList()
@@ -334,10 +367,51 @@ class ProfileRepository(
             providerWarnings = warnings
         }
         val now = Instant.now().toString()
-        val outcome = ProfileParser.parse(text, profileId, name, now, sourceUrl, providers)
+        val outcome = ProfileParser.parse(
+            text, profileId, name, now, sourceUrl, providers, excludeKeywords = excludeKeywords,
+        )
+        val effectiveUserinfo = userinfo ?: outcome.inlineMeta?.userinfoHeader?.let(SubscriptionUserinfo::parse)
+        val effectiveRefreshUserinfo = refreshUserinfo || outcome.inlineMeta?.userinfoHeader != null
+        val effectiveWebUrl = headerWebUrl ?: outcome.inlineMeta?.webUrl
+        val allNotices = buildList {
+            headerAnnounce?.takeIf { it.isNotBlank() }?.let {
+                add(com.wisp.core.parse.SubscriptionNotice(it, com.wisp.core.parse.SubscriptionNotice.SOURCE_HEADER))
+            }
+            outcome.notices.forEach { n ->
+                if (none { it.text.equals(n.text, ignoreCase = true) }) add(n)
+            }
+        }
         val parsedConfig = outcome.config
         if (!outcome.ok || parsedConfig == null) {
-            return PrepareOutcome.Failed(outcome.errors.ifEmpty { listOf(error(Codes.E_IMPORT_001, "input", "导入失败")) }, providerWarnings + outcome.warnings)
+            val classified = if (!sourceUrl.isNullOrBlank()) {
+                com.wisp.core.parse.SubscriptionIntelligence.classifyFailure(
+                    rawBody = text,
+                    notices = allNotices,
+                    userinfoExpired = effectiveUserinfo?.isExpired() == true,
+                    userinfoExhausted = effectiveUserinfo?.exhausted == true,
+                    existingExpired = existingExpired && effectiveUserinfo?.hasExpire != true,
+                    existingExhausted = existingExhausted && effectiveUserinfo?.hasQuota != true,
+                    contentType = contentType,
+                    validFormatEmptyNodes = outcome.validFormatEmptyNodes,
+                )
+            } else null
+            val errs = when {
+                effectiveUserinfo?.let { it.isExpired() || it.exhausted } == true && classified != null -> listOf(classified)
+                outcome.errors.any { it.code == Codes.E_SUB_FILTERED } -> outcome.errors
+                outcome.errors.any { it.code == Codes.E_VALIDATE_004 && it.where.startsWith("route") } -> outcome.errors
+                classified != null -> listOf(classified)
+                outcome.errors.isNotEmpty() -> outcome.errors
+                else -> listOf(error(Codes.E_IMPORT_001, "input", "导入失败"))
+            }
+            return PrepareOutcome.Failed(
+                errors = errs,
+                warnings = providerWarnings + outcome.warnings,
+                profileId = profileId,
+                updatedUserinfo = effectiveUserinfo,
+                refreshUserinfo = effectiveRefreshUserinfo,
+                updatedNotices = allNotices.takeIf { it.isNotEmpty() || effectiveRefreshUserinfo },
+                webPageUrl = effectiveWebUrl,
+            )
         }
         var config: WispConfig = parsedConfig
         if (format != ProfileParser.Format.WISP_JSON) {
@@ -366,8 +440,9 @@ class ProfileRepository(
             resolved.entries.toSet() == currentManifest.toSet()
         if (sameAsCurrent) {
             return PrepareOutcome.Unchanged(
-                profileId, fetchedAt, userinfo, refreshUserinfo, warnings,
+                profileId, fetchedAt, effectiveUserinfo, effectiveRefreshUserinfo, warnings,
                 clearsPending = pendingConfig != null, baseRevision = baseRevision,
+                notices = allNotices, refreshNotices = fetchedAt != null, webPageUrl = effectiveWebUrl,
             )
         }
         val sameAsPending = !applyIfPending && pendingConfig != null &&
@@ -375,15 +450,19 @@ class ProfileRepository(
             resolved.entries.toSet() == pendingManifest.toSet()
         if (sameAsPending) {
             return PrepareOutcome.Unchanged(
-                profileId, fetchedAt, userinfo, refreshUserinfo, warnings,
+                profileId, fetchedAt, effectiveUserinfo, effectiveRefreshUserinfo, warnings,
                 pendingKept = true, baseRevision = baseRevision,
+                notices = allNotices, refreshNotices = fetchedAt != null, webPageUrl = effectiveWebUrl,
             )
         }
         val changes = if (previousConfig != null) ConfigDiff.between(previousConfig, config) else ChangeSummary()
         return checkAndStage(
-            config, profileId, resolved, warnings, userinfo, refreshUserinfo,
+            config, profileId, resolved, warnings, effectiveUserinfo, effectiveRefreshUserinfo,
             scheme = scheme, changes = changes, baseRevision = baseRevision, fetchedAt = fetchedAt,
             previousConfig = previousConfig,
+            notices = allNotices,
+            refreshNotices = fetchedAt != null || allNotices.isNotEmpty(),
+            webPageUrl = effectiveWebUrl,
         )
     }
 
@@ -400,44 +479,46 @@ class ProfileRepository(
         baseRevision: String? = null,
         fetchedAt: String? = null,
         previousConfig: WispConfig? = null,
+        notices: List<com.wisp.core.parse.SubscriptionNotice> = emptyList(),
+        refreshNotices: Boolean = false,
+        webPageUrl: String? = null,
     ): PrepareOutcome {
         val settings = settingsStore.current()
         // Validate the profile independently of a temporarily empty device allowlist.
         val effective = SettingsResolver.effectiveSettings(config, settings).copy(perAppMode = com.wisp.core.compile.PerAppMode.ALL)
         val cleaned = SettingsResolver.cleanSelections(config, settings.savedSelections[profileId].orEmpty(), previousConfig)
-        val compiled = compileWith(
-            config, resolved.entries, ProxyMode.RULE, effective, cleaned.selections, RuntimeSlot.VERIFY,
-            scheme = scheme, remappedNodeIds = cleaned.remappedNodeIds,
+        fun failed(diagnostic: Diagnostic) = PrepareOutcome.Failed(
+            errors = listOf(diagnostic), warnings = warnings, profileId = profileId,
+            updatedUserinfo = userinfo, refreshUserinfo = refreshUserinfo,
+            updatedNotices = notices.takeIf { refreshNotices }, webPageUrl = webPageUrl,
         )
-        val checkError = try {
+        try {
+            val compiled = compileWith(
+                config, resolved.entries, ProxyMode.RULE, effective, cleaned.selections, RuntimeSlot.VERIFY,
+                scheme = scheme, remappedNodeIds = cleaned.remappedNodeIds,
+            )
+            warnings += compiled.warnings
             writeRuntimeFiles(compiled)
             kernelCheck(compiled.configJson)
-            null
-        } catch (t: Throwable) {
-            t
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return failed(error(Codes.E_CORE_002, "kernel", "配置未通过内核检查：${e.message ?: e.javaClass.simpleName}"))
         } finally {
-            withContext(Dispatchers.IO) {
+            withContext(NonCancellable + Dispatchers.IO) {
                 runCatching { java.io.File(store.filesDir, RuntimeSlot.VERIFY.path).deleteRecursively() }
             }
         }
-        if (checkError != null) {
-            return PrepareOutcome.Failed(
-                listOf(error(Codes.E_CORE_002, "kernel", "配置未通过内核检查：${checkError.message ?: checkError.javaClass.simpleName}")),
-                warnings + compiled.warnings,
-            )
-        }
-        warnings += compiled.warnings
 
         val revision = ProfileStore.newRevision()
         try {
             withContext(Dispatchers.IO) {
                 store.writeRevision(profileId, revision, config, resolved.entries)
             }
-        } catch (t: Throwable) {
-            return PrepareOutcome.Failed(
-                listOf(error(Codes.E_APP_003, "storage", "配置写入失败：${t.message ?: "存储错误"}")),
-                warnings,
-            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return failed(error(Codes.E_APP_003, "storage", "配置写入失败：${e.message ?: "存储错误"}"))
         }
         return PrepareOutcome.Ready(
             PreparedProfile(
@@ -453,6 +534,9 @@ class ProfileRepository(
                 changes = changes,
                 baseRevision = baseRevision,
                 fetchedAt = fetchedAt,
+                notices = notices,
+                refreshNotices = refreshNotices,
+                webPageUrl = webPageUrl,
             ),
         )
     }
@@ -475,6 +559,10 @@ class ProfileRepository(
         sourceUrl: String?,
         userinfo: SubscriptionUserinfo? = null,
         refreshUserinfo: Boolean = false,
+        contentType: String? = null,
+        headerAnnounce: String? = null,
+        headerWebUrl: String? = null,
+        suggestedIntervalHours: Int? = null,
     ): PrepareOutcome = mutex.withLock {
         val fallbackName = "配置 ${_index.value.profiles.size + 1}"
         val name = ProfileStore.sanitizeName(requestedName, fallbackName)
@@ -483,7 +571,10 @@ class ProfileRepository(
             text, profileId, name, sourceUrl, emptyList(),
             userinfo = userinfo, refreshUserinfo = refreshUserinfo,
             fixedScheme = null, preserveScheme = false,
-        )
+            contentType = contentType,
+            headerAnnounce = headerAnnounce,
+            headerWebUrl = headerWebUrl,
+        ).withProviderInterval(suggestedIntervalHours)
     }
 
     private suspend fun prepareLocked(
@@ -503,12 +594,24 @@ class ProfileRepository(
         pendingManifest: List<CachedResource> = emptyList(),
         baseRevision: String? = null,
         applyIfPending: Boolean = false,
+        excludeKeywords: List<String> = emptyList(),
+        contentType: String? = null,
+        headerAnnounce: String? = null,
+        headerWebUrl: String? = null,
+        existingExpired: Boolean = false,
+        existingExhausted: Boolean = false,
     ): PrepareOutcome {
         return withContext(Dispatchers.Default) {
             parseAndResolve(
                 text, profileId, name, sourceUrl, previousManifest,
                 previousConfig, fetchedAt, userinfo, refreshUserinfo, fixedScheme, preserveScheme,
                 currentManifest, pendingConfig, pendingManifest, baseRevision, applyIfPending,
+                excludeKeywords = excludeKeywords,
+                contentType = contentType,
+                headerAnnounce = headerAnnounce,
+                headerWebUrl = headerWebUrl,
+                existingExpired = existingExpired,
+                existingExhausted = existingExhausted,
             )
         }
     }
@@ -528,11 +631,17 @@ class ProfileRepository(
         val pendingConfig = pending?.let { withContext(Dispatchers.IO) { store.readConfig(id, it.revision) } }
         val pendingManifest = pending?.let { withContext(Dispatchers.IO) { store.readManifest(id, it.revision) } }.orEmpty()
         val knownResources = (previousManifest + pendingManifest).distinct()
+        val existingExpired = summary.userinfo?.isExpired() == true
+        val existingExhausted = summary.userinfo?.exhausted == true
 
         var text: String
         var fetchedAt: String? = null
         var userinfo: SubscriptionUserinfo? = null
         var refreshUserinfo = false
+        var contentType: String? = null
+        var headerAnnounce: String? = null
+        var headerWebUrl: String? = null
+        var interval = summary.suggestedIntervalHours
         if (replacementText != null) {
             text = replacementText
         } else {
@@ -541,14 +650,44 @@ class ProfileRepository(
                     listOf(error(Codes.E_SUB_005, "subscription", "该配置没有订阅地址，请重新选择文件或粘贴内容")),
                 )
             try {
-                val response = http.fetchSubscriptionWithHeader(url)
+                val response = http.fetchSubscriptionWithHeader(url, summary.userAgentMode)
                 text = response.text
                 fetchedAt = Instant.now().toString()
                 refreshUserinfo = true
                 userinfo = SubscriptionUserinfo.parse(response.userinfoHeader)
+                contentType = response.contentType
+                headerAnnounce = response.announce
+                headerWebUrl = response.webPageUrl
+                interval = response.updateIntervalHours
             } catch (e: SubFetchException) {
-                return@withLock PrepareOutcome.Failed(listOf(Diagnostic(e.code, "subscription", e.message ?: "订阅更新失败", Diagnostic.SEV_ERROR)))
-            } catch (e: Throwable) {
+                val freshInfo = SubscriptionUserinfo.parse(e.userinfoHeader)
+                val headerNotices = e.announce?.let {
+                    listOf(com.wisp.core.parse.SubscriptionNotice(it, com.wisp.core.parse.SubscriptionNotice.SOURCE_HEADER))
+                }.orEmpty()
+                val refined = if (e.code == Codes.E_SUB_004 || e.code == Codes.E_SUB_002) {
+                    com.wisp.core.parse.SubscriptionIntelligence.classifyFailure(
+                        rawBody = e.bodySample,
+                        notices = headerNotices,
+                        userinfoExpired = freshInfo?.isExpired() == true,
+                        userinfoExhausted = freshInfo?.exhausted == true,
+                        existingExpired = existingExpired && freshInfo?.hasExpire != true,
+                        existingExhausted = existingExhausted && freshInfo?.hasQuota != true,
+                        httpCode = e.httpCode,
+                        contentType = e.contentType,
+                    )
+                } else null
+                val diag = refined ?: Diagnostic(e.code, "subscription", e.message ?: "订阅更新失败", Diagnostic.SEV_ERROR)
+                return@withLock PrepareOutcome.Failed(
+                    errors = listOf(diag),
+                    profileId = id,
+                    updatedUserinfo = freshInfo,
+                    refreshUserinfo = e.userinfoHeader != null,
+                    updatedNotices = if (headerNotices.isNotEmpty() || e.httpCode in 200..299 || e.userinfoHeader != null) headerNotices else null,
+                    webPageUrl = e.webPageUrl,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
                 return@withLock PrepareOutcome.Failed(listOf(error(Codes.E_SUB_005, "subscription", "订阅更新失败")))
             }
         }
@@ -559,10 +698,17 @@ class ProfileRepository(
             userinfo = userinfo, refreshUserinfo = refreshUserinfo,
             fixedScheme = summary.scheme, preserveScheme = true,
             currentManifest = previousManifest,
-            // A manual refresh must apply even when the server still returns the staged bytes.
-            pendingConfig = pendingConfig, pendingManifest = pendingManifest, applyIfPending = applyIfPending,
+            // Refresh is not confirmation of a change that would break attached nodes.
+            pendingConfig = pendingConfig, pendingManifest = pendingManifest,
+            applyIfPending = applyIfPending && pending?.requiresConfirmation != true,
             baseRevision = summary.revision,
-        )
+            excludeKeywords = summary.excludeKeywords,
+            contentType = contentType,
+            headerAnnounce = headerAnnounce,
+            headerWebUrl = headerWebUrl,
+            existingExpired = existingExpired,
+            existingExhausted = existingExhausted,
+        ).withProviderInterval(interval)
     }
 
     /**
@@ -609,6 +755,8 @@ class ProfileRepository(
                 else -> Instant.now().toString()
             }
             val userinfo = if (prepared.refreshUserinfo) prepared.userinfo else existing?.userinfo
+            val notices = if (prepared.refreshNotices) prepared.notices else existing?.notices.orEmpty()
+            val webPageUrl = prepared.webPageUrl ?: existing?.webPageUrl
             val summary = ProfileSummary(
                 id = prepared.profileId,
                 name = prepared.config.name,
@@ -628,6 +776,11 @@ class ProfileRepository(
                 scheme = if (existing != null) existing.scheme else prepared.scheme,
                 pendingUpdate = pending,
                 lastChanges = if (prepared.resourceRetry) existing?.lastChanges else prepared.changes.takeIf { !it.isEmpty },
+                notices = notices,
+                webPageUrl = webPageUrl,
+                excludeKeywords = existing?.excludeKeywords.orEmpty(),
+                userAgentMode = existing?.userAgentMode,
+                suggestedIntervalHours = if (prepared.resourceRetry) existing?.suggestedIntervalHours else prepared.suggestedIntervalHours,
             )
             val others = index.profiles.filter { it.id != prepared.profileId }
             val newProfiles = (others + summary).sortedBy { it.id }
@@ -661,6 +814,9 @@ class ProfileRepository(
                             lastSuccessAt = outcome.fetchedAt ?: cleared.lastSuccessAt,
                             userinfo = if (outcome.refreshUserinfo) outcome.userinfo else cleared.userinfo,
                             resourceWarnings = if (outcome.pendingKept) cleared.resourceWarnings else outcome.warnings.resourceWarnings(),
+                            notices = if (outcome.refreshNotices) outcome.notices else cleared.notices,
+                            webPageUrl = outcome.webPageUrl ?: cleared.webPageUrl,
+                            suggestedIntervalHours = outcome.suggestedIntervalHours,
                         )
                     }
                 }
@@ -730,6 +886,63 @@ class ProfileRepository(
         }
     }
 
+    /**
+     * Persists fresh subscription metadata (userinfo, notices, portal URL) observed during a failed
+     * refresh without altering the stored revision, working nodes, or lastSuccessAt (v1.9.0).
+     */
+    suspend fun updateMetadataOnFailure(
+        profileId: String,
+        userinfo: SubscriptionUserinfo?,
+        refreshUserinfo: Boolean,
+        notices: List<com.wisp.core.parse.SubscriptionNotice>?,
+        webPageUrl: String?,
+    ) = withContext(Dispatchers.IO) {
+        if (!refreshUserinfo && notices == null && webPageUrl == null) return@withContext
+        mutex.withLock {
+            val index = store.readIndex()
+            if (index.profiles.none { it.id == profileId }) return@withLock
+            var changed = false
+            val updated = index.profiles.map { p ->
+                if (p.id != profileId) p else {
+                    val nextInfo = if (refreshUserinfo && userinfo != null) userinfo else p.userinfo
+                    val nextNotices = notices ?: p.notices
+                    val nextWeb = webPageUrl ?: p.webPageUrl
+                    if (nextInfo != p.userinfo || nextNotices != p.notices || nextWeb != p.webPageUrl) {
+                        changed = true
+                        p.copy(userinfo = nextInfo, notices = nextNotices, webPageUrl = nextWeb)
+                    } else p
+                }
+            }
+            if (changed) {
+                store.writeIndex(index.copy(profiles = updated))
+                _index.value = ProfileIndex(index.currentId, updated)
+            }
+        }
+    }
+
+    /** Updates per-profile exclusion keywords and subscription request format mode (v1.9.0). */
+    suspend fun updateProfileOptions(
+        profileId: String,
+        excludeKeywords: List<String>? = null,
+        userAgentMode: String? = null,
+        clearUserAgentMode: Boolean = false,
+    ): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val index = store.readIndex()
+            if (index.profiles.none { it.id == profileId }) return@withLock false
+            val cleanedKeywords = excludeKeywords?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct()
+            val updated = index.profiles.map { p ->
+                if (p.id != profileId) p else p.copy(
+                    excludeKeywords = cleanedKeywords ?: p.excludeKeywords,
+                    userAgentMode = if (clearUserAgentMode) null else (userAgentMode ?: p.userAgentMode),
+                )
+            }
+            store.writeIndex(index.copy(profiles = updated))
+            _index.value = ProfileIndex(index.currentId, updated)
+            true
+        }
+    }
+
     suspend fun setScheme(profileId: String, scheme: String): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             val index = store.readIndex()
@@ -770,7 +983,7 @@ class ProfileRepository(
      * Persists one validated background update for a running profile without touching the running
      * revision or session. Only the latest pending revision is kept; its resources stay referenced.
      */
-    suspend fun stagePending(prepared: PreparedProfile): Boolean = withContext(Dispatchers.IO) {
+    suspend fun stagePending(prepared: PreparedProfile, requiresConfirmation: Boolean = false): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             val index = _index.value
             val summary = index.profiles.firstOrNull { it.id == prepared.profileId } ?: return@withLock false
@@ -782,13 +995,19 @@ class ProfileRepository(
                 changes = prepared.changes,
                 warnings = prepared.warnings,
                 fetchedAt = prepared.fetchedAt,
+                requiresConfirmation = requiresConfirmation,
             )
             val lastSuccessAt = prepared.fetchedAt ?: summary.lastSuccessAt
             val userinfo = if (prepared.refreshUserinfo) prepared.userinfo else summary.userinfo
+            val notices = if (prepared.refreshNotices) prepared.notices else summary.notices
+            val webPageUrl = prepared.webPageUrl ?: summary.webPageUrl
             val updated = summary.copy(
                 pendingUpdate = pending,
+                suggestedIntervalHours = prepared.suggestedIntervalHours,
                 lastSuccessAt = lastSuccessAt ?: summary.lastSuccessAt,
                 userinfo = userinfo,
+                notices = notices,
+                webPageUrl = webPageUrl,
             )
             val newProfiles = index.profiles.map { if (it.id == summary.id) updated else it }
             store.writeIndex(index.copy(profiles = newProfiles))
@@ -800,12 +1019,12 @@ class ProfileRepository(
     }
 
     /** Applies the staged revision after the caller re-validated it; clears pending atomically. */
-    suspend fun promotePending(profileId: String, expectedRevision: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun promotePending(profileId: String, expectedRevision: String, confirmed: Boolean = false): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             val index = _index.value
             val summary = index.profiles.firstOrNull { it.id == profileId } ?: return@withLock false
             val pending = summary.pendingUpdate ?: return@withLock false
-            if (pending.revision != expectedRevision) return@withLock false
+            if (pending.revision != expectedRevision || (pending.requiresConfirmation && !confirmed)) return@withLock false
             val stored = store.readConfig(profileId, expectedRevision) ?: return@withLock false
             val config = if (stored.name == summary.name) stored else stored.copy(name = summary.name).also {
                 store.updateConfigInPlace(profileId, expectedRevision, it)

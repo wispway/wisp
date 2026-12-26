@@ -74,6 +74,9 @@
                 <data android:scheme="hysteria2" />
                 <data android:scheme="hy2" />
                 <data android:scheme="tuic" />
+                <data android:scheme="socks" />
+                <data android:scheme="socks5" />
+                <data android:scheme="socks5h" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

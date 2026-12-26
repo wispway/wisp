@@ -72,7 +72,12 @@ object ImportOutcomeMapper {
     private val resourceWhere = Regex("^resources\\.(geosite|geoip|ruleset)\\.(.+)$")
     private val providerWhere = Regex("^proxy-providers\\.(.+)$")
 
-    private val downloadCodes = setOf(Codes.E_SUB_001, Codes.E_SUB_002, Codes.E_SUB_003, Codes.E_SUB_004, Codes.E_SUB_005)
+    private val downloadCodes = setOf(
+        Codes.E_SUB_001, Codes.E_SUB_002, Codes.E_SUB_003, Codes.E_SUB_004, Codes.E_SUB_005, Codes.E_SUB_AUTH,
+    )
+    private val subValidationCodes = setOf(
+        Codes.E_SUB_EXPIRED, Codes.E_SUB_EXHAUSTED, Codes.E_SUB_EMPTY_NODES, Codes.E_SUB_FILTERED, Codes.E_SUB_HTML, Codes.E_SUB_SERVER_MSG,
+    )
 
     /**
      * Splits the report into the three PRD stages so a failure tells the user where it stopped:
@@ -85,11 +90,12 @@ object ImportOutcomeMapper {
         if (!downloaded) return ImportStages(downloaded = false, validated = false, applied = false)
         val validateFailed = errors.any {
             it.code == Codes.E_CORE_002 || it.code.startsWith("E-VALIDATE") ||
+                it.code in subValidationCodes ||
                 (it.code == Codes.E_IMPORT_001 && it.where != "file") ||
                 (it.code == Codes.E_IMPORT_002)
         }
         val validated = report.ok || !validateFailed
-        return ImportStages(downloaded = true, validated = validated, applied = report.ok)
+        return ImportStages(downloaded = true, validated = validated, applied = report.ok && !report.pendingConfirmation)
     }
 
     fun map(report: com.wisp.core.model.ImportReport): ImportOutcome {
