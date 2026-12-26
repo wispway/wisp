@@ -46,12 +46,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -61,8 +58,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.PI
@@ -131,31 +126,10 @@ internal fun buildWispPetalPath(
     return target
 }
 
-/** Reusable Compose Shape for Wisp's scalloped petal seals (micro country badge & press clipping). */
-internal class WispPetalShape(
-    private val lobes: Int = 8,
-    private val depth: Float = 0.068f,
-    private val rotationDeg: Float = 0f,
-) : Shape {
-    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
-        val minDim = minOf(size.width, size.height)
-        val maxGain = 1f + depth * 0.76f
-        val baseR = (minDim * 0.5f) / maxGain
-        val path = buildWispPetalPath(
-            cx = size.width * 0.5f,
-            cy = size.height * 0.5f,
-            baseRadius = baseR,
-            lobes = lobes,
-            depth = depth,
-            rotationRad = (rotationDeg * PI / 180.0).toFloat(),
-        )
-        return Outline.Generic(path)
-    }
-}
-
 /**
- * Wisp 2.1 Original Hero Status Card ("Wisp Bloom Seal"):
- * - Dual-layer living scalloped petal backdrop that blooms on start and counter-drifts softly when live.
+ * Wisp 2.1 Original Hero Status Card (Option A — Swiss Instrument Plate + Eccentric Corner Bloom):
+ * - Unified 3-row left-aligned instrument grid across Idle, Connecting, Live, and Paused (zero height jump, zero standby bloat).
+ * - Dual-layer living scalloped petal backdrop anchored eccentrically to the lower-right corner.
  * - Single sculpted 8-petal morphing Start/Stop seal harmonized with the active accent palette.
  */
 @Composable
@@ -265,23 +239,23 @@ internal fun WispHeroStatusCard(
             .background(c.panel)
             .border(0.5.dp, c.cardBorder, cardShape),
     ) {
-        // Wisp original dual-layer living scalloped petal backdrop bleeding off the right edge.
+        // Wisp original eccentric lower-right diagonal dual-layer living scalloped petal backdrop.
         Canvas(modifier = Modifier.matchParentSize()) {
-            val cx = size.width - 52.dp.toPx()
-            val cy = size.height * 0.50f
+            val cx = size.width - 36.dp.toPx()
+            val cy = size.height * 0.88f
             val p = bloomProgress.coerceIn(0f, 1.2f)
             val breathScale = 1f + 0.032f * liveDrift.third * p.coerceIn(0f, 1f)
 
-            // Layer 1 (Back): Broad 6-petal counter-drifting whisper veil
-            val backRadius = 136.dp.toPx() * (0.86f + 0.19f * p) * breathScale
-            val backRotRad = ((-18f - 18f * p + liveDrift.second) * PI / 180.0).toFloat()
-            val backAlpha = if (c.dark) (0.045f + 0.085f * p.coerceIn(0f, 1f)) else (0.032f + 0.068f * p.coerceIn(0f, 1f))
+            // Layer 1 (Back): Broad 6-petal counter-drifting whisper veil anchored diagonally lower-right
+            val backRadius = 152.dp.toPx() * (0.78f + 0.24f * p) * breathScale
+            val backRotRad = ((-26f - 14f * p + liveDrift.second) * PI / 180.0).toFloat()
+            val backAlpha = if (c.dark) (0.045f + 0.105f * p.coerceIn(0f, 1f)) else (0.030f + 0.075f * p.coerceIn(0f, 1f))
             buildWispPetalPath(
-                cx = cx + 10.dp.toPx(),
-                cy = cy - 12.dp.toPx(),
+                cx = cx - 10.dp.toPx(),
+                cy = cy - 14.dp.toPx(),
                 baseRadius = backRadius,
                 lobes = 6,
-                depth = 0.078f,
+                depth = 0.082f,
                 rotationRad = backRotRad,
                 target = backVeilPath,
             )
@@ -289,26 +263,26 @@ internal fun WispHeroStatusCard(
                 path = backVeilPath,
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        backdropTint.copy(alpha = backAlpha * 1.25f),
+                        backdropTint.copy(alpha = backAlpha * 1.35f),
                         backdropTint.copy(alpha = backAlpha * 0.55f),
                         Color.Transparent,
                     ),
-                    center = Offset(cx + 10.dp.toPx(), cy - 12.dp.toPx()),
-                    radius = backRadius * 1.15f,
+                    center = Offset(cx - 10.dp.toPx(), cy - 14.dp.toPx()),
+                    radius = backRadius * 1.12f,
                 ),
             )
 
-            // Layer 2 (Front): Sweeping 10-petal sculpted main silhouette anchored behind the hero button
-            val frontRadius = 108.dp.toPx() * (0.90f + 0.16f * p) * (1f + 0.018f * liveDrift.third * p.coerceIn(0f, 1f))
-            val frontRotRad = ((12f + 24f * p + liveDrift.first) * PI / 180.0).toFloat()
-            val frontStartAlpha = if (c.dark) (0.095f + 0.135f * p.coerceIn(0f, 1f)) else (0.065f + 0.095f * p.coerceIn(0f, 1f))
-            val frontEndAlpha = if (c.dark) (0.045f + 0.055f * p.coerceIn(0f, 1f)) else (0.025f + 0.045f * p.coerceIn(0f, 1f))
+            // Layer 2 (Front): Sculpted 10-petal diagonal silhouette emerging from lower-right corner
+            val frontRadius = 114.dp.toPx() * (0.82f + 0.20f * p) * (1f + 0.018f * liveDrift.third * p.coerceIn(0f, 1f))
+            val frontRotRad = ((16f + 22f * p + liveDrift.first) * PI / 180.0).toFloat()
+            val frontStartAlpha = if (c.dark) (0.095f + 0.160f * p.coerceIn(0f, 1f)) else (0.065f + 0.115f * p.coerceIn(0f, 1f))
+            val frontEndAlpha = if (c.dark) (0.035f + 0.065f * p.coerceIn(0f, 1f)) else (0.020f + 0.045f * p.coerceIn(0f, 1f))
             buildWispPetalPath(
-                cx = cx + 4.dp.toPx(),
-                cy = cy + 4.dp.toPx(),
+                cx = cx,
+                cy = cy,
                 baseRadius = frontRadius,
                 lobes = 10,
-                depth = 0.056f + 0.018f * p.coerceIn(0f, 1f),
+                depth = 0.068f,
                 rotationRad = frontRotRad,
                 target = frontPetalPath,
             )
@@ -319,203 +293,139 @@ internal fun WispHeroStatusCard(
                         backdropTint.copy(alpha = frontStartAlpha),
                         backdropTint.copy(alpha = frontEndAlpha),
                     ),
-                    start = Offset(cx - frontRadius * 0.7f, cy - frontRadius * 0.6f),
+                    start = Offset(cx - frontRadius, cy - frontRadius),
                     end = Offset(size.width, size.height),
                 ),
             )
-            // Delicate luminous petal contour along the sculpted silhouette
             drawPath(
                 path = frontPetalPath,
-                color = backdropTint.copy(alpha = if (c.dark) 0.16f * p.coerceIn(0.35f, 1f) else 0.11f * p.coerceIn(0.35f, 1f)),
-                style = Stroke(width = 0.9.dp.toPx()),
+                color = backdropTint.copy(alpha = if (c.dark) 0.18f * p.coerceIn(0.35f, 1f) else 0.12f * p.coerceIn(0.35f, 1f)),
+                style = Stroke(width = 0.95.dp.toPx()),
             )
+        }
+
+        val liveEgress = egress?.takeIf { live && !direct && showEgress }
+        val displayLatencyMs = when {
+            liveEgress != null -> (activeLatency as? SpeedState.Success)?.delayMs ?: liveEgress.latencyMs
+            live && !direct -> (activeLatency as? SpeedState.Success)?.delayMs ?: 0
+            else -> 0
         }
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 16.dp),
+                .padding(start = 18.dp, end = 16.dp, top = 16.dp, bottom = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                // Row 1: Compact status header
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        WispIcons.PulseOutline,
-                        contentDescription = null,
-                        tint = c.mid,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        "状态",
-                        style = WispType.caption.copy(fontWeight = FontWeight.Medium),
-                        color = c.mid,
-                    )
-                    Spacer(Modifier.width(8.dp))
+                // Row 1: Unified Swiss Instrument Status & Micro-Plate Strip
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
                     Row(
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(statusPillBg)
-                            .padding(horizontal = 8.dp, vertical = 2.5.dp),
+                            .padding(horizontal = 9.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         StatusDot(tone = statusTone, size = 6.dp)
                         Spacer(Modifier.width(5.dp))
                         Text(
                             statusText,
-                            style = WispType.badge.copy(fontSize = 10.5.sp),
+                            style = WispType.badge.copy(fontSize = 11.sp),
                             color = statusPillFg,
+                        )
+                    }
+                    if (liveEgress != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(c.neutralBg)
+                                .rowPressFeedback(onClick = onOpenEgress)
+                                .padding(horizontal = 7.dp, vertical = 2.5.dp),
+                        ) {
+                            Text(
+                                liveEgress.shortCode,
+                                style = WispType.mono.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.6.sp,
+                                    lineHeight = 14.sp,
+                                ),
+                                color = c.ink,
+                            )
+                        }
+                    }
+                    if (displayLatencyMs > 0) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (displayLatencyMs < 220) c.successBg else c.focus)
+                                .padding(horizontal = 7.dp, vertical = 2.5.dp),
+                        ) {
+                            Text(
+                                "$displayLatencyMs ms",
+                                style = WispType.badge.copy(fontSize = 10.5.sp),
+                                color = if (displayLatencyMs < 220) c.success else c.accent,
+                            )
+                        }
+                    }
+                    if (paused) {
+                        Text(
+                            "取消暂停",
+                            style = WispType.caption.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
+                            color = c.accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .rowPressFeedback(onClick = onCancelPause)
+                                .padding(horizontal = 5.dp, vertical = 2.dp),
                         )
                     }
                 }
 
                 Spacer(Modifier.height(12.dp))
 
-                // Row 2: Focal Hero Display
+                // Row 2: Single Crisp Focal Headline (identical rhythm across every state; zero extra subline)
                 when {
-                    paused -> {
-                        Text(
-                            pauseRemaining ?: "暂停中",
-                            style = WispType.rate.copy(fontSize = 24.sp),
-                            color = c.ink,
-                            maxLines = 1,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("到期自动恢复", style = WispType.caption, color = c.mid)
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                "取消暂停",
-                                style = WispType.caption.copy(fontWeight = FontWeight.SemiBold),
-                                color = c.accent,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .rowPressFeedback(onClick = onCancelPause)
-                                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                            )
-                        }
-                    }
-                    busy -> {
-                        Text(
-                            "正在连接",
-                            style = WispType.metricLarge.copy(fontSize = 22.sp),
-                            color = c.ink,
-                            maxLines = 1,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            activeNodeName,
-                            style = WispType.caption,
-                            color = c.mid,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    live && !direct && showEgress && egress != null -> {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .rowPressFeedback(onClick = onOpenEgress)
-                                .padding(vertical = 1.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            val microSealShape = remember { WispPetalShape(lobes = 8, depth = 0.062f) }
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(microSealShape)
-                                    .background(c.tile)
-                                    .border(0.6.dp, c.cardBorder, microSealShape),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    egress.shortCode,
-                                    style = WispType.badge.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Bold),
-                                    color = c.ink,
-                                )
-                            }
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f, fill = false)) {
-                                Text(
-                                    egress.ip,
-                                    style = WispType.metricLarge.copy(fontSize = 19.sp),
-                                    color = c.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(
-                                        egress.locationLabel,
-                                        style = WispType.caption,
-                                        color = c.mid,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    val ms = (activeLatency as? SpeedState.Success)?.delayMs ?: egress.latencyMs
-                                    if (ms > 0) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .background(if (ms < 220) c.successBg else c.focus)
-                                                .padding(horizontal = 6.dp, vertical = 1.5.dp),
-                                        ) {
-                                            Text(
-                                                "$ms ms",
-                                                style = WispType.badge.copy(fontSize = 10.sp),
-                                                color = if (ms < 220) c.success else c.accent,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    live -> {
-                        Text(
-                            formatDurationHms(elapsedMs),
-                            style = WispType.rate.copy(fontSize = 25.sp),
-                            color = c.ink,
-                            maxLines = 1,
-                        )
-                        Spacer(Modifier.height(3.dp))
-                        val delaySuffix = (activeLatency as? SpeedState.Success)?.delayMs?.let { " · $it ms" }.orEmpty()
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .then(if (!direct) Modifier.rowPressFeedback(onClick = onOpenEgress) else Modifier),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                "$activeNodeName$delaySuffix",
-                                style = WispType.caption,
-                                color = c.mid,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    else -> {
-                        Text(
-                            if (direct) "当前直连" else "准备就绪",
-                            style = WispType.metricLarge.copy(fontSize = 22.sp),
-                            color = c.ink,
-                            maxLines = 1,
-                        )
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            activeNodeName,
-                            style = WispType.caption,
-                            color = c.mid,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    paused -> Text(
+                        pauseRemaining ?: "暂停中",
+                        style = WispType.rate.copy(fontSize = 23.sp),
+                        color = c.ink,
+                        maxLines = 1,
+                    )
+                    busy -> Text(
+                        "正在连接",
+                        style = WispType.metricLarge.copy(fontSize = 22.sp),
+                        color = c.ink,
+                        maxLines = 1,
+                    )
+                    liveEgress != null -> Text(
+                        liveEgress.ip,
+                        style = WispType.rate.copy(fontSize = 22.sp, letterSpacing = (-0.45).sp),
+                        color = c.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .rowPressFeedback(onClick = onOpenEgress),
+                    )
+                    live -> Text(
+                        formatDurationHms(elapsedMs),
+                        style = WispType.rate.copy(fontSize = 24.sp),
+                        color = c.ink,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .then(if (!direct) Modifier.rowPressFeedback(onClick = onOpenEgress) else Modifier),
+                    )
+                    else -> Text(
+                        if (direct) "当前直连" else "准备就绪",
+                        style = WispType.metricLarge.copy(fontSize = 22.sp),
+                        color = c.ink,
+                        maxLines = 1,
+                    )
                 }
 
                 Spacer(Modifier.height(14.dp))
@@ -523,18 +433,42 @@ internal fun WispHeroStatusCard(
                 // Row 3: Two compact aligned metadata columns
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     when {
-                        live && !direct && showEgress && egress != null -> {
+                        paused -> {
+                            HeroMetaColumn(
+                                label = "恢复方式",
+                                value = "到期自动恢复",
+                                modifier = Modifier.weight(1.1f),
+                            )
+                            HeroMetaColumn(
+                                label = "分流方案",
+                                value = schemeLabel,
+                                modifier = Modifier.weight(0.95f),
+                            )
+                        }
+                        busy -> {
+                            HeroMetaColumn(
+                                label = "目标节点",
+                                value = activeNodeName,
+                                modifier = Modifier.weight(1.15f),
+                            )
+                            HeroMetaColumn(
+                                label = "分流方案",
+                                value = schemeLabel,
+                                modifier = Modifier.weight(0.9f),
+                            )
+                        }
+                        liveEgress != null -> {
                             HeroMetaColumn(
                                 label = "运行时间",
                                 value = formatDurationHms(elapsedMs),
                                 modifier = Modifier.weight(0.95f),
                             )
                             HeroMetaColumn(
-                                label = if (egress.isp.isNotBlank()) "运营商" else "活动连接",
-                                value = egress.isp.ifBlank { connections.toString() },
+                                label = if (liveEgress.isp.isNotBlank()) "运营商" else "活动连接",
+                                value = liveEgress.isp.ifBlank { connections.toString() },
                                 modifier = Modifier
                                     .weight(1.2f)
                                     .rowPressFeedback(onClick = onOpenConnections),
