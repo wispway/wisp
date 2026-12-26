@@ -52,3 +52,90 @@ fun addressCheckLabel(st: AddressCheckState?): String = when (st) {
     is AddressCheckState.Failed -> "不可达"
     is AddressCheckState.Cancelled -> "已取消"
 }
+
+/**
+ * Calm 3-row display model for the Home Dashboard `ConnectivityBentoCard` (v2.2.1).
+ * Keeps visual symmetry with `DefaultProxyBentoCard` and `ProfileStatusBentoCard`.
+ */
+data class ConnectivityBentoDisplay(
+    val headline: String,
+    val subline: String,
+    val running: Boolean,
+    val hasResult: Boolean,
+    val warnHeadline: Boolean = false,
+    val warnSubline: Boolean = false,
+)
+
+fun connectivityBentoDisplay(state: ConnectivityUiState): ConnectivityBentoDisplay {
+    val s = state.summary
+    val keys = state.catalog.entryKeys
+    val bestMs = state.results.entries
+        .asSequence()
+        .filter { it.key in keys }
+        .mapNotNull { (it.value as? SpeedState.Success)?.delayMs }
+        .minOrNull()
+    val failedCount = (s.completed - s.ok).coerceAtLeast(0)
+    val addressFailed = state.addresses.values.any { it is AddressCheckState.Failed }
+
+    return when {
+        state.testingOne || state.preparing -> ConnectivityBentoDisplay(
+            headline = "测速中…",
+            subline = "正在准备节点",
+            running = true,
+            hasResult = s.completed > 0,
+        )
+        state.running -> {
+            val checkingSubs = s.completed == s.total &&
+                state.addresses.values.any { it is AddressCheckState.Checking }
+            ConnectivityBentoDisplay(
+                headline = if (s.total > 0) "${s.completed} / ${s.total}" else "测速中…",
+                subline = when {
+                    checkingSubs -> "检查订阅地址"
+                    bestMs != null -> "最快 $bestMs ms"
+                    else -> "测试进度"
+                },
+                running = true,
+                hasResult = true,
+            )
+        }
+        state.probeError != null -> ConnectivityBentoDisplay(
+            headline = "测试异常",
+            subline = "轻触查看原因",
+            running = false,
+            hasResult = true,
+            warnHeadline = true,
+            warnSubline = true,
+        )
+        s.completed == 0 -> ConnectivityBentoDisplay(
+            headline = "一键测速",
+            subline = if (state.lastRunCancelled) "上次已取消" else "轻触测试节点",
+            running = false,
+            hasResult = false,
+        )
+        s.ok == 0 -> ConnectivityBentoDisplay(
+            headline = "未测得",
+            subline = if (addressFailed) "订阅地址异常" else "全部超时",
+            running = false,
+            hasResult = true,
+            warnHeadline = true,
+            warnSubline = true,
+        )
+        else -> {
+            val headline = if (s.total == 1 && bestMs != null) "$bestMs ms" else "${s.ok} / ${s.total}"
+            val (subline, warnSub) = when {
+                addressFailed -> "订阅地址异常" to true
+                bestMs != null -> "最快 $bestMs ms" to false
+                failedCount > 0 -> "$failedCount 个超时" to true
+                else -> "全部可用" to false
+            }
+            ConnectivityBentoDisplay(
+                headline = headline,
+                subline = subline,
+                running = false,
+                hasResult = true,
+                warnHeadline = false,
+                warnSubline = warnSub,
+            )
+        }
+    }
+}

@@ -64,6 +64,7 @@ import com.wisp.app.ui.SmallSpinner
 import com.wisp.app.ui.StatusDot
 import com.wisp.app.ui.StatusTone
 import com.wisp.app.ui.ToggleRow
+import com.wisp.app.ui.WispDraggableReorderPanel
 import com.wisp.app.ui.WispIcons
 import com.wisp.app.ui.WispLatencyBadge
 import com.wisp.app.ui.WispLoadingRow
@@ -108,6 +109,7 @@ internal fun WispServiceProbesCard(
     graph: AppGraph,
     live: Boolean,
     direct: Boolean,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val c = LocalWispColors.current
     val scope = rememberCoroutineScope()
@@ -152,7 +154,17 @@ internal fun WispServiceProbesCard(
     Panel(padding = PaddingValues(0.dp), shape = RoundedCornerShape(22.dp)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp)) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .then(
+                        if (onLongClick != null) {
+                            Modifier.rowPressFeedback(onClick = { if (live || direct) runAll() }, onLongClick = onLongClick)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .padding(horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(WispIcons.Globe, contentDescription = null, tint = c.mid, modifier = Modifier.size(15.dp))
@@ -230,6 +242,7 @@ internal fun WispLanShareCard(
     settings: AppSettings,
     live: Boolean,
     sheets: SheetController,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val c = LocalWispColors.current
     val context = LocalContext.current
@@ -255,7 +268,27 @@ internal fun WispLanShareCard(
     Panel(padding = PaddingValues(0.dp), shape = RoundedCornerShape(22.dp)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp)) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .then(
+                        if (onLongClick != null) {
+                            Modifier.rowPressFeedback(
+                                onClick = {
+                                    if (!toggling) {
+                                        toggling = true
+                                        scope.launch {
+                                            graph.controller.saveNetworkSettings { it.copy(allowLan = !settings.allowLan) }
+                                            toggling = false
+                                        }
+                                    }
+                                },
+                                onLongClick = onLongClick,
+                            )
+                        } else {
+                            Modifier
+                        },
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(WispIcons.Wifi, contentDescription = null, tint = if (settings.allowLan) c.accent else c.mid, modifier = Modifier.size(16.dp))
@@ -420,8 +453,8 @@ private fun LanShareQrSheet(
 }
 
 /**
- * Modular Dashboard Card Reorder & Visibility Editor (`编排首页卡片`, v2.2.0):
- * Lets users reorder top-level Dashboard cards with up/down controls and toggle individual cards cleanly.
+ * Modular Dashboard Card Drag-Reorder & Visibility Editor (`编排首页卡片`, v2.2.1):
+ * Uses a 6-dot `⋮⋮` drag handle for vertical drag-to-reorder and per-module toggles.
  */
 @Composable
 fun DashboardLayoutSheet(
@@ -441,76 +474,67 @@ fun DashboardLayoutSheet(
             AppSettings.MODULE_SPEED to "网络速率",
             AppSettings.MODULE_OUTBOUND to "出站模式",
             AppSettings.MODULE_BENTO_PRIMARY to "默认代理与配置",
-            AppSettings.MODULE_BENTO_SECONDARY to "连通性测试与今日用量",
+            AppSettings.MODULE_BENTO_SECONDARY to "连通性与今日用量",
             AppSettings.MODULE_SERVICE_PROBES to "常用服务状态",
             AppSettings.MODULE_LAN_SHARE to "局域网共享",
             AppSettings.MODULE_PINNED_SERVICES to "首页快捷服务",
         )
     }
 
-    fun move(index: Int, delta: Int) {
-        val target = index + delta
-        if (index !in order.indices || target !in order.indices) return
-        val next = order.toMutableList()
-        val item = next.removeAt(index)
-        next.add(target, item)
-        scope.launch { graph.settingsStore.setDashboardCardOrder(next) }
-    }
-
     SheetHeader(title = "编排首页卡片", controller = controller)
 
-    GroupTitle("模块顺序与显示", top = 0.dp, bottom = 6.dp)
-    SheetPanel {
-        order.forEachIndexed { idx, key ->
-            if (idx > 0) InsetDivider(16.dp)
-            val visible = key !in liveSettings.hiddenDashboardCards
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp)
-                    .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+    GroupTitle("拖动排序与显示", top = 0.dp, bottom = 6.dp)
+    WispDraggableReorderPanel(
+        items = order,
+        keyOf = { it },
+        onCommitOrder = { next ->
+            scope.launch { graph.settingsStore.setDashboardCardOrder(next) }
+        },
+    ) { key, _, dragHandle ->
+        val visible = key !in liveSettings.hiddenDashboardCards
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .padding(start = 6.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            dragHandle()
+            Spacer(Modifier.width(4.dp))
+            Column(Modifier.weight(1f)) {
                 Text(
                     moduleLabels[key] ?: key,
                     style = WispType.bodyStrong,
                     color = if (visible) c.ink else c.mid,
-                    modifier = Modifier.weight(1f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                IconTool(
-                    icon = WispIcons.Up,
-                    label = "上移",
-                    enabled = idx > 0,
-                    tint = if (idx > 0) c.mid else c.quiet.copy(alpha = 0.35f),
-                    onClick = { move(idx, -1) },
-                )
-                IconTool(
-                    icon = WispIcons.Down,
-                    label = "下移",
-                    enabled = idx < order.lastIndex,
-                    tint = if (idx < order.lastIndex) c.mid else c.quiet.copy(alpha = 0.35f),
-                    onClick = { move(idx, 1) },
-                )
-                Spacer(Modifier.width(4.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .rowPressFeedback(
-                            onClick = {
-                                val next = if (!visible) liveSettings.hiddenDashboardCards - key
-                                else liveSettings.hiddenDashboardCards + key
-                                scope.launch { graph.settingsStore.setHiddenDashboardCards(next) }
-                            },
-                            role = Role.Switch,
-                            checked = visible,
-                            stateDescription = if (visible) "已显示" else "已隐藏",
-                        )
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
-                ) {
-                    WispToggle(checked = visible)
+                if (key == AppSettings.MODULE_SPEED) {
+                    Text(
+                        "连接后显示",
+                        style = WispType.caption,
+                        color = c.quiet,
+                        maxLines = 1,
+                    )
                 }
+            }
+            Spacer(Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .rowPressFeedback(
+                        onClick = {
+                            val next = if (!visible) liveSettings.hiddenDashboardCards - key
+                            else liveSettings.hiddenDashboardCards + key
+                            scope.launch { graph.settingsStore.setHiddenDashboardCards(next) }
+                        },
+                        role = Role.Switch,
+                        checked = visible,
+                        stateDescription = if (visible) "已显示" else "已隐藏",
+                    )
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+            ) {
+                WispToggle(checked = visible)
             }
         }
     }
@@ -519,7 +543,7 @@ fun DashboardLayoutSheet(
     val detailToggles = listOf(
         AppSettings.CARD_HERO_EGRESS to "首页出口信息",
         AppSettings.CARD_PROFILE to "当前配置卡片",
-        AppSettings.CARD_CONNECTIVITY to "连通性测试卡片",
+        AppSettings.CARD_CONNECTIVITY to "连通性卡片",
         AppSettings.CARD_USAGE to "今日用量卡片",
         AppSettings.CARD_LAST_SESSION to "待机上次会话",
     )

@@ -67,6 +67,8 @@ data class AppSettings(
     val dashboardCardOrder: List<String> = DEFAULT_DASHBOARD_ORDER,
     val hiddenServiceCategories: Set<String> = emptySet(),
     val hiddenServiceIds: Set<String> = emptySet(),
+    /** v2.2.1: customizable routing service category display order. */
+    val serviceCategoryOrder: List<String> = emptyList(),
 ) {
     companion object {
         const val MODE_RULE = "rule"
@@ -107,13 +109,16 @@ data class AppSettings(
             MODULE_PINNED_SERVICES,
         )
 
-        fun normalizeDashboardOrder(raw: List<String>?): List<String> {
-            val valid = DEFAULT_DASHBOARD_ORDER.toSet()
+        fun normalizeOrder(raw: List<String>?, defaults: List<String>): List<String> {
+            val valid = defaults.toSet()
             val out = LinkedHashSet<String>()
             raw.orEmpty().forEach { key -> if (key in valid) out.add(key) }
-            DEFAULT_DASHBOARD_ORDER.forEach { out.add(it) }
+            defaults.forEach { out.add(it) }
             return out.toList()
         }
+
+        fun normalizeDashboardOrder(raw: List<String>?): List<String> =
+            normalizeOrder(raw, DEFAULT_DASHBOARD_ORDER)
         val LOG_LEVELS = listOf("trace", "debug", "info", "warn", "error")
         val DIRECT_DNS_PRESETS = listOf(
             "阿里 DNS" to "223.5.5.5",
@@ -180,6 +185,7 @@ class SettingsStore(context: Context) : SettingsPort {
         val dashboardCardOrder = stringPreferencesKey("dashboard_card_order")
         val hiddenServiceCategories = stringSetPreferencesKey("hidden_service_categories")
         val hiddenServiceIds = stringSetPreferencesKey("hidden_service_ids")
+        val serviceCategoryOrder = stringPreferencesKey("service_category_order")
     }
 
     private fun validSchemeOrNull(value: String?): String? =
@@ -243,6 +249,9 @@ class SettingsStore(context: Context) : SettingsPort {
             ),
             hiddenServiceCategories = p[Keys.hiddenServiceCategories] ?: emptySet(),
             hiddenServiceIds = p[Keys.hiddenServiceIds] ?: emptySet(),
+            serviceCategoryOrder = runCatching {
+                json.decodeFromString<List<String>>(p[Keys.serviceCategoryOrder] ?: "[]")
+            }.getOrDefault(emptyList()).filter { it.isNotBlank() }.distinct(),
         )
     }
 
@@ -341,6 +350,12 @@ class SettingsStore(context: Context) : SettingsPort {
 
     suspend fun setHiddenServiceIds(hidden: Set<String>) = appContext.wispDataStore.edit {
         it[Keys.hiddenServiceIds] = hidden
+    }
+
+    suspend fun setServiceCategoryOrder(order: List<String>) = appContext.wispDataStore.edit {
+        val clean = order.filter { s -> s.isNotBlank() }.distinct()
+        if (clean.isEmpty()) it.remove(Keys.serviceCategoryOrder)
+        else it[Keys.serviceCategoryOrder] = json.encodeToString(clean)
     }
 
     suspend fun setBootConnect(enabled: Boolean) = appContext.wispDataStore.edit { it[Keys.bootConnect] = enabled }

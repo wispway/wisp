@@ -419,4 +419,16 @@ object WispIcons {
             "M12 8.1 H12.01",
         )
     }
+    /** Standard 6-dot vertical drag handle (`⋮⋮`) for reorderable cards & categories. */
+    val DragHandle: ImageVector by lazy {
+        solid(
+            "DragHandle",
+            circle(9.0f, 6.2f, 1.45f),
+            circle(15.0f, 6.2f, 1.45f),
+            circle(9.0f, 12.0f, 1.45f),
+            circle(15.0f, 12.0f, 1.45f),
+            circle(9.0f, 17.8f, 1.45f),
+            circle(15.0f, 17.8f, 1.45f),
+        )
+    }
 }

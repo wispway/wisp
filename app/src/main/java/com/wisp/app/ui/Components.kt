@@ -3,9 +3,11 @@ package com.wisp.app.ui
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -501,11 +503,13 @@ fun Pressable(
     role: Role = Role.Button,
     stateDescription: String? = null,
     checked: Boolean? = null,
+    onLongClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    Box(modifier.pressFeedback(onClick, enabled, role, stateDescription, checked), content = content)
+    Box(modifier.pressFeedback(onClick, enabled, role, stateDescription, checked, onLongClick), content = content)
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun Modifier.pressFeedback(
     onClick: () -> Unit,
@@ -513,6 +517,7 @@ internal fun Modifier.pressFeedback(
     role: Role = Role.Button,
     stateDescription: String? = null,
     checked: Boolean? = null,
+    onLongClick: (() -> Unit)? = null,
 ): Modifier {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -527,10 +532,17 @@ internal fun Modifier.pressFeedback(
         animationSpec = wispSpringSpec(anims, stiffness = 780f, dampingRatio = 1f),
         label = "pressAlpha",
     )
-    val action = if (checked == null) {
-        Modifier.clickable(interactionSource = interaction, indication = null, enabled = enabled, role = role, onClick = onClick)
-    } else {
-        Modifier.toggleable(checked, interaction, indication = null, enabled = enabled, role = role) { onClick() }
+    val action = when {
+        checked != null -> Modifier.toggleable(checked, interaction, indication = null, enabled = enabled, role = role) { onClick() }
+        onLongClick != null -> Modifier.combinedClickable(
+            interactionSource = interaction,
+            indication = null,
+            enabled = enabled,
+            role = role,
+            onLongClick = onLongClick,
+            onClick = onClick,
+        )
+        else -> Modifier.clickable(interactionSource = interaction, indication = null, enabled = enabled, role = role, onClick = onClick)
     }
     return graphicsLayer {
         scaleX = scale
@@ -545,6 +557,7 @@ internal fun Modifier.pressFeedback(
  * Calm native table-row highlight (Surge / Shadowrocket / iOS HIG):
  * Pressing fills with a soft surface highlight without shrinking or shifting row typography.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun Modifier.rowPressFeedback(
     onClick: () -> Unit,
@@ -552,6 +565,7 @@ internal fun Modifier.rowPressFeedback(
     role: Role = Role.Button,
     stateDescription: String? = null,
     checked: Boolean? = null,
+    onLongClick: (() -> Unit)? = null,
 ): Modifier {
     val c = LocalWispColors.current
     val interaction = remember { MutableInteractionSource() }
@@ -562,10 +576,17 @@ internal fun Modifier.rowPressFeedback(
         animationSpec = tween(durationMillis = if (!anims) 0 else if (pressed) 45 else 150),
         label = "rowPressBg",
     )
-    val action = if (checked == null) {
-        Modifier.clickable(interactionSource = interaction, indication = null, enabled = enabled, role = role, onClick = onClick)
-    } else {
-        Modifier.toggleable(checked, interaction, indication = null, enabled = enabled, role = role) { onClick() }
+    val action = when {
+        checked != null -> Modifier.toggleable(checked, interaction, indication = null, enabled = enabled, role = role) { onClick() }
+        onLongClick != null -> Modifier.combinedClickable(
+            interactionSource = interaction,
+            indication = null,
+            enabled = enabled,
+            role = role,
+            onLongClick = onLongClick,
+            onClick = onClick,
+        )
+        else -> Modifier.clickable(interactionSource = interaction, indication = null, enabled = enabled, role = role, onClick = onClick)
     }
     return background(bg).then(action).then(
         if (stateDescription != null) Modifier.semantics { this.stateDescription = stateDescription } else Modifier,
