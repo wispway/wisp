@@ -17,6 +17,7 @@ data class EgressInfo(
     val regionOrCity: String,
     val isp: String,
     val latencyMs: Int,
+    val countryCode: String = "",
 ) {
     val locationLabel: String
         get() = listOf(country, regionOrCity)
@@ -25,6 +26,15 @@ data class EgressInfo(
             .distinct()
             .joinToString(" · ")
             .ifBlank { "未知地区" }
+
+    val shortCode: String
+        get() {
+            val cc = countryCode.trim().uppercase()
+            if (cc.length == 2 && cc.all { it in 'A'..'Z' }) return cc
+            val c = country.trim().uppercase()
+            if (c.length == 2 && c.all { it in 'A'..'Z' }) return c
+            return c.take(2).ifBlank { "IP" }
+        }
 }
 
 sealed interface EgressLookupResult {
@@ -66,9 +76,15 @@ object EgressChecker {
     private fun parse(raw: String, latencyMs: Int, providerKey: String): EgressInfo? {
         val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return null
         val ip = LocalNetworkOptions.address(obj.text("ip")) ?: return null
+        val country = obj.text("country")
+        val code = obj.text("country_code").ifBlank { if (country.length == 2) country else "" }
         return EgressInfo(
-            ip, obj.text("country"), obj.text("city").ifBlank { obj.text("region") },
-            obj.text(providerKey).ifBlank { obj.text("organization") }, latencyMs,
+            ip = ip,
+            country = country,
+            regionOrCity = obj.text("city").ifBlank { obj.text("region") },
+            isp = obj.text(providerKey).ifBlank { obj.text("organization") },
+            latencyMs = latencyMs,
+            countryCode = code,
         )
     }
 }

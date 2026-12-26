@@ -64,6 +64,7 @@ class AppGraph(val app: Application) {
     val appLabels = com.wisp.app.data.AppLabelResolver(app)
     val probeTransport = KernelProbeTransport(bridge) { settingsStore.current().probeSecret.ifBlank { "wisp-local-probe" } }
     val nodeProbe = NodeProbe(probeTransport)
+    val heroEgress = com.wisp.app.data.HeroEgressCache(nodeProbe)
     val nodeDiagnosticsEngine = com.wisp.app.data.NodeDiagnosticsEngine(
         probe = nodeProbe,
         transport = probeTransport,

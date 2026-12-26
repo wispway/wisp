@@ -294,18 +294,10 @@ fun WispApp(graph: AppGraph) {
                     }
                 }
 
-                // Full-width solid docked navigation bar with integrated single Start/Stop action (zero content bleed).
+                // Pure 4-tab solid docked navigation bar (zero content bleed, zero cramped action button).
                 DockedBottomBar(
                     tab = tab,
                     onSelect = { next -> tab = next },
-                    showAction = config != null,
-                    live = state.phase == com.wisp.app.service.ConnPhase.CONNECTED,
-                    busy = state.phase == com.wisp.app.service.ConnPhase.CONNECTING,
-                    paused = state.isPaused,
-                    onToggleConnection = {
-                        if (state.isPaused) graph.controller.resumeFromPause()
-                        else graph.controller.toggleConnection()
-                    },
                 )
             }
 
@@ -570,11 +562,6 @@ fun WispApp(graph: AppGraph) {
 private fun DockedBottomBar(
     tab: Int,
     onSelect: (Int) -> Unit,
-    showAction: Boolean,
-    live: Boolean,
-    busy: Boolean,
-    paused: Boolean,
-    onToggleConnection: () -> Unit,
 ) {
     val c = LocalWispColors.current
     val indexAnim by animateFloatAsState(
@@ -588,79 +575,61 @@ private fun DockedBottomBar(
             .background(c.navSurface),
     ) {
         Box(Modifier.fillMaxWidth().height(0.5.dp).background(c.navBorder))
-        Row(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(start = 10.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+                .heightIn(min = 50.dp),
         ) {
-            BoxWithConstraints(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 50.dp),
+            val cellWidth = maxWidth / tabs.size
+            val pillShape = RoundedCornerShape(14.dp)
+            Box(
+                Modifier
+                    .width(cellWidth)
+                    .heightIn(min = 50.dp)
+                    .graphicsLayer { translationX = indexAnim * size.width }
+                    .padding(horizontal = 6.dp, vertical = 1.dp)
+                    .clip(pillShape)
+                    .background(if (c.dark) c.accent.copy(alpha = 0.16f) else c.focus),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                val cellWidth = maxWidth / tabs.size
-                val pillShape = RoundedCornerShape(14.dp)
-                Box(
-                    Modifier
-                        .width(cellWidth)
-                        .heightIn(min = 50.dp)
-                        .graphicsLayer { translationX = indexAnim * size.width }
-                        .padding(horizontal = 3.dp, vertical = 1.dp)
-                        .clip(pillShape)
-                        .background(if (c.dark) c.accent.copy(alpha = 0.16f) else c.focus),
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    tabs.forEachIndexed { i, t ->
-                        val selected = tab == i
-                        Pressable(
-                            onClick = { if (!selected) onSelect(i) },
-                            role = Role.Tab,
-                            stateDescription = if (selected) "已选中" else "未选中",
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 50.dp),
+                tabs.forEachIndexed { i, t ->
+                    val selected = tab == i
+                    Pressable(
+                        onClick = { if (!selected) onSelect(i) },
+                        role = Role.Tab,
+                        stateDescription = if (selected) "已选中" else "未选中",
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 50.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
                         ) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center,
-                            ) {
-                                Icon(
-                                    if (selected) t.solid else t.outline,
-                                    contentDescription = null,
-                                    tint = if (selected) c.accent else c.ink.copy(alpha = 0.58f),
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    t.label,
-                                    style = WispType.nav,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = if (selected) c.accent else c.ink.copy(alpha = 0.58f),
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
+                            Icon(
+                                if (selected) t.solid else t.outline,
+                                contentDescription = null,
+                                tint = if (selected) c.accent else c.ink.copy(alpha = 0.56f),
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                t.label,
+                                style = WispType.nav,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (selected) c.accent else c.ink.copy(alpha = 0.56f),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
                         }
                     }
                 }
-            }
-            if (showAction) {
-                Spacer(Modifier.width(8.dp))
-                Box(Modifier.width(0.5.dp).height(26.dp).background(c.navBorder))
-                Spacer(Modifier.width(10.dp))
-                WispStartStopFab(
-                    live = live,
-                    busy = busy,
-                    paused = paused,
-                    compact = true,
-                    onClick = onToggleConnection,
-                )
             }
         }
     }

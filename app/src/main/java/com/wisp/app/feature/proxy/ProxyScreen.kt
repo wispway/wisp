@@ -957,21 +957,15 @@ private fun CollapsedPolicyGroupCard(
                     Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(17.dp))
                 }
                 Spacer(Modifier.weight(1f))
-                val badgeText = when {
-                    allDown -> "异常"
-                    isAuto -> "自动"
-                    strategy.mode != GroupStrategy.MODE_INHERIT -> GroupStrategy.labelShort(strategy.mode)
-                    isDefault -> "默认"
-                    else -> "${group.members.size}"
+                if (allDown) {
+                    StatusPill(text = "异常", tone = StatusTone.WARN)
+                } else {
+                    Text(
+                        text = "${group.members.size}",
+                        style = WispType.caption.copy(fontWeight = FontWeight.Medium),
+                        color = c.quiet,
+                    )
                 }
-                StatusPill(
-                    text = badgeText,
-                    tone = when {
-                        allDown -> StatusTone.WARN
-                        isDefault || isAuto || strategy.isAutoManaged -> StatusTone.ACCENT
-                        else -> StatusTone.NEUTRAL
-                    },
-                )
             }
             Spacer(Modifier.height(14.dp))
             Column {
@@ -1043,25 +1037,27 @@ private fun ExpandedPolicyGroupCard(
         Column(Modifier.fillMaxWidth().padding(14.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            group.name,
-                            style = WispType.bodyStrong.copy(fontSize = 16.5.sp, fontWeight = FontWeight.SemiBold),
-                            color = c.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        if (isDefault) {
-                            Spacer(Modifier.width(6.dp))
-                            StatusPill("默认", StatusTone.ACCENT)
-                        }
-                    }
+                    Text(
+                        group.name,
+                        style = WispType.bodyStrong.copy(fontSize = 16.5.sp, fontWeight = FontWeight.SemiBold),
+                        color = c.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     Spacer(Modifier.height(2.dp))
-                    val activeText = actual?.let { "实际走向 · ${kernelTargetName(config, it)}" }
+                    val targetName = actual?.let { kernelTargetName(config, it) }
                         ?: effectiveSelected?.let { kernelTargetName(config, it) }
                         ?: "未选择"
-                    Text(activeText, style = WispType.caption, color = c.mid, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val modeTag = if (showStrategyControls && gStrategy.mode != GroupStrategy.MODE_INHERIT) {
+                        " · ${GroupStrategy.labelShort(gStrategy.mode)}"
+                    } else ""
+                    Text(
+                        "$targetName$modeTag",
+                        style = WispType.caption,
+                        color = c.mid,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
                 if (concreteMemberNodeIds.size >= 3) {
                     IconTool(
@@ -1072,26 +1068,18 @@ private fun ExpandedPolicyGroupCard(
                     )
                 }
                 if (showStrategyControls) {
-                    Pressable(
+                    IconTool(
+                        icon = WispIcons.More,
+                        label = "分组策略",
+                        tint = if (gStrategy.mode != GroupStrategy.MODE_INHERIT) c.accent else c.mid,
                         onClick = {
                             sheets.open(SheetSpec("group-strategy-${group.id}") { ctl ->
                                 GroupStrategySheet(graph, config, groupsById.getValue(group.id), ctl)
                             })
                         },
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(c.focus)
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                    ) {
-                        Text(
-                            GroupStrategy.labelShort(gStrategy.mode),
-                            style = WispType.badge,
-                            color = c.accent,
-                        )
-                    }
+                    )
                 }
                 if (canCollapse) {
-                    Spacer(Modifier.width(2.dp))
                     IconTool(WispIcons.ChevronUp, "收起策略组", onClick = onCollapse, tint = c.mid)
                 }
             }

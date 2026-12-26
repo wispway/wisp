@@ -239,12 +239,8 @@ fun SettingsScreen(
         }
 
         Panel(padding = PaddingValues(0.dp)) {
-            val themes = listOf(null to "跟随系统", false to "浅色", true to "深色")
-            val themeName = themes.first { it.first == settings.darkTheme }.second
-            val accentName = AppSettings.ACCENT_THEMES.firstOrNull { it.first == settings.accentTheme }?.second ?: "冰川蓝"
             WispRow(
                 title = "外观与布局",
-                value = "$themeName · $accentName",
                 leading = { RowSymbol(if (c.dark) WispIcons.Moon else WispIcons.Sun, tint = c.mid) },
                 onClick = {
                     sheets.open(SheetSpec("settings-appearance") { ctl ->
@@ -321,11 +317,12 @@ private fun AppearanceSheet(
 
     com.wisp.app.ui.GroupTitle("首页卡片显示", top = 14.dp, bottom = 6.dp)
     val cards = listOf(
-        AppSettings.CARD_USAGE to "今日用量",
+        AppSettings.CARD_HERO_EGRESS to "首页出口信息",
+        AppSettings.CARD_PROFILE to "当前配置",
         AppSettings.CARD_CONNECTIVITY to "连通性测试",
-        AppSettings.CARD_PROFILE to "当前配置与套餐",
+        AppSettings.CARD_USAGE to "今日用量",
         AppSettings.CARD_PINNED_SERVICES to "首页快捷服务",
-        AppSettings.CARD_LAST_SESSION to "上次连接记录",
+        AppSettings.CARD_LAST_SESSION to "上次会话",
     )
     SheetPanel {
         cards.forEachIndexed { idx, (key, label) ->
