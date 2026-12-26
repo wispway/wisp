@@ -108,7 +108,7 @@ fun connectivityBentoDisplay(state: ConnectivityUiState): ConnectivityBentoDispl
         )
         s.completed == 0 -> ConnectivityBentoDisplay(
             headline = "一键测速",
-            subline = if (state.lastRunCancelled) "上次已取消" else "轻触测试节点",
+            subline = if (state.lastRunCancelled) "上次已取消" else "",
             running = false,
             hasResult = false,
         )

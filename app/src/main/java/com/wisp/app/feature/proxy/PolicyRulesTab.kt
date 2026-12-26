@@ -196,11 +196,19 @@ fun RulesSection(
             proxyChains = effectiveProxyChains,
         )
     }
+    val autoSchemeActive = live && !state.activeSceneOverridden &&
+        (state.activeSceneId != null || state.recovery.appliedOverrideScheme != null)
     Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 4.dp)) {
         WispRow(
             title = "分流方案",
             leading = { RowIconBadge(WispIcons.Route) },
-            value = Scheme.label(scheme) + if (live && !state.activeSceneOverridden && (state.activeSceneId != null || state.recovery.appliedOverrideScheme != null)) " · 自动" else "",
+            value = Scheme.label(scheme),
+            trailing = if (autoSchemeActive) {
+                {
+                    Spacer(Modifier.width(6.dp))
+                    StatusPill(text = "自动", tone = StatusTone.ACCENT)
+                }
+            } else null,
             onClick = {
                 sheets.open(SheetSpec("proxy-scheme") { ctl ->
                     SchemeSheet(scheme, reload = live && state.activeMode == ProxyMode.RULE, onSelect = { chosen ->
@@ -214,7 +222,7 @@ fun RulesSection(
         WispRow(
             title = "其他流量",
             leading = { RowIconBadge(WispIcons.Globe, tint = c.mid, containerColor = c.neutralBg) },
-            value = PolicyEngine.targetLabel(config, effectivePolicy.finalTarget),
+            value = cleanPolicyTargetLabel(config, effectivePolicy.finalTarget),
             chevron = false,
         )
         InsetDivider(56.dp)
@@ -774,7 +782,7 @@ private fun RulesDetailSheet(
     SheetPanel {
         SheetRow(title = "当前方案", value = Scheme.label(scheme))
         InsetDivider(16.dp)
-        SheetRow(title = "其他流量", value = PolicyEngine.targetLabel(config, effectivePolicy.finalTarget))
+        SheetRow(title = "其他流量", value = cleanPolicyTargetLabel(config, effectivePolicy.finalTarget))
         if (defaultName != "默认代理") {
             InsetDivider(16.dp)
             SheetRow(title = "默认代理", value = defaultName)

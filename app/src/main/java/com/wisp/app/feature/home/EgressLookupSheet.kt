@@ -78,7 +78,7 @@ fun EgressLookupSheet(
 
     SheetHeader(
         title = "实际出口信息",
-        subtitle = proxy?.takeIf { current }?.let { "默认代理 · ${it.name}" } ?: "按需查询代理出口",
+        subtitle = proxy?.takeIf { current }?.name ?: "按需查询代理出口",
         controller = controller,
     )
 

@@ -518,7 +518,7 @@ fun HomeScreen(
                     AppSettings.MODULE_BENTO_PRIMARY -> {
                         Spacer(Modifier.height(12.dp))
                         Row(
-                            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             DefaultProxyBentoCard(
@@ -529,7 +529,7 @@ fun HomeScreen(
                                     if (view.canQuickPick || view.singleNodeId != null) onPickDefault() else onOpenProxy(view.complex)
                                 },
                                 onLongClick = ::openDashboardLayoutFromLongPress,
-                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                                modifier = Modifier.weight(1f),
                             )
                             if (showProfileCard) {
                                 ProfileStatusBentoCard(
@@ -539,7 +539,7 @@ fun HomeScreen(
                                     onClick = ::openQuickProfiles,
                                     onRefresh = { summary?.let { graph.controller.updateProfileFromUi(it.id) } },
                                     onLongClick = ::openDashboardLayoutFromLongPress,
-                                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                                    modifier = Modifier.weight(1f),
                                 )
                             }
                         }
@@ -548,7 +548,7 @@ fun HomeScreen(
                         if (showConnCard || showUsageCard) {
                             Spacer(Modifier.height(10.dp))
                             Row(
-                                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                                modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 if (showConnCard) {
@@ -561,7 +561,7 @@ fun HomeScreen(
                                             })
                                         },
                                         onLongClick = ::openDashboardLayoutFromLongPress,
-                                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                                        modifier = Modifier.weight(1f),
                                     )
                                 }
                                 if (showUsageCard) {
@@ -569,7 +569,7 @@ fun HomeScreen(
                                         today = usage.day,
                                         onClick = { onOpenConnections(2) },
                                         onLongClick = ::openDashboardLayoutFromLongPress,
-                                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                                        modifier = Modifier.weight(1f),
                                     )
                                 }
                             }
@@ -676,33 +676,21 @@ private fun DefaultProxyBentoCard(
     onLongClick: (() -> Unit)? = null,
 ) {
     val c = LocalWispColors.current
-    Panel(modifier = modifier, padding = PaddingValues(0.dp)) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight()
-                .rowPressFeedback(onClick = onClick, onLongClick = onLongClick)
-                .padding(horizontal = 15.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("默认代理", style = WispType.caption.copy(fontWeight = FontWeight.Medium), color = c.mid, modifier = Modifier.weight(1f))
-                when (speedState) {
-                    is SpeedState.Success -> WispLatencyBadge(delayMs = speedState.delayMs)
-                    is SpeedState.Failed -> WispLatencyBadge(delayMs = null, down = true)
-                    is SpeedState.Testing -> WispLatencyBadge(delayMs = null, testing = true)
-                    else -> Icon(WispIcons.NodesOutline, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
-                }
+    WispBentoMetricCard(
+        title = "默认代理",
+        headline = label,
+        onClick = onClick,
+        onLongClick = onLongClick,
+        modifier = modifier,
+        headerTrailing = {
+            when (speedState) {
+                is SpeedState.Success -> WispLatencyBadge(delayMs = speedState.delayMs)
+                is SpeedState.Failed -> WispLatencyBadge(delayMs = null, down = true)
+                is SpeedState.Testing -> WispLatencyBadge(delayMs = null, testing = true)
+                else -> Icon(WispIcons.NodesOutline, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
             }
-            Spacer(Modifier.height(10.dp))
-            Text(
-                label,
-                style = WispType.heroTitle.copy(fontSize = 16.5.sp),
-                color = c.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(5.dp))
+        },
+        footer = {
             Text(
                 subtitle,
                 style = WispType.caption,
@@ -710,8 +698,8 @@ private fun DefaultProxyBentoCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-        }
-    }
+        },
+    )
 }
 
 @Composable
@@ -724,66 +712,53 @@ private fun ConnectivityBentoCard(
 ) {
     val c = LocalWispColors.current
     val bento = com.wisp.app.ui.connectivityBentoDisplay(connectivity)
-    Panel(modifier = modifier, padding = PaddingValues(0.dp)) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight()
-                .rowPressFeedback(
-                    onClick = { if (bento.running || bento.hasResult) onOpenDetails() else onTestAll() },
-                    onLongClick = onLongClick,
-                )
-                .padding(horizontal = 15.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("连通性", style = WispType.caption.copy(fontWeight = FontWeight.Medium), color = c.mid, modifier = Modifier.weight(1f))
-                if (bento.running) {
-                    SmallSpinner(size = 14.dp, color = c.accent)
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .rowPressFeedback(onClick = onTestAll, stateDescription = "测试全部节点"),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            WispIcons.Refresh,
-                            contentDescription = "测试全部节点",
-                            tint = if (bento.warnHeadline) c.warn else c.accent,
-                            modifier = Modifier.size(15.dp),
-                        )
-                    }
+    WispBentoMetricCard(
+        title = "连通性测试",
+        headline = bento.headline,
+        headlineColor = when {
+            bento.running -> c.accent
+            bento.warnHeadline -> c.warn
+            else -> c.ink
+        },
+        onClick = { if (bento.running || bento.hasResult) onOpenDetails() else onTestAll() },
+        onLongClick = onLongClick,
+        modifier = modifier,
+        headerTrailing = {
+            if (bento.running) {
+                SmallSpinner(size = 14.dp, color = c.accent)
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .rowPressFeedback(onClick = onTestAll, stateDescription = "测试全部节点"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        WispIcons.Refresh,
+                        contentDescription = "测试全部节点",
+                        tint = if (bento.warnHeadline) c.warn else c.accent,
+                        modifier = Modifier.size(15.dp),
+                    )
                 }
             }
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = bento.headline,
-                style = WispType.heroTitle.copy(fontSize = 16.5.sp),
-                color = when {
-                    bento.running -> c.accent
-                    bento.warnHeadline -> c.warn
-                    else -> c.ink
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(5.dp))
-            Text(
-                text = bento.subline,
-                style = WispType.caption,
-                color = if (bento.warnSubline) c.warn else c.mid,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
+        },
+        footer = {
+            if (bento.subline.isNotEmpty()) {
+                Text(
+                    text = bento.subline,
+                    style = WispType.caption,
+                    color = if (bento.warnSubline) c.warn else c.mid,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+    )
 }
 
 /**
- * Unified Profile & Subscription Bento Card (v2.1.0):
- * Sole home for profile switching & subscription quota/expiry on Dashboard (replaces redundant top-left pill).
+ * Unified Profile & Subscription Bento Card aligned with the Swiss 2x2 Bento grid (v2.2.2).
  */
 @Composable
 private fun ProfileStatusBentoCard(
@@ -822,86 +797,72 @@ private fun ProfileStatusBentoCard(
         else -> "${config.nodes.size} 节点 · 本地配置"
     }
 
-    Panel(modifier = modifier, padding = PaddingValues(0.dp)) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight()
-                .rowPressFeedback(onClick = onClick, onLongClick = onLongClick)
-                .padding(horizontal = 15.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "配置",
-                    style = WispType.caption.copy(fontWeight = FontWeight.Medium),
-                    color = c.mid,
-                    modifier = Modifier.weight(1f),
-                )
-                if (isSub) {
-                    if (busy) {
-                        SmallSpinner(size = 14.dp, color = c.accent)
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .rowPressFeedback(onClick = onRefresh),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                WispIcons.Refresh,
-                                contentDescription = "更新订阅",
-                                tint = if (failed) c.warn else c.accent,
-                                modifier = Modifier.size(15.dp),
-                            )
-                        }
-                    }
+    WispBentoMetricCard(
+        title = "配置",
+        headline = profileTitle,
+        headlineColor = if (failed || expired || info?.exhausted == true) c.warn else c.ink,
+        onClick = onClick,
+        onLongClick = onLongClick,
+        modifier = modifier,
+        headerTrailing = {
+            if (isSub) {
+                if (busy) {
+                    SmallSpinner(size = 14.dp, color = c.accent)
                 } else {
-                    Chevron()
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                profileTitle,
-                style = WispType.heroTitle.copy(fontSize = 16.5.sp),
-                color = if (failed || expired || info?.exhausted == true) c.warn else c.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(5.dp))
-            if (usedFraction != null && info?.remainingBytes != null) {
-                val warnQuota = usedFraction > 0.88f
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "余 ${formatTrafficAmount(info.remainingBytes!!)}",
-                        style = WispType.caption.copy(fontSize = 11.5.sp),
-                        color = if (warnQuota) c.warn else c.mid,
-                        maxLines = 1,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (daysLeft != null) {
-                        Text(
-                            "${daysLeft}天",
-                            style = WispType.caption.copy(fontSize = 11.sp),
-                            color = c.quiet,
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .rowPressFeedback(onClick = onRefresh),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            WispIcons.Refresh,
+                            contentDescription = "更新订阅",
+                            tint = if (failed) c.warn else c.accent,
+                            modifier = Modifier.size(15.dp),
                         )
                     }
                 }
-                Spacer(Modifier.height(5.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(CircleShape)
-                        .background(c.track),
-                ) {
+            } else {
+                Chevron()
+            }
+        },
+        footer = {
+            if (usedFraction != null && info?.remainingBytes != null) {
+                val warnQuota = usedFraction > 0.88f
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.Bottom) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "余 ${formatTrafficAmount(info.remainingBytes!!)}",
+                            style = WispType.caption.copy(fontSize = 11.sp),
+                            color = if (warnQuota) c.warn else c.mid,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (daysLeft != null) {
+                            Text(
+                                "${daysLeft}天",
+                                style = WispType.caption.copy(fontSize = 11.sp),
+                                color = c.quiet,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth((1f - usedFraction).coerceIn(0.02f, 1f))
-                            .fillMaxHeight()
-                            .background(if (warnQuota) c.warn else c.accent),
-                    )
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(CircleShape)
+                            .background(c.track),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth((1f - usedFraction).coerceIn(0.02f, 1f))
+                                .fillMaxHeight()
+                                .background(if (warnQuota) c.warn else c.accent),
+                        )
+                    }
                 }
             } else {
                 Text(
@@ -912,6 +873,6 @@ private fun ProfileStatusBentoCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-        }
-    }
+        },
+    )
 }

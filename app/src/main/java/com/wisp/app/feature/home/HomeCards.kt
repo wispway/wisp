@@ -3,11 +3,13 @@ package com.wisp.app.feature.home
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -25,6 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -157,7 +160,67 @@ internal fun OutboundBentoCard(
     }
 }
 
-/** Right half of the 2-column Bento pair: Today's Usage with Surge-style down/up split bar. */
+/**
+ * Unified Swiss-grid 2x2 Bento card geometry for the Home Dashboard (v2.2.2):
+ * Locks height (108dp), header rail (24dp), focal value rail (26dp @ 17sp), and footer rail (24dp)
+ * so Default Proxy, Profile, Connectivity Test, and Today Usage align pixel-for-pixel.
+ */
+@Composable
+internal fun WispBentoMetricCard(
+    title: String,
+    headline: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    headlineColor: Color = LocalWispColors.current.ink,
+    onLongClick: (() -> Unit)? = null,
+    headerTrailing: @Composable () -> Unit = {},
+    footer: @Composable BoxScope.() -> Unit = {},
+) {
+    val c = LocalWispColors.current
+    Panel(modifier = modifier.height(108.dp), padding = PaddingValues(0.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .rowPressFeedback(onClick = onClick, onLongClick = onLongClick)
+                .padding(horizontal = 15.dp, vertical = 13.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().height(24.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    title,
+                    style = WispType.caption.copy(fontWeight = FontWeight.Medium),
+                    color = c.mid,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                headerTrailing()
+            }
+            Box(
+                modifier = Modifier.fillMaxWidth().height(26.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text(
+                    headline,
+                    style = WispType.heroTitle.copy(fontSize = 17.sp),
+                    color = headlineColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Box(
+                modifier = Modifier.fillMaxWidth().height(24.dp),
+                contentAlignment = Alignment.BottomStart,
+                content = footer,
+            )
+        }
+    }
+}
+
+/** Right half of the 2-column Bento pair: Today's Usage aligned with the unified 2x2 Bento grid. */
 @Composable
 internal fun TodayUsageBentoCard(
     today: UsageAmount,
@@ -167,48 +230,57 @@ internal fun TodayUsageBentoCard(
 ) {
     val c = LocalWispColors.current
     val total = (today.up + today.down).coerceAtLeast(0L)
-    Panel(modifier = modifier, padding = PaddingValues(0.dp)) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight()
-                .rowPressFeedback(onClick = onClick, onLongClick = onLongClick)
-                .padding(horizontal = 15.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("今日用量", style = WispType.caption.copy(fontWeight = FontWeight.Medium), color = c.mid, modifier = Modifier.weight(1f))
-                Chevron()
-            }
-            Spacer(Modifier.height(10.dp))
-            Text(
-                formatBytes(total),
-                style = WispType.metricLarge.copy(fontSize = 19.sp),
-                color = c.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(8.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(5.dp)
-                    .clip(CircleShape)
-                    .background(c.track),
-            ) {
-                if (total > 0L) {
-                    Row(Modifier.fillMaxWidth().fillMaxHeight()) {
-                        if (today.down > 0L) {
-                            Box(Modifier.weight(today.down.toFloat()).fillMaxHeight().background(c.lineDown))
-                        }
-                        if (today.up > 0L) {
-                            Box(Modifier.weight(today.up.toFloat()).fillMaxHeight().background(c.lineUp))
+    WispBentoMetricCard(
+        title = "今日用量",
+        headline = formatBytes(total),
+        onClick = onClick,
+        onLongClick = onLongClick,
+        modifier = modifier,
+        headerTrailing = { Chevron() },
+        footer = {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.Bottom) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        "↓ ${formatBytes(today.down)}",
+                        style = WispType.caption.copy(fontSize = 11.sp),
+                        color = c.mid,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        "↑ ${formatBytes(today.up)}",
+                        style = WispType.caption.copy(fontSize = 11.sp),
+                        color = c.quiet,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(CircleShape)
+                        .background(c.track),
+                ) {
+                    if (total > 0L) {
+                        Row(Modifier.fillMaxWidth().fillMaxHeight()) {
+                            if (today.down > 0L) {
+                                Box(Modifier.weight(today.down.toFloat()).fillMaxHeight().background(c.lineDown))
+                            }
+                            if (today.up > 0L) {
+                                Box(Modifier.weight(today.up.toFloat()).fillMaxHeight().background(c.lineUp))
+                            }
                         }
                     }
                 }
             }
-        }
-    }
+        },
+    )
 }
 
 @Composable
