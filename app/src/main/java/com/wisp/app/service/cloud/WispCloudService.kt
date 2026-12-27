@@ -71,8 +71,16 @@ data class SyncOutcome(
 )
 
 @Serializable
+data class CloudAuthProvider(
+    val id: String = "",
+    val label: String = "",
+    val authUrl: String = "",
+)
+
+@Serializable
 data class CloudAuthConfig(
     val requireInvite: Boolean,
+    val providers: List<CloudAuthProvider> = emptyList(),
 )
 
 @Serializable

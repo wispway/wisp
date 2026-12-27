@@ -55,8 +55,16 @@ data class DesktopSyncOutcome(
 )
 
 @Serializable
+data class DesktopAuthProvider(
+    val id: String = "",
+    val label: String = "",
+    val authUrl: String = "",
+)
+
+@Serializable
 data class DesktopAuthConfig(
     val requireInvite: Boolean,
+    val providers: List<DesktopAuthProvider> = emptyList(),
 )
 
 @Serializable

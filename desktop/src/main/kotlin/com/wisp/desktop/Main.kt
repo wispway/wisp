@@ -105,11 +105,14 @@ import com.wisp.desktop.ui.WindowsDwmStyler
 import com.wisp.desktop.ui.WindowsTrayController
 import com.wisp.desktop.ui.WispTrayMenuContent
 import com.wisp.desktop.ui.WispTrayPanelContent
+import com.wisp.desktop.ui.components.DesktopLaunchCurtain
 import com.wisp.desktop.ui.components.DesktopToastController
 import com.wisp.desktop.ui.components.DesktopToastHost
 import com.wisp.desktop.ui.components.DesktopToastTimers
+import com.wisp.desktop.ui.components.DesktopWelcomeOverlay
 import com.wisp.desktop.ui.components.LocalDesktopToast
 import com.wisp.desktop.ui.components.WispBrandMark
+import com.wisp.desktop.ui.components.resolveDesktopWelcomeKind
 import com.wisp.desktop.ui.dialogs.AccountCloudDialog
 import com.wisp.desktop.ui.dialogs.ProfilesDialog
 import com.wisp.desktop.ui.dialogs.SettingsDialog
@@ -123,9 +126,11 @@ import com.wisp.desktop.ui.theme.LocalDesktopStrings
 import com.wisp.desktop.ui.theme.WispDesktopTheme
 import com.wisp.desktop.ui.theme.WispDesktopType
 import com.wisp.desktop.ui.theme.desktopStringsFor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import java.awt.Dimension
 import java.awt.GraphicsEnvironment
 import java.awt.Insets
@@ -290,27 +295,50 @@ fun main(args: Array<String>) {
     val graph = DesktopAppGraph()
     val elevatedHandoff = enableTunOnStart && WindowsPrivilege.isElevated()
     val instance = acquireInstance(graph.paths.rootDir.toPath(), waitForHandoff = elevatedHandoff) ?: return
-    try {
-        runBlocking {
-            graph.initialize()
-            if (elevatedHandoff && !graph.settingsStore.update { it.copy(tunEnabled = true) }) {
-                throw java.io.IOException("无法保存 TUN 设置")
-            }
-        }
-    } catch (ex: java.io.IOException) {
-        instance.close()
-        javax.swing.JOptionPane.showMessageDialog(null, ex.message, "Wisp", javax.swing.JOptionPane.ERROR_MESSAGE)
-        return
-    }
     Runtime.getRuntime().addShutdownHook(Thread {
         instance.use { graph.shutdownBlocking() }
     })
 
     application {
         val lifecycle = remember { DesktopWindowLifecycle(initialVisible = !startMinimized) }
+        var graphReady by remember { mutableStateOf(false) }
+        var curtainVisible by remember { mutableStateOf(!startMinimized) }
+        var initError by remember { mutableStateOf<String?>(null) }
+
+        LaunchedEffect(Unit) {
+            val startedAt = System.nanoTime()
+            val error = withContext(Dispatchers.IO) {
+                try {
+                    graph.initialize()
+                    if (elevatedHandoff && !graph.settingsStore.update { it.copy(tunEnabled = true) }) {
+                        throw java.io.IOException("无法保存 TUN 设置")
+                    }
+                    null
+                } catch (ex: java.io.IOException) {
+                    ex.message ?: "初始化失败"
+                }
+            }
+            if (error != null) {
+                initError = error
+                lifecycle.quit()
+                return@LaunchedEffect
+            }
+            graphReady = true
+            if (curtainVisible) {
+                val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+                val remaining = (240L - elapsedMs).coerceAtLeast(0L)
+                if (remaining > 0L) delay(remaining)
+                curtainVisible = false
+            }
+        }
+
         if (lifecycle.quitting) {
             LaunchedEffect(Unit) {
                 try {
+                    val err = initError
+                    if (err != null) {
+                        javax.swing.JOptionPane.showMessageDialog(null, err, "Wisp", javax.swing.JOptionPane.ERROR_MESSAGE)
+                    }
                     graph.shutdown()
                 } finally {
                     exitApplication()
@@ -318,25 +346,6 @@ fun main(args: Array<String>) {
             }
             return@application
         }
-
-        val settings by graph.settingsStore.state.collectAsState()
-        val profileState by graph.profileStore.state.collectAsState()
-        val runtime by graph.controller.state.collectAsState()
-        val toastController = remember { DesktopToastController() }
-        val account by graph.accountStore.state.collectAsState()
-        val updates = rememberDesktopUpdates(lifecycle, graph.cloudService.effectiveBaseUrl(account), toastController)
-
-        // Silent startup cloud pull when signed in and sync is enabled.
-        LaunchedEffect(account.sessionEpoch) {
-            val st = graph.accountStore.current()
-            if (st.isSignedIn && st.session?.syncEnabled == true && graph.cloudService.effectiveBaseUrl(st) != null) {
-                kotlinx.coroutines.delay(1800L)
-                graph.cloudService.syncNow(expected = st, automatic = true)
-            }
-        }
-
-        var trayPopoverAnchor by remember { mutableStateOf<TrayAnchor?>(null) }
-        var trayPopoverClosedAt by remember { mutableStateOf<Long?>(null) }
 
         val initialArea = remember {
             val gc = GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice.defaultConfiguration
@@ -346,6 +355,10 @@ fun main(args: Array<String>) {
         val windowIconImage = remember { loadWispIcon("icons/wisp-256.png") }
         val trayIconImage = remember { loadWispIcon("icons/wisp-64.png") }
         val windowIconPainter = remember(windowIconImage) { windowIconImage.toPainter() }
+        val toastController = remember { DesktopToastController() }
+        var trayPopoverAnchor by remember { mutableStateOf<TrayAnchor?>(null) }
+        var trayPopoverClosedAt by remember { mutableStateOf<Long?>(null) }
+        var trayInstalled by remember { mutableStateOf(false) }
 
         val showMain = {
             trayPopoverAnchor = null
@@ -353,70 +366,101 @@ fun main(args: Array<String>) {
             lifecycle.show()
         }
 
-        val trayController = remember {
-            WindowsTrayController(
-                iconImage = trayIconImage,
-                onShowMainWindow = showMain,
-                onToggleTrayUi = { anchor ->
-                    val now = System.nanoTime()
-                    val closed = trayPopoverClosedAt
-                    if (trayPopoverAnchor != null) {
-                        trayPopoverAnchor = null
-                        trayPopoverClosedAt = now
-                    } else if (closed == null || now - closed > 180_000_000L) {
-                        trayPopoverAnchor = anchor
-                    }
-                },
-            )
-        }
-        DisposableEffect(trayController) {
-            trayController.install()
-            if (startMinimized && !trayController.isInstalled) {
-                lifecycle.show()
-            }
-            onDispose { trayController.dispose() }
-        }
-        LaunchedEffect(runtime.isRunning) {
-            trayController.updateTooltip(runtime.isRunning)
-        }
-        LaunchedEffect(settings.autoRefreshHours) {
-            val hours = settings.autoRefreshHours
-            if (hours <= 0) return@LaunchedEffect
-            val intervalMs = hours.coerceIn(1, 168) * 3_600_000L
-            while (true) {
-                kotlinx.coroutines.delay(intervalMs)
-                graph.profileOperations.submitWhenIdle {
-                    var refreshed = false
-                    try {
-                        for (meta in graph.profileStore.current().profiles) {
-                            val src = meta.sourceUrl?.takeIf { it.isNotBlank() } ?: continue
-                            val res = graph.profileStore.importFromUrl(src, meta.name, existingId = meta.id, activate = false)
-                            if (res.isSuccess) refreshed = true
-                        }
-                    } finally {
-                        if (refreshed) graph.controller.reloadIfRunning()
-                    }
-                }
+        val requestClose = {
+            trayPopoverAnchor = null
+            if (!graphReady) {
+                lifecycle.quit()
+            } else {
+                lifecycle.close(graph.settingsStore.current().minimizeToTray, trayInstalled)
             }
         }
 
         DesktopToastTimers(toastController)
-        LaunchedEffect(runtime.errorSequence) {
-            val msg = runtime.lastError ?: return@LaunchedEffect
-            if (msg.contains("连接代理后") || msg.startsWith("请先")) {
-                toastController.warning(msg)
-            } else {
-                toastController.error(msg)
+
+        val updates = if (graphReady) {
+            val account by graph.accountStore.state.collectAsState()
+            rememberDesktopUpdates(lifecycle, graph.cloudService.effectiveBaseUrl(account), toastController)
+        } else {
+            DesktopUpdates(available = null, checking = false, refresh = {})
+        }
+
+        if (graphReady) {
+            val settings by graph.settingsStore.state.collectAsState()
+            val runtime by graph.controller.state.collectAsState()
+            val account by graph.accountStore.state.collectAsState()
+
+            // Silent startup cloud pull when signed in and sync is enabled.
+            LaunchedEffect(account.sessionEpoch) {
+                val st = graph.accountStore.current()
+                if (st.isSignedIn && st.session?.syncEnabled == true && graph.cloudService.effectiveBaseUrl(st) != null) {
+                    kotlinx.coroutines.delay(1800L)
+                    graph.cloudService.syncNow(expected = st, automatic = true)
+                }
+            }
+
+            val trayController = remember {
+                WindowsTrayController(
+                    iconImage = trayIconImage,
+                    onShowMainWindow = showMain,
+                    onToggleTrayUi = { anchor ->
+                        val now = System.nanoTime()
+                        val closed = trayPopoverClosedAt
+                        if (trayPopoverAnchor != null) {
+                            trayPopoverAnchor = null
+                            trayPopoverClosedAt = now
+                        } else if (closed == null || now - closed > 180_000_000L) {
+                            trayPopoverAnchor = anchor
+                        }
+                    },
+                )
+            }
+            DisposableEffect(trayController) {
+                trayController.install()
+                trayInstalled = trayController.isInstalled
+                if (startMinimized && !trayController.isInstalled) {
+                    lifecycle.show()
+                }
+                onDispose {
+                    trayInstalled = false
+                    trayController.dispose()
+                }
+            }
+            LaunchedEffect(runtime.isRunning) {
+                trayController.updateTooltip(runtime.isRunning)
+            }
+            LaunchedEffect(settings.autoRefreshHours) {
+                val hours = settings.autoRefreshHours
+                if (hours <= 0) return@LaunchedEffect
+                val intervalMs = hours.coerceIn(1, 168) * 3_600_000L
+                while (true) {
+                    kotlinx.coroutines.delay(intervalMs)
+                    graph.profileOperations.submitWhenIdle {
+                        var refreshed = false
+                        try {
+                            for (meta in graph.profileStore.current().profiles) {
+                                val src = meta.sourceUrl?.takeIf { it.isNotBlank() } ?: continue
+                                val res = graph.profileStore.importFromUrl(src, meta.name, existingId = meta.id, activate = false)
+                                if (res.isSuccess) refreshed = true
+                            }
+                        } finally {
+                            if (refreshed) graph.controller.reloadIfRunning()
+                        }
+                    }
+                }
+            }
+
+            LaunchedEffect(runtime.errorSequence) {
+                val msg = runtime.lastError ?: return@LaunchedEffect
+                if (msg.contains("连接代理后") || msg.startsWith("请先")) {
+                    toastController.warning(msg)
+                } else {
+                    toastController.error(msg)
+                }
             }
         }
 
-        val requestClose = {
-            trayPopoverAnchor = null
-            lifecycle.close(graph.settingsStore.current().minimizeToTray, trayController.isInstalled)
-        }
-
-        // Main Window — opaque HWND + native Windows 11 DWM rounded corners (DWMWCP_ROUND):
-        // ZERO Skiko transparent=true black corner triangles + native Win11 soft drop shadow + full GPU FPS.
+        // Single Persistent Main Window — opaque HWND + native Windows 11 DWM rounded corners (DWMWCP_ROUND):
+        // Opens immediately with DesktopLaunchCurtain, then reveals WispDesktopApp without ever recreating the HWND.
         if (lifecycle.visible) {
             val isMaximized = windowState.placement == WindowPlacement.Maximized
             Window(
@@ -444,24 +488,35 @@ fun main(args: Array<String>) {
                     windowState.placement = if (isMaximized) WindowPlacement.Floating else WindowPlacement.Maximized
                 }
 
-                CompositionLocalProvider(LocalDesktopToast provides toastController) {
-                    WispDesktopApp(
-                        graph = graph,
-                        toastController = toastController,
-                        updates = updates,
-                        lifecycle = lifecycle,
-                        isMaximized = isMaximized,
-                        onMinimize = { windowState.isMinimized = true },
-                        onToggleMaximize = toggleMaximize,
-                        onClose = requestClose,
-                    )
+                if (!graphReady) {
+                    WispDesktopTheme {
+                        WindowStyle(window, LocalDesktopColors.current.dark, rounded = !isMaximized)
+                        DesktopLaunchCurtain()
+                    }
+                } else {
+                    CompositionLocalProvider(LocalDesktopToast provides toastController) {
+                        WispDesktopApp(
+                            graph = graph,
+                            toastController = toastController,
+                            updates = updates,
+                            lifecycle = lifecycle,
+                            isMaximized = isMaximized,
+                            curtainVisible = curtainVisible,
+                            onMinimize = { windowState.isMinimized = true },
+                            onToggleMaximize = toggleMaximize,
+                            onClose = requestClose,
+                        )
+                    }
                 }
             }
         }
 
         // Compose-rendered Floating Tray Popover (Panel or Crisp Menu) with native Win11 DWM rounded corners
         val anchor = trayPopoverAnchor
-        if (anchor != null) {
+        if (graphReady && anchor != null) {
+            val settings by graph.settingsStore.state.collectAsState()
+            val profileState by graph.profileStore.state.collectAsState()
+            val runtime by graph.controller.state.collectAsState()
             val trayStyle = settings.trayStyle
             key(anchor, trayStyle) {
                 val dismiss = {
@@ -561,6 +616,7 @@ internal fun WindowScope.WispDesktopApp(
     onToggleMaximize: () -> Unit,
     onClose: () -> Unit,
     updates: DesktopUpdates,
+    curtainVisible: Boolean = false,
 ) {
     val settings by graph.settingsStore.state.collectAsState()
     val profileState by graph.profileStore.state.collectAsState()
@@ -576,7 +632,18 @@ internal fun WindowScope.WispDesktopApp(
     val canSwitch = profileState.profiles.isNotEmpty() && profileProgress == null &&
         !showProfilesDialog && !accountDialog.visible && !lifecycle.settingsVisible
     var profileDropdownOpen by remember(activeTab, canSwitch) { mutableStateOf(false) }
+    var welcomeDismissed by remember { mutableStateOf(false) }
+    val welcomeKind = if (welcomeDismissed || curtainVisible) null else resolveDesktopWelcomeKind(settings.lastSeenWelcomeVersion)
     val scope = rememberCoroutineScope()
+
+    val mainContentAlpha by animateFloatAsState(
+        targetValue = if (curtainVisible) 0f else 1f,
+        animationSpec = tween(260, easing = FastOutSlowInEasing),
+    )
+    val mainContentScale by animateFloatAsState(
+        targetValue = if (curtainVisible) 0.988f else 1f,
+        animationSpec = tween(280, easing = FastOutSlowInEasing),
+    )
 
     val strings = remember(settings.language) { desktopStringsFor(settings.language) }
     WispDesktopTheme(darkOverride = settings.darkTheme, accentKey = settings.accentTheme) {
@@ -601,6 +668,8 @@ internal fun WindowScope.WispDesktopApp(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
+                    .alpha(mainContentAlpha)
+                    .scale(mainContentScale)
                     .padding(top = 10.dp, end = 10.dp, bottom = 10.dp),
             ) {
                 // Left Sidebar — Liquid Glass Shell
@@ -848,8 +917,6 @@ internal fun WindowScope.WispDesktopApp(
                         )
                         LiquidGlassSidebarNav(
                             activeTab = activeTab,
-                            nodeCount = profileState.activeProfile?.meta?.nodeCount?.takeIf { it > 0 }?.toString(),
-                            connCount = runtime.connections.size.takeIf { it > 0 }?.toString(),
                             modifier = Modifier.alpha(navAlpha),
                             onSelectTab = { tab ->
                                 profileDropdownOpen = false
@@ -1176,6 +1243,39 @@ internal fun WindowScope.WispDesktopApp(
                 ) { lifecycle.settingsVisible = false }
             }
 
+            AnimatedVisibility(
+                visible = welcomeKind != null,
+                enter = fadeIn(tween(240, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(260, easing = FastOutSlowInEasing)),
+            ) {
+                val activeKind = welcomeKind
+                if (activeKind != null) {
+                    DesktopWelcomeOverlay(
+                        kind = activeKind,
+                        graph = graph,
+                        authScope = scope,
+                        onMinimize = onMinimize,
+                        onClose = onClose,
+                        onFinish = {
+                            welcomeDismissed = true
+                            scope.launch {
+                                graph.settingsStore.update {
+                                    it.copy(lastSeenWelcomeVersion = DesktopUpdateChecker.CURRENT_VERSION)
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = curtainVisible,
+                enter = fadeIn(tween(1)),
+                exit = fadeOut(tween(240, easing = FastOutSlowInEasing)),
+            ) {
+                DesktopLaunchCurtain()
+            }
+
             DesktopToastHost(
                 controller = toastController,
                 modifier = Modifier.align(Alignment.BottomEnd),
@@ -1194,8 +1294,6 @@ internal fun WindowScope.WispDesktopApp(
 @Composable
 private fun LiquidGlassSidebarNav(
     activeTab: DesktopTab,
-    nodeCount: String?,
-    connCount: String?,
     modifier: Modifier = Modifier,
     onSelectTab: (DesktopTab) -> Unit,
 ) {
@@ -1263,15 +1361,10 @@ private fun LiquidGlassSidebarNav(
                 ),
         )
 
-        // 3. Foreground Nav Labels with Tactile Press Physics
+        // 3. Foreground Nav Labels with Tactile Press Physics (pure icon + label, zero clutter counts)
         Column(verticalArrangement = Arrangement.spacedBy(itemGap)) {
             DesktopTab.entries.forEachIndexed { idx, tab ->
                 val selected = idx == selectedIndex
-                val count = when (tab) {
-                    DesktopTab.PROXIES -> nodeCount
-                    DesktopTab.ACTIVITY -> connCount
-                    else -> null
-                }
                 val interaction = remember { MutableInteractionSource() }
                 val isHovered by interaction.collectIsHoveredAsState()
                 val isPressed by interaction.collectIsPressedAsState()
@@ -1322,13 +1415,6 @@ private fun LiquidGlassSidebarNav(
                         color = labelColor,
                         modifier = Modifier.weight(1f),
                     )
-                    if (!count.isNullOrBlank()) {
-                        Text(
-                            text = count,
-                            style = WispDesktopType.small,
-                            color = if (selected) c.accent else c.quiet,
-                        )
-                    }
                 }
             }
         }

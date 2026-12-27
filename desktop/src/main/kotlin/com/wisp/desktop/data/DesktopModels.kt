@@ -40,6 +40,7 @@ data class DesktopSettings(
     val startOnBoot: Boolean = false,
     val autoRefreshHours: Int = 0,
     val singBoxPath: String? = null,
+    val lastSeenWelcomeVersion: String? = null,
 ) {
     companion object {
         const val ACCENT_BLUE = "blue"

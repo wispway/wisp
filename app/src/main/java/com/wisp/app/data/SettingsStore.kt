@@ -70,8 +70,9 @@ data class AppSettings(
     val hiddenServiceIds: Set<String> = emptySet(),
     /** v2.2.1: customizable routing service category display order. */
     val serviceCategoryOrder: List<String> = emptyList(),
-    /** v2.5.0: interface language preference (system / zh / en). */
+    /** v2.5.0: interface language preference (system / zh / en) & once-per-version welcome watermark. */
     val language: String = LANG_SYSTEM,
+    val lastSeenWelcomeVersion: String? = null,
 ) {
     companion object {
         const val MODE_RULE = "rule"
@@ -193,6 +194,7 @@ class SettingsStore(context: Context) : SettingsPort {
         val hiddenServiceIds = stringSetPreferencesKey("hidden_service_ids")
         val serviceCategoryOrder = stringPreferencesKey("service_category_order")
         val language = stringPreferencesKey("app_language")
+        val lastSeenWelcomeVersion = stringPreferencesKey("last_seen_welcome_version")
     }
 
     private fun validSchemeOrNull(value: String?): String? =
@@ -264,6 +266,7 @@ class SettingsStore(context: Context) : SettingsPort {
                 AppSettings.LANG_EN -> AppSettings.LANG_EN
                 else -> AppSettings.LANG_SYSTEM
             },
+            lastSeenWelcomeVersion = p[Keys.lastSeenWelcomeVersion]?.takeIf { it.isNotBlank() },
         )
     }
 
@@ -425,6 +428,12 @@ class SettingsStore(context: Context) : SettingsPort {
             else -> AppSettings.LANG_SYSTEM
         }
         it[Keys.language] = clean
+    }
+
+    suspend fun setLastSeenWelcomeVersion(version: String) = appContext.wispDataStore.edit {
+        val clean = version.trim()
+        if (clean.isEmpty()) it.remove(Keys.lastSeenWelcomeVersion)
+        else it[Keys.lastSeenWelcomeVersion] = clean
     }
 
     suspend fun setStartNotice(text: String?) = appContext.wispDataStore.edit {

@@ -29,6 +29,16 @@ data class AppStrings(
     val newVersionPrefix: String,
     val openSourceLicense: String,
     val openSourceRepo: String,
+    val welcomeBack: String,
+    val createAccount: String,
+    val whatsNewTitle: String,
+    val skipForNow: String,
+    val continueUsing: String,
+    val signInAction: String,
+    val noAccountAction: String,
+    val hasAccountAction: String,
+    val orContinueWith: String,
+    val whatsNewItems: List<String>,
 ) {
     fun languageValueLabel(setting: String): String = when (setting.lowercase(Locale.US)) {
         AppSettings.LANG_ZH -> languageZh
@@ -60,6 +70,21 @@ val ZhAppStrings = AppStrings(
     newVersionPrefix = "有新版本 v",
     openSourceLicense = "开源许可",
     openSourceRepo = "开源仓库",
+    welcomeBack = "欢迎回来",
+    createAccount = "创建账号",
+    whatsNewTitle = "更新内容",
+    skipForNow = "稍后再说",
+    continueUsing = "继续使用",
+    signInAction = "登录",
+    noAccountAction = "创建账号",
+    hasAccountAction = "返回登录",
+    orContinueWith = "或使用以下方式继续",
+    whatsNewItems = listOf(
+        "进程与域名一键分流",
+        "实时 DNS 与流量排行",
+        "多语言原生切换",
+        "跨端配置静默同步",
+    ),
 )
 
 val EnAppStrings = AppStrings(
@@ -85,6 +110,21 @@ val EnAppStrings = AppStrings(
     newVersionPrefix = "New v",
     openSourceLicense = "License",
     openSourceRepo = "GitHub Repository",
+    welcomeBack = "Welcome back",
+    createAccount = "Create account",
+    whatsNewTitle = "What's New",
+    skipForNow = "Later",
+    continueUsing = "Continue",
+    signInAction = "Sign in",
+    noAccountAction = "Create account",
+    hasAccountAction = "Sign in",
+    orContinueWith = "Or continue with",
+    whatsNewItems = listOf(
+        "One-tap app & domain routing",
+        "Live DNS & traffic insights",
+        "Native language switching",
+        "Silent cross-device sync",
+    ),
 )
 
 fun resolveAppLanguage(setting: String?, defaultLocale: Locale = Locale.getDefault()): String =

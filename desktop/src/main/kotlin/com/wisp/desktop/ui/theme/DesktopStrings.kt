@@ -126,6 +126,17 @@ data class DesktopStrings(
     val sectionRuntime: String,
     val proxyCore: String,
     val systemArch: String,
+    // Launch & Onboarding
+    val welcomeBack: String,
+    val createAccount: String,
+    val whatsNewTitle: String,
+    val skipForNow: String,
+    val continueUsing: String,
+    val signInAction: String,
+    val noAccountAction: String,
+    val hasAccountAction: String,
+    val orContinueWith: String,
+    val whatsNewItems: List<String>,
 ) {
     fun accentLabel(key: String): String = if (isEnglish) {
         when (key) {
@@ -264,6 +275,21 @@ val ZhDesktopStrings = DesktopStrings(
     sectionRuntime = "运行环境",
     proxyCore = "代理内核",
     systemArch = "系统架构",
+    welcomeBack = "欢迎回来",
+    createAccount = "创建账号",
+    whatsNewTitle = "更新内容",
+    skipForNow = "稍后再说",
+    continueUsing = "继续使用",
+    signInAction = "登录",
+    noAccountAction = "创建账号",
+    hasAccountAction = "返回登录",
+    orContinueWith = "或使用以下方式继续",
+    whatsNewItems = listOf(
+        "进程与域名一键分流",
+        "实时 DNS 与流量排行",
+        "本地离线加密备份",
+        "多语言与静默更新",
+    ),
 )
 
 val EnDesktopStrings = DesktopStrings(
@@ -379,6 +405,21 @@ val EnDesktopStrings = DesktopStrings(
     sectionRuntime = "Runtime",
     proxyCore = "Proxy Core",
     systemArch = "Architecture",
+    welcomeBack = "Welcome back",
+    createAccount = "Create account",
+    whatsNewTitle = "What's New",
+    skipForNow = "Later",
+    continueUsing = "Continue",
+    signInAction = "Sign in",
+    noAccountAction = "Create account",
+    hasAccountAction = "Sign in",
+    orContinueWith = "Or continue with",
+    whatsNewItems = listOf(
+        "Per-process & domain routing",
+        "Live DNS & traffic ranking",
+        "Encrypted offline backup",
+        "Multi-language & silent updates",
+    ),
 )
 
 fun resolveDesktopLanguage(setting: String?, defaultLocale: Locale = Locale.getDefault()): String = when (setting?.lowercase(Locale.US)) {

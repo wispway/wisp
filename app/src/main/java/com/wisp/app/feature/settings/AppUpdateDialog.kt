@@ -87,10 +87,6 @@ fun AppUpdateDialog(
     var errorMsg by remember(release.tag) { mutableStateOf<String?>(null) }
     var downloadViaProxy by remember(release.tag) { mutableStateOf<String?>(null) }
 
-    val displayItems = remember(release.notes) {
-        AppUpdateLogic.formatDisplayNotes(release.notes, maxItems = 6)
-    }
-
     fun openExternalRelease() {
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.htmlUrl))) }
             .onFailure { Toast.makeText(context, "未找到可用的浏览器应用", Toast.LENGTH_SHORT).show() }
@@ -141,7 +137,6 @@ fun AppUpdateDialog(
     ) {
         val cardShape = RoundedCornerShape(24.dp)
         val borderColor = if (c.dark) Color.White.copy(alpha = 0.09f) else Color(0xFF0D1017).copy(alpha = 0.06f)
-        val notesBg = if (c.dark) Color.White.copy(alpha = 0.045f) else Color(0xFFF3F6FA)
 
         Column(
             modifier = Modifier
@@ -231,48 +226,13 @@ fun AppUpdateDialog(
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
-
-            // Bounded, sanitized highlights box (never stretches full-screen)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(notesBg)
-                    .heightIn(max = 164.dp)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 13.dp, vertical = 11.dp),
-                verticalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
-                if (displayItems.isEmpty()) {
-                    Text(
-                        text = if (forceUpdate) "当前版本已不再兼容，请升级至最新版本以继续使用" else "包含体验优化与稳定性改进",
-                        style = WispType.caption.copy(fontSize = 13.sp, lineHeight = 19.sp),
-                        color = c.mid,
-                    )
-                } else {
-                    displayItems.forEach { item ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.Top,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .padding(top = 7.dp)
-                                    .size(4.5.dp)
-                                    .clip(CircleShape)
-                                    .background(c.accent.copy(alpha = 0.72f)),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = item,
-                                style = WispType.caption.copy(fontSize = 13.sp, lineHeight = 19.sp),
-                                color = c.ink,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-                }
+            if (forceUpdate) {
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = "当前版本需升级后继续使用",
+                    style = WispType.caption.copy(fontSize = 13.sp),
+                    color = c.mid,
+                )
             }
 
             // Inline progress / ready / error indicator

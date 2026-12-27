@@ -1,369 +1,428 @@
 (() => {
   const I18N = {
     zh: {
+      "lang.system": "跟随系统",
       "nav.hero": "概览",
-      "nav.engine": "引擎",
-      "nav.preview": "跨端与主题",
+      "nav.engine": "核心",
+      "nav.protocols": "协议",
       "nav.capabilities": "能力",
       "nav.download": "下载",
-      "lang.system": "自动",
-      "hero.badge": "sing-box 1.14.10",
-      "hero.title": "轻盈、克制的多端网络引擎",
-      "hero.sub": "一套共享核心驱动 Windows 与 Android 原生体验。从智能进程分流到零知识端到端加密云同步，每一处细节安静而精准。",
+      "hero.titleLine1": "轻盈克制的多端",
+      "hero.titleLine2": "网络引擎",
+      "hero.sub": "以原生手感贯穿桌面与移动，让每一次连接都清晰从容。",
       "hero.ctaWindows": "下载 Windows 版",
       "hero.ctaAndroid": "下载 Android 版",
-      "hero.ctaExplore": "在线体验交互",
-      "hero.trust": "GPL-3.0 开源免费 · 无广告 · 零遥测 · 支持离线加密备份与自建云同步",
-      "hero.scrollHint": "向下滚动探索",
       "stage.running": "运行中",
       "stage.ready": "已就绪",
-      "engine.eyebrow": "共享核心 · :core + sing-box 1.14.10",
-      "engine.title": "每一条请求，都有清晰归处",
-      "engine.desc": "解析、分流编译、规则集与链式代理全部沉淀在纯 JVM 共享核心。Windows 与 Android 使用同一套确定性路由规则，进程、域名与策略组一目了然。",
-      "engine.hubTitle": "智能分流引擎",
-      "engine.outProxy": "代理节点",
-      "engine.outChain": "链式代理",
-      "engine.outDirect": "直连 / 拦截",
-      "preview.eyebrow": "跨端设计 · 实时换色",
-      "preview.title": "选一种色调，双端随之呼吸",
-      "preview.desc": "同一套视觉秩序在桌面端与移动端各自生长。点击下方切换平台与强调色，整个页面与界面预览将同步变换。",
-      "preview.desktop": "Windows 桌面端",
-      "preview.android": "Android 移动端",
-      "accent.blue": "钴蓝",
-      "accent.cyan": "清青",
-      "accent.slate": "石墨",
-      "accent.amber": "暖琥珀",
+      "mock.nodes": "28 节点",
       "mock.overview": "概览",
       "mock.proxies": "代理",
       "mock.rules": "分流",
       "mock.activity": "活动",
+      "mock.sysProxy": "系统代理",
       "mock.connectivity": "连通性测试",
-      "mock.quota": "当前配置用量",
-      "mock.quotaSub": "剩余 24 天 · VLESS",
-      "mock.groups": "策略组快览",
-      "mock.groupSelect": "节点选择",
-      "mock.groupAuto": "自动测速",
+      "mock.session": "会话用量",
+      "mock.proxyShare": "近期代理 68%",
+      "mock.quota": "当前配置",
+      "mock.quotaSub": "剩余 24 天",
       "mock.rule": "智能",
       "mock.global": "全局",
       "mock.direct": "直连",
+      "mock.down": "下载",
+      "mock.up": "上传",
       "mock.today": "今日用量",
-      "cap.eyebrow": "为细节而生",
-      "cap.title": "克制外观下，能力毫不妥协",
-      "cap.c1.t": "智能分流与一键进程路由",
-      "cap.c1.d": "桌面端可在活动页直接对任意进程或域名一键设为直连或代理，配合规则集、自定义策略组与链式代理精准掌控流量。",
-      "cap.c2.t": "零知识端到端加密配置库",
-      "cap.c2.d": "订阅链接与节点凭据在客户端本地经 AES-256-GCM 与 PBKDF2 加密后才同步至云端，口令不落盘，服务端全程零感知。",
-      "cap.c3.t": "后台静默同步与离线备份",
-      "cap.c3.d": "登录账号后修改规则自动防抖同步多端；不部署服务器也可导出加密 .wisp 快照，一键跨设备完整迁移。",
-      "cap.c4.t": "单容器自建云与管理后台",
-      "cap.c4.d": "Go + PostgreSQL 16 + 内嵌 Web 控制台，Docker Compose 一键部署。支持动态邀请码、设备管理与版本分发。",
-      "cap.c5.t": "面向效率的桌面端细节",
-      "cap.c5.d": "支持一键复制 PowerShell / CMD / Bash 终端代理命令、DNS 实时观测、应用流量排行、订阅剩余流量进度与开机静默自启。",
-      "cap.c6.t": "多语言原生自适应",
-      "cap.c6.d": "桌面端、Android 与官网均自动适配系统语言，并可在设置内随时切换简体中文与 English，无需重启立即生效。",
-      "dl.eyebrow": "获取 Wisp",
-      "dl.meta": "每次发布自动生成 SHA-256 校验文件，并支持应用内安全校验升级。",
-      "dl.allReleases": "全部历史版本 ›",
-      "dl.serverTab": "自建云端",
-      "dl.winMsiTitle": "标准安装版（推荐）",
-      "dl.winMsiSub": "Windows 10 / 11 x64 · MSI · 含开始菜单与桌面快捷方式",
+      "engine.lead": "规则编译与流量调度统一于同一内核，桌面与移动行为始终如一。",
+      "engine.p1.t": "确定性编译",
+      "engine.p1.d": "同一份规则在双端编译出完全一致的路由路径，彻底告别跨平台行为偏差。",
+      "engine.p2.t": "本地端到端加密",
+      "engine.p2.d": "敏感配置仅在设备本地加密处理，密钥始终由你掌控，从不离开终端。",
+      "engine.p3.t": "全链路可观测",
+      "engine.p3.d": "从实时 DNS 解析到应用级流量分布，每一条连接状态皆清晰可见。",
+      "proto.title": "主流现代协议，原生全覆盖",
+      "proto.desc": "无需插件拼接，直接导入常见订阅与节点链接，开箱即稳。",
+      "deck.title": "用它能做什么",
+      "deck.i1.t": "按进程与域名一键精准分流",
+      "deck.i1.d": "在活动视图中直观识别真实应用，点击即可为单个进程或域名指定直连或代理出口。",
+      "deck.i2.t": "零知识端到端加密配置库",
+      "deck.i2.d": "订阅与节点信息在本地完成加密后再同步，口令不落盘，确保隐私只属于你。",
+      "deck.i3.t": "DNS 实时观测与应用流量排行",
+      "deck.i3.d": "内置实时解析记录与按应用汇总的流量分布，异常连接与高占用进程一眼定位。",
+      "deck.i4.t": "为桌面效率准备的顺手工具",
+      "deck.i4.d": "一键复制终端代理命令、查看订阅剩余额度、一键提权开启 TUN 虚拟网卡。",
+      "deck.i5.t": "多语言原生自适应",
+      "deck.i5.d": "自动匹配系统语言，亦可在设置内随时切换简体中文与 English，无需重启。",
+      "deck.c1.head": "实时进程分流",
+      "deck.c2.head": "零知识加密配置库",
+      "deck.c3.head": "应用流量排行",
+      "deck.c4.head": "终端代理命令",
+      "deck.c5.head": "语言偏好",
+      "deck.actProcDirect": "进程直连",
+      "deck.actProcProxy": "进程代理",
+      "deck.actHostProxy": "域名代理",
+      "dl.heading": "开始使用 Wisp",
+      "dl.meta": "选择适合你设备的版本，即刻开启清晰、稳定的网络体验。",
+      "dl.historyReleases": "查看历史版本 ›",
+      "dl.serverTab": "自建部署",
+      "dl.winMsiTitle": "标准安装版",
+      "dl.winMsiSub": "Windows 10 / 11 64 位安装程序，推荐日常使用",
       "dl.winZipTitle": "绿色便携版",
-      "dl.winZipSub": "Windows x64 · ZIP · 解压即用，免安装",
+      "dl.winZipSub": "Windows 64 位压缩包，解压即可运行",
       "dl.androidTitle": "Android 安装包",
-      "dl.androidSub": "Android 8.0+ · arm64-v8a · 内置 libbox 1.14.10",
+      "dl.androidSub": "适用于 Android 8.0 及以上 arm64 设备",
       "dl.copy": "复制",
       "dl.copied": "已复制",
-      "dl.serverNote": "启动后内置单容器云同步 API 与 Web 管理后台，亦可将本官网静态目录直接挂载至自有域名。",
-      "footer.license": "基于 GPL-3.0 协议开源 · 静态单页支持 GitHub Pages 与自建服务器无缝部署",
-      "footer.releases": "发布页",
-      "footer.issues": "问题反馈",
+      "footer.releases": "历史版本",
+      "footer.issues": "反馈问题",
     },
     en: {
+      "lang.system": "Follow System",
       "nav.hero": "Overview",
-      "nav.engine": "Engine",
-      "nav.preview": "Apps & Themes",
+      "nav.engine": "Core",
+      "nav.protocols": "Protocols",
       "nav.capabilities": "Features",
       "nav.download": "Download",
-      "lang.system": "Auto",
-      "hero.badge": "sing-box 1.14.10",
-      "hero.title": "A light, restrained multi-platform network engine",
-      "hero.sub": "One shared core powering native Windows and Android clients. From per-process routing to zero-knowledge E2EE cloud sync, built for quiet precision.",
+      "hero.titleLine1": "A light, restrained",
+      "hero.titleLine2": "Network Engine",
+      "hero.sub": "Native craft across desktop and mobile, bringing calm clarity to every connection.",
       "hero.ctaWindows": "Download for Windows",
       "hero.ctaAndroid": "Download for Android",
-      "hero.ctaExplore": "Try Interactive Preview",
-      "hero.trust": "GPL-3.0 Open Source · No Ads · Zero Telemetry · Offline Encrypted Backups & Self-Hosted Cloud",
-      "hero.scrollHint": "Scroll to explore",
       "stage.running": "Running",
       "stage.ready": "Ready",
-      "engine.eyebrow": "Shared Core · :core + sing-box 1.14.10",
-      "engine.title": "Every request knows where it belongs",
-      "engine.desc": "Parsing, rule compilation, rule sets, and proxy chains live in one deterministic JVM core shared across Windows and Android.",
-      "engine.hubTitle": "Smart Rule Engine",
-      "engine.outProxy": "Proxy Node",
-      "engine.outChain": "Proxy Chain",
-      "engine.outDirect": "Direct / Reject",
-      "preview.eyebrow": "Cross-Platform · Live Theming",
-      "preview.title": "Pick one accent. Both apps breathe together.",
-      "preview.desc": "One visual language adapted naturally for desktop and mobile. Switch platform or accent below to re-theme both the preview and this page live.",
-      "preview.desktop": "Windows Desktop",
-      "preview.android": "Android App",
-      "accent.blue": "Cobalt",
-      "accent.cyan": "Cyan",
-      "accent.slate": "Slate",
-      "accent.amber": "Amber",
+      "mock.nodes": "28 nodes",
       "mock.overview": "Overview",
       "mock.proxies": "Proxies",
       "mock.rules": "Rules",
       "mock.activity": "Activity",
+      "mock.sysProxy": "System Proxy",
       "mock.connectivity": "Connectivity",
-      "mock.quota": "Subscription Quota",
-      "mock.quotaSub": "24d left · VLESS",
-      "mock.groups": "Proxy Groups",
-      "mock.groupSelect": "Proxy Select",
-      "mock.groupAuto": "Auto Best",
+      "mock.session": "Session",
+      "mock.proxyShare": "68% Proxied",
+      "mock.quota": "Profile",
+      "mock.quotaSub": "24d left",
       "mock.rule": "Rule",
       "mock.global": "Global",
       "mock.direct": "Direct",
+      "mock.down": "Down",
+      "mock.up": "Up",
       "mock.today": "Today",
-      "cap.eyebrow": "Built for details",
-      "cap.title": "Calm surface, uncompromising power",
-      "cap.c1.t": "Smart Routing & One-Click Process Rules",
-      "cap.c1.d": "Route any process or domain to Direct or Proxy directly from Activity, backed by rule sets, custom groups, and chained proxies.",
-      "cap.c2.t": "Zero-Knowledge E2EE Subscription Vault",
-      "cap.c2.d": "Subscriptions and node credentials are encrypted locally with AES-256-GCM and PBKDF2 before upload. Passphrases never touch disk or servers.",
-      "cap.c3.t": "Silent Background Sync & Offline Backups",
-      "cap.c3.d": "Signed-in devices sync policy edits quietly after a short debounce; or export an encrypted .wisp snapshot offline anytime.",
-      "cap.c4.t": "Single-Container Cloud & Admin Console",
-      "cap.c4.d": "Go + PostgreSQL 16 + embedded Web Admin via Docker Compose. Dynamic invite policy, device sessions, and release feeds included.",
-      "cap.c5.t": "Desktop-First Efficiency Tools",
-      "cap.c5.d": "Copy PowerShell / CMD / Bash proxy commands in one click, inspect live DNS & top app traffic, track subscription quota, and launch silently at login.",
-      "cap.c6.t": "Adaptive Multi-Language",
-      "cap.c6.d": "Windows, Android, and this website auto-adapt to your OS language and let you switch between 中文 and English instantly in Settings.",
-      "dl.eyebrow": "Get Wisp",
-      "dl.meta": "Every release ships with SHA-256 checksums and verified in-app updates.",
-      "dl.allReleases": "All Releases ›",
+      "engine.lead": "Rule compilation and traffic dispatch share one deterministic core across desktop and mobile.",
+      "engine.p1.t": "Deterministic Compilation",
+      "engine.p1.d": "One rule model compiles identical routing behavior across both platforms with zero drift.",
+      "engine.p2.t": "Local End-to-End Encryption",
+      "engine.p2.d": "Sensitive profiles are encrypted strictly on-device. Your keys never leave your hardware.",
+      "engine.p3.t": "Full-Path Visibility",
+      "engine.p3.d": "From live DNS lookups to per-app bandwidth rankings, every connection stays transparent.",
+      "proto.title": "Modern protocols built in",
+      "proto.desc": "Import subscriptions or share links directly without extra plugins.",
+      "deck.title": "What Wisp does for you",
+      "deck.i1.t": "One-click per-process and domain routing",
+      "deck.i1.d": "Identify real apps in Activity and assign any process or host to Direct or Proxy immediately.",
+      "deck.i2.t": "Zero-knowledge encrypted vault",
+      "deck.i2.d": "Subscriptions and credentials are encrypted locally before syncing. Passphrases never touch disk.",
+      "deck.i3.t": "Live DNS logs and app traffic ranking",
+      "deck.i3.d": "Inspect DNS lookups alongside per-app bandwidth totals to pinpoint traffic fast.",
+      "deck.i4.t": "Desktop tools that stay out of your way",
+      "deck.i4.d": "Copy terminal proxy commands in one click, track subscription quotas, and elevate TUN smoothly.",
+      "deck.i5.t": "Adaptive multi-language",
+      "deck.i5.d": "Matches your system language automatically or switches instantly between Chinese and English.",
+      "deck.c1.head": "Live Process Routing",
+      "deck.c2.head": "Zero-Knowledge Vault",
+      "deck.c3.head": "Top App Traffic",
+      "deck.c4.head": "Terminal Proxy Commands",
+      "deck.c5.head": "Language",
+      "deck.actProcDirect": "Process Direct",
+      "deck.actProcProxy": "Process Proxy",
+      "deck.actHostProxy": "Domain Proxy",
+      "dl.heading": "Get started with Wisp",
+      "dl.meta": "Choose the build for your device and start right away.",
+      "dl.historyReleases": "Release history ›",
       "dl.serverTab": "Self-Hosted",
-      "dl.winMsiTitle": "Windows Installer (Recommended)",
-      "dl.winMsiSub": "Windows 10 / 11 x64 · MSI · Start Menu & Desktop shortcut",
+      "dl.winMsiTitle": "Windows Installer",
+      "dl.winMsiSub": "Windows 10 / 11 64-bit setup, recommended for daily use",
       "dl.winZipTitle": "Portable Archive",
-      "dl.winZipSub": "Windows x64 · ZIP · Extract and run, no install needed",
-      "dl.androidTitle": "Android APK",
-      "dl.androidSub": "Android 8.0+ · arm64-v8a · Bundled libbox 1.14.10",
+      "dl.winZipSub": "Windows 64-bit ZIP package, extract and run",
+      "dl.androidTitle": "Android Package",
+      "dl.androidSub": "For Android 8.0 and newer arm64 devices",
       "dl.copy": "Copy",
       "dl.copied": "Copied",
-      "dl.serverNote": "Runs the cloud sync API and embedded Web Admin in one container, and can also serve this static site on your own domain.",
-      "footer.license": "Open-source under GPL-3.0 · Static site ready for GitHub Pages or self-hosted servers",
       "footer.releases": "Releases",
       "footer.issues": "Issues",
     },
   };
 
   const root = document.documentElement;
+  const pageContent = document.getElementById("pageContent");
   const isAndroidVisitor = /android/i.test(navigator.userAgent);
 
-  // 1. Build scalloped 10-lobe Wisp bloom SVG path
-  function buildBloomPath(cx, cy, rBase, amp, lobes) {
+  function prefGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
+  function prefSet(k, v) { try { localStorage.setItem(k, v); } catch { /* ignore */ } }
+
+  const urlMotion = new URLSearchParams(window.location.search).get("motion");
+  root.dataset.motion = urlMotion === "off" ? "off" : "on";
+
+  // 1. Scalloped 10-lobe bloom path for desktop & Android seals
+  function buildBloom(cx, cy, rBase, amp, lobes) {
     const pts = [];
-    const steps = 160;
-    for (let i = 0; i <= steps; i++) {
-      const a = (i / steps) * Math.PI * 2;
+    for (let i = 0; i <= 120; i++) {
+      const a = (i / 120) * Math.PI * 2;
       const r = rBase + Math.cos(a * lobes) * amp;
-      const x = (cx + Math.cos(a) * r).toFixed(2);
-      const y = (cy + Math.sin(a) * r).toFixed(2);
-      pts.push((i === 0 ? "M" : "L") + x + " " + y);
+      pts.push(`${i === 0 ? "M" : "L"}${(cx + Math.cos(a) * r).toFixed(2)} ${(cy + Math.sin(a) * r).toFixed(2)}`);
     }
     return pts.join(" ") + " Z";
   }
-  const bloomPath = document.getElementById("bloomPath");
-  if (bloomPath) bloomPath.setAttribute("d", buildBloomPath(60, 60, 48, 5.2, 10));
+  const bloomD = buildBloom(50, 50, 41, 4.3, 10);
+  document.querySelectorAll(".bloom-shape").forEach((p) => p.setAttribute("d", bloomD));
 
-  // 2. Theme (Light / Dark)
-  // Browsers can deny even reading localStorage. Keep the page usable without persistence.
-  function preference(key) {
-    try { return localStorage.getItem(key); } catch { return null; }
-  }
-  function savePreference(key, value) {
-    try { localStorage.setItem(key, value); } catch { /* In-memory selection still applies. */ }
-  }
-  const storedTheme = preference("wisp_site_theme");
+  // 2. Smooth Circular Ripple Theme Transition (View Transitions API with graceful fallback)
   const systemDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-  root.dataset.theme = storedTheme || (systemDark ? "dark" : "light");
-  document.getElementById("themeToggle")?.addEventListener("click", () => {
+  root.dataset.theme = prefGet("wisp_site_theme") || (systemDark ? "dark" : "light");
+
+  const themeBtn = document.getElementById("themeToggle");
+  themeBtn?.addEventListener("click", () => {
     const next = root.dataset.theme === "dark" ? "light" : "dark";
-    root.dataset.theme = next;
-    savePreference("wisp_site_theme", next);
+    const apply = () => {
+      root.dataset.theme = next;
+      prefSet("wisp_site_theme", next);
+    };
+    if (!document.startViewTransition || root.dataset.motion === "off") {
+      apply();
+      return;
+    }
+    const rect = themeBtn.getBoundingClientRect();
+    const x = rect.left + rect.width / 2;
+    const y = rect.top + rect.height / 2;
+    const endRadius = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
+    const transition = document.startViewTransition(apply);
+    transition.ready.then(() => {
+      document.documentElement.animate(
+        { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${endRadius}px at ${x}px ${y}px)`] },
+        { duration: 520, easing: "cubic-bezier(0.22, 1, 0.36, 1)", pseudoElement: "::view-transition-new(root)" }
+      );
+    }).catch(() => {});
   });
 
-  // 3. Language (system / zh / en)
-  function resolveLang(pref) {
-    if (pref === "zh" || pref === "en") return pref;
+  // 3. Language Dropdown (Checkmark style + smooth fade)
+  function resolveLang(p) {
+    if (p === "zh" || p === "en") return p;
     return (navigator.language || "zh").toLowerCase().startsWith("zh") ? "zh" : "en";
   }
-  let langPref = preference("wisp_site_lang") || "system";
+  let langPref = prefGet("wisp_site_lang") || "system";
   let runningDemo = true;
 
-  function applyLang() {
-    const effective = resolveLang(langPref);
-    const dict = I18N[effective] || I18N.zh;
-    root.lang = effective === "en" ? "en" : "zh-CN";
-    document.title = effective === "en" ? "Wisp — A light, restrained multi-platform network engine" : "Wisp — 轻盈、克制的多端网络引擎";
+  function applyLangImmediate() {
+    const eff = resolveLang(langPref);
+    const dict = I18N[eff] || I18N.zh;
+    root.lang = eff === "en" ? "en" : "zh-CN";
+    document.title = eff === "en" ? "Wisp — A light, restrained network engine" : "Wisp — 轻盈克制的多端网络引擎";
     document.querySelectorAll("[data-i18n]").forEach((el) => {
       const key = el.getAttribute("data-i18n");
       if (key && dict[key]) el.textContent = dict[key];
     });
     const cta = document.getElementById("heroCtaLabel");
     if (cta) cta.textContent = dict[isAndroidVisitor ? "hero.ctaAndroid" : "hero.ctaWindows"];
-    const statusText = document.getElementById("bloomStatusText");
-    if (statusText) statusText.textContent = dict[runningDemo ? "stage.running" : "stage.ready"];
-    document.querySelectorAll(".lang-switch button").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.lang === langPref);
-    });
+    const statusText = dict[runningDemo ? "stage.running" : "stage.ready"];
+    const dl = document.getElementById("deskStatusLabel");
+    const pl = document.getElementById("phoneStatusLabel");
+    if (dl) dl.textContent = statusText;
+    if (pl) pl.textContent = statusText;
+    document.querySelectorAll(".lang-opt").forEach((b) => b.classList.toggle("active", b.dataset.lang === langPref));
+    positionDlThumb();
   }
-  document.querySelectorAll(".lang-switch button").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      langPref = btn.dataset.lang || "system";
-      savePreference("wisp_site_lang", langPref);
-      applyLang();
+
+  const langWrap = document.getElementById("langMenuWrap");
+  const langBtn = document.getElementById("langMenuBtn");
+  function setLangMenu(open) {
+    langWrap?.classList.toggle("open", open);
+    langBtn?.setAttribute("aria-expanded", String(open));
+  }
+  langBtn?.addEventListener("click", (e) => { e.stopPropagation(); setLangMenu(!langWrap?.classList.contains("open")); });
+  document.addEventListener("click", () => setLangMenu(false));
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") setLangMenu(false); });
+
+  document.querySelectorAll(".lang-opt").forEach((opt) => {
+    opt.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const next = opt.dataset.lang || "system";
+      setLangMenu(false);
+      if (next === langPref) return;
+      langPref = next;
+      prefSet("wisp_site_lang", langPref);
+      if (pageContent && root.dataset.motion === "on") {
+        pageContent.classList.add("is-switching-lang");
+        setTimeout(() => { applyLangImmediate(); pageContent.classList.remove("is-switching-lang"); }, 160);
+      } else {
+        applyLangImmediate();
+      }
     });
   });
-  applyLang();
 
-  // 4. Interactive Hero Bloom Toggle + Simulated Telemetry
-  const bloomToggle = document.getElementById("bloomToggle");
-  const bloomDot = document.getElementById("bloomStatusDot");
-  const stageSpeeds = document.getElementById("stageSpeeds");
-  const demoDown = document.getElementById("demoDown");
-  const demoUp = document.getElementById("demoUp");
-  const bloomTimer = document.getElementById("bloomTimer");
-  let demoSec = 768;
+  // 4. Interactive Dual-Device Sync
+  function setRunningState(on) {
+    runningDemo = on;
+    ["syncBloomDesktop", "syncBloomPhone"].forEach((id) => {
+      const btn = document.getElementById(id);
+      btn?.classList.toggle("is-running", on);
+      btn?.setAttribute("aria-pressed", String(on));
+    });
+    document.getElementById("deskRates")?.classList.toggle("is-idle", !on);
+    document.getElementById("phoneRates")?.classList.toggle("is-idle", !on);
+    const dDot = document.getElementById("deskStatusDot");
+    const pDot = document.getElementById("phoneStatusDot");
+    if (dDot) dDot.style.background = on ? "#10b981" : "#94a3b8";
+    if (pDot) pDot.style.background = on ? "#34d399" : "#64748b";
+    applyLangImmediate();
+  }
+  document.getElementById("syncBloomDesktop")?.addEventListener("click", () => setRunningState(!runningDemo));
+  document.getElementById("syncBloomPhone")?.addEventListener("click", () => setRunningState(!runningDemo));
 
-  bloomToggle?.addEventListener("click", () => {
-    runningDemo = !runningDemo;
-    bloomToggle.classList.toggle("is-running", runningDemo);
-    bloomToggle.setAttribute("aria-pressed", String(runningDemo));
-    stageSpeeds?.classList.toggle("is-idle", !runningDemo);
-    if (bloomDot) bloomDot.style.background = runningDemo ? "var(--success)" : "var(--quiet)";
-    applyLang();
+  function setModeIdx(idx) {
+    const pct = `translateX(${idx * 100}%)`;
+    const dt = document.getElementById("deskModeThumb");
+    const pt = document.getElementById("phoneModeThumb");
+    if (dt) dt.style.transform = pct;
+    if (pt) pt.style.transform = pct;
+    document.querySelectorAll(".d-mode-btn, .a-mode-btn").forEach((b) => {
+      b.classList.toggle("active", Number(b.dataset.mode) === idx);
+    });
+  }
+  document.querySelectorAll(".d-mode-btn, .a-mode-btn").forEach((b) => {
+    b.addEventListener("click", () => setModeIdx(Number(b.dataset.mode) || 0));
+  });
+
+  ["deskSysProxy", "deskTun"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("click", (e) => {
+      const btn = e.currentTarget;
+      const next = !btn.classList.contains("is-on");
+      btn.classList.toggle("is-on", next);
+      btn.setAttribute("aria-pressed", String(next));
+    });
+  });
+
+  document.querySelectorAll(".d-nav-item").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".d-nav-item").forEach((b) => b.classList.toggle("active", b === btn));
+      const title = document.getElementById("desktopPageTitle");
+      if (title) title.textContent = btn.textContent;
+    });
   });
 
   setInterval(() => {
     if (!runningDemo) return;
-    demoSec += 1;
-    const h = String(Math.floor(demoSec / 3600)).padStart(2, "0");
-    const m = String(Math.floor((demoSec % 3600) / 60)).padStart(2, "0");
-    const s = String(demoSec % 60).padStart(2, "0");
-    if (bloomTimer) bloomTimer.textContent = `${h}:${m}:${s}`;
-    if (demoDown) demoDown.textContent = (1.6 + Math.random() * 2.1).toFixed(1);
-    if (demoUp) demoUp.textContent = String(Math.round(120 + Math.random() * 140));
-  }, 1500);
+    const down = (1.8 + Math.random() * 1.9).toFixed(1);
+    const up = String(Math.round(130 + Math.random() * 120));
+    ["deskDown", "phoneDown"].forEach((id) => { const el = document.getElementById(id); if (el) el.textContent = down; });
+    ["deskUp", "phoneUp"].forEach((id) => { const el = document.getElementById(id); if (el) el.textContent = up; });
+  }, 1700);
 
-  // 5. Studio Platform & Live 4-Accent Switcher
-  document.querySelectorAll(".seg-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const dev = btn.dataset.device;
-      document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
-      document.getElementById("mockupDesktop")?.classList.toggle("active", dev === "desktop");
-      document.getElementById("mockupAndroid")?.classList.toggle("active", dev === "android");
+  // 5. Interactive 3D Glass Card Deck
+  const deckItems = Array.from(document.querySelectorAll(".deck-item"));
+  const stackCards = Array.from(document.querySelectorAll(".stack-card"));
+  function activateDeck(idx) {
+    const n = stackCards.length;
+    deckItems.forEach((it, i) => it.classList.toggle("active", i === idx));
+    stackCards.forEach((card, i) => {
+      card.classList.remove("active", "prev", "next");
+      if (i === idx) card.classList.add("active");
+      else if (i === (idx + 1) % n) card.classList.add("next");
+      else if (i === (idx - 1 + n) % n) card.classList.add("prev");
     });
-  });
+  }
+  deckItems.forEach((it, idx) => it.addEventListener("click", () => activateDeck(idx)));
+  activateDeck(0);
 
-  document.querySelectorAll("[data-accent-pick]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const accent = btn.getAttribute("data-accent-pick") || "blue";
-      root.dataset.accent = accent;
-      document.querySelectorAll("[data-accent-pick]").forEach((b) => b.classList.toggle("active", b === btn));
-    });
-  });
+  // 6. Download Spring-Sliding Tabs & Copy
+  const dlTabs = Array.from(document.querySelectorAll(".dl-tab"));
+  const dlThumb = document.getElementById("dlTabThumb");
 
-  // 6. Download OS Tabs & Copy Docker Snippet
+  function positionDlThumb() {
+    const active = dlTabs.find((t) => t.classList.contains("active")) || dlTabs[0];
+    if (!active || !dlThumb) return;
+    dlThumb.style.width = `${active.offsetWidth}px`;
+    dlThumb.style.transform = `translateX(${active.offsetLeft - 4}px)`;
+  }
+
   function selectDlOs(os) {
-    document.querySelectorAll(".dl-tab").forEach((t) => t.classList.toggle("active", t.dataset.os === os));
+    dlTabs.forEach((t) => t.classList.toggle("active", t.dataset.os === os));
     document.getElementById("panelWindows")?.classList.toggle("active", os === "windows");
     document.getElementById("panelAndroid")?.classList.toggle("active", os === "android");
     document.getElementById("panelServer")?.classList.toggle("active", os === "server");
+    positionDlThumb();
   }
-  document.querySelectorAll(".dl-tab").forEach((tab) => {
-    tab.addEventListener("click", () => selectDlOs(tab.dataset.os || "windows"));
-  });
+  dlTabs.forEach((t) => t.addEventListener("click", () => selectDlOs(t.dataset.os || "windows")));
   if (isAndroidVisitor) selectDlOs("android");
+  window.addEventListener("resize", positionDlThumb, { passive: true });
 
   const copyBtn = document.getElementById("copyDockerBtn");
   copyBtn?.addEventListener("click", async () => {
     const cmd = document.getElementById("dockerCmd")?.textContent || "";
     try {
       await navigator.clipboard.writeText(cmd);
-      const dict = I18N[resolveLang(langPref)] || I18N.zh;
-      copyBtn.textContent = dict["dl.copied"];
+      copyBtn.textContent = I18N[resolveLang(langPref)]["dl.copied"];
       setTimeout(() => { copyBtn.textContent = I18N[resolveLang(langPref)]["dl.copy"]; }, 1800);
-    } catch {
-      // Clipboard blocked on file:// origin in some browsers; fail silently.
-    }
+    } catch { /* ignore */ }
   });
 
-  // 7. Choreographed Scroll-Reveal Observer & Bottom Scroll Ruler
+  applyLangImmediate();
+  requestAnimationFrame(positionDlThumb);
+
+  // 7. Scroll-Reveal & Active Ruler
   const revealObserver = new IntersectionObserver(
     (entries) => {
-      entries.forEach((entry) => {
-        if (entry.isIntersecting) {
-          entry.target.classList.add("is-visible");
-          revealObserver.unobserve(entry.target);
+      entries.forEach((e) => {
+        if (e.isIntersecting) {
+          e.target.classList.add("is-visible");
+          revealObserver.unobserve(e.target);
         }
       });
     },
-    { threshold: 0.14, rootMargin: "0px 0px -56px 0px" }
+    { threshold: 0.12, rootMargin: "0px 0px -48px 0px" }
   );
   document.querySelectorAll(".reveal").forEach((el) => revealObserver.observe(el));
 
-  const sections = Array.from(document.querySelectorAll("main section[id]"));
   const rulerItems = Array.from(document.querySelectorAll(".ruler-item"));
-  const sectionObserver = new IntersectionObserver(
+  const trackedIds = ["hero", "engine", "protocols", "capabilities", "download"];
+  const secObserver = new IntersectionObserver(
     (entries) => {
-      entries.forEach((entry) => {
-        if (entry.isIntersecting) {
-          const id = entry.target.id;
-          rulerItems.forEach((item) => item.classList.toggle("active", item.dataset.target === id));
+      entries.forEach((e) => {
+        if (e.isIntersecting) {
+          rulerItems.forEach((r) => r.classList.toggle("active", r.dataset.target === e.target.id));
         }
       });
     },
-    { threshold: 0.35 }
+    { threshold: 0.25 }
   );
-  sections.forEach((sec) => sectionObserver.observe(sec));
+  trackedIds.forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) secObserver.observe(el);
+  });
 
-  // Subtle hero parallax depth while scrolling down
-  const heroStage = document.getElementById("heroStage");
-  if (heroStage && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  const wordmark = document.getElementById("giantWordmark");
+  if (wordmark) {
     let ticking = false;
     window.addEventListener("scroll", () => {
-      if (ticking) return;
+      if (ticking || root.dataset.motion === "off") return;
       ticking = true;
       requestAnimationFrame(() => {
-        const y = Math.min(window.scrollY, 520);
-        heroStage.style.transform = `translateY(${(y * 0.08).toFixed(1)}px)`;
+        const y = Math.min(window.scrollY, 500);
+        wordmark.style.transform = `translateY(${(y * 0.10).toFixed(1)}px)`;
         ticking = false;
       });
     }, { passive: true });
   }
 
-  // 8. Live GitHub Release Sync (gracefully falls back to v2.5.0 offline)
+  // 8. Silent GitHub Release Asset Sync
   fetch("https://api.github.com/repos/wispway/wisp/releases/latest", { headers: { Accept: "application/vnd.github+json" } })
     .then((r) => (r.ok ? r.json() : null))
     .then((rel) => {
-      if (!rel || !rel.tag_name) return;
-      const tag = rel.tag_name.startsWith("v") ? rel.tag_name : `v${rel.tag_name}`;
-      const heroTag = document.getElementById("heroVersionTag");
-      const dlHeading = document.getElementById("dlVersionHeading");
-      if (heroTag) heroTag.textContent = tag;
-      if (dlHeading) dlHeading.textContent = tag;
+      if (!rel) return;
       const assets = Array.isArray(rel.assets) ? rel.assets : [];
       const findUrl = (pred) => assets.find((a) => pred((a.name || "").toLowerCase()))?.browser_download_url;
       const msi = findUrl((n) => n.endsWith(".msi"));
       const zip = findUrl((n) => n.includes("windows") && n.endsWith(".zip"));
       const apk = findUrl((n) => /(?:^|[-_.])(?:arm64(?:-v8a)?|aarch64)\.apk$/.test(n) && !n.includes("debug"));
-      const sha = findUrl((n) => /^sha256sums(?:\.txt)?$/.test(n));
       if (msi) document.getElementById("winMsiLink")?.setAttribute("href", msi);
       if (zip) document.getElementById("winZipLink")?.setAttribute("href", zip);
       if (apk) document.getElementById("androidApkLink")?.setAttribute("href", apk);
-      if (sha) document.getElementById("shaSumsLink")?.setAttribute("href", sha);
     })
     .catch(() => {});
 })();

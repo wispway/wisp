@@ -686,6 +686,250 @@ fun FluidSpeedStream(
 }
 
 /**
+ * Dual-series smooth cubic-Bezier sparkline overlaying Download (accent) and Upload (amber)
+ * cleanly along the bottom contour of the stacked speed panel.
+ */
+@Composable
+fun DesktopDualSparkline(
+    downSamples: List<Long>,
+    upSamples: List<Long>,
+    downColor: Color,
+    upColor: Color,
+    modifier: Modifier = Modifier,
+    height: Dp = 32.dp,
+) {
+    val count = 24
+    val downVals = remember(downSamples) {
+        FloatArray(count) { i ->
+            val idx = downSamples.size - count + i
+            if (idx in downSamples.indices) downSamples[idx].coerceAtLeast(0L).toFloat() else 0f
+        }
+    }
+    val upVals = remember(upSamples) {
+        FloatArray(count) { i ->
+            val idx = upSamples.size - count + i
+            if (idx in upSamples.indices) upSamples[idx].coerceAtLeast(0L).toFloat() else 0f
+        }
+    }
+    val rawPeak = remember(downVals, upVals) {
+        maxOf(downVals.maxOrNull() ?: 0f, upVals.maxOrNull() ?: 0f).coerceAtLeast(0f)
+    }
+    val smoothPeak by animateFloatAsState(
+        targetValue = maxOf(rawPeak, 16f * 1024f) * 1.15f,
+        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+    )
+
+    Canvas(modifier = modifier.fillMaxWidth().height(height)) {
+        val w = size.width
+        val h = size.height
+        val topPad = 4.dp.toPx()
+        val bottomPad = 2.dp.toPx()
+        val usableH = (h - topPad - bottomPad).coerceAtLeast(2f)
+        val baselineY = h - bottomPad
+
+        if (rawPeak <= 0f) {
+            drawLine(
+                color = downColor.copy(alpha = 0.22f),
+                start = Offset(0f, baselineY - 1.dp.toPx()),
+                end = Offset(w, baselineY - 1.dp.toPx()),
+                strokeWidth = 1.4.dp.toPx(),
+                cap = StrokeCap.Round,
+            )
+            return@Canvas
+        }
+
+        val stepX = w / (count - 1).coerceAtLeast(1).toFloat()
+        val ceiling = maxOf(rawPeak, smoothPeak)
+
+        fun buildSmoothPath(values: FloatArray): Path {
+            val smoothed = FloatArray(count) { i ->
+                val prev = values[(i - 1).coerceAtLeast(0)]
+                val cur = values[i]
+                val next = values[(i + 1).coerceAtMost(count - 1)]
+                0.22f * prev + 0.56f * cur + 0.22f * next
+            }
+            val pts = Array(count) { i ->
+                val norm = (smoothed[i] / ceiling).coerceIn(0f, 1f)
+                Offset(i * stepX, baselineY - norm * usableH)
+            }
+            return Path().apply {
+                moveTo(pts[0].x, pts[0].y)
+                for (i in 0 until count - 1) {
+                    val p0 = pts[i]
+                    val p1 = pts[i + 1]
+                    val midX = (p0.x + p1.x) / 2f
+                    cubicTo(midX, p0.y, midX, p1.y, p1.x, p1.y)
+                }
+            }
+        }
+
+        val downStroke = buildSmoothPath(downVals)
+        val downFill = Path().apply {
+            addPath(downStroke)
+            lineTo(w, h)
+            lineTo(0f, h)
+            close()
+        }
+        drawPath(
+            path = downFill,
+            brush = Brush.verticalGradient(
+                colors = listOf(downColor.copy(alpha = 0.20f), downColor.copy(alpha = 0.01f)),
+                startY = topPad,
+                endY = h,
+            ),
+        )
+        drawPath(
+            path = downStroke,
+            color = downColor,
+            style = Stroke(width = 1.85.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+
+        val upStroke = buildSmoothPath(upVals)
+        drawPath(
+            path = upStroke,
+            color = upColor.copy(alpha = 0.88f),
+            style = Stroke(width = 1.55.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+    }
+}
+
+/**
+ * Stacked 2-row Download / Upload speed display with dual-curve bottom sparkline (zero cumulative clutter).
+ */
+@Composable
+fun StackedDualSpeedStream(
+    downLabel: String,
+    downNumber: String,
+    downUnit: String,
+    upLabel: String,
+    upNumber: String,
+    upUnit: String,
+    downSamples: List<Long>,
+    upSamples: List<Long>,
+    downColor: Color,
+    upColor: Color,
+    warmingUp: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalDesktopColors.current
+    val shimmerAlpha = if (warmingUp) {
+        val inf = rememberInfiniteTransition()
+        val a by inf.animateFloat(
+            initialValue = 0.36f,
+            targetValue = 0.82f,
+            animationSpec = infiniteRepeatable(tween(820, easing = LinearEasing), RepeatMode.Reverse),
+        )
+        a
+    } else 0.6f
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(
+            modifier = Modifier.padding(start = 22.dp, end = 22.dp, top = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            StackedSpeedLine(
+                label = downLabel,
+                rateNumber = downNumber,
+                rateUnit = downUnit,
+                accentColor = downColor,
+                warmingUp = warmingUp,
+                shimmerAlpha = shimmerAlpha,
+            )
+            StackedSpeedLine(
+                label = upLabel,
+                rateNumber = upNumber,
+                rateUnit = upUnit,
+                accentColor = upColor,
+                warmingUp = warmingUp,
+                shimmerAlpha = shimmerAlpha,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        if (warmingUp) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(32.dp)
+                    .padding(horizontal = 22.dp, vertical = 14.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(CircleShape)
+                        .background(downColor.copy(alpha = 0.24f * shimmerAlpha)),
+                )
+            }
+        } else {
+            DesktopDualSparkline(
+                downSamples = downSamples,
+                upSamples = upSamples,
+                downColor = downColor,
+                upColor = upColor,
+                height = 32.dp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun StackedSpeedLine(
+    label: String,
+    rateNumber: String,
+    rateUnit: String,
+    accentColor: Color,
+    warmingUp: Boolean,
+    shimmerAlpha: Float,
+) {
+    val c = LocalDesktopColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold),
+            color = accentColor,
+        )
+        AnimatedContent(
+            targetState = warmingUp,
+            transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(140)) },
+        ) { isWarming ->
+            if (isWarming) {
+                Box(
+                    Modifier
+                        .width(68.dp)
+                        .height(16.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(c.track.copy(alpha = shimmerAlpha)),
+                )
+            } else {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        text = rateNumber,
+                        style = WispDesktopType.rate.copy(fontSize = 19.sp),
+                        color = c.ink,
+                        maxLines = 1,
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = rateUnit,
+                        style = WispDesktopType.small,
+                        color = c.mid,
+                        modifier = Modifier.padding(bottom = 2.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
  * Android-aligned Upload / Download live speed card with flush-bottom gradient sparkline,
  * cumulative session total, and calm shimmer warmup state.
  */

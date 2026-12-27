@@ -24,11 +24,20 @@ test('clean Linux builds fetch libbox before Gradle and releases use signed ABI 
 
 test('blocked storage does not break language, copy feedback or multi-ABI downloads', async () => {
   const element = () => ({
-    dataset: {}, classList: { toggle() {} },
+    dataset: {},
+    style: {},
+    classList: { toggle() {}, remove() {}, add() {}, contains() { return false; } },
     addEventListener(event, callback) { this[event] = callback; },
     setAttribute(key, value) { this[key] = value; },
+    getBoundingClientRect() { return { left: 0, top: 0, width: 24, height: 24 }; },
   });
-  const ids = { androidApkLink: element(), shaSumsLink: element(), copyDockerBtn: element(), themeToggle: element() };
+  const ids = {
+    androidApkLink: element(),
+    copyDockerBtn: element(),
+    themeToggle: element(),
+    langMenuBtn: element(),
+    langMenuWrap: element(),
+  };
   const zh = element();
   zh.dataset.lang = 'zh';
   const root = element();
@@ -39,23 +48,38 @@ test('blocked storage does not break language, copy feedback or multi-ABI downlo
     document: {
       documentElement: root,
       getElementById: id => ids[id],
-      querySelectorAll: selector => selector === '.lang-switch button' ? [zh] : [],
+      querySelectorAll: selector => selector === '.lang-opt' ? [zh] : [],
+      addEventListener() {},
     },
     navigator: { language: 'en', userAgent: 'Android', clipboard: { async writeText() {} } },
-    window: { matchMedia: () => ({ matches: false }) },
+    window: {
+      location: { search: '' },
+      matchMedia: () => ({ matches: false }),
+      addEventListener() {},
+      innerWidth: 1440,
+      innerHeight: 900,
+    },
     get localStorage() { throw new Error('storage denied'); },
-    setInterval() {}, setTimeout(fn) { reset = fn; }, IntersectionObserver: class {},
+    URLSearchParams,
+    requestAnimationFrame: () => 0,
+    setInterval() {}, setTimeout(fn) { reset = fn; }, IntersectionObserver: class { observe() {} },
     fetch: async () => ({ ok: true, json: () => ({ tag_name: 'v2.5.0', assets }) }),
   });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(ids.androidApkLink.href, 'https://example.org/Wisp-arm64-v8a.apk');
-  assert.equal(ids.shaSumsLink.href, 'https://example.org/SHA256SUMS.txt');
-  ids.themeToggle.click();
+  ids.themeToggle.click({ clientX: 1400, clientY: 32 });
   assert.equal(root.dataset.theme, 'dark');
   await ids.copyDockerBtn.click();
   assert.equal(ids.copyDockerBtn.textContent, 'Copied');
-  zh.click();
+  zh.click({ stopPropagation() {} });
   reset();
   assert.equal(root.lang, 'zh-CN');
   assert.equal(ids.copyDockerBtn.textContent, '复制');
+});
+
+test('official website maintains zero middle-dot separators and typographic protocol ticker', () => {
+  const html = read('site/index.html');
+  const css = read('site/styles.css');
+  assert.doesNotMatch(html, /·/);
+  assert.match(css, /\.proto-tag\s*\{[\s\S]*border-radius:\s*0/);
 });

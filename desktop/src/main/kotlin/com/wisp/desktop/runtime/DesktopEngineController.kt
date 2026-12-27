@@ -165,7 +165,7 @@ class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaul
 
     suspend fun shutdown() {
         scope.cancel()
-        controller.shutdown()
+        if (::controller.isInitialized) controller.shutdown()
     }
 
     fun shutdownBlocking() = runBlocking { shutdown() }

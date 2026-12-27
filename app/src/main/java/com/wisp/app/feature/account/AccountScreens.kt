@@ -514,7 +514,7 @@ private fun SignedOutAccountScreen(
                 label = "iosAuthTitle",
             ) { reg ->
                 Text(
-                    text = if (reg) "创建 Wisp 账号" else "Wisp 账号",
+                    text = if (reg) "创建账号" else "欢迎回来",
                     style = WispType.title.copy(
                         fontSize = 28.sp,
                         fontWeight = FontWeight.Bold,
@@ -524,23 +524,8 @@ private fun SignedOutAccountScreen(
                     textAlign = TextAlign.Center,
                 )
             }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = serverHost ?: "点击右上角配置自建服务器",
-                style = WispType.caption.copy(fontSize = 14.sp),
-                color = if (serverHost != null) c.mid else c.accent,
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = { openServerSheet() },
-                    )
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
-            )
 
-            Spacer(Modifier.height(30.dp))
+            Spacer(Modifier.height(28.dp))
 
             val fieldSurfaceShape = RoundedCornerShape(14.dp)
             val surfaceBg = if (c.dark) Color(0xFF15171D) else Color.White

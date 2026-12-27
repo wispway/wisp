@@ -8,6 +8,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.animateFloatAsState
@@ -85,6 +86,7 @@ import com.wisp.app.feature.settings.SettingsScreen
 import com.wisp.app.feature.settings.SiteDiagnosisSheet
 import com.wisp.core.model.Node
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private data class NavTab(val label: String, val outline: ImageVector, val solid: ImageVector)
@@ -100,7 +102,8 @@ private val tabs = listOf(
 fun WispApp(graph: AppGraph) {
     val context = LocalContext.current
     val state by graph.controller.state.collectAsStateWithLifecycle()
-    val settings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = AppSettings())
+    val loadedSettings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = null)
+    val settings = loadedSettings ?: AppSettings()
     val index by graph.repository.index.collectAsStateWithLifecycle()
     val config by graph.repository.currentConfig.collectAsStateWithLifecycle()
     val policyState by graph.policyStore.state.collectAsStateWithLifecycle()
@@ -109,6 +112,7 @@ fun WispApp(graph: AppGraph) {
     var proxySection by rememberSaveable { mutableIntStateOf(0) }
     var activitySection by rememberSaveable { mutableIntStateOf(0) }
     var pendingImport by remember { mutableStateOf<ImportKind?>(null) }
+    var welcomeDismissed by rememberSaveable { mutableStateOf(false) }
 
     val profileScope = rememberCoroutineScope()
     val profileBusy = remember { mutableStateOf<String?>(null) }
@@ -546,6 +550,31 @@ fun WispApp(graph: AppGraph) {
             }
 
             SheetHost(sheetStack, sheetController)
+
+            val welcomeKind = if (welcomeDismissed || loadedSettings == null) {
+                null
+            } else {
+                com.wisp.app.feature.account.resolveAppWelcomeKind(loadedSettings?.lastSeenWelcomeVersion)
+            }
+            AnimatedVisibility(
+                visible = welcomeKind != null,
+                enter = fadeIn(tween(220)),
+                exit = fadeOut(tween(260)),
+            ) {
+                val activeKind = welcomeKind
+                if (activeKind != null) {
+                    com.wisp.app.feature.account.WelcomeVeilOverlay(
+                        kind = activeKind,
+                        graph = graph,
+                        onFinish = {
+                            welcomeDismissed = true
+                            profileScope.launch {
+                                graph.settingsStore.setLastSeenWelcomeVersion(com.wisp.app.BuildConfig.VERSION_NAME)
+                            }
+                        },
+                    )
+                }
+            }
 
             val updateState by graph.updateCoordinator.state.collectAsStateWithLifecycle()
             updateState.dialogRelease?.let { release ->

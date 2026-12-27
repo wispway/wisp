@@ -113,6 +113,7 @@ import com.wisp.desktop.ui.components.GitHubBrandVector
 import com.wisp.desktop.ui.components.LocalDesktopToast
 import com.wisp.desktop.ui.components.SlidingSegmentedControl
 import com.wisp.desktop.ui.components.TextActionLink
+import com.wisp.desktop.ui.components.ThirdPartyProviderSlot
 import com.wisp.desktop.ui.components.WispBrandMark
 import com.wisp.desktop.ui.components.WispDesktopSwitch
 import com.wisp.desktop.ui.theme.DesktopFormat
@@ -528,6 +529,7 @@ fun AccountCloudDialog(
     onDismiss: () -> Unit,
 ) {
     val c = LocalDesktopColors.current
+    val s = LocalDesktopStrings.current
     val toast = LocalDesktopToast.current
     val scope = rememberCoroutineScope()
     val session = accountState.session
@@ -539,6 +541,7 @@ fun AccountCloudDialog(
     var password by remember { mutableStateOf("") }
     var inviteCode by remember { mutableStateOf("") }
     var registrationAttempt by remember { mutableStateOf(0) }
+    var authConfig by remember { mutableStateOf<DesktopAuthConfig?>(null) }
     var busy by remember { mutableStateOf(false) }
 
     var showChangePw by remember { mutableStateOf(false) }
@@ -552,12 +555,17 @@ fun AccountCloudDialog(
     if (session != null && !exiting) {
         LaunchedEffect(session.accountId) { graph.cloudService.refreshDevices() }
     }
+    if (session == null && !exiting) {
+        LaunchedEffect(registrationAttempt) {
+            authConfig = graph.cloudService.fetchAuthConfig()
+        }
+    }
     val policy = if (session == null && isRegister && !exiting) {
         registrationPolicy(registrationAttempt) { graph.cloudService.fetchAuthConfig() }
     } else InvitePolicy.Unknown
 
     DesktopModalFrame(
-        title = if (session == null) (if (isRegister) "注册账号" else "账号登录") else "账号",
+        title = if (session == null) (if (isRegister) s.createAccount else s.welcomeBack) else "账号",
         width = 448.dp,
         onDismiss = onDismiss,
         visibilityScope = visibilityScope,
@@ -678,6 +686,21 @@ fun AccountCloudDialog(
                     }
                 },
             )
+
+            val providers = authConfig?.providers.orEmpty().filter { it.label.isNotBlank() && it.authUrl.isNotBlank() }
+            if (providers.isNotEmpty()) {
+                ThirdPartyProviderSlot(
+                    label = s.orContinueWith,
+                    providers = providers,
+                    onSelect = { provider ->
+                        runCatching {
+                            if (Desktop.isDesktopSupported()) {
+                                Desktop.getDesktop().browse(URI(provider.authUrl))
+                            }
+                        }.onFailure { toast.warning("未能打开系统浏览器") }
+                    },
+                )
+            }
         } else {
             // Signed in clean profile header
             Row(
@@ -1587,11 +1610,6 @@ fun SettingsDialog(
                                         val canDirectInstall = DesktopUpdateChecker.canInstall(found)
                                         val prog = updateDownloadProgress
                                         SettingsGroupPanel(title = "v${found.versionName}") {
-                                            Text(
-                                                text = found.releaseNotes.ifBlank { "包含体验优化与稳定性修复" },
-                                                style = WispDesktopType.caption,
-                                                color = c.mid,
-                                            )
                                             if (prog != null) {
                                                 androidx.compose.material3.LinearProgressIndicator(
                                                     progress = { prog.coerceIn(0.02f, 1f) },

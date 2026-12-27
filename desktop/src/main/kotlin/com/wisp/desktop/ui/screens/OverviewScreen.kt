@@ -58,11 +58,11 @@ import com.wisp.desktop.data.EnginePhase
 import com.wisp.desktop.runtime.DesktopAppGraph
 import com.wisp.desktop.runtime.WindowsPrivilege
 import com.wisp.desktop.ui.components.ConnectivityBrandIcon
-import com.wisp.desktop.ui.components.FluidSpeedStream
 import com.wisp.desktop.ui.components.LocalDesktopToast
 import com.wisp.desktop.ui.components.ProxyGroupSemanticIcon
 import com.wisp.desktop.ui.components.SlidingSegmentedControl
 import com.wisp.desktop.ui.components.SoftSurface
+import com.wisp.desktop.ui.components.StackedDualSpeedStream
 import com.wisp.desktop.ui.components.TextActionLink
 import com.wisp.desktop.ui.components.WindowsAppBadge
 import com.wisp.desktop.ui.components.WispBloomSealButton
@@ -325,7 +325,7 @@ fun OverviewScreen(
                     }
                 }
 
-                // Right luminous stage: Borderless Flowing Dual Speed Streams (Running) or Clean 3-Row Info (Idle)
+                // Right luminous stage: Stacked 2-row Download/Upload + Dual Sparkline (zero cumulative clutter)
                 if (runtime.isRunning) {
                     val (upV, upU) = DesktopFormat.rateParts(runtime.upBps)
                     val (downV, downU) = DesktopFormat.rateParts(runtime.downBps)
@@ -333,41 +333,23 @@ fun OverviewScreen(
                     val upSamples = remember(runtime.trafficHistory) { runtime.trafficHistory.map { it.upBps } }
                     val downSamples = remember(runtime.trafficHistory) { runtime.trafficHistory.map { it.downBps } }
 
-                    Row(
+                    StackedDualSpeedStream(
+                        downLabel = "↓ ${s.download}",
+                        downNumber = downV,
+                        downUnit = downU,
+                        upLabel = "↑ ${s.upload}",
+                        upNumber = upV,
+                        upUnit = upU,
+                        downSamples = downSamples,
+                        upSamples = upSamples,
+                        downColor = c.accent,
+                        upColor = c.amber,
+                        warmingUp = warmingUp,
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(0.92f)
                             .fillMaxHeight()
-                            .padding(start = 10.dp),
-                        verticalAlignment = Alignment.Bottom,
-                    ) {
-                        FluidSpeedStream(
-                            label = "↑ 上传",
-                            rateNumber = upV,
-                            rateUnit = upU,
-                            totalText = "累计 ${DesktopFormat.bytes(runtime.totalUploadBytes)}",
-                            samples = upSamples,
-                            accentColor = c.amber,
-                            warmingUp = warmingUp,
-                            modifier = Modifier.weight(1f).fillMaxHeight(),
-                        )
-                        Box(
-                            Modifier
-                                .width(1.dp)
-                                .fillMaxHeight()
-                                .padding(vertical = 18.dp)
-                                .background(c.surfaceBorder),
-                        )
-                        FluidSpeedStream(
-                            label = "↓ 下载",
-                            rateNumber = downV,
-                            rateUnit = downU,
-                            totalText = "累计 ${DesktopFormat.bytes(runtime.totalDownloadBytes)}",
-                            samples = downSamples,
-                            accentColor = c.accent,
-                            warmingUp = warmingUp,
-                            modifier = Modifier.weight(1f).fillMaxHeight(),
-                        )
-                    }
+                            .padding(start = 6.dp),
+                    )
                 } else {
                     val takeover = when {
                         settings.tunEnabled && settings.systemProxy -> "TUN + 系统代理"
