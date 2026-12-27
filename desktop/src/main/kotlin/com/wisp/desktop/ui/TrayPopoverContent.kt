@@ -234,7 +234,7 @@ fun WispTrayPanelContent(
                                 add(if (runtime.isRunning) "运行中" else "已就绪")
                                 if (nodeRegion.isNotBlank()) add(nodeRegion)
                                 if (activeDelay != null) add("${activeDelay} ms")
-                            }.joinToString(" · ")
+                            }.joinToString("  ")
                             Text(
                                 text = runtime.lastError ?: sub,
                                 style = WispDesktopType.small,
@@ -383,8 +383,8 @@ fun WispTrayPanelContent(
                                     )
                                     if (delayMs != null) {
                                         val (lbl, col) = if (delayMs < 0) "超时" to c.quiet else "$delayMs ms" to when {
-                                            delayMs < 120 -> c.success
-                                            delayMs < 260 -> c.amber
+                                            delayMs < 180 -> c.success
+                                            delayMs < 420 -> c.amber
                                             else -> c.red
                                         }
                                         Text(lbl, style = WispDesktopType.small, color = col)

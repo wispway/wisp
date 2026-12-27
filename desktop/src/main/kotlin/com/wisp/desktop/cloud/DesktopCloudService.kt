@@ -47,6 +47,11 @@ data class DesktopSyncOutcome(
 )
 
 @Serializable
+data class DesktopAuthConfig(
+    val requireInvite: Boolean,
+)
+
+@Serializable
 data class DesktopSnapshotItem(
     val id: Long = 0L,
     val revision: Long = 0L,
@@ -180,6 +185,20 @@ class DesktopCloudService(
             state.customServerUrl ?: config.officialBaseUrl
         }
         return DesktopHttp.normalizeServerUrl(endpoint)
+    }
+
+    /**
+     * Fetches the live registration policy (`requireInvite`) from the server so the
+     * client registration form automatically toggles invite code between optional and required.
+     */
+    suspend fun fetchAuthConfig(): DesktopAuthConfig? = withContext(Dispatchers.IO) {
+        val baseUrl = effectiveBaseUrl(accountStore.current()) ?: return@withContext null
+        when (val res = executeRequest("GET", "$baseUrl/v1/auth/config", null, token = null)) {
+            is HttpOutcome.Success -> runCatching {
+                WispJson.json.decodeFromString(DesktopAuthConfig.serializer(), res.body)
+            }.getOrNull()
+            is HttpOutcome.Failure -> null
+        }
     }
 
     suspend fun register(

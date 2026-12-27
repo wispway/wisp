@@ -1,6 +1,5 @@
 package com.wisp.desktop.ui
 
-import com.wisp.desktop.data.TrayStyle
 import java.awt.AWTException
 import java.awt.GraphicsConfiguration
 import java.awt.GraphicsEnvironment
@@ -29,12 +28,11 @@ private fun trayAnchor(event: MouseEvent): TrayAnchor {
 
 /**
  * Lightweight Windows System Tray icon bridge.
- * Delegates all tray UI rendering to Compose (`WispTrayPanelContent` / `WispTrayMenuContent`)
- * so there is zero Swing/AWT Win32 menu mojibake, zero tofu glyphs, and full Light/Dark theme parity.
+ * Strictly separates left-click (show/focus main window) from right-click (open Compose tray panel/menu),
+ * eliminating Win32 Swing mojibake and matching native Windows tray conventions.
  */
 internal class WindowsTrayController(
     private val iconImage: BufferedImage,
-    private val trayStyleProvider: () -> TrayStyle,
     private val onShowMainWindow: () -> Unit,
     private val onToggleTrayUi: (TrayAnchor) -> Unit,
 ) {
@@ -52,6 +50,20 @@ internal class WindowsTrayController(
         }
     }
 
+    internal fun dispatchMouseClick(e: MouseEvent) {
+        // Left-click NEVER opens the tray panel/menu — it always brings up the main window.
+        if (SwingUtilities.isLeftMouseButton(e)) {
+            onShowMainWindow()
+        }
+    }
+
+    internal fun dispatchMouseRelease(e: MouseEvent) {
+        // Windows reports the right button on release; right-click opens the configured tray UI.
+        if (e.isPopupTrigger || SwingUtilities.isRightMouseButton(e)) {
+            onToggleTrayUi(trayAnchor(e))
+        }
+    }
+
     private fun installIcon() {
         val tray = SystemTray.getSystemTray()
         val icon = TrayIcon(iconImage, "Wisp").apply {
@@ -60,22 +72,11 @@ internal class WindowsTrayController(
             addMouseListener(
                 object : MouseAdapter() {
                     override fun mouseClicked(e: MouseEvent) {
-                        if (e.source === trayIcon && SwingUtilities.isLeftMouseButton(e)) {
-                            if (e.clickCount >= 2) {
-                                onShowMainWindow()
-                            } else if (trayStyleProvider() == TrayStyle.PANEL) {
-                                onToggleTrayUi(trayAnchor(e))
-                            } else {
-                                onShowMainWindow()
-                            }
-                        }
+                        if (e.source === trayIcon) dispatchMouseClick(e)
                     }
 
                     override fun mouseReleased(e: MouseEvent) {
-                        // Windows reports the right button on release. Don't also toggle on press.
-                        if (e.source === trayIcon && (e.isPopupTrigger || SwingUtilities.isRightMouseButton(e))) {
-                            onToggleTrayUi(trayAnchor(e))
-                        }
+                        if (e.source === trayIcon) dispatchMouseRelease(e)
                     }
                 },
             )
@@ -86,7 +87,7 @@ internal class WindowsTrayController(
 
     fun updateTooltip(running: Boolean) {
         check(SwingUtilities.isEventDispatchThread())
-        val text = if (running) "Wisp · 运行中" else "Wisp"
+        val text = if (running) "Wisp 运行中" else "Wisp"
         trayIcon?.toolTip = text
     }
 

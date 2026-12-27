@@ -18,6 +18,7 @@ import com.wisp.desktop.data.DesktopSettingsStore
 import com.wisp.desktop.data.EgressInfo
 import com.wisp.desktop.data.EnginePhase
 import com.wisp.desktop.data.TrafficSample
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -46,7 +47,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.WebSocket
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.util.UUID
@@ -107,6 +107,14 @@ class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaul
     fun shutdownBlocking() = runBlocking { shutdown() }
 }
 
+// No sample yet is different from a measured idle connection. The chart pads
+// its own drawing window; do not put synthetic zeroes in the runtime history.
+internal fun DesktopRuntimeState.withTrafficSample(sample: TrafficSample?): DesktopRuntimeState = copy(
+    downBps = sample?.downBps ?: 0L,
+    upBps = sample?.upBps ?: 0L,
+    trafficHistory = if (sample == null) emptyList() else (trafficHistory + sample).takeLast(42),
+)
+
 class DesktopEngineController(
     private val scope: CoroutineScope,
     private val settingsStore: DesktopSettingsStore,
@@ -119,7 +127,7 @@ class DesktopEngineController(
     private val _state = MutableStateFlow(DesktopRuntimeState())
     val state: StateFlow<DesktopRuntimeState> = _state.asStateFlow()
 
-    private var trafficSocket: WebSocket? = null
+    private var trafficJob: Job? = null
     private var pollJob: Job? = null
     private var closed = false
     private var generation = 0L
@@ -198,15 +206,14 @@ class DesktopEngineController(
             check(applied) { "系统代理设置失败" }
             check(processManager.current() === session) { "内核启动后退出" }
             _state.update {
-                it.copy(
+                it.withTrafficSample(null).copy(
                     phase = EnginePhase.RUNNING,
                     startedAtMs = System.currentTimeMillis(),
                     lastError = null,
                     singBoxVersion = session.version.removePrefix("sing-box "),
                     singBoxFound = true,
                     egress = EgressInfo(), probes = DesktopRuntimeState.defaultProbes(),
-                    trafficHistory = List(36) { TrafficSample(0L, 0L) },
-                    downBps = 0, upBps = 0, connections = emptyList(), nodeDelays = emptyMap(),
+                    connections = emptyList(), nodeDelays = emptyMap(),
                     recentHistory = emptyList(), proxyBytes = 0, directBytes = 0, blockedCount = 0,
                     totalDownloadBytes = 0, totalUploadBytes = 0, coreMemoryBytes = 0,
                 )
@@ -462,15 +469,30 @@ class DesktopEngineController(
     }
 
     private fun startObservers(session: RunningCoreSession) {
-        trafficSocket = session.apiClient.openTrafficStream(
-            onSample = { sample ->
-                _state.update { cur ->
-                    if (processManager.current() !== session || !cur.isRunning) return@update cur
-                    val nextHist = (cur.trafficHistory + sample).takeLast(42)
-                    cur.copy(downBps = sample.downBps, upBps = sample.upBps, trafficHistory = nextHist)
+        trafficJob = scope.launch {
+            while (isActive && processManager.current() === session && _state.value.isRunning) {
+                val disconnected = CompletableDeferred<Unit>()
+                fun publish(sample: TrafficSample?) {
+                    _state.update { cur ->
+                        if (isActive && processManager.current() === session && cur.isRunning) {
+                            cur.withTrafficSample(sample)
+                        } else cur
+                    }
                 }
-            },
-        )
+                val socket = session.apiClient.openTrafficStream(
+                    onSample = { publish(it) },
+                    onClosed = { disconnected.complete(Unit) },
+                )
+                try {
+                    disconnected.await()
+                } finally {
+                    socket.cancel()
+                }
+                // Never present a disconnected stream's last rate as live traffic.
+                publish(null)
+                delay(1500L)
+            }
+        }
         pollJob = scope.launch {
             while (isActive && _state.value.isRunning) {
                 val epoch = historyEpoch
@@ -515,8 +537,8 @@ class DesktopEngineController(
     }
 
     private fun stopObservers() {
-        runCatching { trafficSocket?.close(1000, "stopped") }
-        trafficSocket = null
+        trafficJob?.cancel()
+        trafficJob = null
         pollJob?.cancel()
         pollJob = null
     }

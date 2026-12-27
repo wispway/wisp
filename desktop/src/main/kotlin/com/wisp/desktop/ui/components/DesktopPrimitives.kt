@@ -1,5 +1,6 @@
 package com.wisp.desktop.ui.components
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -11,6 +12,9 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,11 +29,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -60,6 +67,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.wisp.desktop.data.TrafficSample
 import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.WispDesktopType
@@ -135,7 +143,7 @@ fun WispBrandMark(
 }
 
 /**
- * Strictly 1-layer soft tonal Liquid-Glass surface with top specular edge bevel.
+ * Strictly 1-layer luminous elevated card on the cool mist canvas with crisp specular edge & soft lift.
  */
 @Composable
 fun SoftSurface(
@@ -148,11 +156,17 @@ fun SoftSurface(
     val shape = RoundedCornerShape(radius)
     Column(
         modifier = modifier
+            .shadow(
+                elevation = if (c.dark) 3.dp else 2.5.dp,
+                shape = shape,
+                ambientColor = Color.Black.copy(alpha = if (c.dark) 0.34f else 0.06f),
+                spotColor = Color.Black.copy(alpha = if (c.dark) 0.34f else 0.06f),
+            )
             .clip(shape)
             .background(c.surface)
             .border(
                 width = 1.dp,
-                brush = Brush.verticalGradient(listOf(c.glassSpecularTop, c.glassSpecularBot)),
+                brush = Brush.verticalGradient(listOf(c.glassSpecularTop, c.surfaceBorder)),
                 shape = shape,
             )
             .padding(padding),
@@ -426,8 +440,331 @@ private fun buildPetalPath(
 }
 
 /**
- * Liquid-silk dual-line traffic waveform with gentle 3-point smoothing and animated ceiling
- * (eliminates harsh sharp spikes on low-volume 1s bursts).
+ * Smooth single-series cubic-Bezier gradient sparkline aligned 1:1 with Android's `SmoothSparkline`.
+ * Renders a serene hairline curve when idle and fluidly scales with animated ceiling on live traffic.
+ */
+@Composable
+fun DesktopSmoothSparkline(
+    samples: List<Long>,
+    color: Color,
+    modifier: Modifier = Modifier,
+    height: Dp = 32.dp,
+) {
+    val count = 24
+    val values = remember(samples) {
+        FloatArray(count) { i ->
+            val idx = samples.size - count + i
+            if (idx in samples.indices) samples[idx].coerceAtLeast(0L).toFloat() else 0f
+        }
+    }
+    val rawPeak = remember(values) { values.maxOrNull()?.coerceAtLeast(0f) ?: 0f }
+    val smoothPeak by animateFloatAsState(
+        targetValue = maxOf(rawPeak, 16f * 1024f) * 1.15f,
+        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+    )
+
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height),
+    ) {
+        val w = size.width
+        val h = size.height
+        val topPad = 4.dp.toPx()
+        val bottomPad = 2.dp.toPx()
+        val usableH = (h - topPad - bottomPad).coerceAtLeast(2f)
+        val baselineY = h - bottomPad
+
+        if (rawPeak <= 0f) {
+            drawLine(
+                color = color.copy(alpha = 0.24f),
+                start = Offset(0f, baselineY - 1.dp.toPx()),
+                end = Offset(w, baselineY - 1.dp.toPx()),
+                strokeWidth = 1.4.dp.toPx(),
+                cap = StrokeCap.Round,
+            )
+            return@Canvas
+        }
+
+        val smoothed = FloatArray(count) { i ->
+            val prev = values[(i - 1).coerceAtLeast(0)]
+            val cur = values[i]
+            val next = values[(i + 1).coerceAtMost(count - 1)]
+            0.22f * prev + 0.56f * cur + 0.22f * next
+        }
+
+        val stepX = w / (count - 1).coerceAtLeast(1).toFloat()
+        // An upward jump can outrun the tween. Keep distinct high samples
+        // distinct instead of clipping them all to the top of the chart.
+        val ceiling = maxOf(rawPeak, smoothPeak)
+        val pts = Array(count) { i ->
+            val norm = (smoothed[i] / ceiling).coerceIn(0f, 1f)
+            Offset(i * stepX, baselineY - norm * usableH)
+        }
+
+        val strokePath = Path().apply {
+            moveTo(pts[0].x, pts[0].y)
+            for (i in 0 until count - 1) {
+                val p0 = pts[i]
+                val p1 = pts[i + 1]
+                val midX = (p0.x + p1.x) / 2f
+                cubicTo(midX, p0.y, midX, p1.y, p1.x, p1.y)
+            }
+        }
+
+        val fillPath = Path().apply {
+            addPath(strokePath)
+            lineTo(w, h)
+            lineTo(0f, h)
+            close()
+        }
+
+        drawPath(
+            path = fillPath,
+            brush = Brush.verticalGradient(
+                colors = listOf(color.copy(alpha = 0.24f), color.copy(alpha = 0.02f)),
+                startY = topPad,
+                endY = h,
+            ),
+        )
+        drawPath(
+            path = strokePath,
+            color = color,
+            style = Stroke(
+                width = 1.8.dp.toPx(),
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+            ),
+        )
+    }
+}
+
+/**
+ * Borderless flowing upload/download stream designed for the luminous right half of the Fluid-Horizon Hero.
+ * Zero nested card box; gradient sparkline glides cleanly along the bottom contour.
+ */
+@Composable
+fun FluidSpeedStream(
+    label: String,
+    rateNumber: String,
+    rateUnit: String,
+    totalText: String,
+    samples: List<Long>,
+    accentColor: Color,
+    warmingUp: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalDesktopColors.current
+    val shimmerAlpha = if (warmingUp) {
+        val inf = rememberInfiniteTransition()
+        val a by inf.animateFloat(
+            initialValue = 0.36f,
+            targetValue = 0.82f,
+            animationSpec = infiniteRepeatable(tween(820, easing = LinearEasing), RepeatMode.Reverse),
+        )
+        a
+    } else 0.6f
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = label,
+                    style = WispDesktopType.small.copy(fontWeight = FontWeight.SemiBold),
+                    color = accentColor,
+                )
+                Text(
+                    text = totalText,
+                    style = WispDesktopType.small,
+                    color = c.quiet,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.height(5.dp))
+            AnimatedContent(
+                targetState = warmingUp,
+                transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(140)) },
+            ) { isWarming ->
+                if (isWarming) {
+                    Box(Modifier.height(28.dp).fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+                        Box(
+                            Modifier
+                                .width(72.dp)
+                                .height(15.dp)
+                                .clip(RoundedCornerShape(7.5.dp))
+                                .background(c.track.copy(alpha = shimmerAlpha)),
+                        )
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            text = rateNumber,
+                            style = WispDesktopType.rate.copy(fontSize = 21.sp),
+                            color = c.ink,
+                            maxLines = 1,
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = rateUnit,
+                            style = WispDesktopType.small,
+                            color = c.mid,
+                            modifier = Modifier.padding(bottom = 2.5.dp),
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        if (warmingUp) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(36.dp)
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(CircleShape)
+                        .background(accentColor.copy(alpha = 0.25f * shimmerAlpha)),
+                )
+            }
+        } else {
+            DesktopSmoothSparkline(
+                samples = samples,
+                color = accentColor,
+                height = 36.dp,
+            )
+        }
+    }
+}
+
+/**
+ * Android-aligned Upload / Download live speed card with flush-bottom gradient sparkline,
+ * cumulative session total, and calm shimmer warmup state.
+ */
+@Composable
+fun DesktopSpeedSparkTile(
+    label: String,
+    rateNumber: String,
+    rateUnit: String,
+    totalText: String,
+    samples: List<Long>,
+    accentColor: Color,
+    warmingUp: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalDesktopColors.current
+    val shape = RoundedCornerShape(14.dp)
+    val shimmerAlpha = if (warmingUp) {
+        val inf = rememberInfiniteTransition()
+        val a by inf.animateFloat(
+            initialValue = 0.36f,
+            targetValue = 0.82f,
+            animationSpec = infiniteRepeatable(tween(820, easing = LinearEasing), RepeatMode.Reverse),
+        )
+        a
+    } else 0.6f
+
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(c.glassTileBg)
+            .border(
+                width = 0.85.dp,
+                brush = Brush.verticalGradient(listOf(c.glassSpecularTop, c.glassSpecularBot)),
+                shape = shape,
+            )
+            .padding(top = 10.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp)) {
+            Text(
+                text = label,
+                style = WispDesktopType.small.copy(fontWeight = FontWeight.SemiBold),
+                color = accentColor,
+            )
+            Spacer(Modifier.height(3.dp))
+            AnimatedContent(
+                targetState = warmingUp,
+                transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(140)) },
+            ) { isWarming ->
+                if (isWarming) {
+                    Box(Modifier.height(24.dp).fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+                        Box(
+                            Modifier
+                                .width(64.dp)
+                                .height(14.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(c.track.copy(alpha = shimmerAlpha)),
+                        )
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            text = rateNumber,
+                            style = WispDesktopType.rate,
+                            color = c.ink,
+                            maxLines = 1,
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            text = rateUnit,
+                            style = WispDesktopType.small,
+                            color = c.mid,
+                            modifier = Modifier.padding(bottom = 2.dp),
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = totalText,
+                style = WispDesktopType.small,
+                color = c.quiet,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        if (warmingUp) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(32.dp)
+                    .padding(horizontal = 12.dp, vertical = 14.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(CircleShape)
+                        .background(accentColor.copy(alpha = 0.25f * shimmerAlpha)),
+                )
+            }
+        } else {
+            DesktopSmoothSparkline(
+                samples = samples,
+                color = accentColor,
+                height = 32.dp,
+            )
+        }
+    }
+}
+
+/**
+ * Liquid-silk dual-line traffic waveform (retained for compatibility).
  */
 @Composable
 fun TrafficSparkline(
@@ -570,7 +907,7 @@ fun DesktopTextField(
     Row(
         modifier = modifier
             .clip(shape)
-            .background(c.surface)
+            .background(c.surfaceSubtle)
             .border(1.dp, c.surfaceBorder, shape)
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,

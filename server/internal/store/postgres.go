@@ -118,10 +118,23 @@ func (s *PostgresStore) RegisterUser(ctx context.Context, params RegisterUserPar
 
 	var usedInvite *string
 	code := strings.ToUpper(strings.TrimSpace(params.InviteCode))
-	if params.RequireInvite || code != "" {
-		if code == "" {
+	if code == "" {
+		// The handler's early check predates password processing. Serialize the
+		// final decision with policy writes, including the *first* INSERT when
+		// there is no row to lock yet. Readers can still register concurrently.
+		if _, err := tx.Exec(ctx, `LOCK TABLE server_settings IN SHARE MODE`); err != nil {
+			return model.User{}, err
+		}
+		var required bool
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(
+			(SELECT require_invite FROM server_settings WHERE id = 1), $1
+		)`, params.RequireInvite).Scan(&required); err != nil {
+			return model.User{}, err
+		}
+		if required {
 			return model.User{}, ErrInvalidInvite
 		}
+	} else {
 		var maxUses, usedCount int
 		var revoked bool
 		var expiresAt *time.Time
@@ -831,6 +844,44 @@ func (s *PostgresStore) GetAdminStats(ctx context.Context) (model.AdminStats, er
 			(SELECT COUNT(*) FROM sync_states WHERE revision > 0)
 	`).Scan(&st.TotalUsers, &st.ActiveUsers, &st.ActiveDevices, &st.ActiveInviteCodes, &st.SyncedAccounts)
 	return st, err
+}
+
+func (s *PostgresStore) GetServerSettings(ctx context.Context, defaultRequireInvite bool) (model.ServerSettings, error) {
+	var requireInvite bool
+	var updatedAt time.Time
+	err := s.pool.QueryRow(ctx, `
+		SELECT require_invite, updated_at
+		FROM server_settings WHERE id = 1
+	`).Scan(&requireInvite, &updatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return model.ServerSettings{RequireInvite: defaultRequireInvite}, nil
+	}
+	if err != nil {
+		return model.ServerSettings{}, err
+	}
+	return model.ServerSettings{
+		RequireInvite: requireInvite,
+		UpdatedAt:     &updatedAt,
+	}, nil
+}
+
+func (s *PostgresStore) UpdateServerSettings(ctx context.Context, requireInvite bool, now time.Time) (model.ServerSettings, error) {
+	var t time.Time
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO server_settings (id, require_invite, updated_at)
+		VALUES (1, $1, $2)
+		ON CONFLICT (id) DO UPDATE SET
+			require_invite = EXCLUDED.require_invite,
+			updated_at = EXCLUDED.updated_at
+		RETURNING updated_at
+	`, requireInvite, now.UTC()).Scan(&t)
+	if err != nil {
+		return model.ServerSettings{}, err
+	}
+	return model.ServerSettings{
+		RequireInvite: requireInvite,
+		UpdatedAt:     &t,
+	}, nil
 }
 
 func (s *PostgresStore) AppendAuditLog(ctx context.Context, entry model.AuditLog) error {

@@ -44,6 +44,7 @@ import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
 class DesktopCoreAndSyncTest {
@@ -84,6 +85,7 @@ class DesktopCoreAndSyncTest {
                 val items = checkNotNull(client.fetchConnections()).connections
                 assertEquals(listOf("app.exe", "browser.exe", "tool", "未知进程"), items.map { it.process })
                 val first = items.first()
+                assertEquals("C:\\Programs\\app.exe", first.processPath)
                 assertEquals("pcx:1", first.outbound)
                 assertEquals(listOf("Tokyo", "Landing", "Original"), first.displayChains)
                 assertEquals("process_name=app.exe", first.rulePayload)
@@ -398,6 +400,36 @@ class DesktopCoreAndSyncTest {
         assertFalse(DesktopCloudService.validNewPassword("short"))
         assertTrue(DesktopCloudService.validNewPassword("a".repeat(128)))
         assertFalse(DesktopCloudService.validNewPassword("汉".repeat(43)))
+    }
+
+    @Test
+    fun fetchAuthConfigReflectsServerInvitePolicyDynamically() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-auth-cfg").toFile()
+        val response = AtomicReference("""{"requireInvite":true}""")
+        val server = LoopbackServer { method, path, _, _ ->
+            if (method == "GET" && path == "/v1/auth/config") {
+                200 to response.get()
+            } else {
+                404 to "{}"
+            }
+        }
+        try {
+            val paths = DesktopPaths(dir)
+            val acc = DesktopAccountStore(paths).apply { initialize() }
+            val pol = DesktopPolicyStore(paths).apply { initialize() }
+            assertTrue(acc.setCustomServerUrl(server.baseUrl))
+            val svc = DesktopCloudService(acc, pol)
+            assertEquals(true, svc.fetchAuthConfig()?.requireInvite)
+            response.set("""{"requireInvite":false}""")
+            assertEquals(false, svc.fetchAuthConfig()?.requireInvite)
+            response.set("{}")
+            assertNull(svc.fetchAuthConfig())
+            val invalid = svc.register("test@example.com", "汉".repeat(43))
+            assertEquals("密码长度需为 8 至 128 字节", (invalid as DesktopCloudResult.Error).message)
+        } finally {
+            server.close()
+            dir.deleteRecursively()
+        }
     }
 
     @Test

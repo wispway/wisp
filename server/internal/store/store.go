@@ -23,7 +23,7 @@ var (
 type RegisterUserParams struct {
 	User          model.User
 	InviteCode    string
-	RequireInvite bool
+	RequireInvite bool // Fallback only until the first persisted policy update.
 	InitialDevice model.Device
 	RefreshToken  model.RefreshToken
 	Now           time.Time
@@ -94,6 +94,8 @@ type Store interface {
 	ListUsers(ctx context.Context, query string, limit, offset int) ([]model.User, error)
 	UpdateUser(ctx context.Context, userID string, patch UserPatch, now time.Time) (model.User, error)
 	GetAdminStats(ctx context.Context) (model.AdminStats, error)
+	GetServerSettings(ctx context.Context, defaultRequireInvite bool) (model.ServerSettings, error)
+	UpdateServerSettings(ctx context.Context, requireInvite bool, now time.Time) (model.ServerSettings, error)
 
 	// Audit Logs
 	AppendAuditLog(ctx context.Context, entry model.AuditLog) error

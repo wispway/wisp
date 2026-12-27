@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Wisp 管理后台</title>
+  <link rel="icon" type="image/svg+xml" href="/admin/assets/logo.svg" />
+  <link rel="stylesheet" href="/admin/assets/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-root">
+    <!-- Login View -->
+    <main id="login-view" class="login-stage hidden">
+      <section class="login-card">
+        <div class="login-brand">
+          <img src="/admin/assets/logo.svg" alt="Wisp" class="brand-img lg" />
+          <div>
+            <h1>Wisp 管理后台</h1>
+            <p class="muted">自建云同步与客户端分发控制面</p>
+          </div>
+        </div>
+        <form id="login-form" class="form-stack" autocomplete="on">
+          <label class="field">
+            <span>管理员邮箱或用户名</span>
+            <input id="login-identifier" type="text" required autocomplete="username" placeholder="admin@example.com" />
+          </label>
+          <label class="field">
+            <span>密码</span>
+            <input id="login-password" type="password" required autocomplete="current-password" placeholder="输入管理员密码" />
+          </label>
+          <button id="login-submit" type="submit" class="btn btn-primary btn-full">登录控制台</button>
+        </form>
+      </section>
+    </main>
+
+    <!-- Authenticated Console Shell -->
+    <div id="shell-view" class="shell hidden">
+      <aside class="sidebar">
+        <div class="sidebar-brand">
+          <img src="/admin/assets/logo.svg" alt="Wisp" class="brand-img" />
+          <div class="brand-text">
+            <span class="brand-name">Wisp</span>
+            <span class="brand-sub">Admin</span>
+          </div>
+        </div>
+
+        <nav id="sidebar-nav" class="nav-list" aria-label="主导航">
+          <button type="button" class="nav-item active" data-tab="overview">
+            <span class="nav-dot"></span><span>系统概览</span>
+          </button>
+          <button type="button" class="nav-item" data-tab="invites">
+            <span class="nav-dot"></span><span>邀请码</span>
+          </button>
+          <button type="button" class="nav-item" data-tab="users">
+            <span class="nav-dot"></span><span>用户与设备</span>
+          </button>
+          <button type="button" class="nav-item" data-tab="releases">
+            <span class="nav-dot"></span><span>版本与策略分发</span>
+          </button>
+          <button type="button" class="nav-item" data-tab="audit">
+            <span class="nav-dot"></span><span>审计日志</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-spacer"></div>
+
+        <div class="account-box">
+          <div id="admin-avatar" class="avatar">A</div>
+          <div class="account-meta">
+            <div id="admin-name" class="account-name">Admin</div>
+            <div id="admin-email" class="account-sub muted"></div>
+          </div>
+          <button id="btn-logout" type="button" class="icon-btn" title="退出登录" aria-label="退出登录">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
+              <polyline points="16 17 21 12 16 7"/>
+              <line x1="21" y1="12" x2="9" y2="12"/>
+            </svg>
+          </button>
+        </div>
+      </aside>
+
+      <section class="workspace">
+        <header class="topbar">
+          <h2 id="page-title" class="page-title">系统概览</h2>
+          <div class="topbar-actions">
+            <span id="health-indicator" class="health-badge">
+              <span class="status-dot"></span><span id="health-text">检查中</span>
+            </span>
+            <button id="btn-refresh" type="button" class="btn btn-soft">刷新</button>
+            <button id="btn-theme" type="button" class="icon-btn" title="切换浅色/深色模式" aria-label="切换主题">
+              <svg id="icon-theme" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+              </svg>
+            </button>
+          </div>
+        </header>
+
+        <div class="workspace-body">
+          <!-- Tab: Overview -->
+          <section id="tab-overview" class="tab-panel">
+            <div class="kpi-grid">
+              <article class="surface kpi-card">
+                <span class="kpi-label">注册用户</span>
+                <strong id="stat-total-users" class="kpi-val tnum">—</strong>
+                <span id="stat-active-users" class="kpi-sub muted">正常 —</span>
+              </article>
+              <article class="surface kpi-card">
+                <span class="kpi-label">活跃设备</span>
+                <strong id="stat-devices" class="kpi-val tnum">—</strong>
+                <span class="kpi-sub muted">当前已授权终端</span>
+              </article>
+              <article class="surface kpi-card">
+                <span class="kpi-label">有效邀请码</span>
+                <strong id="stat-invites" class="kpi-val tnum">—</strong>
+                <span class="kpi-sub muted">未过期且可用</span>
+              </article>
+              <article class="surface kpi-card">
+                <span class="kpi-label">云同步账号</span>
+                <strong id="stat-synced" class="kpi-val tnum">—</strong>
+                <span class="kpi-sub muted">已有云端快照</span>
+              </article>
+            </div>
+
+            <div class="split-2">
+              <article class="surface">
+                <div class="section-head">
+                  <h3>最近审计事件</h3>
+                  <button type="button" class="link-btn" data-jump="audit">查看全部 ›</button>
+                </div>
+                <div id="overview-audit-list" class="list-stack"></div>
+              </article>
+              <article class="surface">
+                <div class="section-head">
+                  <h3>最新发布通道</h3>
+                  <button type="button" class="link-btn" data-jump="releases">管理发布 ›</button>
+                </div>
+                <div id="overview-releases-list" class="list-stack"></div>
+              </article>
+            </div>
+          </section>
+
+          <!-- Tab: Invites -->
+          <section id="tab-invites" class="tab-panel hidden">
+            <div class="split-aside">
+              <article class="surface">
+                <div class="section-head">
+                  <div class="segmented" id="invite-filter">
+                    <button type="button" class="seg-btn active" data-filter="all">全部</button>
+                    <button type="button" class="seg-btn" data-filter="active">可用</button>
+                    <button type="button" class="seg-btn" data-filter="used">已用尽</button>
+                    <button type="button" class="seg-btn" data-filter="expired">已过期</button>
+                    <button type="button" class="seg-btn" data-filter="revoked">已撤销</button>
+                  </div>
+                  <button id="btn-copy-active-invites" type="button" class="btn btn-soft">复制本页可用码</button>
+                </div>
+                <p class="small muted">仅显示最近 200 条邀请码</p>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>邀请码</th>
+                        <th>使用次数</th>
+                        <th>过期时间</th>
+                        <th>备注</th>
+                        <th>状态</th>
+                        <th class="align-right">操作</th>
+                      </tr>
+                    </thead>
+                    <tbody id="invites-tbody"></tbody>
+                  </table>
+                </div>
+              </article>
+
+              <div class="stack-col">
+                <article class="surface side-panel">
+                  <div class="section-head">
+                    <h3>注册策略</h3>
+                    <span id="reg-policy-tag" class="tag">读取中</span>
+                  </div>
+                  <label class="switch-row">
+                    <span>
+                      <strong>强制邀请码注册</strong>
+                      <small id="reg-policy-desc" class="muted">关闭后允许公开注册，客户端邀请码变为选填</small>
+                    </span>
+                    <input id="reg-require-invite" type="checkbox" class="switch-input" disabled />
+                  </label>
+                </article>
+
+                <article class="surface side-panel">
+                  <h3>生成邀请码</h3>
+                  <form id="invite-create-form" class="form-stack">
+                    <label class="field">
+                      <span>生成数量（1–50）</span>
+                      <input id="inv-count" type="number" min="1" max="50" value="5" required />
+                    </label>
+                    <label class="field">
+                      <span>单码最大使用次数</span>
+                      <input id="inv-max-uses" type="number" min="1" max="10000" value="1" required />
+                    </label>
+                    <label class="field">
+                      <span>有效期（小时，留空为永不过期）</span>
+                      <input id="inv-expires" type="number" min="1" max="43800" placeholder="例如 168（7天）" />
+                    </label>
+                    <label class="field">
+                      <span>备注（选填）</span>
+                      <input id="inv-note" type="text" maxlength="200" placeholder="例如 内测批次" />
+                    </label>
+                    <button id="inv-submit" type="submit" class="btn btn-primary btn-full">立即生成</button>
+                  </form>
+                  <div id="inv-created-box" class="created-box hidden">
+                    <div class="section-head">
+                      <span class="small muted">新生成的邀请码</span>
+                      <button id="btn-copy-new-invites" type="button" class="link-btn">全部复制</button>
+                    </div>
+                    <pre id="inv-created-codes" class="mono code-block"></pre>
+                  </div>
+                </article>
+              </div>
+            </div>
+          </section>
+
+          <!-- Tab: Users -->
+          <section id="tab-users" class="tab-panel hidden">
+            <div class="split-aside">
+              <article class="surface">
+                <div class="section-head">
+                  <form id="user-search-form" class="inline-form">
+                    <input id="user-search-input" type="search" placeholder="搜索邮箱或用户名" />
+                    <button type="submit" class="btn btn-soft">搜索</button>
+                  </form>
+                  <span id="users-count" class="small muted"></span>
+                </div>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>用户</th>
+                        <th>角色</th>
+                        <th>状态</th>
+                        <th>邀请来源</th>
+                        <th>注册时间</th>
+                      </tr>
+                    </thead>
+                    <tbody id="users-tbody"></tbody>
+                  </table>
+                </div>
+              </article>
+
+              <article class="surface side-panel" id="user-detail-panel">
+                <div id="user-detail-empty" class="empty-state">点击左侧用户查看详情与设备</div>
+                <div id="user-detail-content" class="hidden form-stack">
+                  <div class="detail-head">
+                    <div>
+                      <h3 id="ud-username">—</h3>
+                      <p id="ud-email" class="small muted">—</p>
+                    </div>
+                    <span id="ud-role-tag" class="tag">user</span>
+                  </div>
+
+                  <div class="kv-list">
+                    <div class="kv-row"><span class="muted">账号 ID</span><span id="ud-id" class="mono small"></span></div>
+                    <div class="kv-row"><span class="muted">状态</span><span id="ud-status"></span></div>
+                    <div class="kv-row"><span class="muted">创建时间</span><span id="ud-created" class="tnum small"></span></div>
+                  </div>
+
+                  <div class="action-grid">
+                    <button id="btn-ud-toggle-disable" type="button" class="btn btn-soft">停用账号</button>
+                    <button id="btn-ud-toggle-role" type="button" class="btn btn-soft">设为管理员</button>
+                  </div>
+
+                  <form id="ud-reset-pw-form" class="form-stack">
+                    <label class="field">
+                      <span>重置密码（8–128 字节，重置后旧会话自动失效）</span>
+                      <input id="ud-new-password" type="password" autocomplete="new-password" placeholder="输入新密码" required />
+                    </label>
+                    <button type="submit" class="btn btn-soft btn-full">确认重置密码</button>
+                  </form>
+
+                  <div class="devices-block">
+                    <div class="section-head">
+                      <span class="small muted">已授权设备</span>
+                      <span id="ud-device-count" class="small muted">0</span>
+                    </div>
+                    <div id="ud-devices-list" class="list-stack"></div>
+                  </div>
+                </div>
+              </article>
+            </div>
+          </section>
+
+          <!-- Tab: Releases & Policy Data -->
+          <section id="tab-releases" class="tab-panel hidden">
+            <div class="split-aside">
+              <div class="stack-col">
+                <article class="surface">
+                  <div class="section-head">
+                    <div class="segmented" id="release-platform-filter">
+                      <button type="button" class="seg-btn active" data-platform="">全部平台</button>
+                      <button type="button" class="seg-btn" data-platform="android">Android</button>
+                      <button type="button" class="seg-btn" data-platform="windows">Windows</button>
+                      <button type="button" class="seg-btn" data-platform="macos">macOS</button>
+                      <button type="button" class="seg-btn" data-platform="ios">iOS</button>
+                    </div>
+                  </div>
+                  <div id="releases-list" class="list-stack"></div>
+                </article>
+
+                <article class="surface">
+                  <div class="section-head">
+                    <h3>当前策略数据包</h3>
+                    <span id="policy-latest-ver" class="tag">未发布</span>
+                  </div>
+                  <div id="policy-latest-body" class="kv-list"></div>
+                </article>
+              </div>
+
+              <div class="stack-col side-panel-col">
+                <article class="surface side-panel">
+                  <h3>发布客户端版本</h3>
+                  <p class="small muted">保存同平台同版本号的记录将替换原有说明和全部安装包。</p>
+                  <form id="release-form" class="form-stack">
+                    <div class="row-2">
+                      <label class="field">
+                        <span>平台</span>
+                        <select id="rel-platform">
+                          <option value="android">Android</option>
+                          <option value="windows">Windows</option>
+                          <option value="macos">macOS</option>
+                          <option value="ios">iOS</option>
+                        </select>
+                      </label>
+                      <label class="field">
+                        <span>版本代码</span>
+                        <input id="rel-code" type="number" min="1" max="2147483647" placeholder="20300" required />
+                      </label>
+                    </div>
+                    <label class="field">
+                      <span>版本号</span>
+                      <input id="rel-name" type="text" placeholder="2.3.0" required />
+                    </label>
+                    <label class="field">
+                      <span>安装包文件名</span>
+                      <input id="rel-asset-name" type="text" placeholder="Wisp-v2.3.0-arm64.apk" required />
+                    </label>
+                    <div class="row-2">
+                      <label class="field">
+                        <span>架构 ABI（选填）</span>
+                        <input id="rel-asset-abi" type="text" placeholder="arm64-v8a / x64" />
+                      </label>
+                      <label class="field">
+                        <span>体积（字节）</span>
+                        <input id="rel-asset-size" type="number" min="0" max="9007199254740991" value="0" />
+                      </label>
+                    </div>
+                    <label class="field">
+                      <span>HTTPS 下载地址</span>
+                      <input id="rel-asset-url" type="url" placeholder="https://github.com/.../Wisp.apk" required />
+                    </label>
+                    <label class="field">
+                      <span>SHA-256（64 位十六进制）</span>
+                      <input id="rel-asset-sha" type="text" pattern="[0-9a-fA-F]{64}" maxlength="64" class="mono" placeholder="64 位小写 hex" required />
+                    </label>
+                    <label class="field">
+                      <span>更新说明</span>
+                      <textarea id="rel-notes" rows="3" placeholder="面向用户的更新要点"></textarea>
+                    </label>
+                    <label class="check-row">
+                      <input id="rel-published" type="checkbox" checked />
+                      <span>立即对外发布</span>
+                    </label>
+                    <button type="submit" class="btn btn-primary btn-full">保存版本记录</button>
+                  </form>
+                </article>
+
+                <article class="surface side-panel">
+                  <h3>发布策略数据包</h3>
+                  <form id="policy-form" class="form-stack">
+                    <label class="field">
+                      <span>数据包版本</span>
+                      <input id="pol-ver" type="text" placeholder="2026.12.27" required />
+                    </label>
+                    <label class="field">
+                      <span>HTTPS 下载地址</span>
+                      <input id="pol-url" type="url" placeholder="https://.../policy-bundle.json" required />
+                    </label>
+                    <label class="field">
+                      <span>SHA-256（64 位十六进制）</span>
+                      <input id="pol-sha" type="text" pattern="[0-9a-fA-F]{64}" maxlength="64" class="mono" placeholder="64 位小写 hex" required />
+                    </label>
+                    <label class="field">
+                      <span>说明（选填）</span>
+                      <input id="pol-notes" type="text" placeholder="规则集更新摘要" />
+                    </label>
+                    <button type="submit" class="btn btn-soft btn-full">发布策略包</button>
+                  </form>
+                </article>
+              </div>
+            </div>
+          </section>
+
+          <!-- Tab: Audit Logs -->
+          <section id="tab-audit" class="tab-panel hidden">
+            <article class="surface">
+              <div class="section-head">
+                <form id="audit-filter-form" class="inline-form">
+                  <input id="audit-action-input" type="text" placeholder="按动作筛选，如 admin.invite.create" />
+                  <button type="submit" class="btn btn-soft">筛选</button>
+                </form>
+                <span id="audit-count" class="small muted"></span>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>时间</th>
+                      <th>事件</th>
+                      <th>操作者</th>
+                      <th>目标</th>
+                      <th>来源 IP</th>
+                      <th>详情</th>
+                    </tr>
+                  </thead>
+                  <tbody id="audit-tbody"></tbody>
+                </table>
+              </div>
+            </article>
+          </section>
+        </div>
+      </section>
+    </div>
+
+    <!-- Global Bottom-Right Toast Stack -->
+    <div id="toast-host" class="toast-host" aria-live="polite"></div>
+  </div>
+
+  <script src="/admin/assets/app.js" defer></script>
+</body>
+</html>

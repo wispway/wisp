@@ -1,20 +1,42 @@
 package com.wisp.desktop
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerButton
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.WindowScope
+import com.wisp.desktop.cloud.DesktopAuthConfig
+import com.wisp.desktop.data.DesktopProfileState
+import com.wisp.desktop.data.DesktopRuntimeState
+import com.wisp.desktop.data.DesktopSettings
+import com.wisp.desktop.data.LiveConnection
 import com.wisp.desktop.data.DesktopPaths
 import com.wisp.desktop.runtime.DesktopAppGraph
+import com.wisp.desktop.ui.components.DesktopSmoothSparkline
+import com.wisp.desktop.ui.components.DesktopSpeedSparkTile
 import com.wisp.desktop.ui.components.DesktopToastController
+import com.wisp.desktop.ui.components.FluidSpeedStream
 import com.wisp.desktop.ui.components.LocalDesktopToast
 import com.wisp.desktop.ui.components.WispBloomSealButton
+import com.wisp.desktop.ui.dialogs.DesktopModalFrame
+import com.wisp.desktop.ui.dialogs.InvitePolicy
+import com.wisp.desktop.ui.dialogs.registrationPolicy
+import com.wisp.desktop.ui.screens.OverviewScreen
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
+import org.jetbrains.skia.Bitmap
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -56,6 +78,151 @@ class DesktopInteractionTest {
             assertFalse(scene.hasInvalidations())
         } finally {
             scene.close()
+        }
+    }
+
+    @Test fun speedTileShimmerStopsAfterFirstSampleEvenWhenIdle() {
+        val history = mutableStateOf(emptyList<Long>())
+        val scene = ImageComposeScene(166, 128) {
+            DesktopSpeedSparkTile("↑ 上传", "0", "B/s", "累计 0 B", history.value, Color.Blue, history.value.isEmpty())
+        }
+        try {
+            repeat(3) { scene.render(it * 100_000_000L).close() }
+            assertTrue(scene.hasInvalidations())
+            history.value = listOf(0L)
+            repeat(8) { scene.render((it + 1) * 500_000_000L).close() }
+            assertFalse(scene.hasInvalidations())
+        } finally {
+            scene.close()
+        }
+    }
+
+    @Test fun fluidSpeedStreamStopsShimmerAfterFirstSample() {
+        val history = mutableStateOf(emptyList<Long>())
+        val scene = ImageComposeScene(220, 124) {
+            FluidSpeedStream("↓ 下载", "0", "B/s", "累计 0 B", history.value, Color.Blue, history.value.isEmpty())
+        }
+        try {
+            repeat(3) { scene.render(it * 100_000_000L).close() }
+            assertTrue(scene.hasInvalidations())
+            history.value = listOf(0L)
+            repeat(8) { scene.render((it + 1) * 500_000_000L).close() }
+            assertFalse(scene.hasInvalidations())
+        } finally {
+            scene.close()
+        }
+    }
+
+    @Test fun sparklineDoesNotClipBothPlateausDuringAnUpwardScaleTransition() {
+        val history = mutableStateOf(listOf(1L))
+        val scene = ImageComposeScene(230, 32) { DesktopSmoothSparkline(history.value, Color.Blue) }
+        try {
+            scene.render(0L).close()
+            history.value = List(12) { 500_000L } + List(12) { 1_000_000L }
+            scene.render(100_000_000L).use { image ->
+                Bitmap.makeFromImage(image).use { pixels ->
+                    // The half-height plateau must not touch the 4px top padding.
+                    assertEquals(0, pixels.getColor(50, 4) ushr 24)
+                    assertTrue(pixels.getColor(50, 17) ushr 24 > 100)
+                    assertTrue(pixels.getColor(180, 4) ushr 24 > 100)
+                }
+            }
+        } finally {
+            scene.close()
+        }
+    }
+
+    @Test fun closingModalBlocksInputUntilDisposed() {
+        val visible = mutableStateOf(true)
+        var clicks = 0
+        val scene = ImageComposeScene(500, 400) {
+            AnimatedVisibility(visible.value, exit = fadeOut()) {
+                DesktopModalFrame("Test", onDismiss = { visible.value = false }, visibilityScope = this) {
+                    Box(Modifier.fillMaxWidth().height(100.dp).clickable { clicks++ })
+                }
+            }
+        }
+        try {
+            repeat(4) { scene.render(it * 100_000_000L).close() }
+            scene.click(250f, 220f)
+            assertEquals(1, clicks)
+            visible.value = false
+            scene.render(400_000_000L).close()
+            scene.render(430_000_000L).close()
+            scene.click(250f, 220f)
+            assertEquals(1, clicks)
+        } finally {
+            scene.close()
+        }
+    }
+
+    @Test fun registrationRefreshesOnRetryAndReentryWithoutAssumingOpenRegistration() {
+        val attempt = mutableStateOf(0)
+        val active = mutableStateOf(true)
+        val first = CompletableDeferred<DesktopAuthConfig>()
+        var reads = 0
+        var current: InvitePolicy? = null
+        val scene = ImageComposeScene(100, 100) {
+            current = if (active.value) registrationPolicy(attempt.value) {
+                when (++reads) {
+                    1 -> first.await()
+                    2 -> DesktopAuthConfig(false)
+                    else -> null
+                }
+            } else null
+        }
+        try {
+            var time = 0L
+            fun settle() = repeat(4) { scene.render(time).close(); time += 100_000_000L }
+            settle()
+            assertEquals(InvitePolicy.Loading, current)
+            assertFalse(current!!.accepts(""))
+            first.complete(DesktopAuthConfig(true))
+            settle()
+            assertEquals(InvitePolicy.Required, current)
+            assertFalse(current!!.accepts(" "))
+            assertTrue(current!!.accepts("CODE"))
+            attempt.value++
+            settle()
+            assertEquals(InvitePolicy.Optional, current)
+            assertTrue(current!!.accepts(""))
+            active.value = false
+            settle()
+            active.value = true
+            settle()
+            assertEquals(InvitePolicy.Unknown, current)
+            assertTrue(current!!.accepts(""))
+        } finally {
+            scene.close()
+        }
+    }
+
+    @Test fun recentHostStillRendersAtMinimumWindowWidth() {
+        val graph = DesktopAppGraph(DesktopPaths(tmp.root))
+        runBlocking { graph.initialize() }
+        val connection = mutableStateOf(LiveConnection(
+            id = "1", process = "test.exe", host = "aaa.test", port = "443", network = "TCP",
+            rule = "final", rulePayload = "", chains = listOf("direct"), downloadBytes = 1,
+            uploadBytes = 0, startEpochMs = 0,
+        ))
+        // 980 dp window minus the 230 dp sidebar and 10 dp end inset.
+        val scene = ImageComposeScene(740, 850) {
+            OverviewScreen(graph, DesktopSettings(), DesktopProfileState(),
+                DesktopRuntimeState(connections = listOf(connection.value)), {}, {}, {})
+        }
+        try {
+            var time = 0L
+            fun frame(): ByteArray {
+                repeat(4) { scene.render(time).close(); time += 100_000_000L }
+                return scene.render(time).use { image -> image.encodeToData()!!.use { it.bytes } }
+            }
+            val before = frame()
+            assertTrue(before.contentEquals(frame()))
+            connection.value = connection.value.copy(host = "zzz.test")
+            assertFalse(before.contentEquals(frame()))
+        } finally {
+            scene.close()
+            graph.shutdownBlocking()
         }
     }
 

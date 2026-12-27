@@ -15,6 +15,7 @@ import (
 	"github.com/wispway/wisp/server/internal/middleware"
 	"github.com/wispway/wisp/server/internal/model"
 	"github.com/wispway/wisp/server/internal/store"
+	"github.com/wispway/wisp/server/internal/web"
 )
 
 const (
@@ -88,11 +89,25 @@ func (s *Server) Handler() http.Handler {
 		return s.generalLimiter.LimitByIP("admin", adminMW(fn))
 	}
 
+	// Embedded Single-Container Web Admin Console
+	webHandler := web.Handler()
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/admin/", http.StatusFound)
+	})
+	mux.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/admin/", http.StatusFound)
+	})
+	mux.Handle("GET /admin/{$}", webHandler)
+	mux.Handle("HEAD /admin/{$}", webHandler)
+	mux.Handle("GET /admin/assets/{file}", webHandler)
+	mux.Handle("HEAD /admin/assets/{file}", webHandler)
+
 	// Health & Readiness
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("GET /readyz", s.handleReadyz)
 
 	// Authentication (public, strictly rate-limited)
+	mux.Handle("GET /v1/auth/config", rateGeneral(s.handleAuthConfig))
 	mux.Handle("POST /v1/auth/register", rateAuth("auth_register", s.handleRegister))
 	mux.Handle("POST /v1/auth/login", rateAuth("auth_login", s.handleLogin))
 	mux.Handle("POST /v1/auth/refresh", rateAuth("auth_refresh", s.handleRefresh))
@@ -116,6 +131,8 @@ func (s *Server) Handler() http.Handler {
 
 	// Admin Control Plane
 	mux.Handle("GET /admin/stats", adminOnly(s.handleAdminStats))
+	mux.Handle("GET /admin/settings", adminOnly(s.handleAdminGetSettings))
+	mux.Handle("PATCH /admin/settings", adminOnly(s.handleAdminPatchSettings))
 	mux.Handle("GET /admin/invites", adminOnly(s.handleAdminListInvites))
 	mux.Handle("POST /admin/invites", adminOnly(s.handleAdminCreateInvites))
 	mux.Handle("DELETE /admin/invites/{code}", adminOnly(s.handleAdminRevokeInvite))

@@ -8,13 +8,17 @@ import com.sun.jna.Pointer
 import com.sun.jna.ptr.IntByReference
 import com.sun.jna.win32.StdCallLibrary
 import com.wisp.core.model.Group
+import com.wisp.core.model.GroupType
 import com.wisp.core.model.Node
 import com.wisp.core.model.WispConfig
+import com.wisp.desktop.data.DesktopRuntimeState
 import com.wisp.desktop.data.TrayStyle
 import com.wisp.desktop.runtime.ProfileOperations
 import com.wisp.desktop.ui.TrayAnchor
 import com.wisp.desktop.ui.TrayPopoverWindow
 import com.wisp.desktop.ui.WindowsDwmStyler
+import com.wisp.desktop.ui.components.AppIconLoader
+import com.wisp.desktop.ui.components.WindowsAppIconCache
 import com.wisp.desktop.ui.components.DesktopToastController
 import com.wisp.desktop.ui.dialogs.ImportDraft
 import com.wisp.desktop.ui.dialogs.parseBatchSubscriptions
@@ -22,8 +26,13 @@ import com.wisp.desktop.ui.trayPopoverBounds
 import com.wisp.desktop.ui.trayTargets
 import com.wisp.desktop.ui.screens.proxyGroupTabs
 import com.wisp.desktop.ui.screens.recentProxyPercent
+import com.wisp.desktop.ui.screens.recentUsageStats
+import com.wisp.desktop.ui.screens.selectedMember
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -36,6 +45,9 @@ import java.awt.Window
 import java.awt.event.WindowEvent
 import java.awt.Insets
 import java.awt.Rectangle
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.swing.SwingUtilities
 
 class DesktopShellTest {
@@ -72,12 +84,50 @@ class DesktopShellTest {
         assertEquals(DpSize(1280.dp, 810.dp), initialWindowSize(Rectangle(1920, 1080)))
     }
 
+    @Test fun quickViewDoesNotHijackSidebarOrOtherProfiles() {
+        val navigation = DesktopNavigation()
+        navigation.openProxies("a", "group2")
+        assertEquals(DesktopTab.PROXIES, navigation.tab)
+        assertEquals("group2", navigation.initialGroup("a"))
+        assertNull(navigation.initialGroup("b"))
+        navigation.select(DesktopTab.ACTIVITY)
+        navigation.select(DesktopTab.PROXIES)
+        assertNull(navigation.initialGroup("a"))
+    }
+
+    @Test fun lateAuthenticationCannotDismissReopenedAccountDialog() {
+        val dialog = AccountDialogState()
+        dialog.open()
+        val original = dialog.opening
+        dialog.dismiss(original)
+        dialog.open()
+        dialog.dismiss(original)
+        assertTrue(dialog.visible)
+        dialog.dismiss(dialog.opening)
+        assertFalse(dialog.visible)
+    }
+
+    @Test fun automaticGroupsHaveNoStaticallySelectedMember() {
+        val selector = Group("g", "Group", GroupType.SELECT, listOf("n1", "n2"))
+        val auto = selector.copy(type = GroupType.URL_TEST)
+        val saved = mapOf("g" to "n2")
+        assertNull(auto.selectedMember(emptyMap()))
+        assertNull(auto.selectedMember(saved))
+        assertEquals("n1", selector.selectedMember(mapOf("g" to "removed")))
+        assertEquals("n2", selector.selectedMember(saved))
+    }
+
+    @Test fun overviewDistinguishesRecentTrafficAndAllRejectionsFromSessionTotals() {
+        val state = DesktopRuntimeState(totalDownloadBytes = 1024, proxyBytes = 13, directBytes = 7, blockedCount = 2)
+        assertEquals(listOf("近期代理" to "13 B", "近期直连" to "7 B", "近期拦截" to "2 次"), state.recentUsageStats())
+    }
+
     @Test fun scrollableTabsReachGroupsBeyondSixAndCountOnlyNodes() {
         val groups = (1..8).map { Group("g$it", "Group $it", members = listOf("n", "nested")) }
         val tabs = proxyGroupTabs(groups, setOf("n"))
         assertEquals(groups.map { it.id }, tabs.map { it.first })
-        assertEquals("Group 8 · 1", tabs.last().second)
-        assertEquals("全部节点 · 1", proxyGroupTabs(emptyList(), setOf("n")).single().second)
+        assertEquals("Group 8 1", tabs.last().second)
+        assertEquals("全部节点 1", proxyGroupTabs(emptyList(), setOf("n")).single().second)
     }
 
     @Test fun directOnlyTrafficIsNotAnEmptySampleAndLargeCountersDoNotOverflow() {
@@ -281,5 +331,60 @@ class DesktopShellTest {
         val icon64 = loadWispIcon("icons/wisp-64.png")
         assertEquals(256, icon256.width)
         assertEquals(64, icon64.width)
+    }
+
+    @Test fun trayLeftClickShowsMainWindowAndOnlyRightClickOpensTrayUi() {
+        org.junit.Assume.assumeFalse(GraphicsEnvironment.isHeadless())
+        var mainShown = 0
+        var trayToggled = 0
+        val controller = com.wisp.desktop.ui.WindowsTrayController(
+            iconImage = loadWispIcon("icons/wisp-64.png"),
+            onShowMainWindow = { mainShown++ },
+            onToggleTrayUi = { trayToggled++ },
+        )
+        val dummyComp = java.awt.Button()
+        val leftClick = java.awt.event.MouseEvent(
+            dummyComp, java.awt.event.MouseEvent.MOUSE_CLICKED, 0L, 0, 100, 100, 1, false, java.awt.event.MouseEvent.BUTTON1,
+        )
+        val rightRelease = java.awt.event.MouseEvent(
+            dummyComp, java.awt.event.MouseEvent.MOUSE_RELEASED, 0L, 0, 100, 100, 1, true, java.awt.event.MouseEvent.BUTTON3,
+        )
+        controller.dispatchMouseClick(leftClick)
+        assertEquals(1, mainShown)
+        assertEquals(0, trayToggled)
+        controller.dispatchMouseRelease(rightRelease)
+        assertEquals(1, mainShown)
+        assertEquals(1, trayToggled)
+    }
+
+    @Test fun iconMissesForConcurrentRowsShareOneShellLookup() = runBlocking {
+        val release = CountDownLatch(1)
+        val calls = AtomicInteger()
+        val loader = AppIconLoader {
+            calls.incrementAndGet()
+            check(release.await(5, TimeUnit.SECONDS))
+            null
+        }
+        val rows = List(20) {
+            async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                loader.load(if (it % 2 == 0) "C:\\Test.exe" else "c:\\test.EXE")
+            }
+        }
+        release.countDown()
+        assertTrue(rows.awaitAll().all { it == null })
+        assertEquals(1, calls.get())
+    }
+
+    @Test fun appIconCacheFiltersUnsafePathsAndBuildsCleanMonograms() {
+        assertTrue(WindowsAppIconCache.isSafeLocalExecutablePath("C:\\Program Files\\Chrome\\chrome.exe"))
+        assertFalse(WindowsAppIconCache.isSafeLocalExecutablePath("\\\\fileserver\\share\\app.exe"))
+        assertFalse(WindowsAppIconCache.isSafeLocalExecutablePath("C:\\temp\\notes.txt"))
+        for (path in listOf("app.exe", "C:app.exe", "C:\\..\\app.exe", "C:\\a:app.exe", "//host/share/app.exe")) {
+            assertFalse(path, WindowsAppIconCache.isSafeLocalExecutablePath(path))
+        }
+        assertTrue(WindowsAppIconCache.isSafeLocalExecutablePath("c:/bin/a.EXE"))
+        assertEquals("🚀", WindowsAppIconCache.monogramFor("🚀.exe"))
+        assertEquals("C", WindowsAppIconCache.monogramFor("chrome.exe"))
+        assertEquals("王", WindowsAppIconCache.monogramFor("王者万象棋.exe"))
     }
 }

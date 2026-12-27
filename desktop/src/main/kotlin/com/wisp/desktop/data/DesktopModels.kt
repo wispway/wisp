@@ -114,6 +114,7 @@ data class TrafficSample(
 data class LiveConnection(
     val id: String,
     val process: String,
+    val processPath: String = "",
     val host: String,
     val port: String,
     val network: String,

@@ -57,6 +57,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.wisp.core.model.Group
+import com.wisp.core.model.GroupType
 import com.wisp.core.model.Node
 import com.wisp.core.parse.ShareLinkEncoder
 import com.wisp.desktop.data.DesktopProfileState
@@ -72,13 +73,18 @@ import com.wisp.desktop.ui.theme.DesktopFormat
 import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.WispDesktopType
 
+// Mirror Compiler.compileGroup: urltest has no static selection; only a
+// selector can fall back to its first member.
+internal fun Group.selectedMember(selections: Map<String, String>): String? =
+    if (type == GroupType.URL_TEST) null else selections[id]?.takeIf { it in members } ?: members.firstOrNull()
+
 internal fun proxyGroupTabs(groups: List<Group>, nodes: Set<String>): List<Pair<String, String>> =
     if (groups.isEmpty()) {
-        listOf("__all__" to "全部节点 · ${nodes.size}")
+        listOf("__all__" to "全部节点 ${nodes.size}")
     } else {
         groups.map { group ->
             val count = group.members.count { it in nodes }
-            group.id to if (count > 0) "${group.name} · $count" else group.name
+            group.id to if (count > 0) "${group.name} $count" else group.name
         }
     }
 
@@ -87,6 +93,7 @@ fun ProxiesScreen(
     graph: DesktopAppGraph,
     profileState: DesktopProfileState,
     runtime: DesktopRuntimeState,
+    initialGroupId: String? = null,
     onOpenImportProfile: () -> Unit,
 ) {
     val c = LocalDesktopColors.current
@@ -106,8 +113,13 @@ fun ProxiesScreen(
 
     val config = activeProfile.config
     val groups = config.groups
-    var activeGroupId by remember(activeProfile.meta.id, groups, config.defaultProxy) {
-        mutableStateOf(groups.firstOrNull { it.id == config.defaultProxy }?.id ?: groups.firstOrNull()?.id ?: "__all__")
+    var activeGroupId by remember(activeProfile.meta.id, groups, config.defaultProxy, initialGroupId) {
+        mutableStateOf(
+            groups.firstOrNull { it.id == initialGroupId }?.id
+                ?: groups.firstOrNull { it.id == config.defaultProxy }?.id
+                ?: groups.firstOrNull()?.id
+                ?: "__all__",
+        )
     }
     var search by remember { mutableStateOf("") }
     var sortByLatency by remember { mutableStateOf(false) }
@@ -139,9 +151,7 @@ fun ProxiesScreen(
         }
     }
 
-    val selectedTarget = currentGroup?.let {
-        activeProfile.meta.selections[it.id] ?: it.members.firstOrNull()
-    } ?: config.defaultProxy
+    val selectedTarget = if (currentGroup == null) config.defaultProxy else currentGroup.selectedMember(activeProfile.meta.selections)
     val inspectedNode = groupNodes.firstOrNull { it.id == inspectedNodeId }
         ?: groupNodes.firstOrNull { it.id == selectedTarget }
         ?: groupNodes.firstOrNull()
@@ -235,7 +245,7 @@ fun ProxiesScreen(
                         inspected = isInspected,
                         onClick = {
                             inspectedNodeId = node.id
-                            if (currentGroup != null) {
+                            if (currentGroup != null && currentGroup.type != GroupType.URL_TEST) {
                                 graph.controller.selectNode(activeProfile.meta, currentGroup.id, node.id)
                             }
                         },
@@ -295,8 +305,8 @@ fun ProxiesScreen(
                         }
                         val delayColor = when {
                             delayMs == null || delayMs < 0 -> c.quiet
-                            delayMs < 120 -> c.success
-                            delayMs < 260 -> c.amber
+                            delayMs < 180 -> c.success
+                            delayMs < 420 -> c.amber
                             else -> c.red
                         }
                         InspectorKv("当前延迟", delayLabel, valueColor = delayColor)
@@ -423,8 +433,8 @@ private fun NodeTileClean(
                 delayMs == null -> "—" to c.quiet
                 delayMs < 0 -> "超时" to c.quiet
                 else -> "$delayMs ms" to when {
-                    delayMs < 120 -> c.success
-                    delayMs < 260 -> c.amber
+                    delayMs < 180 -> c.success
+                    delayMs < 420 -> c.amber
                     else -> c.red
                 }
             }
