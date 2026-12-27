@@ -121,4 +121,47 @@ class V180CloudSyncAndVaultTest {
         assertNotEquals(blob.ivB64, blob2.ivB64)
         assertNotEquals(blob.ciphertextB64, blob2.ciphertextB64)
     }
+
+    @Test
+    fun vaultMergeEngine_deduplicatesBySubscriptionUrlAndPreservesManualProfiles() {
+        val local = com.wisp.core.sync.VaultPayload(
+            updatedAtMs = 2000L,
+            profiles = listOf(
+                com.wisp.core.sync.VaultProfileEntry(
+                    id = "win_p1",
+                    name = "机场主线路（桌面重命名）",
+                    sourceUrl = "https://sub.example.com/main",
+                    updatedAtMs = 2000L,
+                ),
+                com.wisp.core.sync.VaultProfileEntry(
+                    id = "win_manual",
+                    name = "自建节点",
+                    rawContent = "{\"nodes\":[]}",
+                    updatedAtMs = 1500L,
+                ),
+            ),
+        )
+        val remote = com.wisp.core.sync.VaultPayload(
+            updatedAtMs = 1800L,
+            profiles = listOf(
+                com.wisp.core.sync.VaultProfileEntry(
+                    id = "and_p1",
+                    name = "机场主线路",
+                    sourceUrl = "HTTPS://SUB.EXAMPLE.COM/MAIN",
+                    updatedAtMs = 1200L,
+                ),
+                com.wisp.core.sync.VaultProfileEntry(
+                    id = "and_p2",
+                    name = "备用机场",
+                    sourceUrl = "https://backup.example.com/sub",
+                    updatedAtMs = 1800L,
+                ),
+            ),
+        )
+        val merged = com.wisp.core.sync.VaultMergeEngine.merge(local, remote)
+        assertEquals(3, merged.profiles.size)
+        assertEquals("机场主线路（桌面重命名）", merged.profiles.first { it.sourceUrl?.equals("https://sub.example.com/main", true) == true }.name)
+        assertTrue(merged.profiles.any { it.sourceUrl == "https://backup.example.com/sub" })
+        assertTrue(merged.profiles.any { it.id == "win_manual" && it.rawContent != null })
+    }
 }

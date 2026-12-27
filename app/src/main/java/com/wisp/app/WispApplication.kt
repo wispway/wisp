@@ -138,11 +138,71 @@ class AppGraph(val app: Application) {
         activeProxyNodeId = { controller.activeProxyForDiagnostics()?.nodeId },
         vaultExportProvider = {
             val profiles = repository.index.value.profiles
-            if (profiles.isEmpty()) null
-            else com.wisp.core.model.WispJson.json.encodeToString(
-                kotlinx.serialization.builtins.ListSerializer(com.wisp.app.data.ProfileSummary.serializer()),
-                profiles,
+            val entries = profiles.map { summary ->
+                val ts = runCatching { java.time.Instant.parse(summary.updatedAt).toEpochMilli() }.getOrDefault(0L)
+                val raw = if (summary.sourceUrl.isNullOrBlank()) {
+                    runCatching {
+                        val loaded = repository.loadProfile(summary.id)
+                        loaded?.config?.let { cfg ->
+                            val json = com.wisp.core.model.WispJson.compact.encodeToString(
+                                com.wisp.core.model.WispConfig.serializer(),
+                                cfg,
+                            )
+                            json.takeIf { it.toByteArray(Charsets.UTF_8).size <= com.wisp.core.sync.VaultPayload.MAX_MANUAL_RAW_BYTES }
+                        }
+                    }.getOrNull()
+                } else null
+                com.wisp.core.sync.VaultProfileEntry(
+                    id = summary.id,
+                    name = summary.name,
+                    sourceUrl = summary.sourceUrl,
+                    rawContent = raw,
+                    updatedAtMs = ts,
+                    deleted = false,
+                )
+            }
+            val payload = com.wisp.core.sync.VaultPayload(
+                updatedAtMs = entries.maxOfOrNull { it.updatedAtMs } ?: System.currentTimeMillis(),
+                profiles = entries,
             )
+            com.wisp.core.model.WispJson.compact.encodeToString(
+                com.wisp.core.sync.VaultPayload.serializer(),
+                payload,
+            )
+        },
+        vaultImportHandler = { entries ->
+            var imported = 0
+            for (entry in entries) {
+                if (entry.deleted) continue
+                val existing = repository.index.value.profiles
+                val urlNorm = entry.sourceUrl?.trim()?.takeIf { it.isNotEmpty() }
+                val dup = if (urlNorm != null) {
+                    existing.any { it.sourceUrl?.trim()?.equals(urlNorm, ignoreCase = true) == true }
+                } else {
+                    existing.any { it.id == entry.id || (it.sourceUrl == null && it.name == entry.name) }
+                }
+                if (dup) continue
+                val ok = if (urlNorm != null) {
+                    val fetched = runCatching { http.fetchSubscriptionWithHeader(urlNorm) }.getOrNull()
+                    if (fetched != null && fetched.text.isNotBlank()) {
+                        controller.importProfile(
+                            text = fetched.text,
+                            name = entry.name,
+                            sourceUrl = urlNorm,
+                            userinfo = com.wisp.app.data.SubscriptionUserinfo.parse(fetched.userinfoHeader),
+                            refreshUserinfo = true,
+                            contentType = fetched.contentType,
+                            headerAnnounce = fetched.announce,
+                            headerWebUrl = fetched.webPageUrl,
+                            suggestedIntervalHours = fetched.updateIntervalHours,
+                        ).ok
+                    } else false
+                } else if (!entry.rawContent.isNullOrBlank()) {
+                    controller.importProfile(text = entry.rawContent!!, name = entry.name, sourceUrl = null).ok
+                } else false
+                if (ok) imported++
+            }
+            imported
         },
         onLocalPolicySynced = {
             controller.reapplySettings()

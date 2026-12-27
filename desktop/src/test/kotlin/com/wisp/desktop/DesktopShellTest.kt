@@ -387,4 +387,52 @@ class DesktopShellTest {
         assertEquals("C", WindowsAppIconCache.monogramFor("chrome.exe"))
         assertEquals("王", WindowsAppIconCache.monogramFor("王者万象棋.exe"))
     }
+
+    @Test fun proxyGroupSemanticIconsClassifyByTypeAndPurpose() {
+        assertEquals(
+            com.wisp.desktop.ui.components.ProxyGroupIconKind.AUTO_TEST,
+            com.wisp.desktop.ui.components.classifyProxyGroupIcon(Group("g_auto", "自动选择", GroupType.URL_TEST)),
+        )
+        assertEquals(
+            com.wisp.desktop.ui.components.ProxyGroupIconKind.AI,
+            com.wisp.desktop.ui.components.classifyProxyGroupIcon(Group("g_ai", "AI 专用", GroupType.SELECT)),
+        )
+        assertEquals(
+            com.wisp.desktop.ui.components.ProxyGroupIconKind.MEDIA,
+            com.wisp.desktop.ui.components.classifyProxyGroupIcon(Group("g_media", "流媒体影音", GroupType.SELECT)),
+        )
+        assertEquals(
+            com.wisp.desktop.ui.components.ProxyGroupIconKind.SELECTOR,
+            com.wisp.desktop.ui.components.classifyProxyGroupIcon(Group("g_def", "节点选择", GroupType.SELECT)),
+        )
+    }
+
+    @Test fun startupCommandRejectsJavaAndQuotesPackagedWispExe() {
+        assertNull(com.wisp.desktop.runtime.WindowsStartupManager.buildStartupCommand("C:\\Program Files\\JDK\\bin\\java.exe"))
+        assertNull(com.wisp.desktop.runtime.WindowsStartupManager.buildStartupCommand("C:\\temp\\script.bat"))
+        assertEquals(
+            "\"C:\\Program Files\\Wisp\\Wisp.exe\" --minimized",
+            com.wisp.desktop.runtime.WindowsStartupManager.buildStartupCommand("C:\\Program Files\\Wisp\\Wisp.exe"),
+        )
+    }
+
+    @Test fun updateCheckerComparesSemverAndRejectsInsecureUrls() {
+        assertTrue(com.wisp.desktop.runtime.DesktopUpdateChecker.compareSemver("2.5.0", "2.4.0") > 0)
+        assertEquals(0, com.wisp.desktop.runtime.DesktopUpdateChecker.compareSemver("v2.4.0", "2.4.0"))
+        assertTrue(com.wisp.desktop.runtime.DesktopUpdateChecker.compareSemver("2.3.9", "2.4.0") < 0)
+        assertTrue(com.wisp.desktop.runtime.DesktopUpdateChecker.isSafeHttpsUrl("https://github.com/wispway/wisp/releases"))
+        assertFalse(com.wisp.desktop.runtime.DesktopUpdateChecker.isSafeHttpsUrl("http://example.com/Wisp.exe"))
+        assertFalse(com.wisp.desktop.runtime.DesktopUpdateChecker.isSafeHttpsUrl("https://user:pass@example.com/Wisp.exe"))
+    }
+
+    @Test fun desktopThemeSupportsAllFourAccentPalettesInLightAndDark() {
+        val lightAccents = com.wisp.desktop.data.DesktopSettings.ACCENT_THEMES.map { (k, _) ->
+            com.wisp.desktop.ui.theme.buildLightDesktopColors(k).accent
+        }.toSet()
+        val darkAccents = com.wisp.desktop.data.DesktopSettings.ACCENT_THEMES.map { (k, _) ->
+            com.wisp.desktop.ui.theme.buildDarkDesktopColors(k).accent
+        }.toSet()
+        assertEquals(4, lightAccents.size)
+        assertEquals(4, darkAccents.size)
+    }
 }

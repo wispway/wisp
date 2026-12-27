@@ -17,6 +17,7 @@ enum class TrayStyle { PANEL, MENU }
 @Serializable
 data class DesktopSettings(
     val darkTheme: Boolean? = null,
+    val accentTheme: String = ACCENT_BLUE,
     val mode: ProxyMode = ProxyMode.RULE,
     val systemProxy: Boolean = true,
     val tunEnabled: Boolean = false,
@@ -32,8 +33,23 @@ data class DesktopSettings(
     val minimizeToTray: Boolean = true,
     val trayStyle: TrayStyle = TrayStyle.PANEL,
     val startOnBoot: Boolean = false,
+    val autoRefreshHours: Int = 0,
     val singBoxPath: String? = null,
-)
+) {
+    companion object {
+        const val ACCENT_BLUE = "blue"
+        const val ACCENT_CYAN = "cyan"
+        const val ACCENT_SLATE = "slate"
+        const val ACCENT_AMBER = "amber"
+
+        val ACCENT_THEMES = listOf(
+            ACCENT_BLUE to "钴蓝",
+            ACCENT_CYAN to "清青",
+            ACCENT_SLATE to "石墨",
+            ACCENT_AMBER to "暖琥珀",
+        )
+    }
+}
 
 @Serializable
 data class DesktopProfileMeta(

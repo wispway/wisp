@@ -308,23 +308,32 @@ private fun SignedOutAccountScreen(
     val scope = rememberCoroutineScope()
 
     var isRegister by rememberSaveable { mutableStateOf(false) }
-    var step by rememberSaveable { mutableIntStateOf(0) } // 0 = 邮箱/账号, 1 = 密码(+邀请码/昵称)
+    var step by rememberSaveable { mutableIntStateOf(0) } // Login: 0=邮箱/用户名, 1=密码; Register: 统一四栏（用户名/密码/邮箱/邀请码）
     var identifier by rememberSaveable { mutableStateOf("") }
+    var regUsername by rememberSaveable { mutableStateOf("") }
+    var regEmail by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
     var inviteCode by rememberSaveable { mutableStateOf("") }
-    var nickname by rememberSaveable { mutableStateOf("") }
+    var requireInvite by remember { mutableStateOf(false) }
     var showPassword by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
     var feedbackIsError by remember { mutableStateOf(false) }
 
     val passwordFocus = remember { FocusRequester() }
+    val emailFocus = remember { FocusRequester() }
     val inviteFocus = remember { FocusRequester() }
-    val nicknameFocus = remember { FocusRequester() }
 
     val serverUrl = graph.cloudService.effectiveBaseUrl()
     val serverHost = remember(serverUrl) {
         serverUrl?.let { runCatching { URI(it).host }.getOrNull() }
+    }
+
+    LaunchedEffect(isRegister, serverUrl) {
+        if (isRegister && serverUrl != null) {
+            val cfg = graph.cloudService.fetchAuthConfig()
+            if (cfg != null) requireInvite = cfg.requireInvite
+        }
     }
 
     fun openServerSheet() {
@@ -363,16 +372,18 @@ private fun SignedOutAccountScreen(
     }
 
     val cleanId = identifier.trim()
-    val idReady = if (isRegister) {
-        cleanId.contains("@") && cleanId.substringAfter("@").contains(".") && !cleanId.any { it.isWhitespace() }
-    } else {
-        cleanId.length >= 3 && !cleanId.any { it.isWhitespace() }
-    }
-    val passwordReady = password.length >= 8
+    val cleanRegUser = regUsername.trim()
+    val cleanRegEmail = regEmail.trim()
+    val idReady = cleanId.length >= 3 && !cleanId.any { it.isWhitespace() }
+    val regUserReady = cleanRegUser.toByteArray(Charsets.UTF_8).size in 3..32 && cleanRegUser.none(Char::isWhitespace)
+    val regEmailReady = cleanRegEmail.contains("@") && cleanRegEmail.substringAfter("@").contains(".") && !cleanRegEmail.any { it.isWhitespace() }
+    val passwordReady = password.toByteArray(Charsets.UTF_8).size in 8..128
+    val inviteReady = !requireInvite || inviteCode.trim().isNotEmpty()
+    val registerReady = regUserReady && passwordReady && regEmailReady && inviteReady
 
     fun advanceToPassword() {
         if (!idReady) {
-            feedback = if (isRegister) "请输入有效邮箱地址" else "请输入有效邮箱或用户名"
+            feedback = "请输入有效邮箱或用户名"
             feedbackIsError = true
             return
         }
@@ -383,16 +394,39 @@ private fun SignedOutAccountScreen(
 
     fun submitCredentials() {
         if (busy) return
-        if (!idReady) {
-            step = 0
-            feedback = if (isRegister) "请输入有效邮箱地址" else "请输入有效邮箱或用户名"
-            feedbackIsError = true
-            return
-        }
-        if (!passwordReady) {
-            feedback = "密码至少需要 8 位"
-            feedbackIsError = true
-            return
+        if (isRegister) {
+            if (!regUserReady) {
+                feedback = "用户名需为 3 至 32 位字符"
+                feedbackIsError = true
+                return
+            }
+            if (!passwordReady) {
+                feedback = "密码至少需要 8 位"
+                feedbackIsError = true
+                return
+            }
+            if (!regEmailReady) {
+                feedback = "请输入有效邮箱地址"
+                feedbackIsError = true
+                return
+            }
+            if (!inviteReady) {
+                feedback = "当前服务器需要填写邀请码"
+                feedbackIsError = true
+                return
+            }
+        } else {
+            if (!idReady) {
+                step = 0
+                feedback = "请输入有效邮箱或用户名"
+                feedbackIsError = true
+                return
+            }
+            if (password.isEmpty()) {
+                feedback = "请输入密码"
+                feedbackIsError = true
+                return
+            }
         }
         if (serverUrl == null) {
             openServerSheet()
@@ -404,10 +438,10 @@ private fun SignedOutAccountScreen(
         scope.launch {
             val res = if (isRegister) {
                 graph.cloudService.register(
-                    username = nickname.trim(),
+                    username = cleanRegUser,
                     password = password,
-                    email = cleanId,
-                    inviteCode = inviteCode.trim(),
+                    email = cleanRegEmail,
+                    inviteCode = inviteCode.trim().ifBlank { null },
                 )
             } else {
                 graph.cloudService.login(cleanId, password)
@@ -424,6 +458,9 @@ private fun SignedOutAccountScreen(
                     feedbackIsError = false
                 }
                 is CloudResult.Error -> {
+                    if (isRegister) {
+                        graph.cloudService.fetchAuthConfig()?.let { requireInvite = it.requireInvite }
+                    }
                     feedback = res.message
                     feedbackIsError = true
                 }
@@ -513,141 +550,181 @@ private fun SignedOutAccountScreen(
                     .background(surfaceBg)
                     .border(0.75.dp, c.cardBorder, fieldSurfaceShape),
             ) {
-                if (step == 0) {
+                if (isRegister) {
                     NativeInputRow(
-                        value = identifier,
-                        onValueChange = { identifier = it; feedback = null },
-                        placeholder = if (isRegister) "邮箱地址" else "邮箱或用户名",
+                        value = regUsername,
+                        onValueChange = { regUsername = it; feedback = null },
+                        placeholder = "用户名（3 至 32 位）",
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Text,
+                            imeAction = ImeAction.Next,
+                        ),
+                        keyboardActions = KeyboardActions(onNext = { runCatching { passwordFocus.requestFocus() } }),
+                    )
+                    InsetDivider(16.dp)
+                    NativeInputRow(
+                        value = password,
+                        onValueChange = { password = it; feedback = null },
+                        placeholder = "设置密码（建议 8 位以上，含大小写字母、数字或符号）",
+                        modifier = Modifier.focusRequester(passwordFocus),
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Next,
+                        ),
+                        keyboardActions = KeyboardActions(onNext = { runCatching { emailFocus.requestFocus() } }),
+                        trailing = {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        role = Role.Button,
+                                        onClick = { showPassword = !showPassword },
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    if (showPassword) WispIcons.EyeOff else WispIcons.Eye,
+                                    contentDescription = if (showPassword) "隐藏密码" else "显示密码",
+                                    tint = c.mid,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        },
+                    )
+                    InsetDivider(16.dp)
+                    NativeInputRow(
+                        value = regEmail,
+                        onValueChange = { regEmail = it; feedback = null },
+                        placeholder = "邮箱地址",
+                        modifier = Modifier.focusRequester(emailFocus),
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Email,
                             imeAction = ImeAction.Next,
                         ),
-                        keyboardActions = KeyboardActions(onNext = { advanceToPassword() }),
-                        trailing = if (identifier.isNotEmpty()) {
-                            {
-                                Box(
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .clip(CircleShape)
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null,
-                                            role = Role.Button,
-                                            onClick = { identifier = ""; feedback = null },
-                                        ),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(WispIcons.Close, contentDescription = "清除", tint = c.quiet, modifier = Modifier.size(14.dp))
-                                }
-                            }
-                        } else null,
+                        keyboardActions = KeyboardActions(onNext = { runCatching { inviteFocus.requestFocus() } }),
+                    )
+                    InsetDivider(16.dp)
+                    NativeInputRow(
+                        value = inviteCode,
+                        onValueChange = { inviteCode = it.uppercase(); feedback = null },
+                        placeholder = if (requireInvite) "邀请码（必填）" else "邀请码（选填）",
+                        modifier = Modifier.focusRequester(inviteFocus),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Ascii,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { submitCredentials() }),
                     )
                 } else {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 52.dp)
-                            .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = cleanId,
-                            style = WispType.bodyStrong,
-                            color = c.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        RowAction(
-                            text = "更改",
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                step = 0
-                                password = ""
-                                feedback = null
-                            },
-                        )
-                    }
-                }
-
-                AnimatedVisibility(
-                    visible = step == 1,
-                    enter = fadeIn(tween(200)) + expandVertically(
-                        animationSpec = spring(dampingRatio = 0.85f, stiffness = 380f),
-                    ),
-                    exit = fadeOut(tween(130)) + shrinkVertically(tween(160)),
-                ) {
-                    Column(Modifier.fillMaxWidth()) {
-                        InsetDivider(16.dp)
+                    if (step == 0) {
                         NativeInputRow(
-                            value = password,
-                            onValueChange = { password = it; feedback = null },
-                            placeholder = if (isRegister) "设置密码  至少 8 位" else "密码",
-                            modifier = Modifier.focusRequester(passwordFocus),
-                            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                            value = identifier,
+                            onValueChange = { identifier = it; feedback = null },
+                            placeholder = "邮箱或用户名",
                             keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Password,
-                                imeAction = if (isRegister) ImeAction.Next else ImeAction.Done,
+                                keyboardType = KeyboardType.Email,
+                                imeAction = ImeAction.Next,
                             ),
-                            keyboardActions = KeyboardActions(
-                                onNext = { runCatching { inviteFocus.requestFocus() } },
-                                onDone = { submitCredentials() },
-                            ),
-                            trailing = {
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(CircleShape)
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null,
-                                            role = Role.Button,
-                                            onClick = { showPassword = !showPassword },
-                                        ),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        if (showPassword) WispIcons.EyeOff else WispIcons.Eye,
-                                        contentDescription = if (showPassword) "隐藏密码" else "显示密码",
-                                        tint = c.mid,
-                                        modifier = Modifier.size(18.dp),
-                                    )
+                            keyboardActions = KeyboardActions(onNext = { advanceToPassword() }),
+                            trailing = if (identifier.isNotEmpty()) {
+                                {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null,
+                                                role = Role.Button,
+                                                onClick = { identifier = ""; feedback = null },
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(WispIcons.Close, contentDescription = "清除", tint = c.quiet, modifier = Modifier.size(14.dp))
+                                    }
                                 }
-                            },
+                            } else null,
                         )
-                        if (isRegister) {
-                            InsetDivider(16.dp)
-                            NativeInputRow(
-                                value = inviteCode,
-                                onValueChange = { inviteCode = it.uppercase(); feedback = null },
-                                placeholder = "邀请码",
-                                modifier = Modifier.focusRequester(inviteFocus),
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Ascii,
-                                    imeAction = ImeAction.Next,
-                                ),
-                                keyboardActions = KeyboardActions(
-                                    onNext = { runCatching { nicknameFocus.requestFocus() } },
-                                ),
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = cleanId,
+                                style = WispType.bodyStrong,
+                                color = c.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
+                            RowAction(
+                                text = "更改",
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    step = 0
+                                    password = ""
+                                    feedback = null
+                                },
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = step == 1,
+                        enter = fadeIn(tween(200)) + expandVertically(
+                            animationSpec = spring(dampingRatio = 0.85f, stiffness = 380f),
+                        ),
+                        exit = fadeOut(tween(130)) + shrinkVertically(tween(160)),
+                    ) {
+                        Column(Modifier.fillMaxWidth()) {
                             InsetDivider(16.dp)
                             NativeInputRow(
-                                value = nickname,
-                                onValueChange = { nickname = it; feedback = null },
-                                placeholder = "昵称  选填",
-                                modifier = Modifier.focusRequester(nicknameFocus),
+                                value = password,
+                                onValueChange = { password = it; feedback = null },
+                                placeholder = "密码",
+                                modifier = Modifier.focusRequester(passwordFocus),
+                                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                                 keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Text,
+                                    keyboardType = KeyboardType.Password,
                                     imeAction = ImeAction.Done,
                                 ),
                                 keyboardActions = KeyboardActions(onDone = { submitCredentials() }),
+                                trailing = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null,
+                                                role = Role.Button,
+                                                onClick = { showPassword = !showPassword },
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            if (showPassword) WispIcons.EyeOff else WispIcons.Eye,
+                                            contentDescription = if (showPassword) "隐藏密码" else "显示密码",
+                                            tint = c.mid,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                },
                             )
                         }
                     }
                 }
             }
 
-            AnimatedVisibility(visible = step == 1 && isRegister && password.isNotEmpty()) {
+            AnimatedVisibility(visible = isRegister && password.isNotEmpty()) {
                 Box(Modifier.fillMaxWidth().padding(top = 10.dp)) {
                     PasswordStrengthBar(password)
                 }
@@ -672,14 +749,18 @@ private fun SignedOutAccountScreen(
         ) {
             PrimaryButton(
                 text = when {
-                    step == 0 -> "继续"
                     isRegister -> "创建账号"
+                    step == 0 -> "继续"
                     else -> "登录"
                 },
                 busy = busy,
-                enabled = if (step == 0) idReady else passwordReady,
+                enabled = when {
+                    isRegister -> registerReady
+                    step == 0 -> idReady
+                    else -> password.isNotEmpty()
+                },
                 onClick = {
-                    if (step == 0) advanceToPassword() else submitCredentials()
+                    if (!isRegister && step == 0) advanceToPassword() else submitCredentials()
                 },
                 modifier = Modifier.heightIn(min = 52.dp),
             )

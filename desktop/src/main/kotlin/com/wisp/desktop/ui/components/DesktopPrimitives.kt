@@ -301,7 +301,7 @@ fun WispBloomSealButton(
 
     val topCol by animateColorAsState(
         targetValue = when {
-            running || busy -> Color(0xFF3394FF)
+            running || busy -> c.accentTop
             c.dark -> Color(0xFF2B3448)
             else -> Color(0xFFFFFFFF)
         },
@@ -309,7 +309,7 @@ fun WispBloomSealButton(
     )
     val botCol by animateColorAsState(
         targetValue = when {
-            running || busy -> Color(0xFF004AD1)
+            running || busy -> c.accentBot
             c.dark -> Color(0xFF1F2636)
             else -> Color(0xFFE6EDF7)
         },
@@ -317,7 +317,7 @@ fun WispBloomSealButton(
     )
     val iconColor by animateColorAsState(
         targetValue = when {
-            running || busy -> Color.White
+            running || busy -> if (c.dark && c.accentTop.red > 0.7f && c.accentTop.green > 0.7f && c.accentTop.blue > 0.7f) Color(0xFF0E121B) else Color.White
             c.dark -> Color(0xFFE5ECF8)
             else -> Color(0xFF1E293B)
         },
@@ -981,9 +981,10 @@ fun DesktopButton(
             )
     }
 
+    val isLightAccent = c.accent.red * 0.299f + c.accent.green * 0.587f + c.accent.blue * 0.114f > 0.68f
     val fg = when {
         !enabled -> c.quiet
-        primary -> Color.White
+        primary -> if (isLightAccent) Color(0xFF0E121B) else Color.White
         accentSoft -> c.accent
         danger -> c.red
         else -> c.ink

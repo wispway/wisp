@@ -196,8 +196,8 @@ internal fun acquireInstance(root: Path): FileChannel? {
     return null
 }
 
-internal class DesktopWindowLifecycle {
-    var visible by mutableStateOf(true)
+internal class DesktopWindowLifecycle(initialVisible: Boolean = true) {
+    var visible by mutableStateOf(initialVisible)
         private set
     var quitting by mutableStateOf(false)
         private set
@@ -233,7 +233,8 @@ internal fun workArea(bounds: Rectangle, insets: Insets) = Rectangle(
 internal fun initialWindowSize(area: Rectangle) = DpSize(minOf(1280, area.width).dp, minOf(810, area.height).dp)
 
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-fun main() {
+fun main(args: Array<String>) {
+    val startMinimized = args.any { it.equals("--minimized", ignoreCase = true) }
     val graph = DesktopAppGraph()
     val instance = acquireInstance(graph.paths.rootDir.toPath()) ?: return
     try {
@@ -248,7 +249,7 @@ fun main() {
     })
 
     application {
-        val lifecycle = remember { DesktopWindowLifecycle() }
+        val lifecycle = remember { DesktopWindowLifecycle(initialVisible = !startMinimized) }
         if (lifecycle.quitting) {
             LaunchedEffect(Unit) {
                 try {
@@ -301,10 +302,34 @@ fun main() {
         }
         DisposableEffect(trayController) {
             trayController.install()
+            if (startMinimized && !trayController.isInstalled) {
+                lifecycle.show()
+            }
             onDispose { trayController.dispose() }
         }
         LaunchedEffect(runtime.isRunning) {
             trayController.updateTooltip(runtime.isRunning)
+        }
+        LaunchedEffect(settings.autoRefreshHours) {
+            val hours = settings.autoRefreshHours
+            if (hours <= 0) return@LaunchedEffect
+            val intervalMs = hours.coerceIn(1, 168) * 3_600_000L
+            while (true) {
+                kotlinx.coroutines.delay(intervalMs)
+                val urls = graph.profileStore.current().profiles.filter { !it.sourceUrl.isNullOrBlank() }
+                if (urls.isNotEmpty()) {
+                    graph.profileOperations.submit {
+                        var refreshed = false
+                        for (meta in urls) {
+                            val src = meta.sourceUrl ?: continue
+                            val res = graph.profileStore.importFromUrl(src, meta.name, existingId = meta.id, activate = false)
+                            if (res.isSuccess) refreshed = true
+                        }
+                        if (refreshed) graph.controller.reloadIfRunning()
+                        refreshed
+                    }
+                }
+            }
         }
 
         DesktopToastTimers(toastController)
@@ -383,7 +408,7 @@ fun main() {
                         } else false
                     },
                 ) {
-                    WispDesktopTheme(darkOverride = settings.darkTheme) {
+                    WispDesktopTheme(darkOverride = settings.darkTheme, accentKey = settings.accentTheme) {
                         WindowStyle(window, LocalDesktopColors.current.dark, rounded = true, smallRadius = true)
                         when (trayStyle) {
                             TrayStyle.PANEL -> WispTrayPanelContent(
@@ -478,7 +503,7 @@ internal fun WindowScope.WispDesktopApp(
     var profileDropdownOpen by remember(activeTab, canSwitch) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    WispDesktopTheme(darkOverride = settings.darkTheme) {
+    WispDesktopTheme(darkOverride = settings.darkTheme, accentKey = settings.accentTheme) {
         val c = LocalDesktopColors.current
         WindowStyle(window, c.dark, rounded = !isMaximized)
         val canvasShape = RoundedCornerShape(if (isMaximized) 10.dp else 14.dp)
@@ -973,6 +998,7 @@ internal fun WindowScope.WispDesktopApp(
                             DesktopTab.RULES -> RulesScreen(
                                 graph = graph,
                                 policy = policyState,
+                                profileState = profileState,
                             )
                             DesktopTab.ACTIVITY -> ActivityScreen(
                                 graph = graph,

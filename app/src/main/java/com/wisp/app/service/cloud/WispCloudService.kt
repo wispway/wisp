@@ -28,6 +28,9 @@ import com.wisp.core.sync.SyncMergeEngine
 import com.wisp.core.sync.SyncPayload
 import com.wisp.core.sync.SyncRecord
 import com.wisp.core.sync.SyncSceneRecord
+import com.wisp.core.sync.VaultMergeEngine
+import com.wisp.core.sync.VaultPayload
+import com.wisp.core.sync.VaultProfileEntry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -64,6 +67,11 @@ data class SyncOutcome(
     val remoteChangesApplied: Int,
     val localChangesPushed: Int,
     val vaultUploaded: Boolean,
+)
+
+@Serializable
+data class CloudAuthConfig(
+    val requireInvite: Boolean,
 )
 
 @Serializable
@@ -180,6 +188,7 @@ class WispCloudService(
     private val probeTransport: ProbeTransport? = null,
     private val activeProxyNodeId: () -> String? = { null },
     private val vaultExportProvider: suspend () -> String? = { null },
+    private val vaultImportHandler: suspend (List<VaultProfileEntry>) -> Int = { 0 },
     private val onLocalPolicySynced: suspend () -> Unit = {},
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val deviceNameProvider: () -> String = { defaultDeviceName() },
@@ -202,6 +211,17 @@ class WispCloudService(
             ?: WispAccountStore.normalizeBaseUrl(config.officialBaseUrl)
 
     val isServiceConfigured: Boolean get() = effectiveBaseUrl() != null
+
+    /** Queries the server's live registration policy (`GET /v1/auth/config`). */
+    suspend fun fetchAuthConfig(): CloudAuthConfig? = withContext(Dispatchers.IO) {
+        val baseUrl = effectiveBaseUrl(accountStore.current()) ?: return@withContext null
+        when (val res = executeRequest("GET", "$baseUrl/v1/auth/config", bodyJson = null, token = null)) {
+            is HttpOutcome.Success -> runCatching {
+                WispJson.json.decodeFromString(CloudAuthConfig.serializer(), res.body)
+            }.getOrNull()
+            is HttpOutcome.Failure -> null
+        }
+    }
 
     suspend fun register(
         username: String,
@@ -486,6 +506,7 @@ class WispCloudService(
         }
 
         var vaultBlob: EncryptedVaultBlob? = null
+        var mergedVaultProfiles: List<VaultProfileEntry>? = null
         var vaultPrepared = false
         val now = clock()
 
@@ -506,17 +527,35 @@ class WispCloudService(
                 return@withContext fail("服务器返回数据无效")
             }
             if (!vaultPrepared && session.vaultEnabled && !vaultPassphrase.isNullOrBlank()) {
-                val plaintext = try {
+                val remoteDecrypted = if (remoteEnvelope.vault != null) {
+                    CloudVaultCrypto.decrypt(remoteEnvelope.vault!!, vaultPassphrase, session.accountId)
+                        ?: return@withContext fail("加密配置库口令不正确")
+                } else null
+                val remoteVaultPayload = remoteDecrypted?.let { VaultPayload.decodeOrNull(it) }
+                val localPlain = try {
                     vaultExportProvider()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
                     return@withContext fail("本地保存同步结果失败")
                 }
-                if (!plaintext.isNullOrBlank()) {
+                val localVaultPayload = localPlain?.let { VaultPayload.decodeOrNull(it) }
+                val uploadPlaintext: String? = when {
+                    localVaultPayload != null || remoteVaultPayload != null -> {
+                        val merged = VaultMergeEngine.merge(
+                            local = localVaultPayload ?: VaultPayload(updatedAtMs = now, profiles = emptyList()),
+                            remote = remoteVaultPayload ?: VaultPayload(updatedAtMs = 0L, profiles = emptyList()),
+                        )
+                        mergedVaultProfiles = merged.profiles.filterNot { it.deleted }
+                        WispJson.compact.encodeToString(VaultPayload.serializer(), merged)
+                    }
+                    !localPlain.isNullOrBlank() -> localPlain
+                    else -> null
+                }
+                if (!uploadPlaintext.isNullOrBlank()) {
                     vaultBlob = runCatching {
                         CloudVaultCrypto.encrypt(
-                            plaintext = plaintext,
+                            plaintext = uploadPlaintext,
                             passphrase = vaultPassphrase,
                             accountId = session.accountId,
                         )
@@ -552,7 +591,10 @@ class WispCloudService(
                         if (applyRemote) applyMergedPayload(finalPayload, policyStore, sceneStore, policy, scenes, commit) else commit()
                     }
                     if (!saved) return@withContext fail("本地保存同步结果失败")
-                    if (applyRemote) runCatching { onLocalPolicySynced() }
+                    val importedVault = mergedVaultProfiles?.let { entries ->
+                        runCatching { vaultImportHandler(entries) }.getOrDefault(0)
+                    } ?: 0
+                    if (applyRemote || importedVault > 0) runCatching { onLocalPolicySynced() }
                     return@withContext CloudResult.Success(
                         SyncOutcome(
                             revision = nextRev,

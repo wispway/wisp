@@ -433,6 +433,80 @@ class DesktopCoreAndSyncTest {
     }
 
     @Test
+    fun syncNowWithVaultPassphraseDecryptsMergesImportsAndRejectsWrongPassphrase() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-vault-sync").toFile()
+        val accountId = "usr_vault"
+        val pass = "WispMasterKey#2026"
+        val remoteVaultPayload = com.wisp.core.sync.VaultPayload(
+            updatedAtMs = 2000L,
+            profiles = listOf(
+                com.wisp.core.sync.VaultProfileEntry(
+                    id = "and_manual_1",
+                    name = "手机导入自建节点",
+                    rawContent = "socks://dXNlcjpwYXNz@198.51.100.22:1080#RemoteBox",
+                    updatedAtMs = 2000L,
+                ),
+            ),
+        )
+        val remoteVaultBlob = com.wisp.core.sync.CloudVaultCrypto.encrypt(
+            plaintext = WispJson.compact.encodeToString(com.wisp.core.sync.VaultPayload.serializer(), remoteVaultPayload),
+            passphrase = pass,
+            accountId = accountId,
+            iterations = 20_000,
+        )
+        val uploadedVaults = CopyOnWriteArrayList<com.wisp.core.sync.EncryptedVaultBlob>()
+        val server = LoopbackServer { method, path, _, body ->
+            when {
+                method == "GET" && path == "/v1/sync/state" -> {
+                    val vJson = WispJson.compact.encodeToString(com.wisp.core.sync.EncryptedVaultBlob.serializer(), remoteVaultBlob)
+                    200 to """{"payload":{"schemaVersion":2,"revision":2,"updatedAtMs":2000},"vault":$vJson}"""
+                }
+                method == "PUT" && path == "/v1/sync/state" -> {
+                    val root = kotlinx.serialization.json.Json.parseToJsonElement(body) as kotlinx.serialization.json.JsonObject
+                    root["vault"]?.let { vEl ->
+                        uploadedVaults += WispJson.json.decodeFromJsonElement(com.wisp.core.sync.EncryptedVaultBlob.serializer(), vEl)
+                    }
+                    200 to """{"revision":3,"updatedAtMs":3000}"""
+                }
+                else -> 404 to "{}"
+            }
+        }
+        try {
+            val paths = DesktopPaths(dir)
+            val acc = DesktopAccountStore(paths).apply { initialize() }
+            val pol = DesktopPolicyStore(paths).apply { initialize() }
+            val prof = DesktopProfileStore(paths).apply { initialize() }
+            assertTrue(acc.setCustomServerUrl(server.baseUrl))
+            assertTrue(acc.saveSession(DesktopAccountSession(accountId = accountId, serverUrl = server.baseUrl, username = "alice", vaultEnabled = true), "tok_ok", "ref_ok"))
+            prof.importFromText("socks://dXNlcjpwYXNz@198.51.100.10:1080#WinNode", "桌面节点").getOrThrow()
+
+            val svc = DesktopCloudService(
+                accountStore = acc,
+                policyStore = pol,
+                vaultExportProvider = { prof.exportVaultPayload() },
+                vaultImportHandler = { entries -> prof.importVaultEntries(entries) },
+            )
+            // Wrong passphrase must abort without pushing/clobbering the server vault!
+            val bad = svc.syncNow(vaultPassphrase = "wrong-pass")
+            assertTrue(bad is DesktopCloudResult.Error)
+            assertEquals(0, uploadedVaults.size)
+
+            // Correct passphrase decrypts, merges, uploads fresh ciphertext, and imports remote profile locally
+            val ok = svc.syncNow(vaultPassphrase = pass)
+            assertTrue("Expected success, got $ok", ok is DesktopCloudResult.Success)
+            val outcome = (ok as DesktopCloudResult.Success).data
+            assertTrue(outcome.vaultSynced)
+            assertEquals(1, outcome.vaultProfilesImported)
+            assertEquals(1, uploadedVaults.size)
+            assertTrue(prof.current().profiles.any { it.name == "手机导入自建节点" })
+            assertTrue(prof.current().profiles.any { it.name == "桌面节点" })
+        } finally {
+            server.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun profileRefreshAndDeleteRequireIndexCommitAndCannotResurrectDeletedProfiles() = runBlocking {
         val dir = Files.createTempDirectory("wisp-index").toFile()
         try {

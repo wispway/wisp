@@ -56,12 +56,13 @@ import com.wisp.desktop.data.DesktopRuntimeState
 import com.wisp.desktop.data.DesktopSettings
 import com.wisp.desktop.data.EnginePhase
 import com.wisp.desktop.runtime.DesktopAppGraph
+import com.wisp.desktop.ui.components.ConnectivityBrandIcon
 import com.wisp.desktop.ui.components.FluidSpeedStream
+import com.wisp.desktop.ui.components.ProxyGroupSemanticIcon
 import com.wisp.desktop.ui.components.SlidingSegmentedControl
 import com.wisp.desktop.ui.components.SoftSurface
 import com.wisp.desktop.ui.components.TextActionLink
 import com.wisp.desktop.ui.components.WindowsAppBadge
-import com.wisp.desktop.ui.components.WindowsAppIconCache
 import com.wisp.desktop.ui.components.WispBloomSealButton
 import com.wisp.desktop.ui.components.WispDesktopSwitch
 import com.wisp.desktop.ui.theme.DesktopFormat
@@ -806,20 +807,7 @@ fun OverviewScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(26.dp)
-                                        .clip(RoundedCornerShape(7.dp))
-                                        .background(c.surface)
-                                        .border(0.75.dp, c.surfaceBorder, RoundedCornerShape(7.dp)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = WindowsAppIconCache.monogramFor(group.name.ifBlank { "G" }),
-                                        style = WispDesktopType.small.copy(fontWeight = FontWeight.SemiBold),
-                                        color = c.accent,
-                                    )
-                                }
+                                ProxyGroupSemanticIcon(group = group, size = 28.dp)
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                     Text(
                                         text = group.name,
@@ -866,10 +854,6 @@ private fun ConnectivityMicroTile(
         }
         else -> "—" to c.quiet
     }
-    val initial = when (probe.name) {
-        "GitHub" -> "H"
-        else -> probe.name.firstOrNull()?.uppercaseChar()?.toString() ?: "•"
-    }
 
     Row(
         modifier = modifier
@@ -885,23 +869,10 @@ private fun ConnectivityMicroTile(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.weight(1f),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(20.dp)
-                    .clip(RoundedCornerShape(5.5.dp))
-                    .background(c.surface)
-                    .border(0.75.dp, c.surfaceBorder, RoundedCornerShape(5.5.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = initial,
-                    style = WispDesktopType.small.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                    color = c.ink,
-                )
-            }
+            ConnectivityBrandIcon(probeName = probe.name, size = 18.dp)
             Text(
                 text = probe.name,
                 style = WispDesktopType.caption.copy(fontWeight = FontWeight.Medium),

@@ -5,6 +5,8 @@ import com.wisp.core.model.WispConfig
 import com.wisp.core.model.WispJson
 import com.wisp.core.parse.ProfileParser
 import com.wisp.core.sync.SyncPayload
+import com.wisp.core.sync.VaultPayload
+import com.wisp.core.sync.VaultProfileEntry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -242,6 +244,55 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
         }
     }
 
+    suspend fun exportVaultPayload(): VaultPayload = withContext(Dispatchers.IO) {
+        val snapshot = mutex.withLock {
+            _state.value.profiles.map { meta ->
+                val raw = if (meta.sourceUrl.isNullOrBlank()) {
+                    runCatching {
+                        val f = configFile(meta)
+                        if (f.isFile && f.length() <= VaultPayload.MAX_MANUAL_RAW_BYTES) f.readText(Charsets.UTF_8) else null
+                    }.getOrNull()
+                } else null
+                VaultProfileEntry(
+                    id = meta.id,
+                    name = meta.name,
+                    sourceUrl = meta.sourceUrl,
+                    rawContent = raw,
+                    updatedAtMs = meta.updatedAtMs,
+                    deleted = false,
+                )
+            }
+        }
+        VaultPayload(
+            schemaVersion = VaultPayload.SCHEMA_VERSION,
+            updatedAtMs = snapshot.maxOfOrNull { it.updatedAtMs } ?: System.currentTimeMillis(),
+            profiles = snapshot,
+        )
+    }
+
+    suspend fun importVaultEntries(entries: List<VaultProfileEntry>): Int {
+        var imported = 0
+        for (entry in entries) {
+            if (entry.deleted) continue
+            val current = _state.value.profiles
+            val urlNorm = entry.sourceUrl?.trim()?.takeIf { it.isNotEmpty() }
+            val alreadyExists = if (urlNorm != null) {
+                current.any { it.sourceUrl?.trim()?.equals(urlNorm, ignoreCase = true) == true }
+            } else {
+                current.any { it.id == entry.id || (it.sourceUrl == null && it.name == entry.name) }
+            }
+            if (alreadyExists) continue
+            val activate = current.isEmpty() && imported == 0
+            val res = when {
+                urlNorm != null -> importFromUrl(urlNorm, entry.name, activate = activate)
+                !entry.rawContent.isNullOrBlank() -> importFromText(entry.rawContent!!, entry.name, activate = activate)
+                else -> Result.failure(IllegalArgumentException("empty vault profile"))
+            }
+            if (res.isSuccess) imported++
+        }
+        return imported
+    }
+
     private fun saveIndexLocked(index: ProfileIndexFile) = runCatching { persistIndexLocked(index) }.isSuccess
 
     private fun configFile(meta: DesktopProfileMeta): File =
@@ -444,6 +495,16 @@ class DesktopAccountStore(private val paths: DesktopPaths) {
                 if (cur.sessionEpoch != expected.sessionEpoch) return@withLock false
                 val sess = cur.session ?: return@withLock false
                 persistStateLocked(cur.copy(session = sess.copy(devices = devices)))
+            }
+        }
+
+    suspend fun updateVaultEnabled(enabled: Boolean, expected: DesktopAccountState = current()): Boolean =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                val cur = _state.value
+                if (cur.sessionEpoch != expected.sessionEpoch) return@withLock false
+                val sess = cur.session ?: return@withLock false
+                persistStateLocked(cur.copy(session = sess.copy(vaultEnabled = enabled)))
             }
         }
 

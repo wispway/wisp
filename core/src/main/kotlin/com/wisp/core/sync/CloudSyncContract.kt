@@ -229,6 +229,82 @@ data class EncryptedVaultBlob(
 }
 
 /**
+ * Plaintext schema stored inside [EncryptedVaultBlob] for zero-knowledge cross-device
+ * subscription & manual-profile sync (encrypted client-side before upload).
+ */
+@Serializable
+data class VaultProfileEntry(
+    val id: String,
+    val name: String,
+    val sourceUrl: String? = null,
+    val rawContent: String? = null,
+    val updatedAtMs: Long = 0L,
+    val deleted: Boolean = false,
+)
+
+@Serializable
+data class VaultPayload(
+    @OptIn(ExperimentalSerializationApi::class) @EncodeDefault val schemaVersion: Int = SCHEMA_VERSION,
+    val updatedAtMs: Long = 0L,
+    val profiles: List<VaultProfileEntry> = emptyList(),
+) {
+    fun isSupported(): Boolean = schemaVersion in 1..SCHEMA_VERSION && profiles.all { it.id.isNotBlank() }
+
+    companion object {
+        const val SCHEMA_VERSION = 1
+        const val MAX_MANUAL_RAW_BYTES = 256 * 1024
+
+        /**
+         * Parses [raw] strictly as a [VaultPayload] only when it carries an explicit `profiles` array,
+         * preventing arbitrary legacy JSON blobs from silently decoding into an empty vault.
+         */
+        fun decodeOrNull(raw: String): VaultPayload? = runCatching {
+            val obj = WispJson.json.parseToJsonElement(raw) as? kotlinx.serialization.json.JsonObject ?: return null
+            if (obj["profiles"] !is kotlinx.serialization.json.JsonArray) return null
+            WispJson.json.decodeFromString(serializer(), raw).takeIf { it.isSupported() }
+        }.getOrNull()
+    }
+}
+
+object VaultMergeEngine {
+    private fun keyOf(entry: VaultProfileEntry): String {
+        val url = entry.sourceUrl?.trim()?.takeIf { it.isNotEmpty() }
+        return if (url != null) "url:${url.lowercase()}" else "id:${entry.id.trim()}"
+    }
+
+    private fun newer(a: VaultProfileEntry, b: VaultProfileEntry): VaultProfileEntry = when {
+        a.updatedAtMs > b.updatedAtMs -> a
+        b.updatedAtMs > a.updatedAtMs -> b
+        a.deleted != b.deleted -> if (a.deleted) a else b
+        else -> if (a.id >= b.id) a else b
+    }
+
+    fun merge(local: VaultPayload, remote: VaultPayload): VaultPayload {
+        require(local.isSupported() && remote.isSupported()) { "Unsupported vault schema" }
+        val byKey = linkedMapOf<String, VaultProfileEntry>()
+        for (entry in remote.profiles) {
+            val k = keyOf(entry)
+            byKey[k] = byKey[k]?.let { newer(it, entry) } ?: entry
+        }
+        for (entry in local.profiles) {
+            val k = keyOf(entry)
+            byKey[k] = byKey[k]?.let { newer(it, entry) } ?: entry
+        }
+        val mergedList = byKey.values.sortedByDescending { it.updatedAtMs }
+        val maxTs = maxOf(
+            local.updatedAtMs,
+            remote.updatedAtMs,
+            mergedList.maxOfOrNull { it.updatedAtMs } ?: 0L,
+        )
+        return VaultPayload(
+            schemaVersion = VaultPayload.SCHEMA_VERSION,
+            updatedAtMs = maxTs,
+            profiles = mergedList,
+        )
+    }
+}
+
+/**
  * Pure JVM zero-knowledge AES-256-GCM + PBKDF2 vault encryption for [SyncDataTier.E2EE_VAULT].
  * Bound to [accountId] via GCM AAD so ciphertexts cannot be replayed across different accounts.
  */

@@ -91,6 +91,8 @@ class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaul
         cloudService = DesktopCloudService(
             accountStore = accountStore,
             policyStore = policyStore,
+            vaultExportProvider = { profileStore.exportVaultPayload() },
+            vaultImportHandler = { entries -> profileStore.importVaultEntries(entries) },
             onLocalPolicySynced = {
                 controller.reloadIfRunning()
             },

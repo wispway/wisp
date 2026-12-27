@@ -1,6 +1,9 @@
 package com.wisp.desktop.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -14,11 +17,17 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -31,15 +40,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.wisp.core.model.RuleTypes
 import com.wisp.core.model.Targets
 import com.wisp.core.policy.BundledServiceCatalog
+import com.wisp.core.policy.ChainHop
+import com.wisp.core.policy.ChainHopKind
+import com.wisp.core.policy.CustomGroupDef
+import com.wisp.core.policy.CustomGroupStrategy
+import com.wisp.core.policy.CustomNodeFilter
+import com.wisp.core.policy.CustomNodeRef
 import com.wisp.core.policy.PersonalRule
 import com.wisp.core.policy.PolicyTargets
+import com.wisp.core.policy.ProxyChainDef
 import com.wisp.core.policy.ServicePolicy
 import com.wisp.desktop.data.DesktopPolicyState
+import com.wisp.desktop.data.DesktopProfileState
 import com.wisp.desktop.runtime.DesktopAppGraph
 import com.wisp.desktop.ui.components.DesktopButton
 import com.wisp.desktop.ui.components.DesktopTextField
@@ -48,6 +68,7 @@ import com.wisp.desktop.ui.components.SlidingSegmentedControl
 import com.wisp.desktop.ui.components.SoftSurface
 import com.wisp.desktop.ui.components.TextActionLink
 import com.wisp.desktop.ui.components.WispDesktopSwitch
+import com.wisp.desktop.ui.theme.DesktopFormat
 import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.WispDesktopType
 import kotlinx.coroutines.launch
@@ -57,17 +78,35 @@ import java.util.UUID
 fun RulesScreen(
     graph: DesktopAppGraph,
     policy: DesktopPolicyState,
+    profileState: DesktopProfileState = DesktopProfileState(),
 ) {
     val c = LocalDesktopColors.current
     val toast = LocalDesktopToast.current
     val scope = rememberCoroutineScope()
-    var tab by remember { mutableIntStateOf(0) } // 0=个人规则, 1=常用服务, 2=Windows应用, 3=广告拦截
+    var tab by remember { mutableIntStateOf(0) } // 0=个人规则, 1=常用服务, 2=Windows应用, 3=广告拦截, 4=策略组, 5=链式代理
+    var query by remember { mutableStateOf("") }
 
     var newDomain by remember { mutableStateOf("") }
     var newRuleTarget by remember { mutableStateOf(PolicyTargets.PROXY) }
     var newProcess by remember { mutableStateOf("") }
     var newProcTarget by remember { mutableStateOf(Targets.DIRECT) }
     var newAdDomain by remember { mutableStateOf("") }
+
+    // Custom group form state
+    var newGroupName by remember { mutableStateOf("") }
+    var newGroupStrategy by remember { mutableStateOf(CustomGroupStrategy.SMART) }
+    var newGroupKeywords by remember { mutableStateOf("") }
+
+    // Proxy chain form state
+    var newChainName by remember { mutableStateOf("") }
+    val activeProfile = profileState.activeProfile
+    val availableNodes = remember(activeProfile?.config?.nodes) { activeProfile?.config?.nodes.orEmpty() }
+    var selectedFrontNodeId by remember(activeProfile?.meta?.id, availableNodes) {
+        mutableStateOf(availableNodes.firstOrNull()?.id)
+    }
+    var selectedExitNodeId by remember(activeProfile?.meta?.id, availableNodes) {
+        mutableStateOf(availableNodes.getOrNull(1)?.id ?: availableNodes.firstOrNull()?.id)
+    }
 
     fun save(onSaved: () -> Unit = {}, edit: (DesktopPolicyState) -> DesktopPolicyState) {
         val result = graph.controller.updatePolicy(edit)
@@ -80,34 +119,65 @@ fun RulesScreen(
         }
     }
 
+    val cleanQuery = query.trim()
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(start = 24.dp, end = 24.dp, top = 2.dp, bottom = 22.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        SlidingSegmentedControl(
-            items = listOf(
-                0 to "个人规则 ${policy.global.personalRules.size}",
-                1 to "常用服务 ${policy.servicePolicies.count { it.value.isActive }}",
-                2 to "Windows 应用 ${policy.global.appPolicies.size}",
-                3 to "广告拦截",
-            ),
-            selected = tab,
-            onSelect = { tab = it },
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+                SlidingSegmentedControl(
+                    items = listOf(
+                        0 to "个人规则 ${policy.global.personalRules.size}",
+                        1 to "常用服务 ${policy.servicePolicies.count { it.value.isActive }}",
+                        2 to "应用分流 ${policy.global.appPolicies.size}",
+                        3 to "广告拦截",
+                        4 to "策略组 ${policy.customGroups.size}",
+                        5 to "链式代理 ${policy.proxyChains.size}",
+                    ),
+                    selected = tab,
+                    onSelect = { tab = it },
+                )
+            }
+            DesktopTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = "搜索规则、服务或策略",
+                modifier = Modifier.width(210.dp),
+                leading = { Icon(Icons.Rounded.Search, contentDescription = null, tint = c.quiet, modifier = Modifier.size(14.dp)) },
+            )
+        }
 
         when (tab) {
             0 -> {
+                val filteredRules = remember(policy.global.personalRules, cleanQuery) {
+                    if (cleanQuery.isEmpty()) policy.global.personalRules
+                    else policy.global.personalRules.filter {
+                        it.value.contains(cleanQuery, ignoreCase = true) ||
+                            it.type.contains(cleanQuery, ignoreCase = true) ||
+                            targetDisplay(it.target).contains(cleanQuery, ignoreCase = true)
+                    }
+                }
                 Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     SoftSurface(modifier = Modifier.weight(1f).fillMaxHeight(), padding = PaddingValues(16.dp)) {
-                        if (policy.global.personalRules.isEmpty()) {
+                        if (filteredRules.isEmpty()) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text("暂无自定义规则，可在右侧快速添加", style = WispDesktopType.caption, color = c.quiet)
+                                Text(
+                                    if (cleanQuery.isEmpty()) "暂无自定义规则，可在右侧快速添加" else "未找到匹配规则",
+                                    style = WispDesktopType.caption,
+                                    color = c.quiet,
+                                )
                             }
                         } else {
                             LazyColumn(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                items(policy.global.personalRules, key = { it.id }) { rule ->
+                                items(filteredRules, key = { it.id }) { rule ->
                                     val hover = remember { MutableInteractionSource() }
                                     val hovered by hover.collectIsHoveredAsState()
                                     Row(
@@ -197,46 +267,60 @@ fun RulesScreen(
             }
 
             1 -> {
-                val catalog = remember { BundledServiceCatalog.data.services }
+                val catalog = remember(cleanQuery) {
+                    val all = BundledServiceCatalog.data.services
+                    if (cleanQuery.isEmpty()) all
+                    else all.filter {
+                        it.name.contains(cleanQuery, ignoreCase = true) ||
+                            it.category.contains(cleanQuery, ignoreCase = true) ||
+                            it.id.contains(cleanQuery, ignoreCase = true)
+                    }
+                }
                 SoftSurface(modifier = Modifier.weight(1f).fillMaxWidth(), padding = PaddingValues(16.dp)) {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        items(catalog, key = { it.id }) { svc ->
-                            val activePol = policy.servicePolicies[svc.id]
-                            val curTarget = if (activePol?.isActive == true) activePol.target else "__default__"
-                            val hover = remember { MutableInteractionSource() }
-                            val hovered by hover.collectIsHoveredAsState()
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (hovered) c.rowHover else Color.Transparent)
-                                    .hoverable(hover)
-                                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(svc.name, style = WispDesktopType.bodyStrong, color = c.ink)
-                                    Text(svc.category, style = WispDesktopType.caption, color = c.quiet)
-                                }
-                                SlidingSegmentedControl(
-                                    items = listOf(
-                                        "__default__" to "默认",
-                                        PolicyTargets.PROXY to "代理",
-                                        Targets.DIRECT to "直连",
-                                        Targets.REJECT to "拦截",
-                                    ),
-                                    selected = curTarget,
-                                    onSelect = { chosen ->
-                                        save { cur ->
-                                            if (chosen == "__default__") {
-                                                cur.copy(servicePolicies = cur.servicePolicies - svc.id)
-                                            } else {
-                                                cur.copy(servicePolicies = cur.servicePolicies + (svc.id to ServicePolicy(svc.id, chosen)))
+                    if (catalog.isEmpty()) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("未找到匹配的常用服务", style = WispDesktopType.caption, color = c.quiet)
+                        }
+                    } else {
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            items(catalog, key = { it.id }) { svc ->
+                                val activePol = policy.servicePolicies[svc.id]
+                                val curTarget = if (activePol?.isActive == true) activePol.target else "__default__"
+                                val hover = remember { MutableInteractionSource() }
+                                val hovered by hover.collectIsHoveredAsState()
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (hovered) c.rowHover else Color.Transparent)
+                                        .hoverable(hover)
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(svc.name, style = WispDesktopType.bodyStrong, color = c.ink)
+                                        Text(svc.category, style = WispDesktopType.caption, color = c.quiet)
+                                    }
+                                    SlidingSegmentedControl(
+                                        items = listOf(
+                                            "__default__" to "默认",
+                                            PolicyTargets.PROXY to "代理",
+                                            Targets.DIRECT to "直连",
+                                            Targets.REJECT to "拦截",
+                                        ),
+                                        selected = curTarget,
+                                        onSelect = { chosen ->
+                                            save { cur ->
+                                                if (chosen == "__default__") {
+                                                    cur.copy(servicePolicies = cur.servicePolicies - svc.id)
+                                                } else {
+                                                    cur.copy(servicePolicies = cur.servicePolicies + (svc.id to ServicePolicy(svc.id, chosen)))
+                                                }
                                             }
-                                        }
-                                    },
-                                )
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -245,11 +329,21 @@ fun RulesScreen(
 
             2 -> {
                 Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    val entries = policy.global.appPolicies.entries.toList()
+                    val entries = remember(policy.global.appPolicies, cleanQuery) {
+                        policy.global.appPolicies.entries.filter { (proc, target) ->
+                            cleanQuery.isEmpty() ||
+                                proc.contains(cleanQuery, ignoreCase = true) ||
+                                targetDisplay(target).contains(cleanQuery, ignoreCase = true)
+                        }
+                    }
                     SoftSurface(modifier = Modifier.weight(1f).fillMaxHeight(), padding = PaddingValues(16.dp)) {
                         if (entries.isEmpty()) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text("暂无 Windows 应用进程分流策略", style = WispDesktopType.caption, color = c.quiet)
+                                Text(
+                                    if (cleanQuery.isEmpty()) "暂无 Windows 应用进程分流策略" else "未找到匹配的应用策略",
+                                    style = WispDesktopType.caption,
+                                    color = c.quiet,
+                                )
                             }
                         } else {
                             LazyColumn(verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -319,6 +413,10 @@ fun RulesScreen(
             }
 
             3 -> {
+                val filteredAds = remember(policy.adSettings.blockDomains, cleanQuery) {
+                    if (cleanQuery.isEmpty()) policy.adSettings.blockDomains
+                    else policy.adSettings.blockDomains.filter { it.contains(cleanQuery, ignoreCase = true) }
+                }
                 Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     SoftSurface(modifier = Modifier.weight(1f).fillMaxHeight(), padding = PaddingValues(20.dp)) {
                         Row(
@@ -338,7 +436,7 @@ fun RulesScreen(
                         Text("自定义拦截域名（${policy.adSettings.blockDomains.size}）", style = WispDesktopType.eyebrow, color = c.mid)
                         Spacer(Modifier.height(10.dp))
                         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            items(policy.adSettings.blockDomains) { dom ->
+                            items(filteredAds) { dom ->
                                 Row(
                                     Modifier.fillMaxWidth().padding(vertical = 8.dp, horizontal = 4.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -378,6 +476,311 @@ fun RulesScreen(
                             )
                         }
                     }
+                }
+            }
+
+            4 -> {
+                val filteredGroups = remember(policy.customGroups, cleanQuery) {
+                    if (cleanQuery.isEmpty()) policy.customGroups
+                    else policy.customGroups.filter {
+                        it.name.contains(cleanQuery, ignoreCase = true) ||
+                            it.filter.includeKeywords.any { k -> k.contains(cleanQuery, ignoreCase = true) }
+                    }
+                }
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    SoftSurface(modifier = Modifier.weight(1f).fillMaxHeight(), padding = PaddingValues(16.dp)) {
+                        if (filteredGroups.isEmpty()) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(
+                                    if (cleanQuery.isEmpty()) "暂无自定义策略组，创建后支持跨端云同步" else "未找到匹配的策略组",
+                                    style = WispDesktopType.caption,
+                                    color = c.quiet,
+                                )
+                            }
+                        } else {
+                            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(filteredGroups, key = { it.id }) { grp ->
+                                    val hover = remember(grp.id) { MutableInteractionSource() }
+                                    val hovered by hover.collectIsHoveredAsState()
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (hovered) c.rowHover else c.surfaceSubtle)
+                                            .border(0.75.dp, c.surfaceBorder, RoundedCornerShape(10.dp))
+                                            .hoverable(hover)
+                                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Text(grp.name, style = WispDesktopType.bodyStrong, color = c.ink)
+                                            val strat = if (grp.strategy == CustomGroupStrategy.MANUAL) "手动选择" else "智能优选"
+                                            val kws = grp.filter.includeKeywords.joinToString("、")
+                                            val detail = if (kws.isNotBlank()) "$strat  关键词：$kws" else strat
+                                            Text(detail, style = WispDesktopType.small, color = c.mid, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        TextActionLink("删除", color = c.red) {
+                                            save { cur -> cur.copy(customGroups = cur.customGroups.filterNot { it.id == grp.id }) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    SoftSurface(modifier = Modifier.width(304.dp).fillMaxHeight(), padding = PaddingValues(20.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Text("新建自定义策略组", style = WispDesktopType.eyebrow, color = c.mid)
+                            DesktopTextField(
+                                value = newGroupName,
+                                onValueChange = { newGroupName = it },
+                                placeholder = "策略组名称（如：AI 专用）",
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            SlidingSegmentedControl(
+                                items = listOf(
+                                    CustomGroupStrategy.SMART to "智能优选",
+                                    CustomGroupStrategy.MANUAL to "手动选择",
+                                ),
+                                selected = newGroupStrategy,
+                                onSelect = { newGroupStrategy = it },
+                                fillWidth = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            DesktopTextField(
+                                value = newGroupKeywords,
+                                onValueChange = { newGroupKeywords = it },
+                                placeholder = "节点筛选关键词（逗号分隔，选填）",
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            DesktopButton(
+                                text = "创建策略组",
+                                primary = true,
+                                enabled = newGroupName.trim().isNotEmpty(),
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    val nameInput = newGroupName
+                                    val kwInput = newGroupKeywords
+                                    val keywords = kwInput.split(',', '，', ' ')
+                                        .map { it.trim() }
+                                        .filter { it.isNotEmpty() }
+                                        .distinct()
+                                    val strat = newGroupStrategy
+                                    save(onSaved = {
+                                        if (newGroupName == nameInput) newGroupName = ""
+                                        if (newGroupKeywords == kwInput) newGroupKeywords = ""
+                                        toast.success("已创建策略组「${nameInput.trim()}」")
+                                    }) { cur ->
+                                        val def = CustomGroupDef(
+                                            id = "cg_${UUID.randomUUID().toString().replace("-", "").take(10)}",
+                                            name = nameInput.trim(),
+                                            strategy = strat,
+                                            order = cur.customGroups.size,
+                                            dynamicEnabled = true,
+                                            filter = CustomNodeFilter(includeKeywords = keywords),
+                                        )
+                                        cur.copy(customGroups = cur.customGroups + def)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                val filteredChains = remember(policy.proxyChains, cleanQuery) {
+                    if (cleanQuery.isEmpty()) policy.proxyChains
+                    else policy.proxyChains.filter {
+                        it.name.contains(cleanQuery, ignoreCase = true) ||
+                            it.front.cachedLabel.contains(cleanQuery, ignoreCase = true) ||
+                            it.exit.cachedLabel.contains(cleanQuery, ignoreCase = true)
+                    }
+                }
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    SoftSurface(modifier = Modifier.weight(1f).fillMaxHeight(), padding = PaddingValues(16.dp)) {
+                        if (filteredChains.isEmpty()) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(
+                                    if (cleanQuery.isEmpty()) "暂无链式代理，可组合「前置中转 → 落地出口」" else "未找到匹配的链式代理",
+                                    style = WispDesktopType.caption,
+                                    color = c.quiet,
+                                )
+                            }
+                        } else {
+                            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(filteredChains, key = { it.id }) { chain ->
+                                    val hover = remember(chain.id) { MutableInteractionSource() }
+                                    val hovered by hover.collectIsHoveredAsState()
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (hovered) c.rowHover else c.surfaceSubtle)
+                                            .border(0.75.dp, c.surfaceBorder, RoundedCornerShape(10.dp))
+                                            .hoverable(hover)
+                                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Text(chain.name, style = WispDesktopType.bodyStrong, color = c.ink)
+                                            val frontLbl = chain.front.cachedLabel.ifBlank { chain.front.node?.cachedNodeName ?: "前置节点" }
+                                            val exitLbl = chain.exit.cachedLabel.ifBlank { chain.exit.node?.cachedNodeName ?: "落地节点" }
+                                            Text("$frontLbl  →  $exitLbl", style = WispDesktopType.small, color = c.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        WispDesktopSwitch(
+                                            checked = chain.enabled,
+                                            onCheckedChange = { on ->
+                                                save { cur ->
+                                                    cur.copy(proxyChains = cur.proxyChains.map { if (it.id == chain.id) it.copy(enabled = on) else it })
+                                                }
+                                            },
+                                        )
+                                        TextActionLink("删除", color = c.red) {
+                                            save { cur -> cur.copy(proxyChains = cur.proxyChains.filterNot { it.id == chain.id }) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    SoftSurface(modifier = Modifier.width(324.dp).fillMaxHeight(), padding = PaddingValues(20.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("新建链式代理", style = WispDesktopType.eyebrow, color = c.mid)
+                            if (activeProfile == null || availableNodes.size < 2) {
+                                Text("当前配置至少需要 2 个节点才能创建前置链式代理", style = WispDesktopType.caption, color = c.quiet)
+                            } else {
+                                DesktopTextField(
+                                    value = newChainName,
+                                    onValueChange = { newChainName = it },
+                                    placeholder = "链式名称（如：香港中转 → 美国住宅）",
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                NodePickerList(
+                                    title = "前置中转节点",
+                                    nodes = availableNodes,
+                                    selectedId = selectedFrontNodeId,
+                                    onSelect = { selectedFrontNodeId = it },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                NodePickerList(
+                                    title = "落地出口节点",
+                                    nodes = availableNodes,
+                                    selectedId = selectedExitNodeId,
+                                    onSelect = { selectedExitNodeId = it },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                val canCreateChain = newChainName.trim().isNotEmpty() &&
+                                    selectedFrontNodeId != null &&
+                                    selectedExitNodeId != null &&
+                                    selectedFrontNodeId != selectedExitNodeId
+                                DesktopButton(
+                                    text = "创建链式代理",
+                                    primary = true,
+                                    enabled = canCreateChain,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        val frontNode = availableNodes.firstOrNull { it.id == selectedFrontNodeId } ?: return@DesktopButton
+                                        val exitNode = availableNodes.firstOrNull { it.id == selectedExitNodeId } ?: return@DesktopButton
+                                        if (frontNode.id == exitNode.id) {
+                                            toast.error("前置节点与落地节点不能相同")
+                                            return@DesktopButton
+                                        }
+                                        val chainNameInput = newChainName
+                                        save(onSaved = {
+                                            if (newChainName == chainNameInput) newChainName = ""
+                                            toast.success("已创建链式代理「${chainNameInput.trim()}」")
+                                        }) { cur ->
+                                            val def = ProxyChainDef(
+                                                id = "pc_${UUID.randomUUID().toString().replace("-", "").take(10)}",
+                                                name = chainNameInput.trim(),
+                                                front = ChainHop(
+                                                    kind = ChainHopKind.NODE,
+                                                    node = CustomNodeRef(
+                                                        sourceProfileId = activeProfile.meta.id,
+                                                        sourceNodeId = frontNode.id,
+                                                        cachedNodeName = frontNode.name,
+                                                        cachedSourceName = activeProfile.meta.name,
+                                                    ),
+                                                    cachedLabel = DesktopFormat.cleanNodeName(frontNode.name, DesktopFormat.regionCode(frontNode.name)),
+                                                    cachedSourceName = activeProfile.meta.name,
+                                                ),
+                                                exit = ChainHop(
+                                                    kind = ChainHopKind.NODE,
+                                                    node = CustomNodeRef(
+                                                        sourceProfileId = activeProfile.meta.id,
+                                                        sourceNodeId = exitNode.id,
+                                                        cachedNodeName = exitNode.name,
+                                                        cachedSourceName = activeProfile.meta.name,
+                                                    ),
+                                                    cachedLabel = DesktopFormat.cleanNodeName(exitNode.name, DesktopFormat.regionCode(exitNode.name)),
+                                                    cachedSourceName = activeProfile.meta.name,
+                                                ),
+                                                order = cur.proxyChains.size,
+                                            )
+                                            cur.copy(proxyChains = cur.proxyChains + def)
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NodePickerList(
+    title: String,
+    nodes: List<com.wisp.core.model.Node>,
+    selectedId: String?,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalDesktopColors.current
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(title, style = WispDesktopType.small, color = c.mid)
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .heightIn(min = 76.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(c.surfaceSubtle)
+                .border(0.75.dp, c.surfaceBorder, RoundedCornerShape(10.dp))
+                .padding(4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            items(nodes, key = { it.id }) { node ->
+                val sel = node.id == selectedId
+                val cc = DesktopFormat.regionCode(node.name)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(if (sel) c.rowActive else Color.Transparent)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onSelect(node.id) }
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (!cc.isNullOrBlank()) {
+                        Text(cc, style = WispDesktopType.monoStrong, color = if (sel) c.accent else c.quiet)
+                    }
+                    Text(
+                        text = DesktopFormat.cleanNodeName(node.name, cc),
+                        style = if (sel) WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold) else WispDesktopType.caption,
+                        color = if (sel) c.accent else c.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
         }

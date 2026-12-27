@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -38,6 +39,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -45,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -55,6 +62,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerIcon
@@ -66,6 +74,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.LocalNetworkOptions
 import com.wisp.core.util.NetUtil
@@ -81,14 +90,20 @@ import com.wisp.desktop.data.DesktopSettings
 import com.wisp.desktop.data.DesktopSyncStatus
 import com.wisp.desktop.data.TrayStyle
 import com.wisp.desktop.runtime.DesktopAppGraph
+import com.wisp.desktop.runtime.DesktopUpdateChecker
+import com.wisp.desktop.runtime.DesktopUpdateInfo
+import com.wisp.desktop.runtime.WindowsStartupManager
 import com.wisp.desktop.ui.components.DesktopButton
 import com.wisp.desktop.ui.components.DesktopTextField
 import com.wisp.desktop.ui.components.LocalDesktopToast
 import com.wisp.desktop.ui.components.SlidingSegmentedControl
 import com.wisp.desktop.ui.components.TextActionLink
+import com.wisp.desktop.ui.components.WispBrandMark
 import com.wisp.desktop.ui.components.WispDesktopSwitch
 import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.WispDesktopType
+import java.awt.Desktop
+import java.net.URI
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -509,6 +524,7 @@ fun AccountCloudDialog(
     var showChangePw by remember { mutableStateOf(false) }
     var oldPw by remember { mutableStateOf("") }
     var newPw by remember { mutableStateOf("") }
+    var vaultPassphrase by remember { mutableStateOf("") }
     var snapshots by remember { mutableStateOf<List<DesktopSnapshotItem>>(emptyList()) }
     var showSnapshots by remember { mutableStateOf(false) }
 
@@ -568,21 +584,13 @@ fun AccountCloudDialog(
                             placeholder = "用户名（3 至 32 位）",
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            DesktopTextField(
-                                value = password,
-                                onValueChange = { if (!busy) password = it },
-                                placeholder = "设置密码",
-                                visualTransformation = PasswordVisualTransformation(),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Text(
-                                text = "建议设置 8 位以上密码，包含大小写字母、数字或符号",
-                                style = WispDesktopType.small,
-                                color = c.quiet,
-                                modifier = Modifier.padding(horizontal = 2.dp),
-                            )
-                        }
+                        DesktopTextField(
+                            value = password,
+                            onValueChange = { if (!busy) password = it },
+                            placeholder = "设置密码（建议 8 位以上，含大小写字母、数字或符号）",
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                         DesktopTextField(
                             value = regEmail,
                             onValueChange = { if (!busy) regEmail = it },
@@ -681,16 +689,55 @@ fun AccountCloudDialog(
                 DesktopButton(
                     text = if (accountState.syncStatus == DesktopSyncStatus.SYNCING) "同步中…" else "立即同步",
                     primary = true,
-                    enabled = accountState.syncStatus != DesktopSyncStatus.SYNCING,
+                    enabled = accountState.syncStatus != DesktopSyncStatus.SYNCING &&
+                        (!session.vaultEnabled || vaultPassphrase.isNotEmpty()),
                     onClick = {
+                        val pass = if (session.vaultEnabled) vaultPassphrase else null
                         scope.launch {
-                            when (val r = graph.cloudService.syncNow()) {
-                                is DesktopCloudResult.Success -> toast.success("同步完成（v${r.data.revision}）")
+                            when (val r = graph.cloudService.syncNow(pass)) {
+                                is DesktopCloudResult.Success -> {
+                                    vaultPassphrase = ""
+                                    val extra = when {
+                                        r.data.vaultProfilesImported > 0 -> "，已导入 ${r.data.vaultProfilesImported} 个云端订阅"
+                                        r.data.vaultSynced -> "（含加密配置库）"
+                                        else -> ""
+                                    }
+                                    toast.success("同步完成 v${r.data.revision}$extra")
+                                }
                                 is DesktopCloudResult.Error -> toast.error(r.message)
                             }
                         }
                     },
                 )
+            }
+
+            // E2EE Encrypted Subscription Vault
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(c.surfaceSubtle)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                SettingSwitchRow("加密配置库（端到端同步订阅）", session.vaultEnabled) { on ->
+                    scope.launch {
+                        if (!graph.accountStore.updateVaultEnabled(on, accountState)) {
+                            toast.error("保存配置库开关失败")
+                        } else if (!on) {
+                            vaultPassphrase = ""
+                        }
+                    }
+                }
+                if (session.vaultEnabled) {
+                    DesktopTextField(
+                        value = vaultPassphrase,
+                        onValueChange = { vaultPassphrase = it },
+                        placeholder = "输入主口令以加密/解密订阅（仅本机使用）",
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
 
             // Snapshots
@@ -809,6 +856,13 @@ fun AccountCloudDialog(
     }
 }
 
+private enum class SettingsSection(val title: String, val icon: ImageVector) {
+    APPEARANCE("外观与主题", Icons.Outlined.Palette),
+    GENERAL("运行与常规", Icons.Outlined.Tune),
+    NETWORK("网络与内核", Icons.Outlined.Memory),
+    ABOUT("关于与更新", Icons.Outlined.Info),
+}
+
 @Composable
 fun SettingsDialog(
     graph: DesktopAppGraph,
@@ -820,11 +874,46 @@ fun SettingsDialog(
     val c = LocalDesktopColors.current
     val toast = LocalDesktopToast.current
     val scope = rememberCoroutineScope()
+    val shape = RoundedCornerShape(18.dp)
+
+    var section by remember { mutableStateOf(SettingsSection.APPEARANCE) }
     var saving by remember { mutableStateOf(false) }
+    var bootBusy by remember { mutableStateOf(false) }
     var portText by remember(settings.mixedPort) { mutableStateOf(settings.mixedPort.toString()) }
     var directDns by remember(settings.directDns) { mutableStateOf(settings.directDns) }
     var remoteDoh by remember(settings.remoteDoh) { mutableStateOf(settings.remoteDoh) }
     var binPath by remember(settings.singBoxPath) { mutableStateOf(settings.singBoxPath.orEmpty()) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var updateInfo by remember { mutableStateOf<DesktopUpdateInfo?>(null) }
+
+    val exiting = visibilityScope != null && visibilityScope.transition.targetState != EnterExitState.Visible
+    val inputGuard = if (exiting) {
+        val focus = LocalFocusManager.current
+        LaunchedEffect(Unit) { focus.clearFocus(force = true) }
+        Modifier.onPreviewKeyEvent { true }.pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+            }
+        }
+    } else Modifier
+
+    val cardAnimModifier = if (visibilityScope != null) {
+        with(visibilityScope) {
+            Modifier.animateEnterExit(
+                enter = scaleIn(
+                    initialScale = 0.95f,
+                    animationSpec = tween(220, easing = FastOutSlowInEasing),
+                ) + slideInVertically(
+                    initialOffsetY = { (it * 0.04f).toInt() },
+                    animationSpec = tween(220, easing = FastOutSlowInEasing),
+                ),
+                exit = scaleOut(
+                    targetScale = 0.97f,
+                    animationSpec = tween(140, easing = FastOutSlowInEasing),
+                ),
+            )
+        }
+    } else Modifier
 
     fun applySettings(edit: (DesktopSettings) -> DesktopSettings) {
         val result = graph.controller.saveAndReload { graph.settingsStore.update(edit) }
@@ -833,132 +922,453 @@ fun SettingsDialog(
         }
     }
 
-    DesktopModalFrame(title = "设置", width = 540.dp, onDismiss = onDismiss, visibilityScope = visibilityScope) {
-        // Appearance
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("外观", style = WispDesktopType.bodyMedium, color = c.ink)
-            SlidingSegmentedControl(
-                items = listOf(null to "跟随系统", false to "浅色", true to "深色"),
-                selected = settings.darkTheme,
-                onSelect = { mode ->
-                    scope.launch {
-                        if (!graph.settingsStore.update { it.copy(darkTheme = mode) }) {
-                            toast.error("保存外观失败")
-                        }
-                    }
-                },
-            )
-        }
-
-        // Tray Style (面板 / 菜单)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("托盘样式", style = WispDesktopType.bodyMedium, color = c.ink)
-            SlidingSegmentedControl(
-                items = listOf(TrayStyle.PANEL to "面板", TrayStyle.MENU to "菜单"),
-                selected = settings.trayStyle,
-                onSelect = { style ->
-                    scope.launch {
-                        if (!graph.settingsStore.update { it.copy(trayStyle = style) }) {
-                            toast.error("保存托盘样式失败")
-                        }
-                    }
-                },
-            )
-        }
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(c.surfaceSubtle)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            SettingSwitchRow("局域网共享", settings.allowLan) { on ->
-                applySettings { it.copy(allowLan = on) }
-            }
-            SettingSwitchRow("Fake-IP 解析", settings.fakeIp) { on ->
-                applySettings { it.copy(fakeIp = on) }
-            }
-            SettingSwitchRow("关闭窗口时最小化到托盘", settings.minimizeToTray) { on ->
-                scope.launch {
-                    if (!graph.settingsStore.update { it.copy(minimizeToTray = on) }) {
-                        toast.error("保存托盘设置失败")
-                    }
-                }
-            }
-        }
-
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("TUN 协议栈", style = WispDesktopType.bodyMedium, color = c.ink)
-            SlidingSegmentedControl(
-                items = EffectiveSettings.TUN_STACKS.map { it to it.uppercase() },
-                selected = settings.tunStack,
-                onSelect = { st ->
-                    applySettings { it.copy(tunStack = st) }
-                },
-            )
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("端口与 DNS", style = WispDesktopType.eyebrow, color = c.mid)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                DesktopTextField(portText, { if (!saving) portText = it.filter(Char::isDigit).take(5) }, "端口（7890）", modifier = Modifier.width(120.dp))
-                DesktopTextField(directDns, { if (!saving) directDns = it }, "直连 DNS（223.5.5.5）", modifier = Modifier.weight(1f))
-            }
-            DesktopTextField(remoteDoh, { if (!saving) remoteDoh = it }, "远程 DoH（https://1.1.1.1/dns-query）", modifier = Modifier.fillMaxWidth())
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("sing-box 内核路径", style = WispDesktopType.eyebrow, color = c.mid)
-                Text(
-                    if (runtime.singBoxFound) "已就绪 (${runtime.singBoxVersion})" else "未检测到 sing-box.exe",
-                    style = WispDesktopType.small,
-                    color = if (runtime.singBoxFound) c.success else c.amber,
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(c.modalScrim)
+            .then(inputGuard)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = cardAnimModifier
+                .width(676.dp)
+                .height(544.dp)
+                .shadow(
+                    elevation = 22.dp,
+                    shape = shape,
+                    ambientColor = Color.Black.copy(alpha = if (c.dark) 0.56f else 0.18f),
+                    spotColor = Color.Black.copy(alpha = if (c.dark) 0.56f else 0.18f),
                 )
-            }
-            DesktopTextField(binPath, { if (!saving) binPath = it }, "留空自动查找内置内核", modifier = Modifier.fillMaxWidth())
-        }
-
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            DesktopButton("保存并应用", primary = true, enabled = !saving) {
-                if (saving) return@DesktopButton
-                val port = portText.toIntOrNull()
-                if (port == null || !LocalNetworkOptions.validPort(port)) {
-                    toast.error("端口需在 1024–65535 且不与测速端口冲突")
-                    return@DesktopButton
-                }
-                if ((directDns.isNotBlank() && !NetUtil.isValidDirectDns(directDns.trim())) ||
-                    (remoteDoh.isNotBlank() && !NetUtil.isValidHttpsUrl(remoteDoh.trim()))
-                ) {
-                    toast.error("直连 DNS 或远程 DoH 地址无效")
-                    return@DesktopButton
-                }
-                val dns = directDns.trim().ifBlank { "223.5.5.5" }
-                val doh = remoteDoh.trim().ifBlank { "https://1.1.1.1/dns-query" }
-                val path = binPath.trim().ifBlank { null }
-                saving = true
-                val result = graph.controller.saveAndReload {
-                    val saved = graph.settingsStore.update {
-                        it.copy(mixedPort = port, directDns = dns, remoteDoh = doh, singBoxPath = path)
+                .clip(shape)
+                .background(c.canvas)
+                .border(1.dp, c.surfaceBorder, shape)
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
+        ) {
+            // Left tactile settings sidebar
+            Column(
+                modifier = Modifier
+                    .width(168.dp)
+                    .fillMaxHeight()
+                    .background(c.shell)
+                    .padding(horizontal = 12.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "设置",
+                    style = WispDesktopType.heading,
+                    color = c.ink,
+                    modifier = Modifier.padding(start = 8.dp, bottom = 12.dp),
+                )
+                SettingsSection.entries.forEach { item ->
+                    val sel = item == section
+                    val hover = remember(item) { MutableInteractionSource() }
+                    val hovered by hover.collectIsHoveredAsState()
+                    val navShape = RoundedCornerShape(10.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(navShape)
+                            .background(if (sel) c.surface else if (hovered) c.rowHover else Color.Transparent)
+                            .then(if (sel) Modifier.border(0.75.dp, c.surfaceBorder, navShape) else Modifier)
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .hoverable(hover)
+                            .clickable(interactionSource = hover, indication = null) { section = item }
+                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    ) {
+                        Icon(
+                            imageVector = item.icon,
+                            contentDescription = null,
+                            tint = if (sel) c.accent else c.mid,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = item.title,
+                            style = if (sel) WispDesktopType.bodyStrong else WispDesktopType.bodyMedium,
+                            color = if (sel) c.ink else c.mid,
+                            maxLines = 1,
+                        )
                     }
-                    if (saved) graph.controller.refreshBinaryStatus()
-                    saved
                 }
-                scope.launch {
-                    val saved = result.await()
-                    saving = false
-                    if (saved) {
-                        toast.success("设置已保存")
-                        onDismiss()
-                    } else {
-                        toast.error("设置保存失败")
+            }
+
+            // Right elevated settings detail pane
+            Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 24.dp, end = 16.dp, top = 16.dp, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(section.title, style = WispDesktopType.topbar, color = c.ink)
+                    val closeHover = remember { MutableInteractionSource() }
+                    val hovered by closeHover.collectIsHoveredAsState()
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (hovered) c.rowHover else Color.Transparent)
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .hoverable(closeHover)
+                            .clickable(interactionSource = closeHover, indication = null, onClick = onDismiss),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = c.mid, modifier = Modifier.size(16.dp))
+                    }
+                }
+
+                AnimatedContent(
+                    targetState = section,
+                    transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(100)) },
+                    label = "settings_section",
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                ) { current ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(start = 24.dp, end = 24.dp, top = 6.dp, bottom = 22.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        when (current) {
+                            SettingsSection.APPEARANCE -> {
+                                SettingsGroupPanel(title = "主题模式") {
+                                    SlidingSegmentedControl(
+                                        items = listOf(null to "跟随系统", false to "浅色", true to "深色"),
+                                        selected = settings.darkTheme,
+                                        onSelect = { mode ->
+                                            scope.launch {
+                                                if (!graph.settingsStore.update { it.copy(darkTheme = mode) }) {
+                                                    toast.error("保存外观失败")
+                                                }
+                                            }
+                                        },
+                                        fillWidth = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+
+                                val swatches = remember {
+                                    mapOf(
+                                        DesktopSettings.ACCENT_BLUE to Color(0xFF0066FF),
+                                        DesktopSettings.ACCENT_CYAN to Color(0xFF0891B2),
+                                        DesktopSettings.ACCENT_SLATE to Color(0xFF334155),
+                                        DesktopSettings.ACCENT_AMBER to Color(0xFFD97706),
+                                    )
+                                }
+                                SettingsGroupPanel(title = "强调色") {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        DesktopSettings.ACCENT_THEMES.forEach { (key, label) ->
+                                            val active = settings.accentTheme == key
+                                            val dotColor = swatches[key] ?: c.accent
+                                            val swHover = remember(key) { MutableInteractionSource() }
+                                            val swHovered by swHover.collectIsHoveredAsState()
+                                            val swShape = RoundedCornerShape(12.dp)
+                                            Column(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(swShape)
+                                                    .background(if (active) c.accentSoft else if (swHovered) c.rowHover else c.surfaceSubtle)
+                                                    .border(
+                                                        width = if (active) 1.5.dp else 0.75.dp,
+                                                        color = if (active) c.accent else c.surfaceBorder,
+                                                        shape = swShape,
+                                                    )
+                                                    .pointerHoverIcon(PointerIcon.Hand)
+                                                    .hoverable(swHover)
+                                                    .clickable(interactionSource = swHover, indication = null) {
+                                                        if (!active) {
+                                                            scope.launch {
+                                                                if (!graph.settingsStore.update { it.copy(accentTheme = key) }) {
+                                                                    toast.error("保存主题色失败")
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    .padding(vertical = 11.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(7.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(22.dp)
+                                                        .clip(CircleShape)
+                                                        .background(dotColor),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    if (active) {
+                                                        Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
+                                                    }
+                                                }
+                                                Text(
+                                                    text = label,
+                                                    style = if (active) WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold) else WispDesktopType.caption,
+                                                    color = if (active) c.ink else c.mid,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsGroupPanel(title = "系统托盘") {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text("托盘右键样式", style = WispDesktopType.bodyMedium, color = c.ink)
+                                        SlidingSegmentedControl(
+                                            items = listOf(TrayStyle.PANEL to "面板", TrayStyle.MENU to "菜单"),
+                                            selected = settings.trayStyle,
+                                            onSelect = { style ->
+                                                scope.launch {
+                                                    if (!graph.settingsStore.update { it.copy(trayStyle = style) }) {
+                                                        toast.error("保存托盘样式失败")
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    }
+                                    SettingsInsetDivider()
+                                    SettingSwitchRow("关闭窗口时最小化到托盘", settings.minimizeToTray) { on ->
+                                        scope.launch {
+                                            if (!graph.settingsStore.update { it.copy(minimizeToTray = on) }) {
+                                                toast.error("保存托盘设置失败")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            SettingsSection.GENERAL -> {
+                                SettingsGroupPanel(title = "启动与后台") {
+                                    SettingSwitchRow("开机自动启动（静默驻留托盘）", settings.startOnBoot) { on ->
+                                        if (bootBusy) return@SettingSwitchRow
+                                        bootBusy = true
+                                        scope.launch {
+                                            val reg = WindowsStartupManager.setEnabled(on)
+                                            if (reg.isSuccess) {
+                                                val saved = graph.settingsStore.update { it.copy(startOnBoot = on) }
+                                                if (saved) toast.success(if (on) "已开启开机自启" else "已关闭开机自启")
+                                                else toast.error("保存开机自启状态失败")
+                                            } else {
+                                                toast.error(reg.exceptionOrNull()?.message ?: "修改开机自启失败")
+                                            }
+                                            bootBusy = false
+                                        }
+                                    }
+                                    SettingsInsetDivider()
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text("定时刷新订阅", style = WispDesktopType.bodyMedium, color = c.ink)
+                                        SlidingSegmentedControl(
+                                            items = listOf(0 to "关闭", 6 to "6h", 12 to "12h", 24 to "24h"),
+                                            selected = settings.autoRefreshHours,
+                                            onSelect = { hours ->
+                                                scope.launch {
+                                                    if (!graph.settingsStore.update { it.copy(autoRefreshHours = hours) }) {
+                                                        toast.error("保存刷新周期失败")
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+
+                                SettingsGroupPanel(title = "代理行为") {
+                                    SettingSwitchRow("局域网共享", settings.allowLan) { on ->
+                                        applySettings { it.copy(allowLan = on) }
+                                    }
+                                    SettingsInsetDivider()
+                                    SettingSwitchRow("Fake-IP 解析", settings.fakeIp) { on ->
+                                        applySettings { it.copy(fakeIp = on) }
+                                    }
+                                }
+                            }
+
+                            SettingsSection.NETWORK -> {
+                                SettingsGroupPanel(title = "TUN 虚拟网卡") {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text("协议栈", style = WispDesktopType.bodyMedium, color = c.ink)
+                                        SlidingSegmentedControl(
+                                            items = EffectiveSettings.TUN_STACKS.map { it to it.uppercase() },
+                                            selected = settings.tunStack,
+                                            onSelect = { st -> applySettings { it.copy(tunStack = st) } },
+                                        )
+                                    }
+                                }
+
+                                SettingsGroupPanel(title = "端口与 DNS") {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        DesktopTextField(portText, { if (!saving) portText = it.filter(Char::isDigit).take(5) }, "端口（7890）", modifier = Modifier.width(116.dp))
+                                        DesktopTextField(directDns, { if (!saving) directDns = it }, "直连 DNS（223.5.5.5）", modifier = Modifier.weight(1f))
+                                    }
+                                    DesktopTextField(remoteDoh, { if (!saving) remoteDoh = it }, "远程 DoH（https://1.1.1.1/dns-query）", modifier = Modifier.fillMaxWidth())
+                                }
+
+                                SettingsGroupPanel(title = "sing-box 内核") {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Text("内核状态", style = WispDesktopType.caption, color = c.mid)
+                                        Text(
+                                            if (runtime.singBoxFound) "已就绪  v${runtime.singBoxVersion}" else "未检测到 sing-box.exe",
+                                            style = WispDesktopType.small.copy(fontWeight = FontWeight.SemiBold),
+                                            color = if (runtime.singBoxFound) c.success else c.amber,
+                                        )
+                                    }
+                                    DesktopTextField(binPath, { if (!saving) binPath = it }, "自定义内核路径（留空自动查找内置内核）", modifier = Modifier.fillMaxWidth())
+                                }
+
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                    DesktopButton("保存并应用", primary = true, enabled = !saving) {
+                                        if (saving) return@DesktopButton
+                                        val port = portText.toIntOrNull()
+                                        if (port == null || !LocalNetworkOptions.validPort(port)) {
+                                            toast.error("端口需在 1024–65535 且不与测速端口冲突")
+                                            return@DesktopButton
+                                        }
+                                        if ((directDns.isNotBlank() && !NetUtil.isValidDirectDns(directDns.trim())) ||
+                                            (remoteDoh.isNotBlank() && !NetUtil.isValidHttpsUrl(remoteDoh.trim()))
+                                        ) {
+                                            toast.error("直连 DNS 或远程 DoH 地址无效")
+                                            return@DesktopButton
+                                        }
+                                        val dns = directDns.trim().ifBlank { "223.5.5.5" }
+                                        val doh = remoteDoh.trim().ifBlank { "https://1.1.1.1/dns-query" }
+                                        val path = binPath.trim().ifBlank { null }
+                                        saving = true
+                                        val result = graph.controller.saveAndReload {
+                                            val saved = graph.settingsStore.update {
+                                                it.copy(mixedPort = port, directDns = dns, remoteDoh = doh, singBoxPath = path)
+                                            }
+                                            if (saved) graph.controller.refreshBinaryStatus()
+                                            saved
+                                        }
+                                        scope.launch {
+                                            val saved = result.await()
+                                            saving = false
+                                            if (saved) toast.success("网络与内核设置已生效")
+                                            else toast.error("设置保存失败")
+                                        }
+                                    }
+                                }
+                            }
+
+                            SettingsSection.ABOUT -> {
+                                SettingsGroupPanel {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        WispBrandMark(size = 46.dp)
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Text("Wisp Desktop", style = WispDesktopType.heading, color = c.ink)
+                                            Text(
+                                                "版本 v${DesktopUpdateChecker.CURRENT_VERSION}  ·  sing-box ${runtime.singBoxVersion}",
+                                                style = WispDesktopType.caption,
+                                                color = c.mid,
+                                            )
+                                        }
+                                        DesktopButton(
+                                            text = if (checkingUpdate) "检查中…" else "检查更新",
+                                            accentSoft = true,
+                                            enabled = !checkingUpdate,
+                                            onClick = {
+                                                checkingUpdate = true
+                                                scope.launch {
+                                                    val res = DesktopUpdateChecker.checkLatest(graph.cloudService.effectiveBaseUrl())
+                                                    checkingUpdate = false
+                                                    res.onSuccess { info ->
+                                                        updateInfo = info
+                                                        if (info.isNewer) toast.info("发现新版本 v${info.versionName}")
+                                                        else toast.success("当前已是最新版本")
+                                                    }.onFailure {
+                                                        toast.error("检查更新失败，请稍后重试")
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+
+                                val found = updateInfo
+                                if (found != null) {
+                                    SettingsGroupPanel(title = if (found.isNewer) "发现新版本 v${found.versionName}" else "版本状态") {
+                                        Text(
+                                            text = if (found.isNewer) found.releaseNotes.ifBlank { "包含体验优化与稳定性修复" }
+                                            else "当前版本 v${DesktopUpdateChecker.CURRENT_VERSION} 已是最新（远端 v${found.versionName}）",
+                                            style = WispDesktopType.caption,
+                                            color = c.mid,
+                                        )
+                                        if (found.isNewer) {
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                                DesktopButton("前往下载", primary = true) {
+                                                    runCatching {
+                                                        if (Desktop.isDesktopSupported()) {
+                                                            Desktop.getDesktop().browse(URI(found.downloadUrl))
+                                                        }
+                                                    }.onFailure { toast.error("无法打开浏览器下载链接") }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun SettingsGroupPanel(
+    title: String? = null,
+    content: @Composable () -> Unit,
+) {
+    val c = LocalDesktopColors.current
+    val shape = RoundedCornerShape(14.dp)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!title.isNullOrBlank()) {
+            Text(
+                text = title,
+                style = WispDesktopType.eyebrow.copy(fontSize = 12.sp),
+                color = c.mid,
+                modifier = Modifier.padding(start = 2.dp),
+            )
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(c.surface)
+                .border(0.85.dp, c.surfaceBorder, shape)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SettingsInsetDivider() {
+    val c = LocalDesktopColors.current
+    Box(Modifier.fillMaxWidth().height(0.8.dp).background(c.surfaceBorder))
 }
 
 @Composable
