@@ -53,6 +53,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.wisp.core.model.Group
 import com.wisp.core.model.Node
 import com.wisp.core.parse.ShareLinkEncoder
 import com.wisp.desktop.data.DesktopProfileState
@@ -66,6 +67,16 @@ import com.wisp.desktop.ui.components.TextActionLink
 import com.wisp.desktop.ui.theme.DesktopFormat
 import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.WispDesktopType
+
+internal fun proxyGroupTabs(groups: List<Group>, nodes: Set<String>): List<Pair<String, String>> =
+    if (groups.isEmpty()) {
+        listOf("__all__" to "全部节点 · ${nodes.size}")
+    } else {
+        groups.map { group ->
+            val count = group.members.count { it in nodes }
+            group.id to if (count > 0) "${group.name} · $count" else group.name
+        }
+    }
 
 @Composable
 fun ProxiesScreen(
@@ -90,13 +101,12 @@ fun ProxiesScreen(
 
     val config = activeProfile.config
     val groups = config.groups
-    var activeGroupId by remember(activeProfile.meta.id) {
+    var activeGroupId by remember(activeProfile.meta.id, groups, config.defaultProxy) {
         mutableStateOf(groups.firstOrNull { it.id == config.defaultProxy }?.id ?: groups.firstOrNull()?.id ?: "__all__")
     }
     var search by remember { mutableStateOf("") }
     var sortByLatency by remember { mutableStateOf(false) }
-    var inspectedNodeId by remember(activeProfile.meta.id) { mutableStateOf<String?>(null) }
-    var copiedNotice by remember { mutableStateOf(false) }
+    var inspectedNodeId by remember(activeProfile.meta.id, activeGroupId, activeProfile.meta.configVersion) { mutableStateOf<String?>(null) }
 
     val currentGroup = groups.firstOrNull { it.id == activeGroupId }
     val nodesById = remember(config.nodes) { config.nodes.associateBy { it.id } }
@@ -127,20 +137,11 @@ fun ProxiesScreen(
     val selectedTarget = currentGroup?.let {
         activeProfile.meta.selections[it.id] ?: it.members.firstOrNull()
     } ?: config.defaultProxy
-    val inspectedNode = inspectedNodeId?.let { nodesById[it] }
-        ?: nodesById[selectedTarget]
+    val inspectedNode = groupNodes.firstOrNull { it.id == inspectedNodeId }
+        ?: groupNodes.firstOrNull { it.id == selectedTarget }
         ?: groupNodes.firstOrNull()
-
-    val tabItems = remember(groups, nodesById, config.nodes.size) {
-        if (groups.isEmpty()) {
-            listOf("__all__" to "全部节点 · ${config.nodes.size}")
-        } else {
-            groups.take(6).map { g ->
-                val count = g.members.count { it in nodesById }
-                g.id to if (count > 0) "${g.name} · $count" else g.name
-            }
-        }
-    }
+    var copiedNotice by remember(inspectedNode) { mutableStateOf(false) }
+    val tabItems = remember(groups, nodesById) { proxyGroupTabs(groups, nodesById.keys) }
 
     Column(
         modifier = Modifier

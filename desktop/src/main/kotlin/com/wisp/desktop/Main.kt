@@ -5,7 +5,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -45,6 +44,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -59,12 +59,12 @@ import androidx.compose.ui.graphics.toPainter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowDecoration
 import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowScope
 import androidx.compose.ui.window.application
@@ -84,9 +84,9 @@ import com.wisp.desktop.ui.theme.WispDesktopTheme
 import com.wisp.desktop.ui.theme.WispDesktopType
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import java.awt.Cursor
 import java.awt.Dimension
-import java.awt.MouseInfo
+import java.awt.GraphicsEnvironment
+import java.awt.Insets
 import java.awt.Rectangle
 import java.awt.Toolkit
 import java.awt.image.BufferedImage
@@ -95,7 +95,6 @@ import java.nio.channels.OverlappingFileLockException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
-import javax.swing.SwingUtilities
 
 private enum class DesktopTab(val title: String, val icon: ImageVector) {
     OVERVIEW("概览", Icons.Outlined.Home),
@@ -120,6 +119,40 @@ internal fun acquireInstance(root: Path): FileChannel? {
     return null
 }
 
+internal class DesktopWindowLifecycle {
+    var visible by mutableStateOf(true)
+        private set
+    var quitting by mutableStateOf(false)
+        private set
+    var restoreRequest by mutableStateOf(0)
+        private set
+
+    fun show() {
+        if (quitting) return
+        visible = true
+        restoreRequest++
+    }
+
+    fun close(minimizeToTray: Boolean, trayInstalled: Boolean) {
+        if (minimizeToTray && trayInstalled) visible = false else quit()
+    }
+
+    fun quit() {
+        visible = false
+        quitting = true
+    }
+}
+
+internal fun workArea(bounds: Rectangle, insets: Insets) = Rectangle(
+    bounds.x + insets.left,
+    bounds.y + insets.top,
+    (bounds.width - insets.left - insets.right).coerceAtLeast(1),
+    (bounds.height - insets.top - insets.bottom).coerceAtLeast(1),
+)
+
+internal fun initialWindowSize(area: Rectangle) = DpSize(minOf(1280, area.width).dp, minOf(810, area.height).dp)
+
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 fun main() {
     val graph = DesktopAppGraph()
     val instance = acquireInstance(graph.paths.rootDir.toPath()) ?: return
@@ -135,10 +168,24 @@ fun main() {
     })
 
     application {
-        var windowVisible by remember { mutableStateOf(true) }
-        val settings by graph.settingsStore.state.collectAsState()
+        val lifecycle = remember { DesktopWindowLifecycle() }
+        if (lifecycle.quitting) {
+            // Dispose the UI and tray, then wait for proxy restoration without blocking the EDT.
+            LaunchedEffect(Unit) {
+                try {
+                    graph.shutdown()
+                } finally {
+                    exitApplication()
+                }
+            }
+            return@application
+        }
         val runtime by graph.controller.state.collectAsState()
-        val windowState = rememberWindowState(size = DpSize(1280.dp, 810.dp))
+        val initialArea = remember {
+            val gc = GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice.defaultConfiguration
+            workArea(gc.bounds, Toolkit.getDefaultToolkit().getScreenInsets(gc))
+        }
+        val windowState = rememberWindowState(size = initialWindowSize(initialArea))
         val appIconImage = remember { createWispTrayIcon() }
         val appIconPainter = remember(appIconImage) { appIconImage.toPainter() }
 
@@ -148,20 +195,16 @@ fun main() {
                 isRunningProvider = { graph.controller.state.value.isRunning },
                 currentModeProvider = { graph.settingsStore.current().mode },
                 onShowWindow = {
-                    SwingUtilities.invokeLater {
-                        windowVisible = true
-                        windowState.isMinimized = false
-                    }
+                    windowState.isMinimized = false
+                    lifecycle.show()
                 },
-                onToggleStartStop = { graph.controller.toggleStartStop() },
+                onSetRunning = { graph.controller.setRunning(it) },
                 onSelectMode = { mode -> graph.controller.setMode(mode) },
-                onQuit = {
-                    graph.shutdownBlocking()
-                    exitApplication()
-                },
+                onQuit = lifecycle::quit,
             )
         }
-        DisposableEffect(Unit) {
+        DisposableEffect(trayController) {
+            trayController.install()
             onDispose { trayController.dispose() }
         }
         LaunchedEffect(runtime.isRunning) {
@@ -169,31 +212,32 @@ fun main() {
         }
 
         val requestClose = {
-            if (settings.minimizeToTray) {
-                windowVisible = false
-            } else {
-                trayController.dispose()
-                graph.shutdownBlocking()
-                exitApplication()
-            }
+            lifecycle.close(graph.settingsStore.current().minimizeToTray, trayController.isInstalled)
         }
 
-        if (windowVisible) {
+        if (lifecycle.visible) {
+            val isMaximized = windowState.placement == WindowPlacement.Maximized
             Window(
                 onCloseRequest = requestClose,
                 state = windowState,
                 title = "Wisp",
                 icon = appIconPainter,
-                undecorated = true,
+                // Compose already supplies the eight resize handles for undecorated windows.
+                decoration = WindowDecoration.Undecorated(resizerThickness = if (isMaximized) 0.dp else 6.dp),
                 transparent = true,
                 resizable = true,
             ) {
-                LaunchedEffect(Unit) {
-                    window.minimumSize = Dimension(980, 640)
+                LaunchedEffect(window) {
+                    window.minimumSize = Dimension(minOf(980, initialArea.width), minOf(640, initialArea.height))
                     updateTaskbarSafeMaximizedBounds(window)
                 }
+                LaunchedEffect(lifecycle.restoreRequest) {
+                    if (lifecycle.restoreRequest > 0) {
+                        window.toFront()
+                        window.requestFocus()
+                    }
+                }
 
-                val isMaximized = windowState.placement == WindowPlacement.Maximized
                 val toggleMaximize = {
                     updateTaskbarSafeMaximizedBounds(window)
                     windowState.placement = if (isMaximized) WindowPlacement.Floating else WindowPlacement.Maximized
@@ -205,7 +249,6 @@ fun main() {
                     onMinimize = { windowState.isMinimized = true },
                     onToggleMaximize = toggleMaximize,
                     onClose = requestClose,
-                    windowRef = window,
                 )
             }
         }
@@ -215,14 +258,7 @@ fun main() {
 private fun updateTaskbarSafeMaximizedBounds(window: java.awt.Frame) {
     runCatching {
         val gc = window.graphicsConfiguration ?: return
-        val bounds = gc.bounds
-        val insets = Toolkit.getDefaultToolkit().getScreenInsets(gc)
-        window.maximizedBounds = Rectangle(
-            bounds.x + insets.left,
-            bounds.y + insets.top,
-            bounds.width - insets.left - insets.right,
-            bounds.height - insets.top - insets.bottom,
-        )
+        window.maximizedBounds = workArea(gc.bounds, Toolkit.getDefaultToolkit().getScreenInsets(gc))
     }
 }
 
@@ -233,7 +269,6 @@ fun WindowScope.WispDesktopApp(
     onMinimize: () -> Unit,
     onToggleMaximize: () -> Unit,
     onClose: () -> Unit,
-    windowRef: java.awt.Window,
 ) {
     val settings by graph.settingsStore.state.collectAsState()
     val profileState by graph.profileStore.state.collectAsState()
@@ -610,15 +645,14 @@ fun WindowScope.WispDesktopApp(
                     ProfilesDialog(graph, profileState) { showProfilesDialog = false }
                 }
                 if (showAccountDialog) {
-                    AccountCloudDialog(graph, accountState) { showAccountDialog = false }
+                    // Discard the previous account's forms, snapshots and in-flight UI callbacks.
+                    key(accountState.sessionEpoch) {
+                        AccountCloudDialog(graph, accountState) { showAccountDialog = false }
+                    }
                 }
                 if (showSettingsDialog) {
                     SettingsDialog(graph, settings, runtime) { showSettingsDialog = false }
                 }
-            }
-
-            if (!isMaximized) {
-                WindowEdgeResizeOverlay(window = windowRef)
             }
         }
     }
@@ -728,82 +762,6 @@ private fun SidebarNavItem(
             )
         }
     }
-}
-
-/**
- * Invisible perimeter resize handles for the undecorated rounded Windows shell.
- */
-@Composable
-private fun WindowEdgeResizeOverlay(window: java.awt.Window) {
-    val edge = 6.dp
-    val corner = 12.dp
-    Box(Modifier.fillMaxSize()) {
-        ResizeHandle(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = corner).height(edge), window, 0, -1, Cursor.N_RESIZE_CURSOR)
-        ResizeHandle(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = corner).height(edge), window, 0, 1, Cursor.S_RESIZE_CURSOR)
-        ResizeHandle(Modifier.align(Alignment.CenterStart).fillMaxHeight().padding(vertical = corner).width(edge), window, -1, 0, Cursor.W_RESIZE_CURSOR)
-        ResizeHandle(Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = corner).width(edge), window, 1, 0, Cursor.E_RESIZE_CURSOR)
-        ResizeHandle(Modifier.align(Alignment.TopStart).size(corner), window, -1, -1, Cursor.NW_RESIZE_CURSOR)
-        ResizeHandle(Modifier.align(Alignment.TopEnd).size(corner), window, 1, -1, Cursor.NE_RESIZE_CURSOR)
-        ResizeHandle(Modifier.align(Alignment.BottomStart).size(corner), window, -1, 1, Cursor.SW_RESIZE_CURSOR)
-        ResizeHandle(Modifier.align(Alignment.BottomEnd).size(corner), window, 1, 1, Cursor.SE_RESIZE_CURSOR)
-    }
-}
-
-@Composable
-private fun ResizeHandle(
-    modifier: Modifier,
-    window: java.awt.Window,
-    dxSign: Int,
-    dySign: Int,
-    awtCursor: Int,
-) {
-    Box(
-        modifier = modifier
-            .pointerHoverIcon(PointerIcon(Cursor.getPredefinedCursor(awtCursor)))
-            .pointerInput(window, dxSign, dySign) {
-                var startMouseX = 0
-                var startMouseY = 0
-                var startBounds = Rectangle()
-                detectDragGestures(
-                    onDragStart = {
-                        val pt = MouseInfo.getPointerInfo()?.location ?: return@detectDragGestures
-                        startMouseX = pt.x
-                        startMouseY = pt.y
-                        startBounds = Rectangle(window.bounds)
-                    },
-                    onDrag = { _, _ ->
-                        val pt = MouseInfo.getPointerInfo()?.location ?: return@detectDragGestures
-                        val dx = pt.x - startMouseX
-                        val dy = pt.y - startMouseY
-                        val minW = window.minimumSize.width.coerceAtLeast(980)
-                        val minH = window.minimumSize.height.coerceAtLeast(640)
-
-                        var x = startBounds.x
-                        var y = startBounds.y
-                        var w = startBounds.width
-                        var h = startBounds.height
-
-                        if (dxSign > 0) {
-                            w = (startBounds.width + dx).coerceAtLeast(minW)
-                        } else if (dxSign < 0) {
-                            val clampedDx = dx.coerceAtMost(startBounds.width - minW)
-                            x = startBounds.x + clampedDx
-                            w = startBounds.width - clampedDx
-                        }
-
-                        if (dySign > 0) {
-                            h = (startBounds.height + dy).coerceAtLeast(minH)
-                        } else if (dySign < 0) {
-                            val clampedDy = dy.coerceAtMost(startBounds.height - minH)
-                            y = startBounds.y + clampedDy
-                            h = startBounds.height - clampedDy
-                        }
-
-                        window.setBounds(x, y, w, h)
-                    },
-                )
-            },
-    )
 }
 
 /** Generates a crisp 64x64 Cobalt Wisp squircle icon for the Windows system tray and taskbar. */

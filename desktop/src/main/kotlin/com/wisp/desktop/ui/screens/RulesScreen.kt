@@ -66,6 +66,15 @@ fun RulesScreen(
     var newProcess by remember { mutableStateOf("") }
     var newProcTarget by remember { mutableStateOf(Targets.DIRECT) }
     var newAdDomain by remember { mutableStateOf("") }
+    var saveFailed by remember { mutableStateOf(false) }
+
+    fun save(onSaved: () -> Unit = {}, edit: (DesktopPolicyState) -> DesktopPolicyState) {
+        val result = graph.controller.updatePolicy(edit)
+        scope.launch {
+            saveFailed = !result.await()
+            if (!saveFailed) onSaved()
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -83,6 +92,8 @@ fun RulesScreen(
             selected = tab,
             onSelect = { tab = it },
         )
+
+        if (saveFailed) Text("保存规则失败", style = WispDesktopType.caption, color = c.red)
 
         when (tab) {
             0 -> {
@@ -128,11 +139,8 @@ fun RulesScreen(
                                             modifier = Modifier.width(68.dp),
                                         )
                                         TextActionLink("删除", color = c.red) {
-                                            scope.launch {
-                                                graph.policyStore.update { cur ->
-                                                    cur.copy(global = cur.global.copy(personalRules = cur.global.personalRules.filterNot { it.id == rule.id }))
-                                                }
-                                                graph.controller.reloadIfRunning()
+                                            save { cur ->
+                                                cur.copy(global = cur.global.copy(personalRules = cur.global.personalRules.filterNot { it.id == rule.id }))
                                             }
                                         }
                                     }
@@ -167,19 +175,17 @@ fun RulesScreen(
                                 enabled = newDomain.trim().isNotEmpty(),
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = {
-                                    val domain = newDomain.trim().lowercase()
-                                    scope.launch {
-                                        graph.policyStore.update { cur ->
-                                            val r = PersonalRule(
-                                                id = "rule_${UUID.randomUUID().toString().replace("-", "").take(10)}",
-                                                type = RuleTypes.DOMAIN_SUFFIX,
-                                                value = domain,
-                                                target = newRuleTarget,
-                                            )
-                                            cur.copy(global = cur.global.copy(personalRules = listOf(r) + cur.global.personalRules))
-                                        }
-                                        newDomain = ""
-                                        graph.controller.reloadIfRunning()
+                                    val input = newDomain
+                                    val domain = input.trim().lowercase()
+                                    val target = newRuleTarget
+                                    save(onSaved = { if (newDomain == input) newDomain = "" }) { cur ->
+                                        val r = PersonalRule(
+                                            id = "rule_${UUID.randomUUID().toString().replace("-", "").take(10)}",
+                                            type = RuleTypes.DOMAIN_SUFFIX,
+                                            value = domain,
+                                            target = target,
+                                        )
+                                        cur.copy(global = cur.global.copy(personalRules = listOf(r) + cur.global.personalRules))
                                     }
                                 },
                             )
@@ -220,15 +226,12 @@ fun RulesScreen(
                                     ),
                                     selected = curTarget,
                                     onSelect = { chosen ->
-                                        scope.launch {
-                                            graph.policyStore.update { cur ->
-                                                if (chosen == "__default__") {
-                                                    cur.copy(servicePolicies = cur.servicePolicies - svc.id)
-                                                } else {
-                                                    cur.copy(servicePolicies = cur.servicePolicies + (svc.id to ServicePolicy(svc.id, chosen)))
-                                                }
+                                        save { cur ->
+                                            if (chosen == "__default__") {
+                                                cur.copy(servicePolicies = cur.servicePolicies - svc.id)
+                                            } else {
+                                                cur.copy(servicePolicies = cur.servicePolicies + (svc.id to ServicePolicy(svc.id, chosen)))
                                             }
-                                            graph.controller.reloadIfRunning()
                                         }
                                     },
                                 )
@@ -264,11 +267,8 @@ fun RulesScreen(
                                         Text(proc, style = WispDesktopType.monoStrong, color = c.ink, modifier = Modifier.weight(1f))
                                         Text(targetDisplay(target), style = WispDesktopType.bodyStrong, color = targetColor(target), modifier = Modifier.width(68.dp))
                                         TextActionLink("移除", color = c.red) {
-                                            scope.launch {
-                                                graph.policyStore.update { cur ->
-                                                    cur.copy(global = cur.global.copy(appPolicies = cur.global.appPolicies - proc))
-                                                }
-                                                graph.controller.reloadIfRunning()
+                                            save { cur ->
+                                                cur.copy(global = cur.global.copy(appPolicies = cur.global.appPolicies - proc))
                                             }
                                         }
                                     }
@@ -303,13 +303,11 @@ fun RulesScreen(
                                 enabled = newProcess.trim().isNotEmpty(),
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = {
-                                    val proc = newProcess.trim()
-                                    scope.launch {
-                                        graph.policyStore.update { cur ->
-                                            cur.copy(global = cur.global.copy(appPolicies = cur.global.appPolicies + (proc to newProcTarget)))
-                                        }
-                                        newProcess = ""
-                                        graph.controller.reloadIfRunning()
+                                    val input = newProcess
+                                    val proc = input.trim()
+                                    val target = newProcTarget
+                                    save(onSaved = { if (newProcess == input) newProcess = "" }) { cur ->
+                                        cur.copy(global = cur.global.copy(appPolicies = cur.global.appPolicies + (proc to target)))
                                     }
                                 },
                             )
@@ -330,10 +328,7 @@ fun RulesScreen(
                             WispDesktopSwitch(
                                 checked = policy.adSettings.enabled,
                                 onCheckedChange = { on ->
-                                    scope.launch {
-                                        graph.policyStore.update { cur -> cur.copy(adSettings = cur.adSettings.copy(enabled = on)) }
-                                        graph.controller.reloadIfRunning()
-                                    }
+                                    save { cur -> cur.copy(adSettings = cur.adSettings.copy(enabled = on)) }
                                 },
                             )
                         }
@@ -348,11 +343,8 @@ fun RulesScreen(
                                 ) {
                                     Text(dom, style = WispDesktopType.mono, color = c.ink)
                                     TextActionLink("移除", color = c.red) {
-                                        scope.launch {
-                                            graph.policyStore.update { cur ->
-                                                cur.copy(adSettings = cur.adSettings.copy(blockDomains = cur.adSettings.blockDomains - dom))
-                                            }
-                                            graph.controller.reloadIfRunning()
+                                        save { cur ->
+                                            cur.copy(adSettings = cur.adSettings.copy(blockDomains = cur.adSettings.blockDomains - dom))
                                         }
                                     }
                                 }
@@ -375,13 +367,10 @@ fun RulesScreen(
                                 enabled = newAdDomain.trim().isNotEmpty(),
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = {
-                                    val dom = newAdDomain.trim().lowercase()
-                                    scope.launch {
-                                        graph.policyStore.update { cur ->
-                                            cur.copy(adSettings = cur.adSettings.copy(blockDomains = (cur.adSettings.blockDomains + dom).distinct()))
-                                        }
-                                        newAdDomain = ""
-                                        graph.controller.reloadIfRunning()
+                                    val input = newAdDomain
+                                    val dom = input.trim().lowercase()
+                                    save(onSaved = { if (newAdDomain == input) newAdDomain = "" }) { cur ->
+                                        cur.copy(adSettings = cur.adSettings.copy(blockDomains = (cur.adSettings.blockDomains + dom).distinct()))
                                     }
                                 },
                             )

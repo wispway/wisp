@@ -171,9 +171,16 @@ class DesktopCloudService(
         .followSslRedirects(false)
         .build()
 
-    fun effectiveBaseUrl(state: DesktopAccountState = accountStore.current()): String? =
-        DesktopHttp.normalizeServerUrl(state.customServerUrl)
-            ?: DesktopHttp.normalizeServerUrl(config.officialBaseUrl)
+    fun effectiveBaseUrl(state: DesktopAccountState = accountStore.current()): String? {
+        // Deployment defaults can change between launches. Only legacy custom-server
+        // sessions have a known endpoint without a persisted session binding.
+        val endpoint = if (state.session != null) {
+            state.session.serverUrl ?: state.customServerUrl
+        } else {
+            state.customServerUrl ?: config.officialBaseUrl
+        }
+        return DesktopHttp.normalizeServerUrl(endpoint)
+    }
 
     suspend fun register(
         email: String,
@@ -233,6 +240,7 @@ class DesktopCloudService(
                 val devices = parsed.devices.map { it.copy(current = it.deviceId == snapshot.deviceId) }
                 val sess = DesktopAccountSession(
                     accountId = parsed.accountId,
+                    serverUrl = baseUrl,
                     username = parsed.username.ifBlank { username ?: email?.substringBefore("@").orEmpty().ifBlank { "Wisp" } },
                     email = parsed.email ?: email,
                     role = parsed.role.ifBlank { "user" },
@@ -261,7 +269,7 @@ class DesktopCloudService(
     suspend fun changePassword(currentPassword: String, newPassword: String): DesktopCloudResult<Unit> =
         withContext(Dispatchers.IO) {
             val state = accountStore.current()
-            val baseUrl = effectiveBaseUrl(state) ?: return@withContext DesktopCloudResult.Error("未配置服务器地址")
+            val baseUrl = effectiveBaseUrl(state) ?: return@withContext DesktopCloudResult.Error("云服务暂未开放，请退出登录后重试")
             if (!validNewPassword(newPassword)) return@withContext DesktopCloudResult.Error("新密码长度需为 8 至 128 字节")
             val body = WispJson.compact.encodeToString(
                 ChangePasswordReq.serializer(),
@@ -275,7 +283,7 @@ class DesktopCloudService(
 
     suspend fun refreshDevices(): DesktopCloudResult<List<DesktopDeviceSession>> = withContext(Dispatchers.IO) {
         val state = accountStore.current()
-        val baseUrl = effectiveBaseUrl(state) ?: return@withContext DesktopCloudResult.Error("未配置服务器地址")
+        val baseUrl = effectiveBaseUrl(state) ?: return@withContext DesktopCloudResult.Error("云服务暂未开放，请退出登录后重试")
         when (val res = executeAuthed(state, "GET", "$baseUrl/v1/account/devices", null)) {
             is HttpOutcome.Success -> {
                 val parsed = runCatching { WispJson.json.decodeFromString(DevicesResp.serializer(), res.body) }.getOrNull()
@@ -290,7 +298,7 @@ class DesktopCloudService(
 
     suspend fun revokeDevice(targetDeviceId: String): DesktopCloudResult<Unit> = withContext(Dispatchers.IO) {
         val state = accountStore.current()
-        val baseUrl = effectiveBaseUrl(state) ?: return@withContext DesktopCloudResult.Error("未配置服务器地址")
+        val baseUrl = effectiveBaseUrl(state) ?: return@withContext DesktopCloudResult.Error("云服务暂未开放，请退出登录后重试")
         when (val res = executeAuthed(state, "DELETE", "$baseUrl/v1/account/devices/$targetDeviceId", null)) {
             is HttpOutcome.Success -> {
                 val remaining = accountStore.current().session?.devices.orEmpty().filterNot { it.deviceId == targetDeviceId }
@@ -303,7 +311,7 @@ class DesktopCloudService(
 
     suspend fun listSnapshots(limit: Int = 20): DesktopCloudResult<List<DesktopSnapshotItem>> = withContext(Dispatchers.IO) {
         val state = accountStore.current()
-        val baseUrl = effectiveBaseUrl(state) ?: return@withContext DesktopCloudResult.Error("未配置服务器地址")
+        val baseUrl = effectiveBaseUrl(state) ?: return@withContext DesktopCloudResult.Error("云服务暂未开放，请退出登录后重试")
         when (val res = executeAuthed(state, "GET", "$baseUrl/v1/sync/snapshots?limit=${limit.coerceIn(1, 50)}", null)) {
             is HttpOutcome.Success -> {
                 val parsed = runCatching { WispJson.json.decodeFromString(SnapshotsResp.serializer(), res.body) }.getOrNull()
@@ -318,7 +326,7 @@ class DesktopCloudService(
         withContext(Dispatchers.IO) {
             val state = accountStore.current()
             if (!state.isSignedIn) return@withContext DesktopCloudResult.Error("请先登录")
-            val baseUrl = effectiveBaseUrl(state) ?: return@withContext DesktopCloudResult.Error("未配置服务器地址")
+            val baseUrl = effectiveBaseUrl(state) ?: return@withContext DesktopCloudResult.Error("云服务暂未开放，请退出登录后重试")
             val expected = policyStore.current()
             when (val res = executeAuthed(state, "POST", "$baseUrl/v1/sync/snapshots/$revision/rollback", "{}")) {
                 is HttpOutcome.Success -> {

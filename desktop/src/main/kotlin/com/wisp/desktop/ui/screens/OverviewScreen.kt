@@ -59,6 +59,13 @@ import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.WispDesktopType
 import kotlinx.coroutines.delay
 
+// The split covers the runtime's recent connection sample, not the daily total.
+internal fun recentProxyPercent(proxyBytes: Long, directBytes: Long): Int? {
+    val proxy = proxyBytes.coerceAtLeast(0L).toDouble()
+    val total = proxy + directBytes.coerceAtLeast(0L)
+    return if (total == 0.0) null else (100.0 * proxy / total).toInt()
+}
+
 @Composable
 fun OverviewScreen(
     graph: DesktopAppGraph,
@@ -377,19 +384,17 @@ fun OverviewScreen(
                 }
             }
 
-            // Card 3: 今日用量
+            // Card 3: session total and recent connection breakdown
             SoftSurface(modifier = Modifier.weight(1f).fillMaxHeight()) {
                 val totalBytes = (runtime.totalDownloadBytes + runtime.totalUploadBytes).coerceAtLeast(0L)
-                val proxyShare = if (runtime.proxyBytes + runtime.directBytes > 0L) {
-                    ((runtime.proxyBytes * 100L) / (runtime.proxyBytes + runtime.directBytes)).toInt()
-                } else 0
+                val proxyShare = recentProxyPercent(runtime.proxyBytes, runtime.directBytes)
 
                 Row(
                     Modifier.fillMaxWidth().padding(bottom = 14.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("今日用量", style = WispDesktopType.eyebrow, color = c.mid)
+                    Text("会话用量", style = WispDesktopType.eyebrow, color = c.mid)
                     Text(
                         text = if (runtime.coreMemoryBytes > 0L) "内存 ${DesktopFormat.bytes(runtime.coreMemoryBytes)}" else if (runtime.isRunning) "运行中" else "未运行",
                         style = WispDesktopType.small,
@@ -403,9 +408,9 @@ fun OverviewScreen(
                 ) {
                     Text(DesktopFormat.bytes(totalBytes), style = WispDesktopType.metric, color = c.ink)
                     Text(
-                        text = if (proxyShare > 0) "代理 $proxyShare%" else if (runtime.isRunning) "统计中" else "待连接",
+                        text = if (proxyShare != null) "近期代理 $proxyShare%" else if (runtime.isRunning) "统计中" else "待连接",
                         style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (proxyShare > 0 || runtime.isRunning) c.accent else c.quiet,
+                        color = if (proxyShare != null || runtime.isRunning) c.accent else c.quiet,
                         modifier = Modifier.padding(bottom = 4.dp),
                     )
                 }
@@ -419,7 +424,7 @@ fun OverviewScreen(
                         .clip(CircleShape)
                         .background(c.track),
                 ) {
-                    val pFrac = (proxyShare / 100f).coerceIn(0f, 1f)
+                    val pFrac = ((proxyShare ?: 0) / 100f).coerceIn(0f, 1f)
                     if (pFrac > 0f) {
                         Box(
                             Modifier
@@ -436,9 +441,9 @@ fun OverviewScreen(
                 Spacer(Modifier.weight(1f))
 
                 Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                    UsageKvRow("代理流量", DesktopFormat.bytes(runtime.proxyBytes))
-                    UsageKvRow("直连流量", DesktopFormat.bytes(runtime.directBytes))
-                    UsageKvRow("广告拦截", "${runtime.blockedCount} 次")
+                    UsageKvRow("近期代理流量", DesktopFormat.bytes(runtime.proxyBytes))
+                    UsageKvRow("近期直连流量", DesktopFormat.bytes(runtime.directBytes))
+                    UsageKvRow("近期拦截", "${runtime.blockedCount} 次")
                 }
             }
         }

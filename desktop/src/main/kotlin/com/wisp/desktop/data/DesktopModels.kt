@@ -83,6 +83,7 @@ data class DesktopAccountSession(
     val lastSyncedAtMs: Long = 0L,
     val lastSyncRevision: Long = 0L,
     val devices: List<DesktopDeviceSession> = emptyList(),
+    val serverUrl: String? = null,
 )
 
 enum class DesktopSyncStatus { IDLE, SYNCING, SYNCED, ERROR }

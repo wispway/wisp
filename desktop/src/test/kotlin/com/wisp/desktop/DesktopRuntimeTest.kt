@@ -13,7 +13,9 @@ import com.wisp.desktop.runtime.SingBoxProcessManager
 import com.wisp.desktop.runtime.SystemProxySnapshot
 import com.wisp.desktop.runtime.WindowsSystemProxy
 import com.wisp.desktop.runtime.runPowerShell
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
@@ -22,6 +24,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.serialization.json.Json
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -38,6 +41,15 @@ class DesktopRuntimeTest {
     private val paths get() = DesktopPaths(tmp.root)
     private val original = SystemProxySnapshot(0, "旧代理:8080", null)
     private val encoded = Json.encodeToString(SystemProxySnapshot.serializer(), original)
+
+    // transition dispatches to real IO; its continuation may be queued after the
+    // first runCurrent returns. Keep pumping without advancing virtual time.
+    private suspend fun TestCoroutineScheduler.drainUntilComplete(job: Job) = withTimeout(5000) {
+        while (!job.isCompleted) {
+            runCurrent()
+            delay(10)
+        }
+    }
 
     @Test fun onlyOneInstanceCanRecoverTheSameProxy() {
         val root = tmp.root.toPath()
@@ -159,8 +171,7 @@ class DesktopRuntimeTest {
             }
             // The old process is gone, but its notification is still queued.
             assertTrue(controller.start())
-            dispatcher.scheduler.runCurrent()
-            withTimeout(5000) { exitHandler.join() }
+            dispatcher.scheduler.drainUntilComplete(exitHandler)
             assertTrue(controller.state.value.isRunning)
             assertTrue(paths.proxyBackupFile.isFile)
             val replacement = checkNotNull(manager.current())
@@ -206,6 +217,57 @@ class DesktopRuntimeTest {
             assertEquals(EnginePhase.STOPPED, controller.state.value.phase)
         } finally {
             resume.countDown()
+            scope.cancel()
+            controller.shutdown()
+        }
+    }
+
+    @Test fun staleTrayStopDoesNotAttemptToStartTheEngine() = runBlocking {
+        val controller = DesktopEngineController(this, DesktopSettingsStore(paths), DesktopProfileStore(paths),
+            DesktopPolicyStore(paths), WindowsSystemProxy(paths, false), SingBoxProcessManager(paths))
+        // Without a profile an accidental Start would transition to ERROR.
+        controller.setRunning(false).join()
+        assertEquals(EnginePhase.STOPPED, controller.state.value.phase)
+        assertNull(controller.state.value.lastError)
+    }
+
+    @Test fun failedRuleWriteIsReportedAndDoesNotPublishTheEdit() = runBlocking {
+        val policies = DesktopPolicyStore(paths)
+        val controller = DesktopEngineController(this, DesktopSettingsStore(paths), DesktopProfileStore(paths),
+            policies, WindowsSystemProxy(paths, false), SingBoxProcessManager(paths))
+        check(paths.policyFile.mkdirs())
+        paths.policyFile.resolve("block").writeText("nonempty")
+        assertFalse(controller.addQuickDomainRule("example.org", Targets.DIRECT).await())
+        assertTrue(policies.current().global.personalRules.isEmpty())
+    }
+
+    @Test fun cancellingTheDialogDoesNotCancelAnAcceptedEditOrItsReload() = runBlocking {
+        assumeTrue(File("bin/sing-box.exe").isFile || File("desktop/bin/sing-box.exe").isFile)
+        val settings = DesktopSettingsStore(paths)
+        assertTrue(settings.update { it.copy(mixedPort = ServerSocket(0).use { socket -> socket.localPort }) })
+        val profiles = DesktopProfileStore(paths)
+        val profile = profiles.importFromText("socks://dXNlcjpwYXNz@198.51.100.10:1080#Test", "Test").getOrThrow()
+        val dispatcher = StandardTestDispatcher()
+        val scope = CoroutineScope(dispatcher)
+        val proxy = WindowsSystemProxy(paths, true) { _, _ -> 0 to encoded }
+        val controller = DesktopEngineController(scope, settings, profiles, DesktopPolicyStore(paths), proxy, SingBoxProcessManager(paths))
+        val resume = CompletableDeferred<Unit>()
+        try {
+            assertTrue(controller.start())
+            val edit = controller.saveAndReload {
+                resume.await()
+                profiles.deleteProfile(profile.meta.id)
+            }
+            dispatcher.scheduler.runCurrent()
+            val dialog = launch(start = CoroutineStart.UNDISPATCHED) { edit.await() }
+            dialog.cancel()
+            dialog.join()
+            resume.complete(Unit)
+            dispatcher.scheduler.drainUntilComplete(edit)
+            assertTrue(edit.await())
+            assertEquals(EnginePhase.STOPPED, controller.state.value.phase)
+            assertFalse(paths.proxyBackupFile.exists())
+        } finally {
             scope.cancel()
             controller.shutdown()
         }

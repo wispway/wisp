@@ -10,6 +10,7 @@ import com.wisp.core.sync.SyncPayload
 import com.wisp.core.sync.SyncRecord
 import com.wisp.core.sync.SyncSceneRecord
 import com.wisp.desktop.cloud.DesktopCloudResult
+import com.wisp.desktop.cloud.DesktopCloudConfig
 import com.wisp.desktop.cloud.DesktopCloudService
 import com.wisp.desktop.data.DesktopAccountSession
 import com.wisp.desktop.data.DesktopAccountStore
@@ -59,15 +60,54 @@ class DesktopCoreAndSyncTest {
             val acc = DesktopAccountStore(paths).apply { initialize() }
             val pol = DesktopPolicyStore(paths).apply { initialize() }
 
-            val unsetSvc = DesktopCloudService(acc, pol, config = com.wisp.desktop.cloud.DesktopCloudConfig(officialBaseUrl = null))
+            val unsetSvc = DesktopCloudService(acc, pol, config = DesktopCloudConfig(officialBaseUrl = null))
             assertNull(unsetSvc.effectiveBaseUrl())
             val loginRes = unsetSvc.login("user@example.com", "StrongPass123!")
             assertTrue(loginRes is DesktopCloudResult.Error)
             assertEquals("云服务暂未开放", (loginRes as DesktopCloudResult.Error).message)
 
-            val builtInSvc = DesktopCloudService(acc, pol, config = com.wisp.desktop.cloud.DesktopCloudConfig(officialBaseUrl = "https://sync.example.com/"))
+            val builtInSvc = DesktopCloudService(acc, pol, config = DesktopCloudConfig(officialBaseUrl = "https://sync.example.com/"))
             assertEquals("https://sync.example.com", builtInSvc.effectiveBaseUrl())
         } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun builtInSessionKeepsItsEndpointAcrossRestartUntilSignOut() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-endpoint").toFile()
+        val requests = CopyOnWriteArrayList<String>()
+        val server = LoopbackServer { _, path, _, _ ->
+            requests += path
+            when (path) {
+                "/v1/auth/login" -> 200 to """{"accountId":"a","username":"alice","token":"test"}"""
+                "/v1/account/devices" -> 200 to """{"devices":[]}"""
+                else -> 200 to "{}"
+            }
+        }
+        try {
+            val paths = DesktopPaths(dir)
+            val pol = DesktopPolicyStore(paths).apply { initialize() }
+            val acc = DesktopAccountStore(paths).apply { initialize() }
+            val first = DesktopCloudService(acc, pol, DesktopCloudConfig(server.baseUrl + "/"))
+            assertTrue(first.login("alice", "test") is DesktopCloudResult.Success)
+            val restored = DesktopAccountStore(paths).apply { initialize() }
+            val next = DesktopCloudService(restored, pol, DesktopCloudConfig("https://next.example"))
+            assertEquals(server.baseUrl, next.effectiveBaseUrl())
+            assertTrue(next.refreshDevices() is DesktopCloudResult.Success)
+            assertTrue(next.logout())
+            assertEquals(listOf("/v1/auth/login", "/v1/account/devices", "/v1/auth/logout"), requests)
+            assertEquals("https://next.example", next.effectiveBaseUrl())
+
+            // An older session without any recorded endpoint must not adopt a new default.
+            assertTrue(restored.saveSession(DesktopAccountSession("a"), "test"))
+            assertNull(next.effectiveBaseUrl())
+            assertTrue(next.logout())
+            assertTrue(restored.setCustomServerUrl(server.baseUrl))
+            assertTrue(restored.saveSession(DesktopAccountSession("a"), "test"))
+            assertEquals(server.baseUrl, next.effectiveBaseUrl())
+        } finally {
+            server.close()
             dir.deleteRecursively()
         }
     }

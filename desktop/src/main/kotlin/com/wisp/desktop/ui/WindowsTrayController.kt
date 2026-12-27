@@ -24,11 +24,11 @@ import javax.swing.event.PopupMenuListener
  * with a crisp Swing `JPopupMenu` rendered with Microsoft YaHei UI.
  */
 class WindowsTrayController(
-    iconImage: BufferedImage,
+    private val iconImage: BufferedImage,
     private val isRunningProvider: () -> Boolean,
     private val currentModeProvider: () -> ProxyMode,
     private val onShowWindow: () -> Unit,
-    private val onToggleStartStop: () -> Unit,
+    private val onSetRunning: (Boolean) -> Unit,
     private val onSelectMode: (ProxyMode) -> Unit,
     private val onQuit: () -> Unit,
 ) {
@@ -36,50 +36,50 @@ class WindowsTrayController(
     private var hiddenOwner: JDialog? = null
     private var activePopup: JPopupMenu? = null
 
-    init {
-        if (SystemTray.isSupported()) {
-            SwingUtilities.invokeLater { install(iconImage) }
+    val isInstalled: Boolean get() = trayIcon != null
+
+    // Owned by the application's DisposableEffect. Publish readiness only after
+    // SystemTray.add succeeds, and never queue installation past disposal.
+    fun install() {
+        check(SwingUtilities.isEventDispatchThread())
+        if (isInstalled) return
+        try {
+            if (SystemTray.isSupported()) installIcon()
+        } catch (ex: Exception) {
+            // Explorer may not have a notification area. Close must still quit.
+            if (ex !is java.awt.AWTException && ex !is UnsupportedOperationException && ex !is SecurityException) throw ex
         }
     }
 
-    private fun install(iconImage: BufferedImage) {
+    private fun installIcon() {
         val tray = SystemTray.getSystemTray()
         val icon = TrayIcon(iconImage, "Wisp").apply {
             isImageAutoSize = true
-            addActionListener { onShowWindow() }
+            addActionListener { if (trayIcon === this) onShowWindow() }
             addMouseListener(
                 object : MouseAdapter() {
                     override fun mouseClicked(e: MouseEvent) {
-                        if (SwingUtilities.isLeftMouseButton(e) && e.clickCount >= 1) {
+                        if (e.source === trayIcon && SwingUtilities.isLeftMouseButton(e) && e.clickCount == 1) {
                             onShowWindow()
                         }
                     }
 
                     override fun mouseReleased(e: MouseEvent) {
-                        if (e.isPopupTrigger || SwingUtilities.isRightMouseButton(e)) {
-                            showMenu(e.xOnScreen, e.yOnScreen)
-                        }
-                    }
-
-                    override fun mousePressed(e: MouseEvent) {
-                        if (e.isPopupTrigger) {
-                            showMenu(e.xOnScreen, e.yOnScreen)
+                        if (e.source === trayIcon && (e.isPopupTrigger || SwingUtilities.isRightMouseButton(e))) {
+                            // TrayIcon mouse positions are already screen-relative.
+                            showMenu(e.x, e.y)
                         }
                     }
                 },
             )
         }
-        runCatching {
-            tray.add(icon)
-            trayIcon = icon
-        }
+        tray.add(icon)
+        trayIcon = icon
     }
 
     fun updateTooltip(running: Boolean) {
-        val text = if (running) "Wisp · 运行中" else "Wisp"
-        SwingUtilities.invokeLater {
-            trayIcon?.toolTip = text
-        }
+        check(SwingUtilities.isEventDispatchThread())
+        trayIcon?.toolTip = if (running) "Wisp · 运行中" else "Wisp"
     }
 
     private fun showMenu(x: Int, y: Int) {
@@ -94,7 +94,8 @@ class WindowsTrayController(
                 object : WindowFocusListener {
                     override fun windowGainedFocus(e: WindowEvent) = Unit
                     override fun windowLostFocus(e: WindowEvent) {
-                        dismissPopup()
+                        // A previous owner can lose focus after its replacement is shown.
+                        if (e.window === hiddenOwner) dismissPopup()
                     }
                 },
             )
@@ -128,28 +129,24 @@ class WindowsTrayController(
             foreground = Color(0x11, 0x18, 0x27)
             border = BorderFactory.createEmptyBorder(6, 14, 6, 18)
             addActionListener {
-                dismissPopup()
-                action()
+                if (hiddenOwner === owner) {
+                    dismissPopup()
+                    action()
+                }
             }
         }
 
         popup.add(menuItem("显示主窗口", onShowWindow))
         popup.addSeparator()
-        popup.add(menuItem(if (running) "停止代理" else "启动代理", onToggleStartStop))
+        popup.add(menuItem(if (running) "停止代理" else "启动代理") { onSetRunning(!running) })
         popup.add(menuItem("${if (mode == ProxyMode.RULE) "✓ " else "   "}智能分流") { onSelectMode(ProxyMode.RULE) })
         popup.add(menuItem("${if (mode == ProxyMode.GLOBAL) "✓ " else "   "}全局代理") { onSelectMode(ProxyMode.GLOBAL) })
         popup.add(menuItem("${if (mode == ProxyMode.DIRECT) "✓ " else "   "}直连模式") { onSelectMode(ProxyMode.DIRECT) })
         popup.addSeparator()
-        popup.add(menuItem("退出 Wisp") {
-            dispose()
-            onQuit()
-        })
+        popup.add(menuItem("退出 Wisp", onQuit))
 
         hiddenOwner = owner
         activePopup = popup
-        owner.isVisible = true
-        owner.toFront()
-        owner.requestFocus()
 
         val pref = popup.preferredSize
         val screenBounds = runCatching {
@@ -169,8 +166,16 @@ class WindowsTrayController(
             (y - pref.height).coerceIn(screenBounds.y + 4, (screenBounds.y + screenBounds.height - pref.height - 4).coerceAtLeast(screenBounds.y + 4))
         } else (y - pref.height).coerceAtLeast(8)
 
-        owner.setLocation(showX, showY)
-        popup.show(owner, 0, 0)
+        try {
+            owner.setLocation(showX, showY)
+            owner.isVisible = true
+            owner.toFront()
+            owner.requestFocus()
+            popup.show(owner, 0, 0)
+        } catch (ex: RuntimeException) {
+            dismissPopup()
+            throw ex
+        }
     }
 
     private fun dismissOwnerOnly(owner: JDialog) {
@@ -191,13 +196,10 @@ class WindowsTrayController(
     }
 
     fun dispose() {
-        SwingUtilities.invokeLater {
-            dismissPopup()
-            val icon = trayIcon
-            trayIcon = null
-            if (icon != null && SystemTray.isSupported()) {
-                runCatching { SystemTray.getSystemTray().remove(icon) }
-            }
-        }
+        check(SwingUtilities.isEventDispatchThread())
+        dismissPopup()
+        val icon = trayIcon ?: return
+        trayIcon = null
+        SystemTray.getSystemTray().remove(icon)
     }
 }

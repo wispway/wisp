@@ -66,6 +66,7 @@ import com.wisp.desktop.ui.components.TextActionLink
 import com.wisp.desktop.ui.components.WispDesktopSwitch
 import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.WispDesktopType
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 
 @Composable
@@ -172,9 +173,12 @@ fun ProfilesDialog(
                                 .weight(1f)
                                 .pointerHoverIcon(PointerIcon.Hand)
                                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                    val result = graph.controller.saveAndReload { graph.profileStore.selectProfile(p.id) }
                                     scope.launch {
-                                        graph.profileStore.selectProfile(p.id)
-                                        graph.controller.reloadIfRunning()
+                                        if (!result.await()) {
+                                            isError = true
+                                            statusMsg = "切换配置失败"
+                                        }
                                     }
                                 },
                         ) {
@@ -192,13 +196,16 @@ fun ProfilesDialog(
                                 if (busy) return@TextActionLink
                                 busy = true
                                 statusMsg = null
+                                val refresh = graph.scope.async {
+                                    graph.profileStore.importFromUrl(p.sourceUrl, p.name, existingId = p.id)
+                                        .onSuccess { graph.controller.reloadIfRunning() }
+                                }
                                 scope.launch {
-                                    val r = graph.profileStore.importFromUrl(p.sourceUrl, p.name, existingId = p.id)
+                                    val r = refresh.await()
                                     busy = false
                                     r.onSuccess {
                                         isError = false
                                         statusMsg = "已更新「${it.meta.name}」（${it.meta.nodeCount} 节点）"
-                                        graph.controller.reloadIfRunning()
                                     }.onFailure {
                                         isError = true
                                         statusMsg = it.message ?: "更新失败"
@@ -207,8 +214,12 @@ fun ProfilesDialog(
                             }
                         }
                         TextActionLink("删除", color = c.red) {
-                            graph.scope.launch {
-                                if (graph.profileStore.deleteProfile(p.id)) graph.controller.reloadIfRunning()
+                            val result = graph.controller.saveAndReload { graph.profileStore.deleteProfile(p.id) }
+                            scope.launch {
+                                if (!result.await()) {
+                                    isError = true
+                                    statusMsg = "删除配置失败"
+                                }
                             }
                         }
                     }
@@ -249,20 +260,26 @@ fun ProfilesDialog(
                 onClick = {
                     busy = true
                     statusMsg = null
-                    scope.launch {
-                        val res = if (tab == 0) {
-                            graph.profileStore.importFromUrl(url, name.ifBlank { null })
+                    val fromUrl = tab == 0
+                    val input = if (fromUrl) url else rawText
+                    val inputName = name
+                    val pendingImport = graph.scope.async {
+                        val result = if (fromUrl) {
+                            graph.profileStore.importFromUrl(input, inputName.ifBlank { null })
                         } else {
-                            graph.profileStore.importFromText(rawText, name.ifBlank { "手动导入" })
+                            graph.profileStore.importFromText(input, inputName.ifBlank { "手动导入" })
                         }
+                        result.onSuccess { graph.controller.reloadIfRunning() }
+                    }
+                    scope.launch {
+                        val res = pendingImport.await()
                         busy = false
                         res.onSuccess {
-                            url = ""
-                            rawText = ""
-                            name = ""
+                            if (fromUrl && url == input) url = ""
+                            if (!fromUrl && rawText == input) rawText = ""
+                            if (name == inputName) name = ""
                             isError = false
                             statusMsg = "导入成功：${it.meta.name}（${it.meta.nodeCount} 节点）"
-                            graph.controller.reloadIfRunning()
                         }.onFailure {
                             isError = true
                             statusMsg = it.message ?: "导入失败"
@@ -296,8 +313,8 @@ fun AccountCloudDialog(
     var showChangePw by remember { mutableStateOf(false) }
     var oldPw by remember { mutableStateOf("") }
     var newPw by remember { mutableStateOf("") }
-    var snapshots by remember(accountState.sessionEpoch) { mutableStateOf<List<DesktopSnapshotItem>>(emptyList()) }
-    var showSnapshots by remember(accountState.sessionEpoch) { mutableStateOf(false) }
+    var snapshots by remember { mutableStateOf<List<DesktopSnapshotItem>>(emptyList()) }
+    var showSnapshots by remember { mutableStateOf(false) }
 
     LaunchedEffect(session?.accountId) {
         if (session != null) {
@@ -306,6 +323,12 @@ fun AccountCloudDialog(
     }
 
     DesktopModalFrame(title = if (session == null) "账号登录" else "账号", width = 460.dp, onDismiss = onDismiss) {
+        val endpoint = graph.cloudService.effectiveBaseUrl(accountState)
+        if (endpoint != null) {
+            Text(endpoint, style = WispDesktopType.caption, color = c.mid)
+        } else {
+            Text(if (session == null) "云服务暂未开放" else "无法确认会话服务器，请退出后重新登录", style = WispDesktopType.caption, color = c.amber)
+        }
         if (session == null) {
             SlidingSegmentedControl(
                 items = listOf(false to "登录", true to "注册"),
@@ -352,7 +375,7 @@ fun AccountCloudDialog(
             DesktopButton(
                 text = if (busy) "请稍候…" else if (isRegister) "创建账号" else "登录",
                 primary = true,
-                enabled = !busy && emailOrUser.isNotBlank() && password.isNotEmpty() &&
+                enabled = endpoint != null && !busy && emailOrUser.isNotBlank() && password.isNotEmpty() &&
                     (!isRegister || DesktopCloudService.validNewPassword(password)),
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
@@ -570,6 +593,13 @@ fun SettingsDialog(
     var binPath by remember(settings.singBoxPath) { mutableStateOf(settings.singBoxPath.orEmpty()) }
     var feedback by remember { mutableStateOf<String?>(null) }
 
+    fun applySettings(edit: (DesktopSettings) -> DesktopSettings) {
+        val result = graph.controller.saveAndReload { graph.settingsStore.update(edit) }
+        scope.launch {
+            if (!result.await()) feedback = "设置保存失败"
+        }
+    }
+
     DesktopModalFrame(title = "设置", width = 540.dp, onDismiss = onDismiss) {
         // Appearance
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -590,16 +620,10 @@ fun SettingsDialog(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             SettingSwitchRow("局域网共享", settings.allowLan) { on ->
-                scope.launch {
-                    graph.settingsStore.update { it.copy(allowLan = on) }
-                    graph.controller.reloadIfRunning()
-                }
+                applySettings { it.copy(allowLan = on) }
             }
             SettingSwitchRow("Fake-IP 解析", settings.fakeIp) { on ->
-                scope.launch {
-                    graph.settingsStore.update { it.copy(fakeIp = on) }
-                    graph.controller.reloadIfRunning()
-                }
+                applySettings { it.copy(fakeIp = on) }
             }
             SettingSwitchRow("关闭窗口时最小化到托盘", settings.minimizeToTray) { on ->
                 scope.launch { graph.settingsStore.update { it.copy(minimizeToTray = on) } }
@@ -612,10 +636,7 @@ fun SettingsDialog(
                 items = EffectiveSettings.TUN_STACKS.map { it to it.uppercase() },
                 selected = settings.tunStack,
                 onSelect = { st ->
-                    scope.launch {
-                        graph.settingsStore.update { it.copy(tunStack = st) }
-                        graph.controller.reloadIfRunning()
-                    }
+                    applySettings { it.copy(tunStack = st) }
                 },
             )
         }
@@ -656,22 +677,18 @@ fun SettingsDialog(
                     feedback = "直连 DNS 或远程 DoH 地址无效"
                     return@DesktopButton
                 }
-                scope.launch {
+                val dns = directDns.trim().ifBlank { "223.5.5.5" }
+                val doh = remoteDoh.trim().ifBlank { "https://1.1.1.1/dns-query" }
+                val path = binPath.trim().ifBlank { null }
+                val result = graph.controller.saveAndReload {
                     val saved = graph.settingsStore.update {
-                        it.copy(
-                            mixedPort = port,
-                            directDns = directDns.trim().ifBlank { "223.5.5.5" },
-                            remoteDoh = remoteDoh.trim().ifBlank { "https://1.1.1.1/dns-query" },
-                            singBoxPath = binPath.trim().ifBlank { null },
-                        )
+                        it.copy(mixedPort = port, directDns = dns, remoteDoh = doh, singBoxPath = path)
                     }
-                    if (!saved) {
-                        feedback = "设置保存失败"
-                        return@launch
-                    }
-                    graph.controller.refreshBinaryStatus()
-                    graph.controller.reloadIfRunning()
-                    feedback = "设置已保存"
+                    if (saved) graph.controller.refreshBinaryStatus()
+                    saved
+                }
+                scope.launch {
+                    feedback = if (result.await()) "设置已保存" else "设置保存失败"
                 }
             }
         }

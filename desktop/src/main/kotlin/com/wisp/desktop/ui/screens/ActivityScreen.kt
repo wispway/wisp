@@ -2,6 +2,7 @@ package com.wisp.desktop.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -31,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +61,7 @@ import com.wisp.desktop.ui.components.TextActionLink
 import com.wisp.desktop.ui.theme.DesktopFormat
 import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.WispDesktopType
+import kotlinx.coroutines.launch
 
 @Composable
 fun ActivityScreen(
@@ -69,7 +73,7 @@ fun ActivityScreen(
     var filter by remember { mutableIntStateOf(0) } // 0=全部, 1=代理, 2=直连, 3=拦截
     var query by remember { mutableStateOf("") }
     var selectedConnId by remember { mutableStateOf<String?>(null) }
-    var ruleFeedback by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
 
     val sourceList = if (tab == 0) runtime.connections else runtime.recentHistory
     val filtered = remember(sourceList, filter, query) {
@@ -91,6 +95,16 @@ fun ActivityScreen(
     }
     val selectedConn = filtered.firstOrNull { it.id == selectedConnId } ?: filtered.firstOrNull()
     val nowMs = System.currentTimeMillis()
+    var ruleFeedback by remember(selectedConn?.id) { mutableStateOf<String?>(null) }
+    var ruleFailed by remember(selectedConn?.id) { mutableStateOf(false) }
+
+    fun addRule(host: String, target: String, label: String) {
+        val result = graph.controller.addQuickDomainRule(host, target)
+        scope.launch {
+            ruleFailed = !result.await()
+            ruleFeedback = if (ruleFailed) "保存规则失败" else "已添加${label}规则：$host"
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -120,16 +134,12 @@ fun ActivityScreen(
                     selected = filter,
                     onSelect = { filter = it },
                 )
-            }
 
-            Spacer(Modifier.weight(1f))
-
-            if (tab != 2) {
                 DesktopTextField(
                     value = query,
                     onValueChange = { query = it },
                     placeholder = "筛选进程或域名",
-                    modifier = Modifier.width(196.dp),
+                    modifier = Modifier.weight(1f),
                     leading = { Icon(Icons.Rounded.Search, contentDescription = null, tint = c.quiet, modifier = Modifier.size(14.dp)) },
                 )
                 DesktopButton("清空", onClick = { graph.controller.clearConnections() })
@@ -160,7 +170,13 @@ fun ActivityScreen(
 
         // Split: Left Soft Connection Surface + Right Floating Rounded Surge Inspector
         Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            SoftSurface(modifier = Modifier.weight(1f).fillMaxHeight(), padding = PaddingValues(14.dp)) {
+            // The fixed columns, padding and gaps alone require 528 dp. Scroll the
+            // header and rows together rather than collapsing the target to zero.
+            SoftSurface(
+                modifier = Modifier.weight(1f).fillMaxHeight()
+                    .horizontalScroll(rememberScrollState()).width(660.dp),
+                padding = PaddingValues(14.dp),
+            ) {
                 // Header
                 Row(
                     modifier = Modifier
@@ -287,7 +303,7 @@ fun ActivityScreen(
                     Spacer(Modifier.weight(1f))
 
                     ruleFeedback?.let { msg ->
-                        Text(msg, style = WispDesktopType.caption, color = c.success, modifier = Modifier.padding(bottom = 8.dp))
+                        Text(msg, style = WispDesktopType.caption, color = if (ruleFailed) c.red else c.success, modifier = Modifier.padding(bottom = 8.dp))
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         DesktopButton(
@@ -295,8 +311,7 @@ fun ActivityScreen(
                             enabled = LocalNetworkOptions.host(selectedConn.host) != null,
                             modifier = Modifier.weight(1f),
                             onClick = {
-                                graph.controller.addQuickDomainRule(selectedConn.host, Targets.DIRECT)
-                                ruleFeedback = "已添加直连规则：${selectedConn.host}"
+                                addRule(selectedConn.host, Targets.DIRECT, "直连")
                             },
                         )
                         DesktopButton(
@@ -305,8 +320,7 @@ fun ActivityScreen(
                             primary = true,
                             modifier = Modifier.weight(1f),
                             onClick = {
-                                graph.controller.addQuickDomainRule(selectedConn.host, PolicyTargets.PROXY)
-                                ruleFeedback = "已添加代理规则：${selectedConn.host}"
+                                addRule(selectedConn.host, PolicyTargets.PROXY, "代理")
                             },
                         )
                     }

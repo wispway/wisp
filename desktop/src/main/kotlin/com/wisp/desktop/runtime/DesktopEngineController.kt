@@ -9,6 +9,7 @@ import com.wisp.desktop.cloud.DesktopCloudService
 import com.wisp.desktop.data.DesktopAccountStore
 import com.wisp.desktop.data.DesktopHttp
 import com.wisp.desktop.data.DesktopPaths
+import com.wisp.desktop.data.DesktopPolicyState
 import com.wisp.desktop.data.DesktopPolicyStore
 import com.wisp.desktop.data.DesktopProfileStore
 import com.wisp.desktop.data.DesktopRuntimeState
@@ -17,6 +18,7 @@ import com.wisp.desktop.data.EgressInfo
 import com.wisp.desktop.data.EnginePhase
 import com.wisp.desktop.data.TrafficSample
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -91,10 +93,12 @@ class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaul
         if (!recovered) controller.reportProxyFailure()
     }
 
-    fun shutdownBlocking() {
+    suspend fun shutdown() {
         scope.cancel()
-        runBlocking { controller.shutdown() }
+        controller.shutdown()
     }
+
+    fun shutdownBlocking() = runBlocking { shutdown() }
 }
 
 class DesktopEngineController(
@@ -140,10 +144,15 @@ class DesktopEngineController(
     }
 
     fun toggleStartStop() {
-        scope.launch {
-            transition {
-                if (_state.value.isRunning) stopLocked() else startLocked()
-            }
+        setRunning(!_state.value.isRunning)
+    }
+
+    // Execute the action the user saw. A process exit while a tray menu is open
+    // must not turn a pending Stop command into a new Start.
+    internal fun setRunning(running: Boolean): Job = scope.launch {
+        transition {
+            if (_state.value.isRunning == running) return@transition
+            if (running) startLocked() else stopLocked()
         }
     }
 
@@ -313,22 +322,30 @@ class DesktopEngineController(
         }
     }
 
-    fun addQuickDomainRule(domain: String, target: String) {
-        scope.launch {
-            val clean = LocalNetworkOptions.host(domain) ?: return@launch
-            policyStore.update { cur ->
-                val filtered = cur.global.personalRules.filterNot {
-                    it.type == RuleTypes.DOMAIN_SUFFIX && it.value.equals(clean, ignoreCase = true)
-                }
-                val nextRule = PersonalRule(
-                    id = "rule_${UUID.randomUUID().toString().replace("-", "").take(10)}",
-                    type = RuleTypes.DOMAIN_SUFFIX,
-                    value = clean,
-                    target = target,
-                )
-                cur.copy(global = cur.global.copy(personalRules = listOf(nextRule) + filtered))
+    // A tab or dialog can disappear while the store is writing. The application owns
+    // the edit and its reload; the UI only waits for the result to update feedback.
+    internal fun saveAndReload(save: suspend () -> Boolean): Deferred<Boolean> = scope.async {
+        if (!save()) return@async false
+        reloadIfRunning()
+        true
+    }
+
+    internal fun updatePolicy(transform: (DesktopPolicyState) -> DesktopPolicyState) =
+        saveAndReload { policyStore.update(transform) }
+
+    fun addQuickDomainRule(domain: String, target: String): Deferred<Boolean> = saveAndReload {
+        val clean = LocalNetworkOptions.host(domain) ?: return@saveAndReload false
+        policyStore.update { cur ->
+            val filtered = cur.global.personalRules.filterNot {
+                it.type == RuleTypes.DOMAIN_SUFFIX && it.value.equals(clean, ignoreCase = true)
             }
-            reloadIfRunning()
+            val nextRule = PersonalRule(
+                id = "rule_${UUID.randomUUID().toString().replace("-", "").take(10)}",
+                type = RuleTypes.DOMAIN_SUFFIX,
+                value = clean,
+                target = target,
+            )
+            cur.copy(global = cur.global.copy(personalRules = listOf(nextRule) + filtered))
         }
     }
 
