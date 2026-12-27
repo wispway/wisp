@@ -2181,9 +2181,10 @@ class RunController(
 
     fun onServiceStartRequested(service: WispVpnService, epoch: Long): Boolean {
         val session = active
-        if (session == null || session.epoch != epoch || _state.value.phase != ConnPhase.CONNECTING) {
-            return false
-        }
+        if (session == null || !isEpochCurrent(session.epoch)) return false
+        if (session.service === service) return true
+        if (_state.value.phase != ConnPhase.CONNECTING) return false
+        if (session.epoch != epoch) return serviceAwait?.epoch == session.epoch
         val await = serviceAwait
         if (await == null || await.epoch != epoch) return false
         liveService = service
@@ -2249,7 +2250,6 @@ class RunController(
         verificationTracker.clear()
         resetToDisconnected(error = ErrorCatalog.describe(Codes.E_CORE_001, "VPN 服务被系统停止"))
         logStore.add(LogStore.LEVEL_WARN, "VPN 服务被系统停止，连接已断开")
-        cleanupJob?.join()
         scheduleCleanup(null, session)
     }
 
@@ -2414,6 +2414,7 @@ class RunController(
             val service = withTimeoutOrNull(4_000L) { await.deferred.await() }
                 ?: throw IllegalStateException("VPN 服务未在预期时间内启动")
             ensureEpoch(epoch)
+            if (serviceAwait === await) serviceAwait = null
             bridge.ensureSetup()
             ensureEpoch(epoch)
             val platform = PlatformBridge(
@@ -2476,6 +2477,7 @@ class RunController(
             if (compiled.attachedNodes.updatedRefs.isNotEmpty()) {
                 runCatching { repository.exposePolicyStore().syncUpdatedAttachedRefs(appliedProfile.summary.id, compiled.attachedNodes.updatedRefs) }
             }
+            ensureEpoch(epoch)
             logStore.add(LogStore.LEVEL_INFO, "已连接：${appliedProfile.config.name}（${mode.label()}模式）")
             bridge.startClient()
         } catch (ce: CancellationException) {

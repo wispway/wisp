@@ -36,10 +36,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
 
 enum class RuntimeSlot(val path: String) {
@@ -407,36 +406,36 @@ class ProfileRepository(
         null
     }
 
-    private suspend fun loadProviders(text: String): Pair<Map<String, String>, List<Diagnostic>> {
-        val refs = runCatching { ClashImporter.listProxyProviderRefs(text) }.getOrDefault(emptyList())
-        if (refs.isEmpty()) return emptyMap<String, String>() to emptyList()
-        val warnings = mutableListOf<Diagnostic>()
-        val semaphore = Semaphore(4)
-        val loaded = coroutineScope {
-            refs.map { ref ->
-                async(Dispatchers.IO) {
-                    semaphore.withPermit {
-                        val content = try {
-                            http.fetchSubscription(ref.url)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                            null
+    private suspend fun loadProviders(text: String, fetchProxyMode: String?): Map<String, String> {
+        val refs = ClashImporter.listProxyProviderRefs(text)
+        val loaded = LinkedHashMap<String, String>()
+        var remaining = 2 * WispHttp.MAX_SUBSCRIPTION_BYTES
+        withTimeoutOrNull(60_000L) {
+            for (batch in refs.take(32).chunked(4)) {
+                if (remaining == 0) break
+                val results = coroutineScope {
+                    batch.map { ref ->
+                        async(Dispatchers.IO) {
+                            try {
+                                http.fetchSubscription(ref.url, fetchProxyMode = fetchProxyMode)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                null
+                            }
                         }
-                        ref.name to content
-                    }
+                    }.awaitAll()
                 }
-            }.awaitAll()
-        }
-        val map = LinkedHashMap<String, String>()
-        for ((name, content) in loaded) {
-            if (content != null) {
-                map[name] = content
-            } else {
-                warnings += warn(Codes.W_IMPORT_RESOURCE_SKIPPED, "proxy-providers.$name", "节点来源加载失败，已跳过：$name")
+                for ((index, content) in results.withIndex()) {
+                    if (content == null || content.length > remaining) continue
+                    val size = content.toByteArray().size
+                    if (size > remaining) continue
+                    loaded[batch[index].name] = content
+                    remaining -= size
+                }
             }
         }
-        return map to warnings
+        return loaded
     }
 
     private suspend fun parseAndResolve(
@@ -465,15 +464,13 @@ class ProfileRepository(
         headerWebUrl: String? = null,
         existingExpired: Boolean = false,
         existingExhausted: Boolean = false,
+        fetchProxyMode: String? = null,
     ): PrepareOutcome {
-        val format = ProfileParser.detect(text)
-        var providerWarnings: List<Diagnostic> = emptyList()
-        var providers: Map<String, String> = emptyMap()
-        if (format == ProfileParser.Format.CLASH_YAML) {
-            val (map, warnings) = loadProviders(text)
-            providers = map
-            providerWarnings = warnings
+        if (ProfileParser.exceedsInputLimit(text)) {
+            return PrepareOutcome.Failed(listOf(error(Codes.E_SUB_003, "input", "订阅内容超过 10 MB 上限")))
         }
+        val format = ProfileParser.detect(text)
+        val providers = if (format == ProfileParser.Format.CLASH_YAML) loadProviders(text, fetchProxyMode) else emptyMap()
         val now = Instant.now().toString()
         val outcome = ProfileParser.parse(
             text, profileId, name, now, sourceUrl, providers,
@@ -517,7 +514,7 @@ class ProfileRepository(
             }
             return PrepareOutcome.Failed(
                 errors = errs,
-                warnings = providerWarnings + outcome.warnings,
+                warnings = outcome.warnings,
                 profileId = profileId,
                 updatedUserinfo = effectiveUserinfo,
                 refreshUserinfo = effectiveRefreshUserinfo,
@@ -546,7 +543,7 @@ class ProfileRepository(
             outcome.resourceNeeds.filterNot { it.kind == ResourceKind.GEOSITE && it.key == "cn" }
         } else outcome.resourceNeeds
         val resolved = resources.resolve(needs, previousManifest)
-        val warnings = (providerWarnings + outcome.warnings + resolved.warnings).toMutableList()
+        val warnings = (outcome.warnings + resolved.warnings).toMutableList()
         val sameAsCurrent = previousConfig != null &&
             replacementEquivalent(previousConfig, config, fetchedAt) &&
             resolved.entries.toSet() == currentManifest.toSet()
@@ -715,6 +712,7 @@ class ProfileRepository(
         headerWebUrl: String? = null,
         existingExpired: Boolean = false,
         existingExhausted: Boolean = false,
+        fetchProxyMode: String? = null,
     ): PrepareOutcome {
         return withContext(Dispatchers.Default) {
             parseAndResolve(
@@ -730,6 +728,7 @@ class ProfileRepository(
                 headerWebUrl = headerWebUrl,
                 existingExpired = existingExpired,
                 existingExhausted = existingExhausted,
+                fetchProxyMode = fetchProxyMode,
             )
         }
     }
@@ -834,6 +833,7 @@ class ProfileRepository(
             headerWebUrl = headerWebUrl,
             existingExpired = existingExpired,
             existingExhausted = existingExhausted,
+            fetchProxyMode = summary.fetchProxyMode,
         ).withProviderInterval(interval)
     }
 
@@ -1306,7 +1306,9 @@ class ProfileRepository(
         val bindings = (candidateState ?: policyStore.current()).remapNodeIds(config.id, remappedNodeIds)
         val effectiveCustomSets = (customRuleSets ?: bindings.customRuleSets)
             .filter { it.profileId == null || it.profileId == config.id }
-        val customBlobs = customRuleSetService?.readVerifiedBlobs(effectiveCustomSets)
+        val customBlobs = customRuleSetService?.readVerifiedBlobs(
+            effectiveCustomSets, MAX_COMPILED_RESOURCE_BYTES - entries.sumOf { it.second.size },
+        )
         val effectivePolicy = policy ?: bindings.policyFor(config.id)
         val attachedResolution = resolveAttachedNodesSync(config.id, effectivePolicy.attachedNodes)
         val effectiveScheme = scheme ?: _index.value.profiles.firstOrNull { it.id == config.id }?.scheme

@@ -31,6 +31,39 @@ class RuntimeRegressionTest {
         assertEquals("existing", config.readText())
     }
 
+    @Test fun sizeLimitRejectsOverflowWithoutReturningPartialData() {
+        val bytes = ByteArray(32 * 1024)
+        assertArrayEquals(bytes, readLimited(bytes.inputStream(), bytes.size))
+        assertNull(readLimited(bytes.inputStream(), bytes.size - 1))
+        val oversized = ByteArray(WispHttp.MAX_RESOURCE_BYTES + 1)
+        assertTrue(CustomRuleSetService.validate("text", "domain", oversized) is CustomRuleSetService.ValidationResult.Invalid)
+    }
+
+    @Test fun compiledRuleBudgetIsSharedAcrossCachedSets() = runBlocking {
+        val content = "example.test".toByteArray()
+        val service = CustomRuleSetService(dir.root, { content })
+        val sets = listOf("a", "b").map { id ->
+            val rule = com.wisp.core.policy.CustomRuleSet(id, id, "https://example.test/$id", "text", "domain")
+            (service.fetchAndCache(rule) as CustomRuleSetService.FetchOutcome.Updated).updated
+        }
+        assertEquals(2, service.readVerifiedBlobs(sets, content.size * 2).source.size)
+        assertTrue(runCatching { service.readVerifiedBlobs(sets, content.size) }.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test fun failedOrMalformedResourceKeepsVerifiedCache() = runBlocking {
+        val store = ProfileStore(dir.root)
+        val need = com.wisp.core.model.ResourceNeed(com.wisp.core.model.ResourceKind.RULE_SET, "r", "https://example.test/r", format = "json")
+        var content: String? = """{"version":1,"rules":[{"domain":["example.test"]}]}"""
+        val resources = ResourceService(store) { content?.toByteArray() ?: throw java.io.IOException() }
+        val cached = resources.resolve(listOf(need), emptyList()).entries.single()
+        for (invalid in listOf(null, """{"rules":[]}""", """{"rules":[12]}""")) {
+            content = invalid
+            val result = resources.resolve(listOf(need), listOf(cached))
+            assertEquals(cached, result.entries.single())
+            assertEquals(com.wisp.core.model.Codes.W_IMPORT_RESOURCE_CACHED, result.warnings.single().code)
+        }
+    }
+
     @Test fun cacheCannotReuseDifferentBytes() = runBlocking {
         val store = ProfileStore(dir.root)
         val resources = ResourceService(store, WispHttp())
@@ -41,6 +74,15 @@ class RuntimeRegressionTest {
         assertTrue(resources.readEntries(listOf(entry)).isEmpty())
         assertNull(resources.resolve(listOf(com.wisp.core.model.ResourceNeed(
             com.wisp.core.model.ResourceKind.GEOIP, "cn", "test")), listOf(entry)).entries.firstOrNull())
+    }
+
+    @Test fun logExportRedactsExtendedProtocolsAndWireGuardFields() {
+        val logs = LogStore()
+        for (scheme in listOf("wg", "wireguard", "anytls", "socks", "socks5", "socks5h")) {
+            logs.add(LogStore.LEVEL_INFO, "$scheme://sensitive@relay.test:1234")
+        }
+        logs.add(LogStore.LEVEL_INFO, """{"private_key":"sensitive", "preSharedKey":"sensitive", "auth_token":"sensitive"}""")
+        assertFalse(logs.exportText().contains("sensitive"))
     }
 
     @Test fun redactStructuredValuesAndLongSecrets() {

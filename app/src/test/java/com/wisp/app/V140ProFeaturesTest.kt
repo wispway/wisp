@@ -99,6 +99,16 @@ class V140ProFeaturesTest {
         assertEquals("mixed", mixed!!["type"]?.jsonPrimitive?.content)
         assertEquals("0.0.0.0", mixed["listen"]?.jsonPrimitive?.content)
         assertEquals(7899, mixed["listen_port"]?.jsonPrimitive?.content?.toInt())
+        val routes = root["route"]!!.jsonObject["rules"]!!.jsonArray.map { it.jsonObject }
+        val guard = routes.takeWhile { it["action"]?.jsonPrimitive?.content != "sniff" }.single {
+            it["action"]?.jsonPrimitive?.content == "reject"
+        }
+        assertEquals("and", guard["mode"]?.jsonPrimitive?.content)
+        val checks = guard["rules"]!!.jsonArray
+        assertEquals(Compiler.MIXED_TAG, checks[0].jsonObject["inbound"]?.jsonPrimitive?.content)
+        assertEquals("true", checks[1].jsonObject["invert"]?.jsonPrimitive?.content)
+        assertEquals(setOf("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"),
+            checks[1].jsonObject["source_ip_cidr"]!!.jsonArray.map { it.jsonPrimitive.content }.toSet())
 
         val dns = root["dns"]!!.jsonObject
         val hostsServer = dns["servers"]!!.jsonArray.firstOrNull {

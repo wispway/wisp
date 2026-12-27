@@ -147,6 +147,21 @@ class NetworkRecoveryTest {
     }
 
     @Test
+    fun successfulProbeCannotConfirmAnotherRouteBeforeCallbacksArrive() = runTest {
+        val (env, host, coord) = harness()
+        host.probeHook = {
+            if (host.probes.size == 1) host.session = session().copy(activeNodeId = "n_b")
+            if (host.probes.size == 2) env.snap = null
+            true
+        }
+        coord.onSessionEpochStarted(7L)
+        advanceTimeBy(1_000); runCurrent()
+        assertEquals(2, host.probes.size)
+        assertEquals(RecoveryPhase.WAITING_NETWORK, coord.state.value.phase)
+        assertTrue(host.reloads.isEmpty())
+    }
+
+    @Test
     fun duplicateCallbacksMergeAndDoNotReload() = runTest {
         val (env, host, coord) = harness()
         coord.onSessionEpochStarted(7L)

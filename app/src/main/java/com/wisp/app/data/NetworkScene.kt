@@ -310,15 +310,16 @@ class NetworkSceneStore(private val filesDir: File) {
     }
 
     /** Atomically replaces scene state after cloud sync merge. */
-    internal suspend fun replaceState(next: NetworkSceneState): Boolean = update { next }
+    internal suspend fun replaceState(expected: NetworkSceneState, next: NetworkSceneState): Boolean =
+        update { if (it == expected) next else null }
 
     /** Updates node IDs inside scenes when subscription updates rename nodes cleanly. */
     suspend fun migrateNodeIds(profileId: String, idMap: Map<String, String>): Boolean =
         if (idMap.isEmpty()) true else update { it.remapNodeIds(profileId, idMap) }
 
-    private suspend fun update(transform: (NetworkSceneState) -> NetworkSceneState): Boolean = withContext(Dispatchers.IO) {
+    private suspend fun update(transform: (NetworkSceneState) -> NetworkSceneState?): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
-            val next = transform(_state.value)
+            val next = transform(_state.value) ?: return@withLock false
             if (next == _state.value) return@withLock true
             writeLocked(next)
         }

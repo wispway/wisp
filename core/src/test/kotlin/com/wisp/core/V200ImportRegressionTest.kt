@@ -13,6 +13,21 @@ class V200ImportRegressionTest {
     private fun parse(text: String) = ProfileParser.parse(text, "p_v200", "v200", "2026-12-26T00:00:00Z")
 
     @Test
+    fun subscriptionLimitCountsUtf8BytesBeforeParsing() {
+        val text = "节".repeat(ProfileParser.MAX_INPUT_BYTES / 3 + 1)
+        assertEquals(com.wisp.core.model.Codes.E_SUB_003, parse(text).errors.single().code)
+    }
+
+    @Test
+    fun delimiterInCredentialsCannotCollapseTwoNodes() {
+        val one = "socks5://a%7Cb:c@relay.example.com:1080"
+        val two = "socks5://a:b%7Cc@relay.example.com:1080"
+        val nodes = parse("$one\n$two").config!!.nodes
+        assertEquals(2, nodes.map { it.id }.distinct().size)
+        assertEquals(nodes.map { it.id }, parse("$two#x\n$one#y").config!!.nodes.map { it.id }.reversed())
+    }
+
+    @Test
     fun unchangedNodesKeepTheirV111Ids() {
         val old = parse("socks5://relay.example.com:1080#renamed").config!!.nodes.single()
         assertEquals("n_e472dc1308232a16", old.id)

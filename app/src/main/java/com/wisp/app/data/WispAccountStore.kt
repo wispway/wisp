@@ -11,6 +11,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import java.io.File
+import java.net.URI
 import java.util.UUID
 
 @Serializable
@@ -87,7 +88,7 @@ class WispAccountStore(filesDir: File) {
             _state.value = WispAccountState(
                 deviceId = persisted.deviceId,
                 session = persisted.session,
-                lastSyncPayload = persisted.lastSyncPayload,
+                lastSyncPayload = persisted.lastSyncPayload.takeIf { persisted.session != null },
                 syncStatus = if ((persisted.session?.lastSyncedAtMs ?: 0L) > 0L) SyncUiStatus.SYNCED else SyncUiStatus.IDLE,
             )
         }
@@ -104,6 +105,8 @@ class WispAccountStore(filesDir: File) {
     suspend fun saveSession(session: WispAccountSession, authToken: String): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             val cur = _state.value
+            if (session.accountId.isBlank() || authToken.isBlank()) return@withLock false
+            val previousToken = if (tokenFile.isFile) runCatching { tokenFile.readText() }.getOrNull() else null
             val tokenOk = runCatching {
                 dir.mkdirs()
                 writeTextAtomic(tokenFile, authToken.trim())
@@ -111,10 +114,15 @@ class WispAccountStore(filesDir: File) {
             if (!tokenOk) return@withLock false
             val next = cur.copy(
                 session = session,
+                lastSyncPayload = cur.lastSyncPayload.takeIf { cur.session?.accountId == session.accountId },
                 syncStatus = if (session.lastSyncedAtMs > 0L) SyncUiStatus.SYNCED else SyncUiStatus.IDLE,
                 lastError = null,
             )
-            persistStateLocked(next)
+            if (persistStateLocked(next)) return@withLock true
+            runCatching {
+                if (previousToken == null) tokenFile.delete() else writeTextAtomic(tokenFile, previousToken)
+            }
+            false
         }
     }
 
@@ -141,22 +149,23 @@ class WispAccountStore(filesDir: File) {
         }
     }
 
-    fun setSyncing() {
-        _state.value = _state.value.copy(syncStatus = SyncUiStatus.SYNCING, lastError = null)
-    }
-
-    fun setSyncError(message: String) {
-        _state.value = _state.value.copy(syncStatus = SyncUiStatus.ERROR, lastError = message)
+    internal suspend fun setSyncStatus(accountId: String, status: SyncUiStatus, error: String? = null): Boolean = mutex.withLock {
+        val current = _state.value
+        if (current.session?.accountId != accountId) return@withLock false
+        _state.value = current.copy(syncStatus = status, lastError = error)
+        true
     }
 
     suspend fun recordSyncComplete(
         revision: Long,
         syncedAtMs: Long,
         payload: SyncPayload,
+        expectedAccountId: String? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             val cur = _state.value
             val sess = cur.session ?: return@withLock false
+            if (expectedAccountId != null && sess.accountId != expectedAccountId) return@withLock false
             val next = cur.copy(
                 session = sess.copy(lastSyncedAtMs = syncedAtMs, lastSyncRevision = revision),
                 lastSyncPayload = payload,
@@ -170,10 +179,11 @@ class WispAccountStore(filesDir: File) {
     /** Clears cloud session & token while preserving 100% of local profiles, rules, and scenes. */
     suspend fun signOut(): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
-            runCatching { if (tokenFile.exists()) tokenFile.delete() }
+            if (!runCatching { !tokenFile.exists() || tokenFile.delete() }.getOrDefault(false)) return@withLock false
             val cur = _state.value
             val next = cur.copy(
                 session = null,
+                lastSyncPayload = null,
                 syncStatus = SyncUiStatus.IDLE,
                 lastError = null,
             )
@@ -201,13 +211,10 @@ class WispAccountStore(filesDir: File) {
         fun normalizeBaseUrl(raw: String?): String? {
             val trimmed = raw?.trim()?.trimEnd('/') ?: return null
             if (trimmed.isEmpty()) return null
-            val lower = trimmed.lowercase()
-            val validScheme = lower.startsWith("https://") ||
-                lower.startsWith("http://127.0.0.1") ||
-                lower.startsWith("http://localhost")
-            if (!validScheme) return null
-            val hostPart = trimmed.substringAfter("://").substringBefore('/')
-            if (hostPart.isBlank() || hostPart.contains('@') || hostPart.contains(' ')) return null
+            val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+            if (uri.host.isNullOrBlank() || uri.rawUserInfo != null || uri.rawQuery != null || uri.rawFragment != null ||
+                uri.port !in -1..65535 || uri.port == 0) return null
+            if (!uri.scheme.equals("https", true) && !(uri.scheme.equals("http", true) && WispHttp.isLoopbackUrl(trimmed))) return null
             return trimmed
         }
     }

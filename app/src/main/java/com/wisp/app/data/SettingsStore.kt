@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.wisp.core.compile.LocalNetworkOptions
 import com.wisp.core.compile.PerAppMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -230,7 +231,7 @@ class SettingsStore(context: Context) : SettingsPort {
             }.filter { it.first.isNotEmpty() }.toMap(),
             cellularScheme = validSchemeOrNull(p[Keys.cellularScheme]),
             allowLan = p[Keys.allowLan] ?: false,
-            mixedPort = (p[Keys.mixedPort] ?: AppSettings.DEFAULT_MIXED_PORT).takeIf { it in 1024..65535 } ?: AppSettings.DEFAULT_MIXED_PORT,
+            mixedPort = (p[Keys.mixedPort] ?: AppSettings.DEFAULT_MIXED_PORT).takeIf(LocalNetworkOptions::validPort) ?: AppSettings.DEFAULT_MIXED_PORT,
             customHosts = runCatching {
                 json.decodeFromString<Map<String, String>>(p[Keys.customHosts] ?: "{}")
             }.getOrDefault(emptyMap()).filter { it.key.isNotBlank() && it.value.isNotBlank() },
@@ -319,6 +320,7 @@ class SettingsStore(context: Context) : SettingsPort {
         if (next.dnsRemote == null) prefs.remove(Keys.dnsRemote) else prefs[Keys.dnsRemote] = next.dnsRemote
         if (next.fakeIpOverride == null) prefs.remove(Keys.fakeIpOverride)
         else prefs[Keys.fakeIpOverride] = if (next.fakeIpOverride) 1 else 0
+        require(LocalNetworkOptions.validPort(next.mixedPort))
         prefs[Keys.allowLan] = next.allowLan
         prefs[Keys.mixedPort] = next.mixedPort
         prefs[Keys.customHosts] = json.encodeToString(next.customHosts)

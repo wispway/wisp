@@ -9,6 +9,7 @@ import com.wisp.app.data.PolicyDataUpdater
 import com.wisp.app.data.PolicyStore
 import com.wisp.app.data.SceneTrigger
 import com.wisp.app.data.SyncUiStatus
+import com.wisp.app.data.WispAccountSession
 import com.wisp.app.data.WispAccountStore
 import com.wisp.app.data.WispDeviceSession
 import com.wisp.app.service.cloud.CloudResult
@@ -27,6 +28,7 @@ import com.wisp.core.sync.SyncPayload
 import com.wisp.core.sync.SyncRecord
 import com.wisp.core.sync.SyncSceneRecord
 import com.wisp.core.util.Hashing
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.Serializable
 import org.junit.After
@@ -71,6 +73,8 @@ class V180AccountSyncAndDataTest {
             assertFalse(store1.current().isSignedIn)
 
             assertNull(WispAccountStore.normalizeBaseUrl("http://remote.example.com"))
+            assertNull(WispAccountStore.normalizeBaseUrl("http://localhost.example.test"))
+            assertNull(WispAccountStore.normalizeBaseUrl("https://example.test?key=123"))
             assertNull(WispAccountStore.normalizeBaseUrl("https://user:pass@remote.example.com"))
             assertEquals("https://cloud.wisp.app", WispAccountStore.normalizeBaseUrl("https://cloud.wisp.app/"))
             assertEquals("http://127.0.0.1:8080", WispAccountStore.normalizeBaseUrl("http://127.0.0.1:8080/"))
@@ -81,7 +85,7 @@ class V180AccountSyncAndDataTest {
             assertEquals(devId, store2.current().deviceId)
 
             // Sign out clears only session + token, never local rules/scenes
-            assertTrue(store2.saveSession(com.wisp.app.data.WispAccountSession(accountId = "acc-1", username = "alice"), "secret-tok"))
+            assertTrue(store2.saveSession(WispAccountSession(accountId = "acc-1", username = "alice"), "secret-tok"))
             assertEquals("secret-tok", store2.readAuthToken())
             assertTrue(store2.signOut())
             assertNull(store2.readAuthToken())
@@ -89,6 +93,85 @@ class V180AccountSyncAndDataTest {
             assertEquals(1, policyStore.current().global.personalRules.size)
             assertEquals(1, sceneStore.current().scenes.size)
         } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun syncHistoryBelongsOnlyToTheSignedInAccount() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-account-switch").toFile()
+        try {
+            val store = WispAccountStore(dir).apply { initialize() }
+            val first = WispAccountSession(accountId = "a")
+            assertTrue(store.saveSession(first, "a"))
+            assertTrue(store.recordSyncComplete(1, 2, SyncPayload(revision = 1)))
+            val blocked = dir.resolve("account/account.json.tmp")
+            assertTrue(blocked.mkdir())
+            assertFalse(store.saveSession(first.copy(accountId = "b"), "b"))
+            assertEquals("a", store.readAuthToken())
+            assertTrue(blocked.delete())
+            assertTrue(store.saveSession(first.copy(accountId = "b"), "b"))
+            assertNull(store.current().lastSyncPayload)
+            assertTrue(store.recordSyncComplete(2, 3, SyncPayload(revision = 2)))
+            assertTrue(store.signOut())
+            assertNull(WispAccountStore(dir).apply { initialize() }.current().lastSyncPayload)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun remoteSceneCannotGrantLanOrOverrideLocalBindingsAndStaleWritesRollBack() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-cloud-scene").toFile()
+        try {
+            val policies = PolicyStore(dir).apply { initialize() }
+            val scenes = NetworkSceneStore(dir).apply { initialize() }
+            val initial = scenes.current()
+            val scene = SyncSceneRecord("home", "home", trigger = "ANY_WIFI", allowLan = true,
+                appOverrides = mapOf("pkg" to "NODE:remote", "other" to Targets.DIRECT))
+            val payload = SyncPayload(scenes = listOf(SyncRecord("home", 4, value = scene)),
+                adSettings = SyncRecord("ad_settings", 4, value = AdSettings(enabled = true)))
+            assertTrue(scenes.upsert(NetworkScene(id = "home", name = "home", appOverrides = mapOf("pkg" to "NODE:local"))))
+            assertFalse(WispCloudService.applyMergedPayload(payload, policies, scenes, curSceneState = initial))
+            assertFalse(policies.current().adSettings.enabled)
+            assertTrue(WispCloudService.applyMergedPayload(payload, policies, scenes))
+            val saved = scenes.current().scenes.single()
+            assertNull(saved.allowLan)
+            assertFalse(scenes.current().enabled)
+            assertEquals(mapOf("pkg" to "NODE:local", "other" to Targets.DIRECT), saved.appOverrides)
+            val deleted = payload.copy(adSettings = SyncRecord("ad_settings", 5, deleted = true))
+            assertTrue(WispCloudService.applyMergedPayload(deleted, policies, scenes))
+            val next = WispCloudService.buildLocalPayload(policies.current(), scenes.current(), deleted, "phone", 6)
+            assertEquals(deleted.adSettings, next.adSettings)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun invalidOrFuturePullNeverOverwritesCloudState() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-cloud-contract").toFile()
+        val responses = ArrayDeque(listOf(
+            "{", "{}", """{"payload":{"schemaVersion":3}}""", """{"payload":{"schemaVersion":0}}""",
+            """{"payload":{"androidAppPolicies":[{"id":"app","updatedAtMs":5}]}}""",
+            """{"payload":{"scenes":[{"id":"x","updatedAtMs":5,"value":{"id":"y","name":"home","trigger":"ANY_WIFI"}}]}}""",
+        ))
+        val writes = CopyOnWriteArrayList<String>()
+        val server = LoopbackHttpServer { method, _, _, body ->
+            if (method == "GET") 200 to responses.removeFirst() else {
+                writes += body
+                200 to "{}"
+            }
+        }
+        try {
+            val acc = WispAccountStore(dir).apply { initialize() }
+            assertTrue(acc.saveSession(WispAccountSession(accountId = "a"), "test"))
+            val svc = WispCloudService(acc, PolicyStore(dir), NetworkSceneStore(dir), WispCloudConfig(officialBaseUrl = server.baseUrl))
+            repeat(responses.size) { assertTrue(svc.syncNow() is CloudResult.Error) }
+            assertTrue(writes.isEmpty())
+            assertNull(acc.current().lastSyncPayload)
+        } finally {
+            server.close()
             dir.deleteRecursively()
         }
     }
@@ -116,6 +199,62 @@ class V180AccountSyncAndDataTest {
         val payload: SyncPayload = SyncPayload(),
         val vault: EncryptedVaultBlob? = null,
     )
+
+    @Test
+    fun cancelledVaultPreparationRestoresStatusAndSkipsPush() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-sync-cancel").toFile()
+        val writes = CopyOnWriteArrayList<String>()
+        val server = LoopbackHttpServer { method, _, _, body ->
+            if (method == "PUT") writes += body
+            200 to """{"payload":{}}"""
+        }
+        try {
+            val acc = WispAccountStore(dir).apply { initialize() }
+            assertTrue(acc.saveSession(WispAccountSession(accountId = "a", vaultEnabled = true), "test"))
+            val svc = WispCloudService(acc, PolicyStore(dir), NetworkSceneStore(dir), WispCloudConfig(officialBaseUrl = server.baseUrl),
+                vaultExportProvider = { throw CancellationException() })
+            assertTrue(runCatching { svc.syncNow("passphrase") }.exceptionOrNull() is CancellationException)
+            assertEquals(SyncUiStatus.IDLE, acc.current().syncStatus)
+            assertTrue(writes.isEmpty())
+        } finally {
+            server.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun windowsOnlyEditPreservesLocalRuleAndScenePriorityAndVault() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-sync-priority").toFile()
+        val remote = SyncPayload(windowsAppPolicies = listOf(SyncRecord("desktop", 1, value = Targets.DIRECT)))
+        val vault = EncryptedVaultBlob(saltB64 = "AA==", ivB64 = "AA==", ciphertextB64 = "AA==")
+        val writes = CopyOnWriteArrayList<String>()
+        val server = LoopbackHttpServer { method, _, _, body ->
+            if (method == "GET") 200 to WispJson.compact.encodeToString(TestSyncEnvelope.serializer(), TestSyncEnvelope(remote, vault))
+            else {
+                writes += body
+                200 to """{"revision":2}"""
+            }
+        }
+        try {
+            val acc = WispAccountStore(dir).apply { initialize() }
+            assertTrue(acc.saveSession(WispAccountSession(accountId = "phone"), "test"))
+            val policies = PolicyStore(dir).apply { initialize() }
+            val scenes = NetworkSceneStore(dir).apply { initialize() }
+            val ids = listOf("z", "a")
+            val rules = ids.map { PersonalRule(it, RuleTypes.DOMAIN, "$it.test", Targets.DIRECT) }
+            val state = policies.current()
+            assertTrue(policies.replaceState(state, state.copy(global = state.global.copy(personalRules = rules))))
+            ids.forEach { assertTrue(scenes.upsert(NetworkScene(id = it, name = it))) }
+            val svc = WispCloudService(acc, policies, scenes, WispCloudConfig(officialBaseUrl = server.baseUrl))
+            assertTrue(svc.syncNow() is CloudResult.Success)
+            assertEquals(ids, scenes.current().scenes.map { it.id })
+            assertEquals(rules, policies.current().global.personalRules)
+            assertEquals(vault, WispJson.compact.decodeFromString(TestSyncEnvelope.serializer(), writes.single()).vault)
+        } finally {
+            server.close()
+            dir.deleteRecursively()
+        }
+    }
 
     @Test
     fun cloudService_fullAuthSyncMergeAndZeroKnowledgeVaultRoundTrip() = runBlocking {

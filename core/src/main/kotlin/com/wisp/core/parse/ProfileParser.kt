@@ -12,6 +12,11 @@ import com.wisp.core.util.NetUtil
  */
 object ProfileParser {
 
+    const val MAX_INPUT_BYTES = 10 * 1024 * 1024
+
+    fun exceedsInputLimit(text: String): Boolean = text.length > MAX_INPUT_BYTES ||
+        (text.length > MAX_INPUT_BYTES / 3 && text.toByteArray().size > MAX_INPUT_BYTES)
+
     enum class Format { WISP_JSON, SING_BOX_JSON, CLASH_YAML, SHARE_LINKS }
 
     enum class HttpLinkKind { SUBSCRIPTION, PROXY, INVALID }
@@ -80,6 +85,9 @@ object ProfileParser {
         excludeRegex: String? = null,
         renameRules: List<NodeRenameRule> = emptyList(),
     ): ParseOutcome {
+        if (exceedsInputLimit(text)) {
+            return ParseOutcome.fail(listOf(Diagnostic(Codes.E_SUB_003, "input", "订阅内容超过 10 MB 上限", Diagnostic.SEV_ERROR)))
+        }
         if (text.isBlank()) {
             return ParseOutcome.fail(
                 listOf(Diagnostic(Codes.E_IMPORT_001, "input", "输入内容为空", Diagnostic.SEV_ERROR)),

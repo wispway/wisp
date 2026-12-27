@@ -474,6 +474,24 @@ object Compiler {
                 put("outbound", ProbeSpec.selectorTag(slot))
             }
         }
+        if (settings.allowLan) {
+            routeRules += buildJsonObject {
+                put("type", "logical")
+                put("mode", "and")
+                putJsonArray("rules") {
+                    add(buildJsonObject { put("inbound", MIXED_TAG) })
+                    add(buildJsonObject {
+                        putJsonArray("source_ip_cidr") {
+                            for (cidr in listOf("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16")) {
+                                add(JsonPrimitive(cidr))
+                            }
+                        }
+                        put("invert", true)
+                    })
+                }
+                put("action", "reject")
+            }
+        }
         routeRules += buildJsonObject { put("action", "sniff") }
         routeRules += buildJsonObject {
             put("protocol", "dns")

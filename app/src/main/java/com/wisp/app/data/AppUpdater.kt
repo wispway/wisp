@@ -48,10 +48,9 @@ data class UpdateEndpointConfig(
     val primaryUrl: String = WISP_GITHUB_LATEST_RELEASE_API,
     val fallbackUrl: String? = null,
 ) {
-    fun orderedUrls(): List<String> = listOfNotNull(
-        primaryUrl.trim().takeIf { it.startsWith("https://") || it.startsWith("http://") },
-        fallbackUrl?.trim()?.takeIf { it.startsWith("https://") || it.startsWith("http://") },
-    ).distinct()
+    fun orderedUrls(): List<String> = listOfNotNull(primaryUrl, fallbackUrl).map { it.trim() }.filter {
+        it.startsWith("https://") || (it.startsWith("http://") && WispHttp.isLoopbackUrl(it))
+    }.distinct()
 }
 
 @Serializable
@@ -551,9 +550,17 @@ class AppUpdater(
     private val activeProxyNodeId: () -> String? = { null },
     private val endpoints: UpdateEndpointConfig = UpdateEndpointConfig(),
 ) : AppUpdateClient {
+    private companion object {
+        const val MAX_FEED_BYTES = 2 * 1024 * 1024
+        const val MAX_CHECKSUM_BYTES = 256 * 1024
+        const val MAX_APK_BYTES = 256L * 1024 * 1024
+    }
+
     private val directClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
+        .callTimeout(60, TimeUnit.SECONDS)
+        .followSslRedirects(false)
         .followRedirects(true)
         .build()
 
@@ -637,7 +644,7 @@ class AppUpdater(
                         return@withUpdateClient if (resp.code >= 500) CheckAttempt.RetryableError(msg)
                         else CheckAttempt.Done(UpdateCheckResult.Error(msg))
                     }
-                    val body = resp.body?.string().orEmpty()
+                    val body = resp.body?.readLimitedText(MAX_FEED_BYTES).orEmpty()
                     val deviceAbis = Build.SUPPORTED_ABIS?.toList().orEmpty()
                     val info = AppUpdateLogic.parseFeedResponse(body, deviceAbis)
                         ?: return@withUpdateClient CheckAttempt.Done(UpdateCheckResult.Error("无法读取正式版本信息，请稍后重试"))
@@ -687,6 +694,10 @@ class AppUpdater(
         allowProxy: Boolean,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): DownloadAttempt {
+        if (release.apkSizeBytes !in 0L..MAX_APK_BYTES) {
+            return DownloadAttempt.Done(UpdateDownloadResult.Error("安装包大小不符，请重新下载"))
+        }
+        val limit = release.apkSizeBytes.takeIf { it > 0 } ?: MAX_APK_BYTES
         val updatesDir = File(context.cacheDir, "updates")
         val partFile = try {
             updatesDir.mkdirs()
@@ -706,7 +717,9 @@ class AppUpdater(
                     .url(url)
                     .header("User-Agent", "Wisp/${BuildConfig.VERSION_NAME}")
                     .build()
-                val computedSha = client.newCall(req).execute().use { resp ->
+                val call = client.newCall(req)
+                call.timeout().timeout(10, TimeUnit.MINUTES)
+                val computedSha = call.execute().use { resp ->
                     if (!resp.isSuccessful) {
                         val msg = "安装包下载失败（HTTP ${resp.code}）"
                         return@withUpdateClient if (resp.code >= 500) DownloadAttempt.RetryableBeforePayload(msg)
@@ -714,7 +727,11 @@ class AppUpdater(
                     }
                     val body = resp.body
                         ?: return@withUpdateClient DownloadAttempt.RetryableBeforePayload("安装包内容为空")
-                    val total = body.contentLength().takeIf { it > 0L } ?: release.apkSizeBytes
+                    val length = body.contentLength()
+                    if (length > limit || (release.apkSizeBytes > 0 && length >= 0 && length != release.apkSizeBytes)) {
+                        return@withUpdateClient DownloadAttempt.Done(UpdateDownloadResult.Error("安装包大小不符，请重新下载"))
+                    }
+                    val total = length.takeIf { it > 0L } ?: release.apkSizeBytes
                     val digest = MessageDigest.getInstance("SHA-256")
                     val buf = ByteArray(64 * 1024)
                     body.byteStream().use { input ->
@@ -723,6 +740,9 @@ class AppUpdater(
                                 currentCoroutineContext().ensureActive()
                                 val n = input.read(buf)
                                 if (n <= 0) break
+                                if (receivedBytes + n > limit) {
+                                    return@withUpdateClient DownloadAttempt.Done(UpdateDownloadResult.Error("安装包大小不符，请重新下载"))
+                                }
                                 output.write(buf, 0, n)
                                 digest.update(buf, 0, n)
                                 receivedBytes += n
@@ -765,7 +785,7 @@ class AppUpdater(
         return runCatching {
             val req = Request.Builder().url(url).header("User-Agent", "Wisp/${BuildConfig.VERSION_NAME}").build()
             client.newCall(req).execute().use { r ->
-                if (r.isSuccessful) r.body?.string()?.let { AppUpdateLogic.parseSha256(it, release.apkName) } else null
+                if (r.isSuccessful) r.body?.readLimitedText(MAX_CHECKSUM_BYTES)?.let { AppUpdateLogic.parseSha256(it, release.apkName) } else null
             }
         }.getOrNull()
     }

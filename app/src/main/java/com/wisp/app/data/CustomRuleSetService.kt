@@ -95,18 +95,24 @@ class CustomRuleSetService(
         return runCatching {
             val file = File(filesDir, rel).canonicalFile
             if (file.parentFile != File(rootDir, safeSegment(ruleSet.id)).canonicalFile) return null
-            if (!file.isFile) return null
+            if (!file.isFile || file.length() !in 1L..WispHttp.MAX_RESOURCE_BYTES.toLong()) return null
             val bytes = file.readBytes()
             if (bytes.isEmpty() || Hashing.sha256Hex(bytes) != expectedSha) null else bytes
         }.getOrNull()
     }
 
-    suspend fun readVerifiedBlobs(ruleSets: List<CustomRuleSet>): VerifiedBlobs = withContext(Dispatchers.IO) {
+    suspend fun readVerifiedBlobs(
+        ruleSets: List<CustomRuleSet>,
+        maxBytes: Int = MAX_COMPILED_RESOURCE_BYTES,
+    ): VerifiedBlobs = withContext(Dispatchers.IO) {
+        var remaining = maxBytes
         val binary = LinkedHashMap<String, ByteArray>()
         val source = LinkedHashMap<String, String>()
         for (rs in ruleSets) {
             if (!rs.enabled) continue
             val bytes = readVerified(rs) ?: continue
+            require(bytes.size <= remaining) { "规则资源总量超过 64 MB 上限" }
+            remaining -= bytes.size
             if (rs.format == FORMAT_SRS) {
                 binary[rs.id] = bytes
             } else {
@@ -130,11 +136,11 @@ class CustomRuleSetService(
     private fun writeAtomicCache(ruleSetId: String, sha: String, bytes: ByteArray): String? = runCatching {
         val dir = File(rootDir, safeSegment(ruleSetId)).apply { mkdirs() }
         val target = File(dir, "$sha.bin")
-        if (!target.isFile || !target.readBytes().contentEquals(bytes)) {
+        if (!target.isFile || target.length() != bytes.size.toLong() || !target.readBytes().contentEquals(bytes)) {
             val tmp = File.createTempFile("$sha-", ".tmp", dir)
             try {
                 tmp.writeBytes(bytes)
-                check(tmp.renameTo(target) || (target.isFile && target.readBytes().contentEquals(bytes)))
+                check(tmp.renameTo(target) || (target.isFile && target.length() == bytes.size.toLong() && target.readBytes().contentEquals(bytes)))
             } finally {
                 tmp.delete()
             }
@@ -162,6 +168,7 @@ class CustomRuleSetService(
         }
 
         fun validate(format: String, behavior: String, bytes: ByteArray): ValidationResult {
+            if (bytes.size > WispHttp.MAX_RESOURCE_BYTES) return ValidationResult.Invalid("规则集内容超过 5 MB 上限")
             if (bytes.isEmpty()) return ValidationResult.Invalid("规则集内容为空")
             return when (format) {
                 FORMAT_SRS -> {

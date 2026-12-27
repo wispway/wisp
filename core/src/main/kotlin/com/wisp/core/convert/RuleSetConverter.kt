@@ -15,6 +15,8 @@ import org.yaml.snakeyaml.constructor.SafeConstructor
  */
 object RuleSetConverter {
 
+    private const val MAX_ENTRIES = 200_000
+
     class ConversionException(message: String) : Exception(message)
 
     data class Converted(val json: String, val matchesIp: Boolean, val entryCount: Int = 0)
@@ -24,6 +26,7 @@ object RuleSetConverter {
 
     fun convertRules(behavior: String, format: String, content: String): Converted {
         val payload = parsePayload(format, content)
+        if (payload.size > MAX_ENTRIES) throw ConversionException("规则集条目过多")
         if (payload.isEmpty()) throw ConversionException("规则集内容为空")
         val rules: List<JsonObject> = when (behavior) {
             "domain" -> listOf(buildDomainRule(payload))
@@ -52,6 +55,7 @@ object RuleSetConverter {
             "text" -> content.lineSequence()
                 .map { it.trim() }
                 .filter { it.isNotEmpty() && !it.startsWith("#") }
+                .take(MAX_ENTRIES + 1)
                 .toList()
             "yaml" -> {
                 val yaml = Yaml(SafeConstructor(LoaderOptions()))
@@ -67,7 +71,8 @@ object RuleSetConverter {
                     else -> null
                 }
                 if (raw == null) throw ConversionException("规则集 YAML 缺少 payload")
-                raw.mapNotNull { it?.toString()?.trim() }.filter { it.isNotEmpty() }
+                raw.asSequence().filterIsInstance<String>().map { it.trim() }.filter { it.isNotEmpty() }
+                    .take(MAX_ENTRIES + 1).toList()
             }
             else -> throw ConversionException("不支持的规则集格式：$format")
         }

@@ -143,7 +143,7 @@ object ParseUtil {
         val p = node.params
         val tls = node.tls
         val t = node.transport
-        val base = listOf(
+        val fields = listOf(
             node.type, node.server.lowercase(), node.port.toString(),
             p.method ?: "", p.username ?: "", p.password ?: "", p.uuid ?: "", p.alterId?.toString() ?: "",
             p.security ?: "", p.flow ?: "", p.plugin ?: "", p.pluginOpts ?: "",
@@ -152,7 +152,7 @@ object ParseUtil {
             p.congestionControl ?: "", p.udpRelayMode ?: "",
             tls?.let { "tls:${it.enabled}:${it.sni ?: ""}:${it.insecure ?: false}:${it.alpn?.joinToString(",") ?: ""}:${it.fingerprint ?: ""}:${it.reality?.let { r -> "${r.publicKey}:${r.shortId ?: ""}" } ?: ""}" } ?: "tls:null",
             t?.let { "tr:${it.type}:${it.path ?: ""}:${it.host ?: ""}:${it.headers?.toSortedMap()?.toString() ?: ""}:${it.serviceName ?: ""}" } ?: "tr:tcp",
-        ).joinToString("|")
+        )
         // Empty extension fields must not change IDs stored by v1.11 and earlier.
         val extension = listOf(
             p.serverPorts?.joinToString(",") ?: "", p.hopInterval ?: "",
@@ -162,6 +162,10 @@ object ParseUtil {
             p.idleSessionCheckInterval ?: "", p.idleSessionTimeout ?: "", p.minIdleSession?.toString() ?: "",
             node.detour ?: "",
         )
+        if (fields.any { '|' in it } || extension.any { '|' in it }) {
+            return "|v2|" + (fields + extension).joinToString("") { "${it.length}:$it" }
+        }
+        val base = fields.joinToString("|")
         return if (extension.all { it.isEmpty() }) base else base + "|v2|" + extension.joinToString("|")
     }
 

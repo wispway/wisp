@@ -20,6 +20,34 @@ import kotlin.test.assertTrue
 class V180CloudSyncAndVaultTest {
 
     @Test
+    fun equalClocksAndDuplicateIdsConvergeWithoutResurrectingDeletes() {
+        val live = SyncRecord("ad_settings", 20, "z", value = AdSettings(enabled = true))
+        val deleted = SyncRecord<AdSettings>("ad_settings", 20, "a", deleted = true)
+        val a = SyncRecord("pkg", 20, "phone", value = Targets.DIRECT)
+        val b = a.copy(value = PolicyTargets.PROXY)
+        val left = SyncPayload(adSettings = live, androidAppPolicies = listOf(a, a.copy(updatedAtMs = 10)))
+        val right = SyncPayload(adSettings = deleted, androidAppPolicies = listOf(b))
+        val merged = SyncMergeEngine.merge(left, right).merged
+        assertEquals(deleted, merged.adSettings)
+        assertEquals(merged, SyncMergeEngine.merge(right, left.copy(androidAppPolicies = left.androidAppPolicies.reversed())).merged)
+        assertEquals(SyncMergeEngine.mergeRecords(listOf(a), listOf(b)).first, SyncMergeEngine.mergeRecords(listOf(b), listOf(a)).first)
+        assertEquals(merged.revision, SyncMergeEngine.merge(merged, merged.copy(updatedAtMs = 300)).merged.revision)
+    }
+
+    @Test
+    fun v1RoundTripPreservesV2DeletesAndDesktopRecords() {
+        val json = com.wisp.core.model.WispJson.compact
+        val old = json.decodeFromString(SyncPayload.serializer(), """{"schemaVersion":1,"windowsAppPolicies":[{"id":"pc","updatedAtMs":5,"value":"DIRECT"}]}""")
+        val local = SyncPayload(proxyChains = listOf(SyncRecord("pc_removed", 7, deleted = true)))
+        val merged = SyncMergeEngine.merge(local, old).merged
+        assertEquals(2, merged.schemaVersion)
+        assertTrue(kotlinx.serialization.json.Json.encodeToString(SyncPayload.serializer(), merged).contains("\"schemaVersion\":2"))
+        assertEquals(old.windowsAppPolicies, merged.windowsAppPolicies)
+        assertEquals(local.proxyChains, merged.proxyChains)
+        assertEquals(merged, json.decodeFromString(SyncPayload.serializer(), json.encodeToString(SyncPayload.serializer(), merged)))
+    }
+
+    @Test
     fun syncMergeEngine_convergesOfflinePhoneAndPcEditsAndRespectsTombstones() {
         val r1Old = SyncRecord("r1", 1000L, "android-1", value = PersonalRule("r1", RuleTypes.DOMAIN, "claude.ai", PolicyTargets.PROXY))
         val r1New = SyncRecord("r1", 2000L, "win-1", value = PersonalRule("r1", RuleTypes.DOMAIN, "claude.ai", Targets.DIRECT))

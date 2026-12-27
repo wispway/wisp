@@ -11,10 +11,14 @@ import com.wisp.app.data.ProbeTransport
 import com.wisp.app.data.ProxyRemoteDns
 import com.wisp.app.data.SceneTrigger
 import com.wisp.app.data.Socks5TunnelSocketFactory
+import com.wisp.app.data.SyncUiStatus
 import com.wisp.app.data.WispAccountSession
+import com.wisp.app.data.WispAccountState
 import com.wisp.app.data.WispAccountStore
 import com.wisp.app.data.WispDeviceSession
+import com.wisp.app.data.readLimitedText
 import com.wisp.core.model.WispJson
+import com.wisp.core.policy.AdSettings
 import com.wisp.core.policy.PolicyTargets
 import com.wisp.core.sync.CloudVaultCrypto
 import com.wisp.core.sync.EncryptedVaultBlob
@@ -24,6 +28,11 @@ import com.wisp.core.sync.SyncRecord
 import com.wisp.core.sync.SyncSceneRecord
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import okhttp3.ConnectionPool
@@ -82,7 +91,7 @@ private data class DevicesResponseBody(
 
 @Serializable
 private data class SyncStateEnvelope(
-    val payload: SyncPayload = SyncPayload(),
+    val payload: SyncPayload,
     val vault: EncryptedVaultBlob? = null,
 )
 
@@ -118,10 +127,13 @@ class WispCloudService(
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val deviceNameProvider: () -> String = { defaultDeviceName() },
 ) {
+    private val syncMutex = Mutex()
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val directClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(45, TimeUnit.SECONDS)
+        .followSslRedirects(false)
         .build()
 
     fun effectiveBaseUrl(): String? =
@@ -262,50 +274,79 @@ class WispCloudService(
     /**
      * Two-way deterministic sync (Pull -> `:core` LWW/Tombstone Merge -> Local Apply -> Optional E2EE Vault -> Push).
      */
-    suspend fun syncNow(vaultPassphrase: String? = null): CloudResult<SyncOutcome> = withContext(Dispatchers.IO) {
+    suspend fun syncNow(vaultPassphrase: String? = null): CloudResult<SyncOutcome> = syncMutex.withLock {
         val state = accountStore.current()
+        try {
+            syncLocked(state, vaultPassphrase)
+        } finally {
+            if (state.session != null && accountStore.current().syncStatus == SyncUiStatus.SYNCING) {
+                withContext(NonCancellable) {
+                    accountStore.setSyncStatus(state.session.accountId, state.syncStatus, state.lastError)
+                }
+            }
+        }
+    }
+
+    private suspend fun syncLocked(state: WispAccountState, vaultPassphrase: String?): CloudResult<SyncOutcome> = withContext(Dispatchers.IO) {
         val session = state.session ?: return@withContext CloudResult.Error("请先登录 Wisp 账号")
         val baseUrl = effectiveBaseUrl()
             ?: return@withContext CloudResult.Unavailable("云端服务筹备中")
         val token = accountStore.readAuthToken()
             ?: return@withContext CloudResult.Error("登录凭据已失效，请重新登录")
 
-        accountStore.setSyncing()
+        fun sameAccount() = accountStore.current().session?.accountId == session.accountId
+        suspend fun fail(message: String): CloudResult.Error {
+            accountStore.setSyncStatus(session.accountId, SyncUiStatus.ERROR, message)
+            return CloudResult.Error(message)
+        }
+        if (!accountStore.setSyncStatus(session.accountId, SyncUiStatus.SYNCING)) {
+            return@withContext CloudResult.Error("请先登录 Wisp 账号")
+        }
+        val remoteEnvelope = when (val pull = executeRequest("GET", "$baseUrl/v1/sync/state", bodyJson = null, token = token)) {
+            is HttpOutcome.Success -> {
+                runCatching {
+                    WispJson.json.decodeFromString(SyncStateEnvelope.serializer(), pull.body)
+                }.getOrNull() ?: return@withContext fail("服务器返回数据无效")
+            }
+            is HttpOutcome.Failure -> return@withContext fail(pull.message)
+        }
+        if (!sameAccount()) return@withContext CloudResult.Error("请先登录 Wisp 账号")
+        val unknownScene = remoteEnvelope.payload.scenes.any { rec ->
+            !rec.deleted && SceneTrigger.entries.none { it.name == rec.value?.trigger }
+        }
+        if (state.lastSyncPayload?.isSupported() == false || unknownScene) return@withContext fail("服务器返回数据无效")
+        val policy = policyStore.current()
+        val scenes = sceneStore.current()
         val now = clock()
         val localPayload = buildLocalPayload(
-            policyState = policyStore.current(),
-            sceneState = sceneStore.current(),
+            policyState = policy,
+            sceneState = scenes,
             previous = state.lastSyncPayload,
             deviceId = state.deviceId,
             nowMs = now,
         )
 
-        val remoteEnvelope = when (val pull = executeRequest("GET", "$baseUrl/v1/sync/state", bodyJson = null, token = token)) {
-            is HttpOutcome.Success -> {
-                runCatching {
-                    WispJson.json.decodeFromString(SyncStateEnvelope.serializer(), pull.body)
-                }.getOrElse { SyncStateEnvelope() }
-            }
-            is HttpOutcome.Failure -> {
-                accountStore.setSyncError(pull.message)
-                return@withContext CloudResult.Error(pull.message)
-            }
+        val mergedResult = try {
+            SyncMergeEngine.merge(localPayload, remoteEnvelope.payload)
+        } catch (_: IllegalArgumentException) {
+            return@withContext fail("服务器返回数据无效")
         }
-
-        val mergedResult = SyncMergeEngine.merge(localPayload, remoteEnvelope.payload)
         if (mergedResult.remoteChangesApplied > 0) {
-            val appliedOk = applyMergedPayload(mergedResult.merged, policyStore, sceneStore)
-            if (!appliedOk) {
-                val msg = "本地保存同步结果失败"
-                accountStore.setSyncError(msg)
-                return@withContext CloudResult.Error(msg)
+            if (!applyMergedPayload(mergedResult.merged, policyStore, sceneStore, policy, scenes)) {
+                return@withContext fail("本地保存同步结果失败")
             }
             runCatching { onLocalPolicySynced() }
         }
 
         var vaultBlob: EncryptedVaultBlob? = null
         if (session.vaultEnabled && !vaultPassphrase.isNullOrBlank()) {
-            val plaintext = runCatching { vaultExportProvider() }.getOrNull()
+            val plaintext = try {
+                vaultExportProvider()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@withContext fail("本地保存同步结果失败")
+            }
             if (!plaintext.isNullOrBlank()) {
                 vaultBlob = runCatching {
                     CloudVaultCrypto.encrypt(
@@ -313,23 +354,31 @@ class WispCloudService(
                         passphrase = vaultPassphrase,
                         accountId = session.accountId,
                     )
-                }.getOrNull()
+                }.getOrElse { return@withContext fail("本地保存同步结果失败") }
             }
         }
 
-        val pushPayload = mergedResult.merged.copy(updatedAtMs = now)
+        if (!sameAccount()) return@withContext CloudResult.Error("请先登录 Wisp 账号")
+        currentCoroutineContext().ensureActive()
+        val pushPayload = mergedResult.merged
         val pushBody = WispJson.json.encodeToString(
             SyncStateEnvelope.serializer(),
-            SyncStateEnvelope(payload = pushPayload, vault = vaultBlob),
+            SyncStateEnvelope(payload = pushPayload, vault = vaultBlob ?: remoteEnvelope.vault),
         )
         when (val push = executeRequest("PUT", "$baseUrl/v1/sync/state", pushBody, token = token)) {
             is HttpOutcome.Success -> {
                 val resp = runCatching {
                     WispJson.json.decodeFromString(SyncPushResponse.serializer(), push.body)
                 }.getOrNull()
-                val nextRev = resp?.revision?.takeIf { it > 0L } ?: (pushPayload.revision + 1L)
+                if (push.body.isNotBlank() && (resp == null || resp.revision !in 1 until Long.MAX_VALUE)) {
+                    return@withContext fail("服务器返回数据无效")
+                }
+                val nextRev = resp?.revision ?: pushPayload.revision
                 val finalPayload = pushPayload.copy(revision = nextRev)
-                accountStore.recordSyncComplete(nextRev, resp?.updatedAtMs?.takeIf { it > 0L } ?: now, finalPayload)
+                val syncedAt = resp?.updatedAtMs?.takeIf { it > 0L } ?: now
+                if (!accountStore.recordSyncComplete(nextRev, syncedAt, finalPayload, session.accountId)) {
+                    return@withContext fail("本地保存同步结果失败")
+                }
                 CloudResult.Success(
                     SyncOutcome(
                         revision = nextRev,
@@ -339,10 +388,7 @@ class WispCloudService(
                     ),
                 )
             }
-            is HttpOutcome.Failure -> {
-                accountStore.setSyncError(push.message)
-                CloudResult.Error(push.message)
-            }
+            is HttpOutcome.Failure -> fail(push.message)
         }
     }
 
@@ -389,7 +435,9 @@ class WispCloudService(
                     else -> reqBuilder.post((bodyJson ?: "{}").toRequestBody(jsonMedia))
                 }
                 client.newCall(reqBuilder.build()).execute().use { resp ->
-                    val text = resp.body?.string().orEmpty()
+                    val text = resp.body?.let { body ->
+                        body.readLimitedText(16 * 1024 * 1024) ?: return@withClient HttpOutcome.Failure("服务器返回数据无效")
+                    }.orEmpty()
                     if (resp.isSuccessful) {
                         HttpOutcome.Success(text)
                     } else {
@@ -497,8 +545,9 @@ class WispCloudService(
 
             val prevAd = previous?.adSettings
             val adRecord = when {
-                prevAd != null && prevAd.value == policyState.adSettings -> prevAd
-                prevAd == null && policyState.adSettings == com.wisp.core.policy.AdSettings() -> null
+                prevAd?.deleted == true && policyState.adSettings == AdSettings() -> prevAd
+                prevAd != null && !prevAd.deleted && prevAd.value == policyState.adSettings -> prevAd
+                prevAd == null && policyState.adSettings == AdSettings() -> null
                 else -> SyncRecord(id = "ad_settings", updatedAtMs = nowMs, originDeviceId = deviceId, deleted = false, value = policyState.adSettings)
             }
 
@@ -514,7 +563,7 @@ class WispCloudService(
                         ssid = sc.ssid,
                         scheme = sc.scheme,
                         mode = sc.mode,
-                        allowLan = sc.allowLan,
+                        allowLan = prevScenes[sc.id]?.value?.allowLan,
                         appOverrides = sc.appOverrides.filterValues { PolicyTargets.isGlobalAllowed(it) },
                     )
                     val prev = prevScenes[sc.id]
@@ -601,13 +650,16 @@ class WispCloudService(
             merged: SyncPayload,
             policyStore: PolicyStore,
             sceneStore: NetworkSceneStore,
+            expectedPolicy: PolicyState = policyStore.current(),
+            curSceneState: NetworkSceneState = sceneStore.current(),
         ): Boolean {
-            val expectedPolicy = policyStore.current()
-            val mergedGlobalRules = merged.globalRules.filter { !it.deleted && it.value != null }.mapNotNull { it.value }
+            val ruleOrder = expectedPolicy.global.personalRules.withIndex().associate { it.value.id to it.index }
+            val mergedGlobalRules = merged.globalRules.filterNot { it.deleted }.mapNotNull { it.value }
+                .sortedBy { ruleOrder[it.id] ?: Int.MAX_VALUE }
             val mergedGlobalApps = merged.androidAppPolicies
                 .filter { !it.deleted && !it.value.isNullOrBlank() && PolicyTargets.isGlobalAllowed(it.value!!) }
                 .associate { it.id to it.value!! }
-            val mergedAds = merged.adSettings?.takeIf { !it.deleted }?.value ?: expectedPolicy.adSettings
+            val mergedAds = if (merged.adSettings?.deleted == true) AdSettings() else merged.adSettings?.value ?: expectedPolicy.adSettings
             val mergedGroups = if (merged.schemaVersion >= 2 || merged.customGroups.isNotEmpty()) {
                 merged.customGroups.filter { !it.deleted && it.value != null }.mapNotNull { it.value }
             } else expectedPolicy.customGroups
@@ -631,11 +683,6 @@ class WispCloudService(
                 servicePolicies = mergedServices,
                 proxyChains = mergedChains,
             )
-            if (nextPolicy != expectedPolicy) {
-                if (!policyStore.replaceState(expectedPolicy, nextPolicy)) return false
-            }
-
-            val curSceneState = sceneStore.current()
             val existingById = curSceneState.scenes.associateBy { it.id }
             val nextScenes = merged.scenes.filter { !it.deleted && it.value != null }.mapNotNull { rec ->
                 val v = rec.value ?: return@mapNotNull null
@@ -653,18 +700,22 @@ class WispCloudService(
                     targetProfileId = existing?.targetProfileId,
                     targetNodeParamHash = existing?.targetNodeParamHash,
                     targetLabel = existing?.targetLabel,
-                    appOverrides = existing?.appOverrides.orEmpty().filterValues { !PolicyTargets.isGlobalAllowed(it) } + v.appOverrides,
-                    allowLan = v.allowLan,
+                    appOverrides = v.appOverrides.filterValues { PolicyTargets.isGlobalAllowed(it) } +
+                        existing?.appOverrides.orEmpty().filterValues { !PolicyTargets.isGlobalAllowed(it) },
+                    allowLan = existing?.allowLan?.takeIf { !it || (existing.trigger == trigger && existing.ssid == v.ssid) },
                 )
             }
-            val nextSceneState = curSceneState.copy(
-                enabled = curSceneState.enabled || nextScenes.any { it.enabled },
-                scenes = nextScenes,
-            )
-            if (nextSceneState != curSceneState) {
-                if (!sceneStore.replaceState(nextSceneState)) return false
+            val sceneOrder = curSceneState.scenes.withIndex().associate { it.value.id to it.index }
+            val nextSceneState = curSceneState.copy(scenes = nextScenes.sortedBy { sceneOrder[it.id] ?: Int.MAX_VALUE })
+            currentCoroutineContext().ensureActive()
+            return withContext(NonCancellable) {
+                if (nextPolicy != expectedPolicy && !policyStore.replaceState(expectedPolicy, nextPolicy)) return@withContext false
+                if (nextSceneState != curSceneState && !sceneStore.replaceState(curSceneState, nextSceneState)) {
+                    if (nextPolicy != expectedPolicy) policyStore.replaceState(nextPolicy, expectedPolicy)
+                    return@withContext false
+                }
+                true
             }
-            return true
         }
     }
 }

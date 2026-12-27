@@ -476,6 +476,19 @@ class NetworkRecoveryCoordinator(
             }
             val reachable = host.probeProxy(nodeId, probeTimeoutMs)
             if (!isCurrent(gen, session.epoch)) return
+            fun networkCurrent(): Boolean {
+                if (!isCurrent(gen, session.epoch) || observedNetworkKey != netKey) return false
+                val link = env.current() ?: return false
+                return link.connected && !link.captivePortal && link.changeKey == netKey
+            }
+
+            fun stillCurrentRoute(): Boolean {
+                if (networkCurrent() && host.activeSession() == session) return true
+                // A new pick or a changed OS snapshot can precede the corresponding callback.
+                if (isCurrent(gen, session.epoch)) notifySettingsChanged()
+                return false
+            }
+            if (!stillCurrentRoute()) return
             if (reachable) {
                 setTrafficCheck(null)
                 lastHealthyKey = net?.changeKey
@@ -502,19 +515,6 @@ class NetworkRecoveryCoordinator(
 
             // Count failures of the same route, not scheme reload errors or a previous user pick.
             // The key alone cannot distinguish A -> offline -> A; retain the original generation too.
-            fun networkCurrent(): Boolean {
-                if (!isCurrent(gen, session.epoch) || observedNetworkKey != netKey) return false
-                val link = env.current() ?: return false
-                return link.connected && !link.captivePortal && link.changeKey == netKey
-            }
-
-            fun stillFailedRoute(): Boolean {
-                if (networkCurrent() && host.activeSession() == session) return true
-                // A new pick or a changed OS snapshot can precede the corresponding callback.
-                if (isCurrent(gen, session.epoch)) notifySettingsChanged()
-                return false
-            }
-            if (!stillFailedRoute()) return
             if (!failoverHinted && lastFailure == session) {
                 failoverHinted = true
                 host.onActiveNodeProbingFailed(session.epoch, nodeId)
@@ -523,7 +523,7 @@ class NetworkRecoveryCoordinator(
                     onGroupsChanged()
                     return
                 }
-                if (!stillFailedRoute()) return
+                if (!stillCurrentRoute()) return
             }
             lastFailure = session
 

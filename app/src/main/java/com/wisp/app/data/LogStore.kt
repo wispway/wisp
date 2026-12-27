@@ -21,10 +21,10 @@ data class LogLine(
 object Redactor {
     private val ansi = Regex("\\u001B\\[[0-9;]*m")
     private val uuid = Regex("(?i)\\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\\b")
-    private val shareLink = Regex("""(?i)\b(vmess|vless|trojan|ss|hysteria2|hy2|tuic)://\S+""")
+    private val shareLink = Regex("""(?i)\b(vmess|vless|trojan|ss|hysteria2|hy2|tuic|anytls|wireguard|wg|socks5h?|socks)://\S+""")
     private val httpUrl = Regex("""(?i)\b(https?)://([^/\s@]+@)?([^/\s?#]+)([^\s]*)""")
     private val secretField = Regex(
-        """(?i)\b(password|passwd|pass|pwd|token|secret|uuid|public[_-]?key|pbk|pb|short[_-]?id|sid|authorization)["']?\s*[=:]\s*(?:(?:Bearer|Basic)\s+)?("(?:\\.|[^"\\]++)*+"|'[^']*'|[^\s,;]+)""",
+        """(?i)\b(password|passwd|pass|pwd|(?:auth[_-]?|access[_-]?|refresh[_-]?)?token|secret|uuid|(?:private|public|peer[_-]?public|pre[_-]?shared)[_-]?key|psk|pbk|pb|short[_-]?id|sid|authorization)["']?\s*[=:]\s*(?:(?:Bearer|Basic)\s+)?("(?:\\.|[^"\\]++)*+"|'[^']*'|[^\s,;]+)""",
     )
 
     fun sanitize(text: String): String {

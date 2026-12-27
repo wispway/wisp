@@ -14,6 +14,7 @@ import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InterruptedIOException
@@ -99,7 +100,7 @@ class WispHttp(
         .build()
 
     companion object {
-        const val MAX_SUBSCRIPTION_BYTES = 10 * 1024 * 1024
+        const val MAX_SUBSCRIPTION_BYTES = com.wisp.core.parse.ProfileParser.MAX_INPUT_BYTES
         const val MAX_RESOURCE_BYTES = 5 * 1024 * 1024
         const val MAX_ERROR_SAMPLE_BYTES = 8 * 1024
 
@@ -261,7 +262,7 @@ class WispHttp(
         }
 
         val body = response.body
-        val bytes = body?.let { readLimited(it.byteStream(), MAX_SUBSCRIPTION_BYTES) }
+        val bytes = body?.takeIf { it.contentLength() <= MAX_SUBSCRIPTION_BYTES }?.let { readLimited(it.byteStream(), MAX_SUBSCRIPTION_BYTES) }
         if (body != null && bytes == null) {
             throw SubFetchException(
                 Codes.E_SUB_003,
@@ -414,26 +415,6 @@ class WispHttp(
         }
     }
 
-    private fun readLimited(input: java.io.InputStream, limit: Int, allowed: () -> Boolean = { true }): ByteArray? {
-        val out = ByteArrayOutputStream()
-        val buf = ByteArray(16 * 1024)
-        var total = 0
-        input.use { stream ->
-            while (true) {
-                val read = stream.read(buf)
-                if (read < 0) break
-                // Recheck on the first block and each 256 KiB, not one binder call per packet.
-                if (total == 0 || (total shr 18) != ((total + read) shr 18)) {
-                    if (!allowed()) return null
-                }
-                total += read
-                if (total > limit) return null
-                out.write(buf, 0, read)
-            }
-        }
-        return out.toByteArray()
-    }
-
     private fun readTruncated(input: java.io.InputStream, limit: Int): ByteArray {
         val out = ByteArrayOutputStream()
         val buf = ByteArray(4 * 1024)
@@ -449,4 +430,29 @@ class WispHttp(
         }
         return out.toByteArray()
     }
+}
+
+internal fun readLimited(input: java.io.InputStream, limit: Int, allowed: () -> Boolean = { true }): ByteArray? {
+    val out = ByteArrayOutputStream()
+    val buf = ByteArray(16 * 1024)
+    var total = 0
+    input.use { stream ->
+        while (true) {
+            val read = stream.read(buf)
+            if (read < 0) break
+            // Recheck on the first block and each 256 KiB, not one binder call per packet.
+            if (total == 0 || (total shr 18) != ((total + read) shr 18)) {
+                if (!allowed()) return null
+            }
+            total += read
+            if (total > limit) return null
+            out.write(buf, 0, read)
+        }
+    }
+    return out.toByteArray()
+}
+
+internal fun ResponseBody.readLimitedText(limit: Int): String? {
+    if (contentLength() > limit) return null
+    return readLimited(byteStream(), limit)?.toString(Charsets.UTF_8)?.removePrefix("\uFEFF")
 }

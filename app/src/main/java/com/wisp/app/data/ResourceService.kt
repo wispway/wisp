@@ -6,6 +6,7 @@ import com.wisp.core.model.Diagnostic
 import com.wisp.core.model.ResourceKind
 import com.wisp.core.model.ResourceNeed
 import com.wisp.core.util.Hashing
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -13,7 +14,11 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.util.concurrent.TimeUnit
+
+internal const val MAX_COMPILED_RESOURCE_BYTES = 64 * 1024 * 1024
 
 private val ResourceNeed.cacheKind: String get() = when (kind) {
     ResourceKind.GEOSITE -> SummaryFields.KIND_GEOSITE
@@ -49,15 +54,15 @@ class ResourceService(
         retryOnly: Set<String>? = null,
     ): ResolvedResources = coroutineScope {
         val warnings = mutableListOf<Diagnostic>()
-        val seen = LinkedHashSet<String>()
-        val ordered = mutableListOf<ResourceNeed>()
-        for (need in needs) {
-            val dedupKey = listOf(need.kind.name, need.key, need.url.orEmpty(), need.format.orEmpty(), need.behavior.orEmpty()).joinToString("|")
-            if (seen.add(dedupKey)) ordered += need
-        }
+        val seen = HashSet<ResourceNeed>()
         var geoCount = 0
         val eligible = mutableListOf<ResourceNeed>()
-        for (need in ordered) {
+        for (need in needs) {
+            if (!seen.add(need.copy(displayName = null))) continue
+            if (eligible.size >= 128) {
+                warnings += Diagnostic(Codes.W_IMPORT_RESOURCE_SKIPPED, need.warningPath, "资源超过 128 个上限，已跳过后续资源")
+                break
+            }
             if (need.kind == ResourceKind.GEOSITE || need.kind == ResourceKind.GEOIP) {
                 if (need.url.isNullOrBlank()) {
                     warnings += Diagnostic(Codes.W_IMPORT_RESOURCE_SKIPPED, need.warningPath, "缺少资源地址：${need.key}，已跳过")
@@ -72,9 +77,10 @@ class ResourceService(
             eligible += need
         }
 
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
         val results = eligible.map { need ->
             async(Dispatchers.IO) {
-                semaphore.withPermit { resolveOne(need, previous, retryOnly) }
+                semaphore.withPermit { resolveOne(need, previous, retryOnly, deadline) }
             }
         }.awaitAll()
 
@@ -89,7 +95,7 @@ class ResourceService(
 
     private data class OneResult(val entry: CachedResource?, val warning: Diagnostic?)
 
-    private suspend fun resolveOne(need: ResourceNeed, previous: List<CachedResource>, retryOnly: Set<String>?): OneResult {
+    private suspend fun resolveOne(need: ResourceNeed, previous: List<CachedResource>, retryOnly: Set<String>?, deadline: Long): OneResult {
         val kind = need.cacheKind
         val where = need.warningPath
         val url = need.url.orEmpty()
@@ -104,8 +110,16 @@ class ResourceService(
             listOf(kind, need.key, url, need.format.orEmpty(), need.behavior.orEmpty(), need.ruleSetId.orEmpty()).joinToString("|"),
         )
 
-        val fetched = if (url.startsWith("http://") || url.startsWith("https://")) fetchResource(url) else null
-        if (fetched != null) {
+        val fetched = if (url.startsWith("http://") || url.startsWith("https://")) {
+            try {
+                withTimeoutOrNull(TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())) { fetchResource(url) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        } else null
+        if (fetched != null && fetched.size <= WispHttp.MAX_RESOURCE_BYTES) {
             val validationError = validate(need, fetched)
             if (validationError == null) {
                 val cachePath = writeCache(sourceKey, fetched)
@@ -166,7 +180,8 @@ class ResourceService(
                     val obj = runCatching {
                         kotlinx.serialization.json.Json.parseToJsonElement(bytes.toString(Charsets.UTF_8)) as? kotlinx.serialization.json.JsonObject
                     }.getOrNull() ?: return "规则集 JSON 解析失败"
-                    if (obj["rules"] !is kotlinx.serialization.json.JsonArray) return "规则集 JSON 缺少 rules 字段"
+                    val rules = obj["rules"] as? kotlinx.serialization.json.JsonArray ?: return "规则集 JSON 缺少 rules 字段"
+                    if (rules.isEmpty() || rules.any { it !is kotlinx.serialization.json.JsonObject || it.isEmpty() }) return "规则集 JSON 解析失败"
                     return null
                 }
                 val behavior = need.behavior ?: return "规则集缺少行为"
@@ -174,6 +189,7 @@ class ResourceService(
                 if (behavior != "domain" && behavior != "ipcidr" && behavior != "classical") return "不支持的规则集行为"
                 try {
                     val text = bytes.toString(Charsets.UTF_8)
+                    if (com.wisp.core.parse.SubscriptionIntelligence.looksLikeHtml(text)) return "远程地址返回了网页内容"
                     RuleSetConverter.convert(behavior, format, text)
                     null
                 } catch (e: Throwable) {
@@ -188,7 +204,7 @@ class ResourceService(
             val contentHash = Hashing.sha256Hex(bytes)
             val dir = File(store.cacheDir(), sourceKey).apply { mkdirs() }
             val file = File(dir, "$contentHash.bin")
-            if (!file.isFile || !file.readBytes().contentEquals(bytes)) {
+            if (!file.isFile || file.length() != bytes.size.toLong() || !file.readBytes().contentEquals(bytes)) {
                 val tmp = File(dir, "$contentHash.bin.tmp")
                 tmp.writeBytes(bytes)
                 if (!tmp.renameTo(file)) {
@@ -203,14 +219,21 @@ class ResourceService(
     }
 
     private fun verifiedBytes(entry: CachedResource): ByteArray? = runCatching {
-        File(store.filesDir, entry.cachePath).readBytes().takeIf {
+        val file = File(store.filesDir, entry.cachePath).canonicalFile
+        if (!file.toPath().startsWith(store.cacheDir().canonicalFile.toPath()) || !file.isFile ||
+            file.length() !in 1L..WispHttp.MAX_RESOURCE_BYTES.toLong()) return null
+        file.readBytes().takeIf {
             it.isNotEmpty() && Hashing.sha256Hex(it) == entry.sha256
         }
     }.getOrNull()
 
     suspend fun readEntries(entries: List<CachedResource>): List<Pair<CachedResource, ByteArray>> = withContext(Dispatchers.IO) {
+        var remaining = MAX_COMPILED_RESOURCE_BYTES
         entries.mapNotNull { entry ->
-            verifiedBytes(entry)?.let { entry to it }
+            val bytes = verifiedBytes(entry) ?: return@mapNotNull null
+            require(bytes.size <= remaining) { "规则资源总量超过 64 MB 上限" }
+            remaining -= bytes.size
+            entry to bytes
         }
     }
 }

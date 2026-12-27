@@ -1,11 +1,15 @@
 package com.wisp.core.sync
 
+import com.wisp.core.model.WispJson
 import com.wisp.core.policy.AdSettings
 import com.wisp.core.policy.CustomGroupDef
 import com.wisp.core.policy.PersonalRule
 import com.wisp.core.policy.ProxyChainDef
 import com.wisp.core.policy.ServicePolicy
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import java.security.SecureRandom
 import java.util.Base64
 import javax.crypto.Cipher
@@ -56,7 +60,7 @@ data class SyncSceneRecord(
  */
 @Serializable
 data class SyncPayload(
-    val schemaVersion: Int = SCHEMA_VERSION,
+    @OptIn(ExperimentalSerializationApi::class) @EncodeDefault val schemaVersion: Int = SCHEMA_VERSION,
     val revision: Long = 0L,
     val updatedAtMs: Long = 0L,
     val globalRules: List<SyncRecord<PersonalRule>> = emptyList(),
@@ -69,6 +73,16 @@ data class SyncPayload(
     val servicePolicies: List<SyncRecord<ServicePolicy>> = emptyList(),
     val proxyChains: List<SyncRecord<ProxyChainDef>> = emptyList(),
 ) {
+    fun isSupported(): Boolean {
+        fun <T> SyncRecord<T>.valid(key: ((T) -> String)? = null): Boolean =
+            id.isNotBlank() && (deleted || (value != null && (key == null || key(value) == id)))
+        return schemaVersion in 1..SCHEMA_VERSION && revision in 0 until Long.MAX_VALUE &&
+            globalRules.all { it.valid(PersonalRule::id) } && adSettings?.valid() != false &&
+            androidAppPolicies.all { it.valid() } && windowsAppPolicies.all { it.valid() } &&
+            scenes.all { it.valid(SyncSceneRecord::id) } && customGroups.all { it.valid(CustomGroupDef::id) } &&
+            servicePolicies.all { it.valid(ServicePolicy::serviceId) } && proxyChains.all { it.valid(ProxyChainDef::id) }
+    }
+
     companion object {
         const val SCHEMA_VERSION = 2
     }
@@ -87,45 +101,47 @@ data class SyncMergeResult(
  * resurrecting deleted entries.
  */
 object SyncMergeEngine {
+    private fun tieKey(value: Any?): String = with(WispJson.compact) {
+        when (value) {
+            null -> ""
+            is String -> encodeToString(value)
+            is SyncSceneRecord -> encodeToString(value.copy(appOverrides = value.appOverrides.toSortedMap()))
+            is PersonalRule -> encodeToString(value)
+            is AdSettings -> encodeToString(value)
+            is CustomGroupDef -> encodeToString(value)
+            is ServicePolicy -> encodeToString(value)
+            is ProxyChainDef -> encodeToString(value)
+            else -> value.toString()
+        }
+    }
+
+    private fun <T> newer(a: SyncRecord<T>, b: SyncRecord<T>): SyncRecord<T> {
+        val order = compareValuesBy(a, b, { it.updatedAtMs }, { it.deleted }, { it.originDeviceId }, { it.id })
+        return when {
+            order > 0 || a == b -> a
+            order < 0 -> b
+            tieKey(a.value) >= tieKey(b.value) -> a
+            else -> b
+        }
+    }
+
+    private fun <T> byId(records: List<SyncRecord<T>>): Map<String, SyncRecord<T>> =
+        records.groupingBy { it.id }.reduce { _, a, b -> newer(a, b) }
+
     fun <T> mergeRecords(
         local: List<SyncRecord<T>>,
         remote: List<SyncRecord<T>>,
     ): Triple<List<SyncRecord<T>>, Int, Int> {
-        val localById = local.associateBy { it.id }
-        val remoteById = remote.associateBy { it.id }
+        val localById = byId(local)
+        val remoteById = byId(remote)
         val allIds = (localById.keys + remoteById.keys).sorted()
-        val out = ArrayList<SyncRecord<T>>(allIds.size)
         var remoteApplied = 0
         var conflicts = 0
-
-        for (id in allIds) {
-            val l = localById[id]
-            val r = remoteById[id]
-            when {
-                l != null && r == null -> out += l
-                l == null && r != null -> {
-                    out += r
-                    remoteApplied++
-                }
-                l != null && r != null -> {
-                    if (l == r) {
-                        out += l
-                    } else {
-                        conflicts++
-                        val pickRemote = when {
-                            r.updatedAtMs != l.updatedAtMs -> r.updatedAtMs > l.updatedAtMs
-                            r.deleted != l.deleted -> r.deleted // deterministic: tombstone wins exact tie
-                            else -> r.originDeviceId > l.originDeviceId
-                        }
-                        if (pickRemote) {
-                            out += r
-                            remoteApplied++
-                        } else {
-                            out += l
-                        }
-                    }
-                }
-            }
+        val out = allIds.map { id ->
+            val (winner, applied, conflict) = mergeSingle(localById[id], remoteById[id])
+            remoteApplied += applied
+            conflicts += conflict
+            checkNotNull(winner)
         }
         return Triple(out, remoteApplied, conflicts)
     }
@@ -134,20 +150,14 @@ object SyncMergeEngine {
         local: SyncRecord<T>?,
         remote: SyncRecord<T>?,
     ): Triple<SyncRecord<T>?, Int, Int> = when {
-        local == null && remote == null -> Triple(null, 0, 0)
-        local != null && remote == null -> Triple(local, 0, 0)
-        local == null && remote != null -> Triple(remote, 1, 0)
-        local == remote -> Triple(local, 0, 0)
-        else -> {
-            val pickRemote = when {
-                remote!!.updatedAtMs != local!!.updatedAtMs -> remote.updatedAtMs > local.updatedAtMs
-                else -> remote.originDeviceId > local.originDeviceId
-            }
-            if (pickRemote) Triple(remote, 1, 1) else Triple(local, 0, 1)
-        }
+        local == remote || remote == null -> Triple(local, 0, 0)
+        local == null -> Triple(remote, 1, 0)
+        newer(local, remote) === remote -> Triple(remote, 1, 1)
+        else -> Triple(local, 0, 1)
     }
 
     fun merge(local: SyncPayload, remote: SyncPayload): SyncMergeResult {
+        require(local.isSupported() && remote.isSupported())
         val (rules, r1, c1) = mergeRecords(local.globalRules, remote.globalRules)
         val (ads, r2, c2) = mergeSingle(local.adSettings, remote.adSettings)
         val (androidApps, r3, c3) = mergeRecords(local.androidAppPolicies, remote.androidAppPolicies)
@@ -160,8 +170,8 @@ object SyncMergeEngine {
         val remoteApplied = r1 + r2 + r3 + r4 + r5 + r6 + r7 + r8
         val conflicts = c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8
         val merged = SyncPayload(
-            schemaVersion = maxOf(local.schemaVersion, remote.schemaVersion, SyncPayload.SCHEMA_VERSION),
-            revision = maxOf(local.revision, remote.revision) + if (remoteApplied > 0 || local != remote) 1L else 0L,
+            schemaVersion = SyncPayload.SCHEMA_VERSION,
+            revision = maxOf(local.revision, remote.revision),
             updatedAtMs = maxOf(local.updatedAtMs, remote.updatedAtMs),
             globalRules = rules,
             adSettings = ads,
@@ -174,7 +184,7 @@ object SyncMergeEngine {
         )
         val localChanges = countDifferences(merged, remote)
         return SyncMergeResult(
-            merged = merged,
+            merged = if (remoteApplied > 0 || localChanges > 0) merged.copy(revision = merged.revision + 1) else merged,
             localOnlyChanges = localChanges,
             remoteChangesApplied = remoteApplied,
             conflictsResolved = conflicts,
@@ -183,20 +193,20 @@ object SyncMergeEngine {
 
     private fun countDifferences(a: SyncPayload, b: SyncPayload): Int {
         var count = 0
-        val bRules = b.globalRules.associateBy { it.id }
+        val bRules = byId(b.globalRules)
         count += a.globalRules.count { bRules[it.id] != it }
         if (a.adSettings != b.adSettings) count++
-        val bAnd = b.androidAppPolicies.associateBy { it.id }
+        val bAnd = byId(b.androidAppPolicies)
         count += a.androidAppPolicies.count { bAnd[it.id] != it }
-        val bWin = b.windowsAppPolicies.associateBy { it.id }
+        val bWin = byId(b.windowsAppPolicies)
         count += a.windowsAppPolicies.count { bWin[it.id] != it }
-        val bScenes = b.scenes.associateBy { it.id }
+        val bScenes = byId(b.scenes)
         count += a.scenes.count { bScenes[it.id] != it }
-        val bGroups = b.customGroups.associateBy { it.id }
+        val bGroups = byId(b.customGroups)
         count += a.customGroups.count { bGroups[it.id] != it }
-        val bServices = b.servicePolicies.associateBy { it.id }
+        val bServices = byId(b.servicePolicies)
         count += a.servicePolicies.count { bServices[it.id] != it }
-        val bChains = b.proxyChains.associateBy { it.id }
+        val bChains = byId(b.proxyChains)
         count += a.proxyChains.count { bChains[it.id] != it }
         return count
     }
