@@ -158,8 +158,7 @@
   function prefSet(k, v) { try { localStorage.setItem(k, v); } catch { /* ignore */ } }
 
   const urlMotion = new URLSearchParams(window.location.search).get("motion");
-  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  root.dataset.motion = urlMotion === "off" || reducedMotion || typeof IntersectionObserver !== "function" ? "off" : "on";
+  root.dataset.motion = urlMotion === "off" || typeof IntersectionObserver !== "function" ? "off" : "on";
 
   // 1. Scalloped 10-lobe bloom path for desktop & Android seals
   function buildBloom(cx, cy, rBase, amp, lobes) {

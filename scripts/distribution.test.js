@@ -22,7 +22,7 @@ test('clean Linux builds fetch libbox before Gradle and releases use signed ABI 
   assert.match(read('site/index.html'), /WISP_JWT_SECRET[\s\S]*\.env .*docker compose up/);
 });
 
-async function loadSite({ assets = [], reduced = false, observers = true, android = true } = {}) {
+async function loadSite({ assets = [], search = '', observers = true, android = true } = {}) {
   function element(dataset = {}) {
     const classes = new Set();
     return {
@@ -55,8 +55,8 @@ async function loadSite({ assets = [], reduced = false, observers = true, androi
   root.scrollHeight = 5000;
   const timers = {};
   const window = {
-    location: { search: '' },
-    matchMedia: query => ({ matches: reduced && query.includes('reduced-motion') }),
+    location: { search },
+    matchMedia: () => ({ matches: false }),
     addEventListener(event, fn) { this[event] = fn; },
     innerWidth: 1440, innerHeight: 900, scrollY: 0,
   };
@@ -127,8 +127,8 @@ test('demo state survives power and language changes; hero restores the advertis
   }
 });
 
-test('reduced motion or missing observers leave content visible and the ruler works in both directions', async () => {
-  for (const flags of [{ reduced: true }, { observers: false }]) {
+test('explicit motion=off or missing observers leave content visible and the ruler works in both directions', async () => {
+  for (const flags of [{ search: '?motion=off' }, { observers: false }]) {
     const { ids, root, ruler, window } = await loadSite(flags);
     assert.equal(root.dataset.motion, 'off');
     for (const y of [0, 1200, 3900, 4100, 900, 0]) {
