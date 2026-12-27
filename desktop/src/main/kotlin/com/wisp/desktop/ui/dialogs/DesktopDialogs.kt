@@ -460,7 +460,7 @@ internal enum class InvitePolicy(val placeholder: String) {
     Loading("邀请码（读取中…）"),
     Required("邀请码（必填）"),
     Optional("邀请码（选填）"),
-    Unknown("邀请码"),
+    Unknown("邀请码（选填）"),
     ;
 
     // Legacy servers may not expose /auth/config. They still validate at registration.
@@ -565,7 +565,7 @@ fun AccountCloudDialog(
                         DesktopTextField(
                             value = regUsername,
                             onValueChange = { if (!busy) regUsername = it },
-                            placeholder = "用户名（3 至 32 字节）",
+                            placeholder = "用户名（3 至 32 位）",
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -577,7 +577,7 @@ fun AccountCloudDialog(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             Text(
-                                text = "密码需为 8 至 128 字节，建议混合大小写字母、数字或符号",
+                                text = "建议设置 8 位以上密码，包含大小写字母、数字或符号",
                                 style = WispDesktopType.small,
                                 color = c.quiet,
                                 modifier = Modifier.padding(horizontal = 2.dp),
@@ -789,7 +789,7 @@ fun AccountCloudDialog(
             if (showChangePw) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     DesktopTextField(oldPw, { oldPw = it }, "当前密码", visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                    DesktopTextField(newPw, { newPw = it }, "新密码（8 至 128 字节，建议混合字母、数字或符号）", visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                    DesktopTextField(newPw, { newPw = it }, "新密码（建议 8 位以上，含大小写字母、数字或符号）", visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
                     DesktopButton("确认更新密码", primary = true, enabled = oldPw.isNotEmpty() && DesktopCloudService.validNewPassword(newPw)) {
                         scope.launch {
                             when (val r = graph.cloudService.changePassword(oldPw, newPw)) {
