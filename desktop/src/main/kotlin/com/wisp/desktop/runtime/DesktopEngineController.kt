@@ -6,6 +6,10 @@ import com.wisp.core.model.GroupType
 import com.wisp.core.model.RuleTypes
 import com.wisp.core.policy.PersonalRule
 import com.wisp.core.policy.PolicyTargets
+import com.wisp.core.sync.SyncMergeEngine
+import com.wisp.core.sync.VaultMergeEngine
+import com.wisp.core.sync.WispOfflineBackupCrypto
+import com.wisp.core.sync.WispOfflineSnapshot
 import com.wisp.desktop.cloud.DesktopCloudService
 import com.wisp.desktop.data.DesktopAccountStore
 import com.wisp.desktop.data.DesktopHttp
@@ -16,8 +20,10 @@ import com.wisp.desktop.data.DesktopProfileMeta
 import com.wisp.desktop.data.DesktopProfileStore
 import com.wisp.desktop.data.DesktopRuntimeState
 import com.wisp.desktop.data.DesktopSettingsStore
+import com.wisp.desktop.data.DnsLogEntry
 import com.wisp.desktop.data.EgressInfo
 import com.wisp.desktop.data.EnginePhase
+import com.wisp.desktop.data.TrafficRankEntry
 import com.wisp.desktop.data.TrafficSample
 import com.wisp.desktop.data.windowsProcessName
 import kotlinx.coroutines.CompletableDeferred
@@ -36,6 +42,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -49,10 +56,13 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.File
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Central desktop application container + reactive proxy runtime controller.
@@ -70,6 +80,8 @@ class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaul
         private set
     lateinit var cloudService: DesktopCloudService
         private set
+    private val applyingCloudPolicy = AtomicBoolean(false)
+    private var autoSyncJob: Job? = null
 
     // Both the sidebar and the dialog must respect in-flight imports, including their reload.
     internal fun submitProfileEdit(edit: suspend () -> Boolean) =
@@ -96,11 +108,87 @@ class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaul
             vaultExportProvider = { profileStore.exportVaultPayload() },
             vaultImportHandler = { entries -> profileOperations.whenIdle { profileStore.importVaultEntries(entries) } },
             onLocalPolicySynced = {
-                controller.reloadIfRunning()
+                applyingCloudPolicy.set(true)
+                try {
+                    controller.reloadIfRunning()
+                } finally {
+                    applyingCloudPolicy.set(false)
+                }
             },
         )
         controller.refreshBinaryStatus()
         if (!recovered) controller.reportProxyFailure()
+        startAutoSyncObserver()
+    }
+
+    private fun startAutoSyncObserver() {
+        scope.launch {
+            policyStore.state.drop(1).collect {
+                if (applyingCloudPolicy.get()) return@collect
+                val st = accountStore.current()
+                if (!st.isSignedIn || st.session?.syncEnabled != true) return@collect
+                if (cloudService.effectiveBaseUrl(st) == null) return@collect
+                autoSyncJob?.cancel()
+                autoSyncJob = scope.launch {
+                    delay(4500L)
+                    val fresh = accountStore.current()
+                    if (fresh.isSignedIn && fresh.session?.syncEnabled == true) {
+                        applyingCloudPolicy.set(true)
+                        try {
+                            cloudService.syncNow(vaultPassphrase = null, expected = fresh)
+                        } finally {
+                            applyingCloudPolicy.set(false)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun exportOfflineBackup(targetFile: File, passphrase: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val now = System.currentTimeMillis()
+            val deviceId = accountStore.current().deviceId.ifBlank { "desktop-local" }
+            val policy = policyStore.current()
+            val syncPayload = DesktopCloudService.buildLocalPayload(policy, null, deviceId, now)
+            val vault = profileStore.exportVaultPayload()
+            val snapshot = WispOfflineSnapshot(
+                exportedAtMs = now,
+                platform = "windows",
+                syncPayload = syncPayload,
+                vault = vault,
+            )
+            val sealed = WispOfflineBackupCrypto.seal(snapshot, passphrase)
+            targetFile.parentFile?.mkdirs()
+            targetFile.writeText(sealed, Charsets.UTF_8)
+        }
+    }
+
+    suspend fun importOfflineBackup(sourceFile: File, passphrase: String): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(sourceFile.isFile) { "备份文件不存在" }
+            val raw = sourceFile.readText(Charsets.UTF_8)
+            val snapshot = WispOfflineBackupCrypto.open(raw, passphrase).getOrThrow()
+            val now = System.currentTimeMillis()
+            val deviceId = accountStore.current().deviceId.ifBlank { "desktop-local" }
+            val expectedPolicy = policyStore.current()
+            val localPayload = DesktopCloudService.buildLocalPayload(expectedPolicy, null, deviceId, now)
+            val merged = SyncMergeEngine.merge(localPayload, snapshot.syncPayload).merged
+            applyingCloudPolicy.set(true)
+            try {
+                val applied = DesktopCloudService.applyMergedPayload(merged, policyStore, expectedPolicy)
+                check(applied) { "本地规则写入失败" }
+                val localVault = profileStore.exportVaultPayload()
+                val mergedVault = VaultMergeEngine.merge(localVault, snapshot.vault)
+                val importedCount = profileOperations.whenIdle {
+                    profileStore.importVaultEntries(mergedVault.profiles)
+                }
+                controller.reloadIfRunning()
+                importedCount
+            } finally {
+                applyingCloudPolicy.set(false)
+            }
+        }
     }
 
     suspend fun shutdown() {
@@ -136,6 +224,7 @@ class DesktopEngineController(
     private var closed = false
     private var generation = 0L
     @Volatile private var historyEpoch = 0L
+    private val nextDnsId = AtomicLong(1L)
     private val batchMutex = Mutex()
 
     internal fun reportProxyFailure() {
@@ -197,7 +286,15 @@ class DesktopEngineController(
                 settings = settings,
                 policyState = policyStore.current(),
                 selections = active.meta.selections,
-                onLogLine = { line -> _state.update { it.copy(logs = (it.logs + line).takeLast(200)) } },
+                onLogLine = { line ->
+                    val dnsEntry = parseDnsLogLine(line, nextDnsId.getAndIncrement(), System.currentTimeMillis())
+                    _state.update { cur ->
+                        cur.copy(
+                            logs = (cur.logs + line).takeLast(200),
+                            dnsLogs = if (dnsEntry != null) (listOf(dnsEntry) + cur.dnsLogs).take(200) else cur.dnsLogs,
+                        )
+                    }
+                },
                 onUnexpectedExit = { code ->
                     scope.launch {
                         transition {
@@ -218,7 +315,9 @@ class DesktopEngineController(
                     singBoxFound = true,
                     egress = EgressInfo(), probes = DesktopRuntimeState.defaultProbes(),
                     connections = emptyList(), nodeDelays = emptyMap(),
-                    recentHistory = emptyList(), proxyBytes = 0, directBytes = 0, blockedCount = 0,
+                    recentHistory = emptyList(), dnsLogs = emptyList(),
+                    processRanking = emptyList(), hostRanking = emptyList(),
+                    proxyBytes = 0, directBytes = 0, blockedCount = 0,
                     totalDownloadBytes = 0, totalUploadBytes = 0, coreMemoryBytes = 0,
                 )
             }
@@ -314,6 +413,25 @@ class DesktopEngineController(
                         delay(350L)
                         if (processManager.current() === sess) refreshEgressInfo()
                     }
+                }
+            }
+        }
+    }
+
+    fun clearActivityStats() {
+        scope.launch {
+            opMutex.withLock {
+                historyEpoch++
+                _state.update {
+                    it.copy(
+                        recentHistory = emptyList(),
+                        dnsLogs = emptyList(),
+                        processRanking = emptyList(),
+                        hostRanking = emptyList(),
+                        proxyBytes = 0L,
+                        directBytes = 0L,
+                        blockedCount = 0,
+                    )
                 }
             }
         }
@@ -523,6 +641,8 @@ class DesktopEngineController(
                         val firstKey = historyMap.keys.firstOrNull() ?: break
                         historyMap.remove(firstKey)
                     }
+                    val procAcc = linkedMapOf<String, Triple<Long, Int, String>>()
+                    val hostAcc = linkedMapOf<String, Pair<Long, Int>>()
                     for (c in historyMap.values) {
                         val bytes = c.downloadBytes + c.uploadBytes
                         when {
@@ -530,7 +650,25 @@ class DesktopEngineController(
                             c.isDirect -> directB += bytes
                             else -> proxyB += bytes
                         }
+                        val procKey = c.process.ifBlank { "未知进程" }
+                        val prevP = procAcc[procKey]
+                        procAcc[procKey] = Triple(
+                            (prevP?.first ?: 0L) + bytes,
+                            (prevP?.second ?: 0) + 1,
+                            prevP?.third?.ifBlank { c.processPath } ?: c.processPath,
+                        )
+                        val hostKey = c.host.ifBlank { c.destinationIp }.ifBlank { "-" }
+                        val prevH = hostAcc[hostKey]
+                        hostAcc[hostKey] = ((prevH?.first ?: 0L) + bytes) to ((prevH?.second ?: 0) + 1)
                     }
+                    val procRank = procAcc.entries
+                        .map { (k, v) -> TrafficRankEntry(name = k, bytes = v.first, connections = v.second, processPath = v.third) }
+                        .sortedByDescending { it.bytes }
+                        .take(50)
+                    val hostRank = hostAcc.entries
+                        .map { (k, v) -> TrafficRankEntry(name = k, bytes = v.first, connections = v.second) }
+                        .sortedByDescending { it.bytes }
+                        .take(50)
                     _state.update { cur ->
                         cur.copy(
                             totalDownloadBytes = snap.downloadTotal,
@@ -540,6 +678,8 @@ class DesktopEngineController(
                             blockedCount = blocked,
                             connections = snap.connections.sortedByDescending { it.downloadBytes + it.uploadBytes },
                             recentHistory = historyMap.values.toList().reversed(),
+                            processRanking = procRank,
+                            hostRanking = hostRank,
                             coreMemoryBytes = snap.memory,
                         )
                     }
@@ -555,4 +695,32 @@ class DesktopEngineController(
         pollJob?.cancel()
         pollJob = null
     }
+}
+
+private val dnsExchangedRegex = Regex("""dns:\s+(?:exchanged|cached|lookup)\s+([A-Za-z0-9._-]+?)\.?\s+(?:IN\s+)?(A|AAAA|HTTPS|CNAME|TXT|SRV|MX|PTR)\b(.*)$""", RegexOption.IGNORE_CASE)
+private val dnsGenericRegex = Regex("""dns:.*?([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)\.?\s+->\s+([^\s,]+)""")
+
+internal fun parseDnsLogLine(line: String, id: Long, nowMs: Long): DnsLogEntry? {
+    if (!line.contains("dns:", ignoreCase = true)) return null
+    val clean = line.replace(Regex("\u001B\\[[;\\d]*m"), "").trim()
+    val m1 = dnsExchangedRegex.find(clean)
+    if (m1 != null) {
+        val domain = m1.groupValues[1].trimEnd('.')
+        val recType = m1.groupValues[2].uppercase()
+        val tail = m1.groupValues[3].trim()
+        val answer = Regex("""(\d{1,3}(?:\.\d{1,3}){3}|[0-9a-fA-F:]{3,}|NOERROR|NXDOMAIN|SERVFAIL)""")
+            .find(tail)?.value.orEmpty().ifBlank { tail.take(48) }
+        return DnsLogEntry(id = id, timeMs = nowMs, domain = domain, recordType = recType, answer = answer)
+    }
+    val m2 = dnsGenericRegex.find(clean)
+    if (m2 != null) {
+        return DnsLogEntry(
+            id = id,
+            timeMs = nowMs,
+            domain = m2.groupValues[1].trimEnd('.'),
+            recordType = "A",
+            answer = m2.groupValues[2],
+        )
+    }
+    return null
 }

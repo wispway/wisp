@@ -4,6 +4,7 @@ import com.wisp.core.model.GroupType
 import com.wisp.core.model.WispConfig
 import com.wisp.core.model.WispJson
 import com.wisp.core.parse.ProfileParser
+import com.wisp.core.parse.SubscriptionQuota
 import com.wisp.core.sync.SyncPayload
 import com.wisp.core.sync.VaultPayload
 import com.wisp.core.sync.VaultProfileEntry
@@ -108,6 +109,7 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
         existingId: String? = null,
         activate: Boolean = true,
         vaultEntry: VaultProfileEntry? = null,
+        quota: SubscriptionQuota? = null,
     ): Result<LoadedDesktopProfile> = withContext(Dispatchers.IO) {
         val id = existingId ?: vaultEntry?.localIdOrNull() ?: "p_${UUID.randomUUID().toString().replace("-", "").take(12)}"
         val parsed = ProfileParser.parse(
@@ -146,6 +148,7 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
                     config.groups.any { it.id == group && it.type != GroupType.URL_TEST && choice in it.members }
                 },
                 configVersion = UUID.randomUUID().toString(),
+                quota = quota ?: existing?.quota,
             )
             // Publish the index last. A failed refresh must leave the previous config readable.
             val file = configFile(meta)
@@ -180,7 +183,7 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
             ) {
                 return@withContext Result.failure(IllegalArgumentException("订阅地址需使用 HTTPS"))
             }
-            val body = runCatching {
+            val (body, quota) = runCatching {
                 val req = Request.Builder()
                     .url(cleanUrl)
                     .header("User-Agent", "Wisp-Desktop/${DesktopUpdateChecker.CURRENT_VERSION} clash-verge")
@@ -189,14 +192,16 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
                 httpClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) error("订阅拉取失败（HTTP ${resp.code}）")
                     val b = resp.body ?: error("订阅返回为空")
-                    DesktopHttp.readLimitedText(b, ProfileParser.MAX_INPUT_BYTES.toLong()) ?: error("订阅文件过大（超过 10 MB）")
+                    val text = DesktopHttp.readLimitedText(b, ProfileParser.MAX_INPUT_BYTES.toLong()) ?: error("订阅文件过大（超过 10 MB）")
+                    val parsedQuota = SubscriptionQuota.parse(resp.header("Subscription-Userinfo"))
+                    text to parsedQuota
                 }
             }.getOrElse { return@withContext Result.failure(it) }
 
             val derivedName = name?.trim()?.takeIf { it.isNotEmpty() }
                 ?: runCatching { java.net.URI(cleanUrl).host?.removePrefix("www.") }.getOrNull()
                 ?: "订阅配置"
-            importFromText(body, derivedName, sourceUrl = cleanUrl, existingId = existingId, activate = activate, vaultEntry = vaultEntry)
+            importFromText(body, derivedName, sourceUrl = cleanUrl, existingId = existingId, activate = activate, vaultEntry = vaultEntry, quota = quota)
         }
 
     suspend fun selectProfile(profileId: String): Boolean = withContext(Dispatchers.IO) {

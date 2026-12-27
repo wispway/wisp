@@ -211,7 +211,8 @@ fun WispApp(graph: AppGraph) {
         navigator.pop()
     }
 
-    CompositionLocalProvider(LocalRouteNavigator provides navigator) {
+    val appStrings = remember(settings.language) { appStringsFor(settings.language) }
+    CompositionLocalProvider(LocalRouteNavigator provides navigator, LocalAppStrings provides appStrings) {
         val c = LocalWispColors.current
         Box(Modifier.fillMaxSize().background(c.paper)) {
             // Structural column: page content is strictly clipped ABOVE the solid docked bottom bar (zero bleed/overlap).
@@ -564,6 +565,7 @@ private fun DockedBottomBar(
     onSelect: (Int) -> Unit,
 ) {
     val c = LocalWispColors.current
+    val s = LocalAppStrings.current
     val indexAnim by animateFloatAsState(
         tab.coerceIn(0, tabs.lastIndex).toFloat(),
         animationSpec = wispSpringSpec(LocalWispAnimationsEnabled.current, stiffness = 580f, dampingRatio = 0.86f),
@@ -619,8 +621,14 @@ private fun DockedBottomBar(
                                 modifier = Modifier.size(20.dp),
                             )
                             Spacer(Modifier.height(2.dp))
+                            val tabTitle = when (i) {
+                                0 -> s.navOverview
+                                1 -> s.navProxies
+                                2 -> s.navRules
+                                else -> s.navActivity
+                            }
                             Text(
-                                t.label,
+                                tabTitle,
                                 style = WispType.nav,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                 color = if (selected) c.accent else c.ink.copy(alpha = 0.56f),

@@ -46,6 +46,7 @@ import com.wisp.app.AppGraph
 import com.wisp.app.BuildConfig
 import com.wisp.app.R
 import com.wisp.app.ui.InsetDivider
+import com.wisp.app.ui.LocalAppStrings
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.Panel
 import com.wisp.app.ui.RowSymbol
@@ -66,6 +67,7 @@ internal fun AboutScreen(
     onBack: () -> Unit,
 ) {
     val c = LocalWispColors.current
+    val s = LocalAppStrings.current
     val context = LocalContext.current
     var showLicense by rememberSaveable { mutableStateOf(false) }
     val updateState by graph.updateCoordinator.state.collectAsStateWithLifecycle()
@@ -83,7 +85,7 @@ internal fun AboutScreen(
     BackHandler(onBack = onBack)
 
     WispPage(
-        title = "关于",
+        title = s.aboutTitle,
         onBack = onBack,
         backgroundTint = true,
     ) {
@@ -130,7 +132,7 @@ internal fun AboutScreen(
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "清晰、可控的现代网络代理工具",
+                    s.brandTagline,
                     style = WispType.label,
                     color = c.mid,
                     textAlign = TextAlign.Center,
@@ -144,11 +146,11 @@ internal fun AboutScreen(
         Panel(padding = PaddingValues(0.dp)) {
             val available = updateState.availableRelease
             WispRow(
-                title = "检查更新",
+                title = s.checkUpdate,
                 value = when {
-                    updateState.checking -> "检查中"
-                    available != null -> "有新版本 v${available.versionName}"
-                    updateState.upToDate -> "已是最新"
+                    updateState.checking -> s.checking
+                    available != null -> "${s.newVersionPrefix}${available.versionName}"
+                    updateState.upToDate -> s.upToDate
                     else -> null
                 },
                 valueColor = if (available != null) c.accent else c.mid,
@@ -161,14 +163,14 @@ internal fun AboutScreen(
             )
             InsetDivider(start = 56.dp)
             WispRow(
-                title = "开源许可",
+                title = s.openSourceLicense,
                 value = "GPL-3.0",
                 leading = { RowSymbol(WispIcons.Shield, tint = c.mid) },
                 onClick = { showLicense = true },
             )
             InsetDivider(start = 56.dp)
             WispRow(
-                title = "开源仓库",
+                title = s.openSourceRepo,
                 leading = {
                     Box(
                         modifier = Modifier

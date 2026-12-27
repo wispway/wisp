@@ -457,17 +457,21 @@ class DesktopShellTest {
 
     @Test fun updateMetadataHandlesPrereleasesBuildsAndMissingNotes() {
         val checker = DesktopUpdateChecker
-        assertEquals("2.4.0", checker.CURRENT_VERSION)
-        assertEquals(0, checker.compareSemver("v2.4.1+build.9", "2.4.1"))
-        assertTrue(checker.compareSemver("2.4.0-rc.9", "2.4.0-rc.12") < 0)
-        assertTrue(checker.compareSemver("2.4.0", "2.4.0-rc.1") > 0)
-        assertTrue(runCatching { checker.compareSemver("invalid", "2.4.0") }.isFailure)
-        val release = checker.parseGitHubRelease("""{"tag_name":"v2.4.1+build.2","body":null,"assets":[
+        assertEquals("2.5.0", checker.CURRENT_VERSION)
+        assertEquals(0, checker.compareSemver("v2.5.1+build.9", "2.5.1"))
+        assertTrue(checker.compareSemver("2.5.0-rc.9", "2.5.0-rc.12") < 0)
+        assertTrue(checker.compareSemver("2.5.0", "2.5.0-rc.1") > 0)
+        assertTrue(runCatching { checker.compareSemver("invalid", "2.5.0") }.isFailure)
+        val release = checker.parseGitHubRelease("""{"tag_name":"v2.5.1+build.2","body":null,"assets":[
             {"name":"Wisp-windows.sha256","browser_download_url":"https://example.org/hash"},
             {"name":"Wisp.msi","browser_download_url":"https://example.org/setup"}]}""", checker.CURRENT_VERSION)
         assertTrue(release.isNewer)
         assertEquals("", release.releaseNotes)
         assertEquals("https://example.org/setup", release.downloadUrl)
+        assertEquals("https://example.org/hash", release.sha256AssetUrl)
+        assertEquals("Wisp.msi", release.assetName)
+        assertTrue(checker.isDirectInstallerUrl("https://example.org/setup", "Wisp.msi"))
+        assertFalse(checker.isDirectInstallerUrl("http://example.org/Wisp.msi", "Wisp.msi"))
     }
 
     @Test fun startupCommandRejectsJavaAndQuotesPackagedWispExe() {
@@ -531,5 +535,38 @@ class DesktopShellTest {
         val item = tc.items.value.single()
         assertEquals(com.wisp.desktop.ui.components.ToastKind.WARNING, item.kind)
         assertEquals(3500L, item.durationMs)
+    }
+
+    @Test fun desktopStringsResolveSystemZhAndEnWithAlignedTagline() {
+        val zh = com.wisp.desktop.ui.theme.desktopStringsFor(com.wisp.desktop.data.DesktopSettings.LANG_ZH)
+        val en = com.wisp.desktop.ui.theme.desktopStringsFor(com.wisp.desktop.data.DesktopSettings.LANG_EN)
+        assertEquals("轻盈、克制的多端网络引擎", zh.brandTagline)
+        assertEquals("A light, restrained multi-platform network engine", en.brandTagline)
+        assertFalse(zh.isEnglish)
+        assertTrue(en.isEnglish)
+        assertEquals(
+            com.wisp.desktop.data.DesktopSettings.LANG_EN,
+            com.wisp.desktop.ui.theme.resolveDesktopLanguage(com.wisp.desktop.data.DesktopSettings.LANG_SYSTEM, java.util.Locale.US),
+        )
+        assertEquals(
+            com.wisp.desktop.data.DesktopSettings.LANG_ZH,
+            com.wisp.desktop.ui.theme.resolveDesktopLanguage(com.wisp.desktop.data.DesktopSettings.LANG_SYSTEM, java.util.Locale.SIMPLIFIED_CHINESE),
+        )
+    }
+
+    @Test fun dnsLogParserAndSha256SumsParserWorkCleanly() {
+        val entry = com.wisp.desktop.runtime.parseDnsLogLine(
+            "INFO[0012] dns: exchanged api.github.com. IN A 140.82.121.6",
+            id = 1L,
+            nowMs = 1000L,
+        )
+        org.junit.Assert.assertNotNull(entry)
+        assertEquals("api.github.com", entry!!.domain)
+        assertEquals("A", entry.recordType)
+        assertEquals("140.82.121.6", entry.answer)
+
+        val hash = "a".repeat(64)
+        val parsed = DesktopUpdateChecker.parseSha256ForFile("$hash  Wisp-2.5.0.msi\n", "Wisp-2.5.0.msi")
+        assertEquals(hash, parsed)
     }
 }

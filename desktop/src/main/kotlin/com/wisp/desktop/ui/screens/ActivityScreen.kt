@@ -65,6 +65,7 @@ import com.wisp.desktop.ui.components.TextActionLink
 import com.wisp.desktop.ui.components.WindowsAppBadge
 import com.wisp.desktop.ui.theme.DesktopFormat
 import com.wisp.desktop.ui.theme.LocalDesktopColors
+import com.wisp.desktop.ui.theme.LocalDesktopStrings
 import com.wisp.desktop.ui.theme.WispDesktopType
 import kotlinx.coroutines.launch
 
@@ -80,8 +81,10 @@ fun ActivityScreen(
     runtime: DesktopRuntimeState,
 ) {
     val c = LocalDesktopColors.current
+    val s = LocalDesktopStrings.current
     val toast = LocalDesktopToast.current
-    var tab by remember { mutableIntStateOf(0) } // 0=实时连接, 1=历史记录, 2=日志
+    var tab by remember { mutableIntStateOf(0) } // 0=实时连接, 1=历史记录, 2=DNS, 3=排行, 4=日志
+    var rankByHost by remember { mutableStateOf(false) }
     var filter by remember { mutableIntStateOf(0) } // 0=全部, 1=代理, 2=直连, 3=拦截
     var query by remember { mutableStateOf("") }
     var selectedConnId by remember { mutableStateOf<String?>(null) }
@@ -139,15 +142,17 @@ fun ActivityScreen(
         ) {
             SlidingSegmentedControl(
                 items = listOf(
-                    0 to "实时连接 ${runtime.connections.size}",
-                    1 to "历史记录 ${runtime.recentHistory.size}",
-                    2 to "内核日志",
+                    0 to "${s.tabLiveConnections} ${runtime.connections.size}",
+                    1 to (if (s.isEnglish) "History ${runtime.recentHistory.size}" else "历史 ${runtime.recentHistory.size}"),
+                    2 to "${s.tabDnsLogs} ${runtime.dnsLogs.size}",
+                    3 to s.tabTrafficRank,
+                    4 to (if (s.isEnglish) "Logs" else "日志"),
                 ),
                 selected = tab,
                 onSelect = { tab = it },
             )
 
-            if (tab != 2) {
+            if (tab == 0 || tab == 1) {
                 SlidingSegmentedControl(
                     items = listOf(0 to "全部", 1 to "代理", 2 to "直连", 3 to "拦截"),
                     selected = filter,
@@ -161,11 +166,111 @@ fun ActivityScreen(
                     modifier = Modifier.weight(1f),
                     leading = { Icon(Icons.Rounded.Search, contentDescription = null, tint = c.quiet, modifier = Modifier.size(14.dp)) },
                 )
-                DesktopButton("清空", onClick = { graph.controller.clearConnections() })
+                DesktopButton(s.clearStats, onClick = { graph.controller.clearConnections() })
+            } else if (tab == 2) {
+                DesktopTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = if (s.isEnglish) "Filter domains…" else "筛选域名或结果",
+                    modifier = Modifier.weight(1f),
+                    leading = { Icon(Icons.Rounded.Search, contentDescription = null, tint = c.quiet, modifier = Modifier.size(14.dp)) },
+                )
+                DesktopButton(s.clearStats, onClick = { graph.controller.clearActivityStats() })
+            } else if (tab == 3) {
+                SlidingSegmentedControl(
+                    items = listOf(false to s.rankByProcess, true to s.rankByHost),
+                    selected = rankByHost,
+                    onSelect = { rankByHost = it },
+                )
+                Spacer(Modifier.weight(1f))
+                DesktopButton(s.clearStats, onClick = { graph.controller.clearActivityStats() })
             }
         }
 
         if (tab == 2) {
+            val q = query.trim()
+            val dnsFiltered = remember(runtime.dnsLogs, q) {
+                if (q.isEmpty()) runtime.dnsLogs
+                else runtime.dnsLogs.filter { it.domain.contains(q, ignoreCase = true) || it.answer.contains(q, ignoreCase = true) }
+            }
+            SoftSurface(modifier = Modifier.weight(1f).fillMaxWidth(), padding = PaddingValues(16.dp)) {
+                if (dnsFiltered.isEmpty()) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(s.noDnsRecords, style = WispDesktopType.caption, color = c.quiet)
+                    }
+                } else {
+                    val timeFmt = remember { java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US) }
+                    LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        items(dnsFiltered, key = { it.id }) { entry ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Text(timeFmt.format(java.util.Date(entry.timeMs)), style = WispDesktopType.mono, color = c.quiet, modifier = Modifier.width(68.dp))
+                                Text(
+                                    text = entry.recordType,
+                                    style = WispDesktopType.small,
+                                    color = c.accent,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(c.accentSoft)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                                Text(entry.domain, style = WispDesktopType.monoStrong, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1.2f))
+                                Text(entry.answer.ifBlank { "—" }, style = WispDesktopType.mono, color = c.mid, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f), textAlign = TextAlign.End)
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        if (tab == 3) {
+            val rankItems = if (rankByHost) runtime.hostRanking else runtime.processRanking
+            val maxBytes = rankItems.maxOfOrNull { it.bytes }?.coerceAtLeast(1L) ?: 1L
+            SoftSurface(modifier = Modifier.weight(1f).fillMaxWidth(), padding = PaddingValues(16.dp)) {
+                if (rankItems.isEmpty()) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(s.noTrafficRecords, style = WispDesktopType.caption, color = c.quiet)
+                    }
+                } else {
+                    LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(rankItems, key = { it.name }) { item ->
+                            val frac = (item.bytes.toDouble() / maxBytes.toDouble()).toFloat().coerceIn(0.02f, 1f)
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    if (!rankByHost) {
+                                        WindowsAppBadge(processName = item.name, processPath = item.processPath, size = 20.dp)
+                                    }
+                                    Text(item.name, style = WispDesktopType.monoStrong, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    Text("${item.connections} 次", style = WispDesktopType.small, color = c.quiet)
+                                    Text(DesktopFormat.bytes(item.bytes), style = WispDesktopType.bodyStrong, color = c.ink, modifier = Modifier.width(82.dp), textAlign = TextAlign.End)
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(c.track),
+                                ) {
+                                    Box(Modifier.fillMaxHeight().weight(frac).clip(CircleShape).background(c.accent))
+                                    val rem = (1f - frac).coerceAtLeast(0.001f)
+                                    Box(Modifier.fillMaxHeight().weight(rem))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        if (tab == 4) {
             SoftSurface(modifier = Modifier.weight(1f).fillMaxWidth(), padding = PaddingValues(18.dp)) {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),

@@ -364,4 +364,28 @@ class DesktopRuntimeTest {
         assertEquals(1, appPolicies.size)
         assertEquals(com.wisp.core.policy.PolicyTargets.PROXY, appPolicies["code.exe"])
     }
+
+    @Test fun offlineEncryptedBackupExportsAndRestoresPoliciesAndProfiles() = runBlocking {
+        val dirA = tmp.newFolder("backup_src")
+        val dirB = tmp.newFolder("backup_dst")
+        val backupFile = File(tmp.root, "snapshot.wisp")
+        val graphA = com.wisp.desktop.runtime.DesktopAppGraph(DesktopPaths(dirA))
+        val graphB = com.wisp.desktop.runtime.DesktopAppGraph(DesktopPaths(dirB))
+        try {
+            graphA.initialize()
+            graphB.initialize()
+            graphA.profileStore.importFromText("socks://198.51.100.10:1080#NodeA", "Profile A").getOrThrow()
+            assertTrue(graphA.controller.addQuickDomainRule("openai.com", com.wisp.core.policy.PolicyTargets.PROXY).await())
+            assertTrue(graphA.exportOfflineBackup(backupFile, "secret-pass-99").isSuccess)
+            assertTrue(backupFile.isFile)
+            assertTrue(graphB.importOfflineBackup(backupFile, "wrong-pass").isFailure)
+            val imported = graphB.importOfflineBackup(backupFile, "secret-pass-99").getOrThrow()
+            assertEquals(1, imported)
+            assertTrue(graphB.policyStore.current().global.personalRules.any { it.value == "openai.com" })
+            assertEquals(1, graphB.profileStore.state.value.profiles.size)
+        } finally {
+            graphA.shutdown()
+            graphB.shutdown()
+        }
+    }
 }

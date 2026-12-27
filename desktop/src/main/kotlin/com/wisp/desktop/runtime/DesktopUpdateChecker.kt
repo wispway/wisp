@@ -8,7 +8,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.File
 import java.net.URI
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 data class DesktopUpdateInfo(
@@ -16,6 +18,8 @@ data class DesktopUpdateInfo(
     val releaseNotes: String,
     val downloadUrl: String,
     val sha256: String? = null,
+    val sha256AssetUrl: String? = null,
+    val assetName: String? = null,
     val isNewer: Boolean,
 )
 
@@ -164,7 +168,14 @@ object DesktopUpdateChecker {
         require(ver.isNotEmpty()) { "无法识别最新版本号" }
         val winAsset = parsed.assets.firstOrNull { a ->
             val n = a.name.lowercase()
-            (n.endsWith(".exe") || n.endsWith(".msi") || (n.contains("windows") && n.endsWith(".zip"))) && isSafeHttpsUrl(a.browser_download_url)
+            n.endsWith(".msi") && isSafeHttpsUrl(a.browser_download_url)
+        } ?: parsed.assets.firstOrNull { a ->
+            val n = a.name.lowercase()
+            (n.endsWith(".exe") || (n.contains("windows") && n.endsWith(".zip"))) && isSafeHttpsUrl(a.browser_download_url)
+        }
+        val checksumAsset = parsed.assets.firstOrNull { a ->
+            val n = a.name.lowercase()
+            (n == "sha256sums" || n == "sha256sums.txt" || n.endsWith(".sha256")) && isSafeHttpsUrl(a.browser_download_url)
         }
         val url = winAsset?.browser_download_url ?: parsed.html_url
         require(isSafeHttpsUrl(url)) { "无效的下载链接" }
@@ -173,7 +184,123 @@ object DesktopUpdateChecker {
             releaseNotes = parsed.body.orEmpty().trim(),
             downloadUrl = url.trim(),
             sha256 = null,
+            sha256AssetUrl = checksumAsset?.browser_download_url?.trim(),
+            assetName = winAsset?.name?.trim(),
             isNewer = compareSemver(ver, currentVersion) > 0,
         )
+    }
+
+    internal fun isDirectInstallerUrl(url: String, assetName: String? = null): Boolean {
+        if (!isSafeHttpsUrl(url)) return false
+        val name = (assetName ?: URI(url.trim()).path.substringAfterLast('/')).lowercase()
+        return name.endsWith(".msi") || name.endsWith(".exe")
+    }
+
+    internal fun parseSha256ForFile(checksumText: String, fileName: String): String? {
+        val target = fileName.lowercase()
+        val lines = checksumText.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        for (line in lines) {
+            val parts = line.split(Regex("\\s+"), limit = 2)
+            val hash = parts[0].lowercase()
+            if (!hash.matches(Regex("[0-9a-f]{64}"))) continue
+            if (parts.size == 1 && lines.size == 1) return hash
+            val name = parts.getOrNull(1)?.removePrefix("*")?.substringAfterLast('/')?.substringAfterLast('\\')?.lowercase()
+            if (name == target) return hash
+        }
+        return null
+    }
+
+    private const val MAX_INSTALLER_BYTES = 300L * 1024L * 1024L
+
+    suspend fun downloadAndVerifyInstaller(
+        info: DesktopUpdateInfo,
+        targetDir: File,
+        onProgress: (Float) -> Unit = {},
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(isDirectInstallerUrl(info.downloadUrl, info.assetName)) { "当前版本不支持应用内直接安装，请在浏览器下载" }
+            val rawName = info.assetName?.takeIf { it.isNotBlank() }
+                ?: URI(info.downloadUrl).path.substringAfterLast('/')
+            val safeName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "Wisp-${info.versionName}.msi" }
+            val expectedSha = info.sha256?.lowercase()?.takeIf { it.matches(Regex("[0-9a-f]{64}")) }
+                ?: info.sha256AssetUrl?.takeIf { isSafeHttpsUrl(it) }?.let { url ->
+                    runCatching {
+                        val req = Request.Builder().url(url).header("User-Agent", "Wisp-Desktop/$CURRENT_VERSION").get().build()
+                        client.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) null
+                            else resp.body?.let { DesktopHttp.readLimitedText(it, 256 * 1024) }
+                                ?.let { parseSha256ForFile(it, rawName) }
+                        }
+                    }.getOrNull()
+                }
+
+            val dlClient = OkHttpClient.Builder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(45, TimeUnit.SECONDS)
+                .callTimeout(5, TimeUnit.MINUTES)
+                .followSslRedirects(false)
+                .build()
+
+            targetDir.mkdirs()
+            val tmpFile = File(targetDir, "$safeName.part")
+            val finalFile = File(targetDir, safeName)
+            tmpFile.delete()
+
+            val digest = MessageDigest.getInstance("SHA-256")
+            try {
+                val req = Request.Builder()
+                    .url(info.downloadUrl)
+                    .header("User-Agent", "Wisp-Desktop/$CURRENT_VERSION")
+                    .get()
+                    .build()
+                dlClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) error("下载失败（HTTP ${resp.code}）")
+                    val body = resp.body ?: error("安装包响应为空")
+                    val total = body.contentLength()
+                    if (total > MAX_INSTALLER_BYTES) error("安装包体积超出安全限制")
+                    var downloaded = 0L
+                    val buf = ByteArray(32 * 1024)
+                    body.byteStream().use { input ->
+                        tmpFile.outputStream().use { out ->
+                            while (true) {
+                                ensureActive()
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                downloaded += n
+                                if (downloaded > MAX_INSTALLER_BYTES) error("安装包体积超出安全限制")
+                                digest.update(buf, 0, n)
+                                out.write(buf, 0, n)
+                                if (total > 0L) onProgress((downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                            }
+                        }
+                    }
+                }
+                val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+                if (expectedSha != null && !actualSha.equals(expectedSha, ignoreCase = true)) {
+                    error("安装包校验未通过（SHA-256 不匹配）")
+                }
+                if (finalFile.exists()) finalFile.delete()
+                if (!tmpFile.renameTo(finalFile)) {
+                    tmpFile.copyTo(finalFile, overwrite = true)
+                    tmpFile.delete()
+                }
+                onProgress(1f)
+                finalFile
+            } catch (t: Throwable) {
+                tmpFile.delete()
+                throw t
+            }
+        }
+    }
+
+    fun launchInstaller(file: File): Result<Unit> = runCatching {
+        require(file.isFile) { "安装包不存在" }
+        val name = file.name.lowercase()
+        when {
+            name.endsWith(".msi") -> ProcessBuilder("msiexec", "/i", file.absolutePath).start()
+            name.endsWith(".exe") -> ProcessBuilder(file.absolutePath).start()
+            else -> error("不支持的安装包类型")
+        }
+        Unit
     }
 }

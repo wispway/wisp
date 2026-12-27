@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-accent="blue">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Wisp — 轻盈、克制的多端网络引擎</title>
+  <meta name="description" content="Wisp：轻盈、克制的多端网络引擎。支持 Windows 桌面端、Android 移动端与自建端到端加密云同步。" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="ambient-glow" aria-hidden="true"></div>
+
+  <!-- Minimal Floating Navigation -->
+  <header class="topbar" id="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#hero" aria-label="Wisp Home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 64 64" fill="none">
+            <rect x="4" y="4" width="56" height="56" rx="16" fill="url(#wispLogoGrad)"/>
+            <path d="M16 21L23.5 43L32 26.5L40.5 43L48 21" stroke="#fff" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>
+            <defs>
+              <linearGradient id="wispLogoGrad" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+                <stop stop-color="var(--accent-top)"/>
+                <stop offset="1" stop-color="var(--accent-bot)"/>
+              </linearGradient>
+            </defs>
+          </svg>
+        </span>
+        <span class="brand-name">Wisp</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#engine" data-i18n="nav.engine">引擎</a>
+        <a href="#preview" data-i18n="nav.preview">跨端与主题</a>
+        <a href="#capabilities" data-i18n="nav.capabilities">能力</a>
+        <a href="#download" data-i18n="nav.download">下载</a>
+      </nav>
+
+      <div class="topbar-actions">
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" data-lang="system" data-i18n="lang.system">自动</button>
+          <button type="button" data-lang="zh">中文</button>
+          <button type="button" data-lang="en">EN</button>
+        </div>
+        <button type="button" class="icon-btn" id="themeToggle" aria-label="Toggle theme" title="深色 / 浅色">
+          <svg class="sun-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/>
+          </svg>
+          <svg class="moon-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+          </svg>
+        </button>
+        <a class="gh-pill" href="https://github.com/wispway/wisp" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 2C6.48 2 2 6.58 2 12.26C2 16.8 4.87 20.64 8.84 21.99C9.34 22.08 9.52 21.77 9.52 21.5C9.52 21.26 9.51 20.47 9.51 19.62C6.73 20.24 6.14 18.41 6.14 18.41C5.68 17.22 5.03 16.91 5.03 16.91C4.12 16.28 5.1 16.29 5.1 16.29C6.1 16.36 6.63 17.34 6.63 17.34C7.52 18.9 8.97 18.45 9.54 18.19C9.63 17.53 9.89 17.08 10.17 16.82C7.95 16.56 5.62 15.69 5.62 11.77C5.62 10.65 6.01 9.74 6.65 9.03C6.55 8.77 6.2 7.72 6.75 6.31C6.75 6.31 7.59 6.04 9.5 7.36C10.3 7.13 11.15 7.02 12 7.02C12.85 7.02 13.7 7.13 14.5 7.36C16.41 6.04 17.25 6.31 17.25 6.31C17.8 7.72 17.45 8.77 17.35 9.03C17.99 9.74 18.38 10.65 18.38 11.77C18.38 15.7 16.04 16.56 13.82 16.81C14.18 17.13 14.5 17.75 14.5 18.71C14.5 20.08 14.49 21.18 14.49 21.5C14.49 21.77 14.67 22.09 15.18 21.99C19.14 20.64 22 16.8 22 12.26C22 6.58 17.52 2 12 2Z"/>
+          </svg>
+          <span>GitHub</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- 1. HERO -->
+    <section class="section hero" id="hero" data-section-label="nav.hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="version-pill reveal" style="--delay:0ms">
+            <span class="pulse-dot"></span>
+            <span id="heroVersionTag">v2.5.0</span>
+            <span class="sep">·</span>
+            <span data-i18n="hero.badge">sing-box 1.14.10</span>
+          </div>
+          <h1 class="hero-title reveal" style="--delay:90ms" data-i18n="hero.title">轻盈、克制的多端网络引擎</h1>
+          <p class="hero-sub reveal" style="--delay:170ms" data-i18n="hero.sub">
+            一套共享核心驱动 Windows 与 Android 原生体验。从智能进程分流到零知识端到端加密云同步，每一处细节安静而精准。
+          </p>
+          <div class="hero-ctas reveal" style="--delay:250ms">
+            <a class="btn btn-primary" id="heroPrimaryCta" href="#download">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3v12m0 0l-4-4m4 4l4-4M4 19h16"/>
+              </svg>
+              <span id="heroCtaLabel" data-i18n="hero.ctaWindows">下载 Windows 版</span>
+            </a>
+            <a class="btn btn-ghost" href="#preview" data-i18n="hero.ctaExplore">在线体验交互</a>
+          </div>
+          <p class="hero-trust reveal" style="--delay:320ms" data-i18n="hero.trust">
+            GPL-3.0 开源免费 · 无广告 · 零遥测 · 支持离线加密备份与自建云同步
+          </p>
+        </div>
+
+        <!-- Interactive Wisp Bloom Seal Stage -->
+        <div class="hero-stage reveal" style="--delay:180ms" id="heroStage">
+          <div class="bloom-stage-card">
+            <div class="stage-status">
+              <span class="status-dot" id="bloomStatusDot"></span>
+              <span id="bloomStatusText" data-i18n="stage.running">运行中</span>
+              <span class="stage-timer" id="bloomTimer">00:12:48</span>
+            </div>
+
+            <button type="button" class="bloom-btn is-running" id="bloomToggle" aria-pressed="true" aria-label="Toggle Wisp connection demo">
+              <span class="bloom-halo"></span>
+              <svg class="bloom-svg" viewBox="0 0 120 120" fill="none" aria-hidden="true">
+                <defs>
+                  <linearGradient id="bloomGrad" x1="18" y1="12" x2="104" y2="108" gradientUnits="userSpaceOnUse">
+                    <stop stop-color="var(--accent-top)"/>
+                    <stop offset="1" stop-color="var(--accent-bot)"/>
+                  </linearGradient>
+                </defs>
+                <path id="bloomPath" fill="url(#bloomGrad)"/>
+              </svg>
+              <span class="bloom-icon" id="bloomIcon">
+                <svg class="icon-pause" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4.2" height="14" rx="1.6"/><rect x="13.8" y="5" width="4.2" height="14" rx="1.6"/></svg>
+                <svg class="icon-play" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5-11-6.5z"/></svg>
+              </span>
+            </button>
+
+            <div class="stage-node">
+              <strong id="bloomNodeName">Tokyo · Edge 01</strong>
+              <span class="stage-meta">JP · 32 ms · VLESS REALITY</span>
+            </div>
+
+            <div class="stage-speeds" id="stageSpeeds">
+              <div class="speed-pill">
+                <span class="speed-dir down">↓</span>
+                <strong id="demoDown">2.4</strong>
+                <small>MB/s</small>
+              </div>
+              <div class="speed-pill">
+                <span class="speed-dir up">↑</span>
+                <strong id="demoUp">186</strong>
+                <small>KB/s</small>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="scroll-cue reveal" style="--delay:420ms" aria-hidden="true">
+        <span data-i18n="hero.scrollHint">向下滚动探索</span>
+        <span class="scroll-line"></span>
+      </div>
+    </section>
+
+    <!-- 2. ENGINE & ROUTING FLOW -->
+    <section class="section band-tinted" id="engine" data-section-label="nav.engine">
+      <div class="container">
+        <div class="section-head reveal">
+          <p class="eyebrow" data-i18n="engine.eyebrow">共享核心 · :core + sing-box 1.14.10</p>
+          <h2 class="section-title" data-i18n="engine.title">每一条请求，都有清晰归处</h2>
+          <p class="section-desc" data-i18n="engine.desc">
+            解析、分流编译、规则集与链式代理全部沉淀在纯 JVM 共享核心。Windows 与 Android 使用同一套确定性路由规则，进程、域名与策略组一目了然。
+          </p>
+        </div>
+
+        <div class="flow-card reveal" style="--delay:120ms">
+          <div class="flow-col">
+            <div class="flow-chip reveal" style="--delay:160ms"><span class="chip-dot"></span>Chrome</div>
+            <div class="flow-chip reveal" style="--delay:220ms"><span class="chip-dot"></span>VS Code</div>
+            <div class="flow-chip reveal" style="--delay:280ms"><span class="chip-dot"></span>Telegram</div>
+            <div class="flow-chip reveal" style="--delay:340ms"><span class="chip-dot"></span>Terminal</div>
+          </div>
+
+          <div class="flow-lines" aria-hidden="true">
+            <svg viewBox="0 0 180 220" preserveAspectRatio="none">
+              <path class="route-line" d="M0 28 C70 28, 95 110, 180 110"/>
+              <path class="route-line" d="M0 82 C70 82, 105 110, 180 110"/>
+              <path class="route-line" d="M0 138 C70 138, 105 110, 180 110"/>
+              <path class="route-line" d="M0 192 C70 192, 95 110, 180 110"/>
+            </svg>
+          </div>
+
+          <div class="flow-hub reveal" style="--delay:200ms">
+            <span class="hub-tag">RULE ENGINE</span>
+            <strong data-i18n="engine.hubTitle">智能分流引擎</strong>
+            <code class="hub-code">process_name · domain · rule_set</code>
+          </div>
+
+          <div class="flow-lines" aria-hidden="true">
+            <svg viewBox="0 0 180 220" preserveAspectRatio="none">
+              <path class="route-line accent" d="M0 110 C85 110, 110 38, 180 38"/>
+              <path class="route-line accent" d="M0 110 C85 110, 110 110, 180 110"/>
+              <path class="route-line muted" d="M0 110 C85 110, 110 182, 180 182"/>
+            </svg>
+          </div>
+
+          <div class="flow-col">
+            <div class="flow-target accent reveal" style="--delay:240ms">
+              <strong data-i18n="engine.outProxy">代理节点</strong>
+              <span>Tokyo · Edge 01</span>
+            </div>
+            <div class="flow-target reveal" style="--delay:300ms">
+              <strong data-i18n="engine.outChain">链式代理</strong>
+              <span>HK → US</span>
+            </div>
+            <div class="flow-target muted reveal" style="--delay:360ms">
+              <strong data-i18n="engine.outDirect">直连 / 拦截</strong>
+              <span>Direct · AdBlock</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="protocol-wall reveal" style="--delay:160ms" aria-label="Supported protocols">
+          <span>VLESS REALITY</span>
+          <span class="dim">VMess</span>
+          <span>Trojan</span>
+          <span class="dim">Hysteria2</span>
+          <span>TUIC</span>
+          <span class="dim">WireGuard</span>
+          <span>AnyTLS</span>
+          <span class="dim">Shadowsocks</span>
+          <span>SOCKS5</span>
+          <span class="dim">HTTP</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. INTERACTIVE CROSS-PLATFORM & THEME STUDIO -->
+    <section class="section" id="preview" data-section-label="nav.preview">
+      <div class="container">
+        <div class="section-head reveal">
+          <p class="eyebrow" data-i18n="preview.eyebrow">跨端设计 · 实时换色</p>
+          <h2 class="section-title" data-i18n="preview.title">选一种色调，双端随之呼吸</h2>
+          <p class="section-desc" data-i18n="preview.desc">
+            同一套视觉秩序在桌面端与移动端各自生长。点击下方切换平台与强调色，整个页面与界面预览将同步变换。
+          </p>
+        </div>
+
+        <div class="studio-controls reveal" style="--delay:100ms">
+          <div class="segmented" role="tablist" aria-label="Platform preview">
+            <button type="button" class="seg-btn active" data-device="desktop" data-i18n="preview.desktop">Windows 桌面端</button>
+            <button type="button" class="seg-btn" data-device="android" data-i18n="preview.android">Android 移动端</button>
+          </div>
+
+          <div class="swatch-bar" role="group" aria-label="Accent color">
+            <button type="button" class="swatch active" data-accent-pick="blue">
+              <span class="swatch-dot" style="background:#0066FF"></span>
+              <span data-i18n="accent.blue">钴蓝</span>
+            </button>
+            <button type="button" class="swatch" data-accent-pick="cyan">
+              <span class="swatch-dot" style="background:#0891B2"></span>
+              <span data-i18n="accent.cyan">清青</span>
+            </button>
+            <button type="button" class="swatch" data-accent-pick="slate">
+              <span class="swatch-dot" style="background:#334155"></span>
+              <span data-i18n="accent.slate">石墨</span>
+            </button>
+            <button type="button" class="swatch" data-accent-pick="amber">
+              <span class="swatch-dot" style="background:#D97706"></span>
+              <span data-i18n="accent.amber">暖琥珀</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="device-stage reveal" style="--delay:180ms">
+          <!-- Windows Desktop Live Mockup -->
+          <div class="win-mockup active" id="mockupDesktop">
+            <div class="win-sidebar">
+              <div class="win-brand"><span class="mini-logo">W</span><strong>Wisp</strong></div>
+              <div class="win-profile-pick">
+                <div><strong>Main Subscription</strong><small>28 nodes · 24d</small></div>
+                <span>+</span>
+              </div>
+              <div class="win-nav">
+                <div class="win-nav-item active" data-i18n="mock.overview">概览</div>
+                <div class="win-nav-item" data-i18n="mock.proxies">代理</div>
+                <div class="win-nav-item" data-i18n="mock.rules">分流</div>
+                <div class="win-nav-item" data-i18n="mock.activity">活动</div>
+              </div>
+              <div class="win-account">
+                <span class="win-avatar">W</span>
+                <span>wisp-user</span>
+                <span class="win-gear">⚙</span>
+              </div>
+            </div>
+            <div class="win-canvas">
+              <div class="win-hero-card">
+                <div class="win-hero-left">
+                  <span class="win-bloom-mini">⏸</span>
+                  <div>
+                    <small class="win-live-tag">● <span data-i18n="stage.running">运行中</span> · 00:12:48</small>
+                    <h3>Tokyo · Edge 01</h3>
+                    <small class="win-sub-meta">JP · 32 ms · 198.51.100.42</small>
+                  </div>
+                </div>
+                <div class="win-hero-right">
+                  <div class="mini-rate"><span>↑ 186 KB/s</span><svg viewBox="0 0 90 24"><path d="M2 20 Q20 18 35 12 T68 14 T88 6" fill="none" stroke="var(--amber)" stroke-width="2" stroke-linecap="round"/></svg></div>
+                  <div class="mini-rate"><span>↓ 2.4 MB/s</span><svg viewBox="0 0 90 24"><path d="M2 20 Q18 16 34 8 T65 10 T88 4" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round"/></svg></div>
+                </div>
+              </div>
+              <div class="win-bento">
+                <div class="win-tile">
+                  <small data-i18n="mock.connectivity">连通性测试</small>
+                  <div class="probe-grid">
+                    <span>Google <b>42ms</b></span>
+                    <span>GitHub <b>58ms</b></span>
+                    <span>OpenAI <b>64ms</b></span>
+                    <span>YouTube <b>49ms</b></span>
+                  </div>
+                </div>
+                <div class="win-tile">
+                  <small data-i18n="mock.quota">当前配置用量</small>
+                  <strong>34.2 / 100 GB</strong>
+                  <div class="quota-bar"><span style="width:34%"></span></div>
+                  <small class="muted-note">剩余 24 天 · VLESS</small>
+                </div>
+                <div class="win-tile">
+                  <small data-i18n="mock.groups">策略组快览</small>
+                  <div class="mini-group-row"><span>节点选择</span><b>Tokyo 01</b></div>
+                  <div class="mini-group-row"><span>自动测速</span><b>32 ms</b></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Android Live Mockup -->
+          <div class="phone-mockup" id="mockupAndroid">
+            <div class="phone-frame">
+              <div class="phone-notch"></div>
+              <div class="phone-top">
+                <strong>Wisp</strong>
+                <span class="phone-gear">⚙</span>
+              </div>
+              <div class="phone-hero">
+                <div class="phone-bloom">⏸</div>
+                <small class="win-live-tag">● <span data-i18n="stage.running">运行中</span></small>
+                <h4>Tokyo · Edge 01</h4>
+                <small class="win-sub-meta">JP · 32 ms</small>
+              </div>
+              <div class="phone-mode-bar">
+                <span class="active" data-i18n="mock.rule">智能</span>
+                <span data-i18n="mock.global">全局</span>
+                <span data-i18n="mock.direct">直连</span>
+              </div>
+              <div class="phone-cards">
+                <div class="phone-card">
+                  <small data-i18n="mock.connectivity">连通性</small>
+                  <strong>42 ms</strong>
+                </div>
+                <div class="phone-card">
+                  <small data-i18n="mock.today">今日用量</small>
+                  <strong>1.28 GB</strong>
+                </div>
+              </div>
+              <div class="phone-dock">
+                <span class="active" data-i18n="mock.overview">概览</span>
+                <span data-i18n="mock.proxies">代理</span>
+                <span data-i18n="mock.rules">分流</span>
+                <span data-i18n="mock.activity">活动</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. CAPABILITIES (SURGE-GRADE BORDERLESS 6-GRID) -->
+    <section class="section band-tinted" id="capabilities" data-section-label="nav.capabilities">
+      <div class="container">
+        <div class="section-head reveal">
+          <p class="eyebrow" data-i18n="cap.eyebrow">为细节而生</p>
+          <h2 class="section-title" data-i18n="cap.title">克制外观下，能力毫不妥协</h2>
+        </div>
+
+        <div class="cap-grid">
+          <article class="cap-item reveal" style="--delay:40ms">
+            <div class="cap-icon" style="--ic:#0066FF">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>
+            </div>
+            <h3 data-i18n="cap.c1.t">智能分流与一键进程路由</h3>
+            <p data-i18n="cap.c1.d">桌面端可在活动页直接对任意进程或域名一键设为直连或代理，配合规则集、自定义策略组与链式代理精准掌控流量。</p>
+          </article>
+
+          <article class="cap-item reveal" style="--delay:100ms">
+            <div class="cap-icon" style="--ic:#0891B2">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            </div>
+            <h3 data-i18n="cap.c2.t">零知识端到端加密配置库</h3>
+            <p data-i18n="cap.c2.d">订阅链接与节点凭据在客户端本地经 AES-256-GCM 与 PBKDF2 加密后才同步至云端，口令不落盘，服务端全程零感知。</p>
+          </article>
+
+          <article class="cap-item reveal" style="--delay:160ms">
+            <div class="cap-icon" style="--ic:#7C3AED">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 12a8 8 0 0 1 13.66-5.66L20 8.5M20 12a8 8 0 0 1-13.66 5.66L4 15.5"/><path d="M20 4v4.5h-4.5M4 20v-4.5h4.5"/></svg>
+            </div>
+            <h3 data-i18n="cap.c3.t">后台静默同步与离线备份</h3>
+            <p data-i18n="cap.c3.d">登录账号后修改规则自动防抖同步多端；不部署服务器也可导出加密 .wisp 快照，一键跨设备完整迁移。</p>
+          </article>
+
+          <article class="cap-item reveal" style="--delay:220ms">
+            <div class="cap-icon" style="--ic:#059669">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>
+            </div>
+            <h3 data-i18n="cap.c4.t">单容器自建云与管理后台</h3>
+            <p data-i18n="cap.c4.d">Go + PostgreSQL 16 + 内嵌 Web 控制台，Docker Compose 一键部署。支持动态邀请码、设备管理与版本分发。</p>
+          </article>
+
+          <article class="cap-item reveal" style="--delay:280ms">
+            <div class="cap-icon" style="--ic:#D97706">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 17l6-6-6-6M12 19h8"/></svg>
+            </div>
+            <h3 data-i18n="cap.c5.t">面向效率的桌面端细节</h3>
+            <p data-i18n="cap.c5.d">支持一键复制 PowerShell / CMD / Bash 终端代理命令、DNS 实时观测、应用流量排行、订阅剩余流量进度与开机静默自启。</p>
+          </article>
+
+          <article class="cap-item reveal" style="--delay:340ms">
+            <div class="cap-icon" style="--ic:#E11D48">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M2 12h20M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+            </div>
+            <h3 data-i18n="cap.c6.t">多语言原生自适应</h3>
+            <p data-i18n="cap.c6.d">桌面端、Android 与官网均自动适配系统语言，并可在设置内随时切换简体中文与 English，无需重启立即生效。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. DOWNLOAD MATRIX -->
+    <section class="section" id="download" data-section-label="nav.download">
+      <div class="container">
+        <div class="download-layout">
+          <div class="download-left reveal">
+            <p class="eyebrow" data-i18n="dl.eyebrow">获取 Wisp</p>
+            <h2 class="dl-version" id="dlVersionHeading">v2.5.0</h2>
+            <p class="section-desc" id="dlReleaseMeta" data-i18n="dl.meta">
+              每次发布自动生成 SHA-256 校验文件，并支持应用内安全校验升级。
+            </p>
+            <div class="dl-links">
+              <a href="https://github.com/wispway/wisp/releases" target="_blank" rel="noopener" data-i18n="dl.allReleases">全部历史版本 ›</a>
+              <a id="shaSumsLink" href="https://github.com/wispway/wisp/releases/latest" target="_blank" rel="noopener">SHA256SUMS ›</a>
+            </div>
+          </div>
+
+          <div class="download-card reveal" style="--delay:120ms">
+            <div class="dl-tabs" role="tablist">
+              <button type="button" class="dl-tab active" data-os="windows">Windows</button>
+              <button type="button" class="dl-tab" data-os="android">Android</button>
+              <button type="button" class="dl-tab" data-os="server" data-i18n="dl.serverTab">自建云端</button>
+            </div>
+
+            <div class="dl-panel active" id="panelWindows">
+              <a class="dl-row" id="winMsiLink" href="https://github.com/wispway/wisp/releases/latest" target="_blank" rel="noopener">
+                <div>
+                  <strong data-i18n="dl.winMsiTitle">标准安装版（推荐）</strong>
+                  <small>Windows 10 / 11 x64 · MSI · 含开始菜单与桌面快捷方式</small>
+                </div>
+                <span class="dl-badge">MSI ↓</span>
+              </a>
+              <a class="dl-row" id="winZipLink" href="https://github.com/wispway/wisp/releases/latest" target="_blank" rel="noopener">
+                <div>
+                  <strong data-i18n="dl.winZipTitle">绿色便携版</strong>
+                  <small>Windows x64 · ZIP · 解压即用，免安装</small>
+                </div>
+                <span class="dl-badge soft">ZIP ↓</span>
+              </a>
+            </div>
+
+            <div class="dl-panel" id="panelAndroid">
+              <a class="dl-row" id="androidApkLink" href="https://github.com/wispway/wisp/releases/latest" target="_blank" rel="noopener">
+                <div>
+                  <strong data-i18n="dl.androidTitle">Android 安装包</strong>
+                  <small>Android 8.0+ · arm64-v8a · 内置 libbox 1.14.10</small>
+                </div>
+                <span class="dl-badge">APK ↓</span>
+              </a>
+            </div>
+
+            <div class="dl-panel" id="panelServer">
+              <div class="server-snippet">
+                <div class="snippet-head">
+                  <span>Docker Compose</span>
+                  <button type="button" class="copy-mini" id="copyDockerBtn" data-i18n="dl.copy">复制</button>
+                </div>
+                <pre id="dockerCmd">git clone https://github.com/wispway/wisp.git
+cd wisp/server &amp;&amp; cp .env.example .env
+docker compose up -d --build</pre>
+              </div>
+              <p class="server-note" data-i18n="dl.serverNote">
+                启动后内置单容器云同步 API 与 Web 管理后台，亦可将本官网静态目录直接挂载至自有域名。
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Clean Footer -->
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-left">
+        <strong>Wisp</strong>
+        <span data-i18n="footer.license">基于 GPL-3.0 协议开源 · 静态单页支持 GitHub Pages 与自建服务器无缝部署</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/wispway/wisp" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/wispway/wisp/releases" target="_blank" rel="noopener" data-i18n="footer.releases">发布页</a>
+        <a href="https://github.com/wispway/wisp/issues" target="_blank" rel="noopener" data-i18n="footer.issues">问题反馈</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Bottom Sleek Scroll-Progress Ruler -->
+  <nav class="scroll-ruler" aria-label="Section progress">
+    <div class="ruler-inner" id="scrollRuler">
+      <a href="#hero" class="ruler-item active" data-target="hero"><span class="tick"></span><em data-i18n="nav.hero">概览</em></a>
+      <a href="#engine" class="ruler-item" data-target="engine"><span class="tick"></span><em data-i18n="nav.engine">引擎</em></a>
+      <a href="#preview" class="ruler-item" data-target="preview"><span class="tick"></span><em data-i18n="nav.preview">跨端</em></a>
+      <a href="#capabilities" class="ruler-item" data-target="capabilities"><span class="tick"></span><em data-i18n="nav.capabilities">能力</em></a>
+      <a href="#download" class="ruler-item" data-target="download"><span class="tick"></span><em data-i18n="nav.download">下载</em></a>
+    </div>
+  </nav>
+
+  <script src="app.js"></script>
+</body>
+</html>

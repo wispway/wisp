@@ -3,6 +3,7 @@ package com.wisp.desktop.data
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.ProxyMode
 import com.wisp.core.model.WispConfig
+import com.wisp.core.parse.SubscriptionQuota
 import com.wisp.core.policy.AdSettings
 import com.wisp.core.policy.ChainHopKind
 import com.wisp.core.policy.CustomGroupDef
@@ -21,6 +22,7 @@ enum class TrayStyle { PANEL, MENU }
 data class DesktopSettings(
     val darkTheme: Boolean? = null,
     val accentTheme: String = ACCENT_BLUE,
+    val language: String = LANG_SYSTEM,
     val mode: ProxyMode = ProxyMode.RULE,
     val systemProxy: Boolean = true,
     val tunEnabled: Boolean = false,
@@ -45,6 +47,10 @@ data class DesktopSettings(
         const val ACCENT_SLATE = "slate"
         const val ACCENT_AMBER = "amber"
 
+        const val LANG_SYSTEM = "system"
+        const val LANG_ZH = "zh"
+        const val LANG_EN = "en"
+
         val ACCENT_THEMES = listOf(
             ACCENT_BLUE to "钴蓝",
             ACCENT_CYAN to "清青",
@@ -64,6 +70,7 @@ data class DesktopProfileMeta(
     val selections: Map<String, String> = emptyMap(),
     val configVersion: String? = null,
     val vaultId: String? = null,
+    val quota: SubscriptionQuota? = null,
 )
 
 data class LoadedDesktopProfile(
@@ -211,6 +218,22 @@ data class EgressInfo(
     val org: String = "",
 )
 
+data class DnsLogEntry(
+    val id: Long,
+    val timeMs: Long,
+    val domain: String,
+    val recordType: String = "A",
+    val answer: String = "",
+    val upstream: String = "",
+)
+
+data class TrafficRankEntry(
+    val name: String,
+    val bytes: Long,
+    val connections: Int,
+    val processPath: String = "",
+)
+
 data class DesktopRuntimeState(
     val phase: EnginePhase = EnginePhase.STOPPED,
     val startedAtMs: Long = 0L,
@@ -227,6 +250,9 @@ data class DesktopRuntimeState(
     val coreMemoryBytes: Long = 0L,
     val connections: List<LiveConnection> = emptyList(),
     val recentHistory: List<LiveConnection> = emptyList(),
+    val dnsLogs: List<DnsLogEntry> = emptyList(),
+    val processRanking: List<TrafficRankEntry> = emptyList(),
+    val hostRanking: List<TrafficRankEntry> = emptyList(),
     val nodeDelays: Map<String, Int> = emptyMap(), // -1 = timeout/error
     val testingNodes: Boolean = false,
     val testProgress: Float = 0f,

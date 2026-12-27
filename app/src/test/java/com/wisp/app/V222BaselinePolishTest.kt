@@ -73,14 +73,18 @@ class V222BaselinePolishTest {
 
         // 2. Settings: Network & Control follows NetworkRuntimeScreen design without floating "全部应用"
         val settingsSrc = File(root, "app/src/main/java/com/wisp/app/feature/settings/SettingsScreen.kt").readText().replace("\r\n", "\n")
-        val rootSettingsBlock = settingsSrc.substringAfter("WispPage(title = \"设置\"").substringBefore("@Composable\nprivate fun AppearanceSheet")
+        val rootSettingsBlock = settingsSrc.substringAfter("WispPage(title = s.settingsTitle").substringBefore("@Composable\nprivate fun LanguageSheet")
         assertFalse("设置一级页网络与控制不应漂浮 '全部应用' 文案", rootSettingsBlock.contains("全部应用"))
         assertFalse("设置页不应再保留三胶囊 SettingsInlinePill", settingsSrc.contains("SettingsInlinePill"))
         assertTrue("设置页应具备独立的 NetworkControlScreen 子页", settingsSrc.contains("private fun NetworkControlScreen("))
-        val idxControl = rootSettingsBlock.indexOf("title = \"网络与控制\"")
-        val idxRuntime = rootSettingsBlock.indexOf("title = \"网络与运行\"")
-        val idxScenes = rootSettingsBlock.indexOf("title = \"网络场景\"")
+        val idxControl = rootSettingsBlock.indexOf("title = s.networkControl")
+        val idxRuntime = rootSettingsBlock.indexOf("title = s.networkRuntime")
+        val idxScenes = rootSettingsBlock.indexOf("title = s.networkScenes")
         assertTrue("设置页顺序应为：网络与控制 -> 网络与运行 -> 网络场景", idxControl in 0 until idxRuntime && idxRuntime < idxScenes)
+        assertTrue("设置页应包含独立语言切换项", rootSettingsBlock.contains("title = s.languageLabel"))
+        assertEquals("轻盈、克制的多端网络引擎", com.wisp.app.ui.ZhAppStrings.brandTagline)
+        assertEquals("en", com.wisp.app.ui.resolveAppLanguage("system", java.util.Locale.US))
+        assertEquals("zh", com.wisp.app.ui.resolveAppLanguage("system", java.util.Locale.SIMPLIFIED_CHINESE))
 
         // 3. Routing rules: clean target label without "默认代理 · "
         val rulesSrc = File(root, "app/src/main/java/com/wisp/app/feature/proxy/PolicyRulesTab.kt").readText()

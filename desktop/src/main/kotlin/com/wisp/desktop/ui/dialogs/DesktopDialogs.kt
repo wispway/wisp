@@ -117,8 +117,12 @@ import com.wisp.desktop.ui.components.WispBrandMark
 import com.wisp.desktop.ui.components.WispDesktopSwitch
 import com.wisp.desktop.ui.theme.DesktopFormat
 import com.wisp.desktop.ui.theme.LocalDesktopColors
+import com.wisp.desktop.ui.theme.LocalDesktopStrings
 import com.wisp.desktop.ui.theme.WispDesktopType
 import java.awt.Desktop
+import java.awt.FileDialog
+import java.awt.Frame
+import java.io.File
 import java.net.URI
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -895,6 +899,7 @@ fun SettingsDialog(
     onDismiss: () -> Unit,
 ) {
     val c = LocalDesktopColors.current
+    val s = LocalDesktopStrings.current
     val toast = LocalDesktopToast.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
@@ -903,6 +908,10 @@ fun SettingsDialog(
     var section by remember { mutableStateOf(SettingsSection.APPEARANCE) }
     var accentExpanded by remember { mutableStateOf(false) }
     var shellKind by remember { mutableStateOf("powershell") }
+    var backupMode by remember { mutableStateOf<String?>(null) } // "export" | "import"
+    var backupPassphrase by remember { mutableStateOf("") }
+    var backupBusy by remember { mutableStateOf(false) }
+    var updateDownloadProgress by remember { mutableStateOf<Float?>(null) }
     var saving by remember { mutableStateOf(false) }
     var bootBusy by remember { mutableStateOf(false) }
     var portText by remember(settings.mixedPort) { mutableStateOf(settings.mixedPort.toString()) }
@@ -989,13 +998,19 @@ fun SettingsDialog(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    text = "设置",
+                    text = s.settingsTitle,
                     style = WispDesktopType.heading,
                     color = c.ink,
                     modifier = Modifier.padding(start = 8.dp, bottom = 12.dp),
                 )
                 SettingsSection.entries.forEach { item ->
                     val sel = item == section
+                    val itemLabel = when (item) {
+                        SettingsSection.APPEARANCE -> s.appearance
+                        SettingsSection.GENERAL -> s.sectionGeneral
+                        SettingsSection.NETWORK -> s.sectionNetwork
+                        SettingsSection.ABOUT -> s.sectionAbout
+                    }
                     val hover = remember(item) { MutableInteractionSource() }
                     val hovered by hover.collectIsHoveredAsState()
                     val navShape = RoundedCornerShape(10.dp)
@@ -1019,7 +1034,7 @@ fun SettingsDialog(
                             modifier = Modifier.size(16.dp),
                         )
                         Text(
-                            text = item.title,
+                            text = itemLabel,
                             style = if (sel) WispDesktopType.bodyStrong else WispDesktopType.bodyMedium,
                             color = if (sel) c.ink else c.mid,
                             maxLines = 1,
@@ -1030,6 +1045,12 @@ fun SettingsDialog(
 
             // Right elevated settings detail pane
             Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                val sectionTitle = when (section) {
+                    SettingsSection.APPEARANCE -> s.appearance
+                    SettingsSection.GENERAL -> s.sectionGeneral
+                    SettingsSection.NETWORK -> s.sectionNetwork
+                    SettingsSection.ABOUT -> s.sectionAbout
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1037,7 +1058,7 @@ fun SettingsDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(section.title, style = WispDesktopType.topbar, color = c.ink)
+                    Text(sectionTitle, style = WispDesktopType.topbar, color = c.ink)
                     val closeHover = remember { MutableInteractionSource() }
                     val hovered by closeHover.collectIsHoveredAsState()
                     Box(
@@ -1213,7 +1234,32 @@ fun SettingsDialog(
                                     }
                                 }
 
-                                SettingsGroupPanel(title = "系统托盘") {
+                                SettingsGroupPanel(title = s.languageLabel) {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(s.languageLabel, style = WispDesktopType.bodyMedium, color = c.ink)
+                                        SlidingSegmentedControl(
+                                            items = listOf(
+                                                DesktopSettings.LANG_SYSTEM to s.languageSystem,
+                                                DesktopSettings.LANG_ZH to s.languageZh,
+                                                DesktopSettings.LANG_EN to s.languageEn,
+                                            ),
+                                            selected = settings.language,
+                                            onSelect = { lang ->
+                                                scope.launch {
+                                                    if (!graph.settingsStore.update { it.copy(language = lang) }) {
+                                                        toast.error("未能切换语言")
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+
+                                SettingsGroupPanel(title = s.systemAndTray) {
                                     Row(
                                         Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1335,6 +1381,86 @@ fun SettingsDialog(
                                             .padding(horizontal = 10.dp, vertical = 8.dp),
                                     )
                                 }
+                                SettingsGroupPanel(title = s.offlineBackup) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        DesktopButton(
+                                            text = s.exportBackup,
+                                            accentSoft = backupMode == "export",
+                                            enabled = !backupBusy,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = {
+                                                backupPassphrase = ""
+                                                backupMode = if (backupMode == "export") null else "export"
+                                            },
+                                        )
+                                        DesktopButton(
+                                            text = s.importBackup,
+                                            accentSoft = backupMode == "import",
+                                            enabled = !backupBusy,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = {
+                                                backupPassphrase = ""
+                                                backupMode = if (backupMode == "import") null else "import"
+                                            },
+                                        )
+                                    }
+                                    AnimatedVisibility(visible = backupMode != null) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            DesktopTextField(
+                                                value = backupPassphrase,
+                                                onValueChange = { backupPassphrase = it },
+                                                placeholder = s.backupPassphraseHint,
+                                                visualTransformation = PasswordVisualTransformation(),
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                                            ) {
+                                                DesktopButton(s.cancel, enabled = !backupBusy) {
+                                                    backupMode = null
+                                                    backupPassphrase = ""
+                                                }
+                                                DesktopButton(
+                                                    text = if (backupBusy) "处理中…" else s.confirm,
+                                                    primary = true,
+                                                    enabled = !backupBusy && backupPassphrase.length >= 6,
+                                                    onClick = {
+                                                        val mode = backupMode ?: return@DesktopButton
+                                                        val pass = backupPassphrase
+                                                        val chosen = pickWispBackupFile(isSave = mode == "export")
+                                                        if (chosen == null) return@DesktopButton
+                                                        backupBusy = true
+                                                        scope.launch {
+                                                            if (mode == "export") {
+                                                                val outFile = if (chosen.name.endsWith(".wisp", ignoreCase = true)) chosen else File(chosen.parentFile, "${chosen.name}.wisp")
+                                                                graph.exportOfflineBackup(outFile, pass)
+                                                                    .onSuccess {
+                                                                        toast.success("加密备份已导出")
+                                                                        backupMode = null
+                                                                        backupPassphrase = ""
+                                                                    }
+                                                                    .onFailure { toast.error(it.message ?: "导出备份失败") }
+                                                            } else {
+                                                                graph.importOfflineBackup(chosen, pass)
+                                                                    .onSuccess { count ->
+                                                                        toast.success(if (count > 0) "已恢复规则与 $count 个配置" else "已恢复规则配置")
+                                                                        backupMode = null
+                                                                        backupPassphrase = ""
+                                                                    }
+                                                                    .onFailure { toast.error(it.message ?: "恢复备份失败") }
+                                                            }
+                                                            backupBusy = false
+                                                        }
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             SettingsSection.NETWORK -> {
@@ -1434,13 +1560,13 @@ fun SettingsDialog(
                                                         .padding(horizontal = 6.dp, vertical = 2.dp),
                                                 )
                                             }
-                                            Text("跨端个人网络代理", style = WispDesktopType.caption, color = c.mid)
+                                            Text(s.brandTagline, style = WispDesktopType.caption, color = c.mid)
                                         }
                                         DesktopButton(
                                             text = when {
-                                                checkingUpdate -> "检查中…"
-                                                availableUpdate != null -> "发现 v${availableUpdate.versionName}"
-                                                else -> "检查更新"
+                                                checkingUpdate -> s.checkingUpdate
+                                                availableUpdate != null -> "${s.foundVersionPrefix}${availableUpdate.versionName}"
+                                                else -> s.checkUpdate
                                             },
                                             primary = availableUpdate != null,
                                             accentSoft = availableUpdate == null,
@@ -1453,47 +1579,84 @@ fun SettingsDialog(
                                 val found = availableUpdate
                                 AnimatedVisibility(visible = found != null) {
                                     if (found != null) {
-                                        SettingsGroupPanel(title = "新版本 v${found.versionName}") {
+                                        val canDirectInstall = DesktopUpdateChecker.isDirectInstallerUrl(found.downloadUrl, found.assetName)
+                                        val prog = updateDownloadProgress
+                                        SettingsGroupPanel(title = "v${found.versionName}") {
                                             Text(
                                                 text = found.releaseNotes.ifBlank { "包含体验优化与稳定性修复" },
                                                 style = WispDesktopType.caption,
                                                 color = c.mid,
                                             )
-                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                                DesktopButton("前往下载", primary = true) {
-                                                    openExternalUrl(found.downloadUrl)
+                                            if (prog != null) {
+                                                androidx.compose.material3.LinearProgressIndicator(
+                                                    progress = { prog.coerceIn(0.02f, 1f) },
+                                                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
+                                                    color = c.accent,
+                                                    trackColor = c.track,
+                                                )
+                                            }
+                                            Row(
+                                                Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                                            ) {
+                                                if (canDirectInstall) {
+                                                    DesktopButton(s.openDownloadPage, enabled = prog == null) {
+                                                        openExternalUrl(found.downloadUrl)
+                                                    }
+                                                    DesktopButton(
+                                                        text = if (prog != null) "${s.downloading} ${(prog * 100).toInt()}%" else s.downloadAndInstall,
+                                                        primary = true,
+                                                        enabled = prog == null,
+                                                        onClick = {
+                                                            updateDownloadProgress = 0.02f
+                                                            scope.launch {
+                                                                val updateDir = File(graph.paths.rootDir, "updates")
+                                                                DesktopUpdateChecker.downloadAndVerifyInstaller(found, updateDir) { p ->
+                                                                    updateDownloadProgress = p
+                                                                }.onSuccess { installer ->
+                                                                    updateDownloadProgress = null
+                                                                    DesktopUpdateChecker.launchInstaller(installer)
+                                                                        .onSuccess { toast.success("校验通过，正在启动安装程序") }
+                                                                        .onFailure { toast.warning(it.message ?: "无法启动安装程序") }
+                                                                }.onFailure { err ->
+                                                                    updateDownloadProgress = null
+                                                                    toast.error(err.message ?: "下载安装包失败")
+                                                                }
+                                                            }
+                                                        },
+                                                    )
+                                                } else {
+                                                    DesktopButton(s.openDownloadPage, primary = true) {
+                                                        openExternalUrl(found.downloadUrl)
+                                                    }
                                                 }
                                             }
                                         }
                                     }
                                 }
 
-                                SettingsGroupPanel(title = "项目与资源") {
+                                SettingsGroupPanel(title = s.sectionResources) {
                                     AboutLinkRow(
                                         icon = GitHubBrandVector,
-                                        title = "GitHub 仓库",
-                                        subtitle = "wispway/wisp",
+                                        title = s.githubRepo,
                                         onClick = { openExternalUrl("https://github.com/wispway/wisp") },
                                     )
                                     SettingsInsetDivider()
                                     AboutLinkRow(
                                         icon = Icons.Outlined.NewReleases,
-                                        title = "版本更新日志",
-                                        subtitle = "查看各版本更新说明与安装包",
+                                        title = s.releaseNotes,
                                         onClick = { openExternalUrl("https://github.com/wispway/wisp/releases") },
                                     )
                                     SettingsInsetDivider()
                                     AboutLinkRow(
                                         icon = Icons.Outlined.BugReport,
-                                        title = "反馈问题与建议",
-                                        subtitle = "提交 Issue",
+                                        title = s.feedbackIssue,
                                         onClick = { openExternalUrl("https://github.com/wispway/wisp/issues") },
                                     )
                                     SettingsInsetDivider()
                                     AboutLinkRow(
                                         icon = Icons.Outlined.FolderOpen,
-                                        title = "打开数据目录",
-                                        subtitle = graph.paths.rootDir.absolutePath,
+                                        title = s.openDataDir,
                                         onClick = {
                                             runCatching {
                                                 graph.paths.rootDir.mkdirs()
@@ -1505,14 +1668,14 @@ fun SettingsDialog(
                                     )
                                 }
 
-                                SettingsGroupPanel(title = "运行环境") {
+                                SettingsGroupPanel(title = s.sectionRuntime) {
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text("代理内核", style = WispDesktopType.caption, color = c.mid)
+                                        Text(s.proxyCore, style = WispDesktopType.caption, color = c.mid)
                                         Text("sing-box ${runtime.singBoxVersion}", style = WispDesktopType.monoStrong, color = c.ink)
                                     }
                                     SettingsInsetDivider()
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text("系统架构", style = WispDesktopType.caption, color = c.mid)
+                                        Text(s.systemArch, style = WispDesktopType.caption, color = c.mid)
                                         Text("Windows ${System.getProperty("os.arch").orEmpty()}", style = WispDesktopType.mono, color = c.mid)
                                     }
                                 }
@@ -1561,11 +1724,21 @@ private fun SettingsInsetDivider() {
     Box(Modifier.fillMaxWidth().height(0.8.dp).background(c.surfaceBorder))
 }
 
+private fun pickWispBackupFile(isSave: Boolean): File? {
+    val dialog = FileDialog(null as Frame?, if (isSave) "导出 Wisp 备份" else "选择 Wisp 备份文件", if (isSave) FileDialog.SAVE else FileDialog.LOAD)
+    if (isSave) dialog.file = "wisp-backup.wisp"
+    dialog.setFilenameFilter { _, name -> name.endsWith(".wisp", ignoreCase = true) }
+    dialog.isVisible = true
+    val dir = dialog.directory
+    val file = dialog.file
+    dialog.dispose()
+    return if (dir != null && file != null) File(dir, file) else null
+}
+
 @Composable
 private fun AboutLinkRow(
     icon: ImageVector,
     title: String,
-    subtitle: String,
     onClick: () -> Unit,
 ) {
     val c = LocalDesktopColors.current
@@ -1579,7 +1752,7 @@ private fun AboutLinkRow(
             .pointerHoverIcon(PointerIcon.Hand)
             .hoverable(hover)
             .clickable(interactionSource = hover, indication = null, onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 5.dp),
+            .padding(horizontal = 4.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -1589,10 +1762,12 @@ private fun AboutLinkRow(
             tint = if (hovered) c.accent else c.mid,
             modifier = Modifier.size(16.dp),
         )
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(title, style = WispDesktopType.bodyMedium, color = c.ink)
-            Text(subtitle, style = WispDesktopType.small, color = c.quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
+        Text(
+            text = title,
+            style = WispDesktopType.bodyMedium,
+            color = c.ink,
+            modifier = Modifier.weight(1f),
+        )
         Icon(
             imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
             contentDescription = null,

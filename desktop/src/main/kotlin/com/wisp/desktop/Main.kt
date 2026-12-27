@@ -98,6 +98,7 @@ import com.wisp.desktop.data.TrayStyle
 import com.wisp.desktop.runtime.DesktopAppGraph
 import com.wisp.desktop.runtime.DesktopUpdateChecker
 import com.wisp.desktop.runtime.DesktopUpdateInfo
+import com.wisp.desktop.runtime.WindowsPrivilege
 import com.wisp.desktop.ui.TrayAnchor
 import com.wisp.desktop.ui.TrayPopoverWindow
 import com.wisp.desktop.ui.WindowsDwmStyler
@@ -118,8 +119,10 @@ import com.wisp.desktop.ui.screens.ProxiesScreen
 import com.wisp.desktop.ui.screens.RulesScreen
 import com.wisp.desktop.ui.theme.DesktopFormat
 import com.wisp.desktop.ui.theme.LocalDesktopColors
+import com.wisp.desktop.ui.theme.LocalDesktopStrings
 import com.wisp.desktop.ui.theme.WispDesktopTheme
 import com.wisp.desktop.ui.theme.WispDesktopType
+import com.wisp.desktop.ui.theme.desktopStringsFor
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -276,10 +279,16 @@ internal fun initialWindowSize(area: Rectangle) = DpSize(minOf(1280, area.width)
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 fun main(args: Array<String>) {
     val startMinimized = args.any { it.equals("--minimized", ignoreCase = true) }
+    val enableTunOnStart = args.any { it.equals("--enable-tun", ignoreCase = true) }
     val graph = DesktopAppGraph()
     val instance = acquireInstance(graph.paths.rootDir.toPath()) ?: return
     try {
-        runBlocking { graph.initialize() }
+        runBlocking {
+            graph.initialize()
+            if (enableTunOnStart && WindowsPrivilege.isElevated()) {
+                graph.settingsStore.update { it.copy(tunEnabled = true) }
+            }
+        }
     } catch (ex: java.io.IOException) {
         instance.close()
         javax.swing.JOptionPane.showMessageDialog(null, ex.message, "Wisp", javax.swing.JOptionPane.ERROR_MESSAGE)
@@ -308,6 +317,15 @@ fun main(args: Array<String>) {
         val toastController = remember { DesktopToastController() }
         val account by graph.accountStore.state.collectAsState()
         val updates = rememberDesktopUpdates(lifecycle, graph.cloudService.effectiveBaseUrl(account), toastController)
+
+        // Silent startup cloud pull when signed in and sync is enabled.
+        LaunchedEffect(account.sessionEpoch) {
+            val st = graph.accountStore.current()
+            if (st.isSignedIn && st.session?.syncEnabled == true && graph.cloudService.effectiveBaseUrl(st) != null) {
+                kotlinx.coroutines.delay(1800L)
+                graph.cloudService.syncNow(vaultPassphrase = null, expected = st)
+            }
+        }
 
         var trayPopoverAnchor by remember { mutableStateOf<TrayAnchor?>(null) }
         var trayPopoverClosedAt by remember { mutableStateOf<Long?>(null) }
@@ -552,8 +570,11 @@ internal fun WindowScope.WispDesktopApp(
     var profileDropdownOpen by remember(activeTab, canSwitch) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
+    val strings = remember(settings.language) { desktopStringsFor(settings.language) }
     WispDesktopTheme(darkOverride = settings.darkTheme, accentKey = settings.accentTheme) {
+        CompositionLocalProvider(LocalDesktopStrings provides strings) {
         val c = LocalDesktopColors.current
+        val s = LocalDesktopStrings.current
         WindowStyle(window, c.dark, rounded = !isMaximized)
         val canvasShape = RoundedCornerShape(if (isMaximized) 10.dp else 14.dp)
 
@@ -643,14 +664,14 @@ internal fun WindowScope.WispDesktopApp(
                         ) {
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    text = profileState.activeProfile?.meta?.name ?: "导入订阅配置",
+                                    text = profileState.activeProfile?.meta?.name ?: s.importConfig,
                                     style = WispDesktopType.bodyStrong,
                                     color = c.ink,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = profileState.activeProfile?.let { "${it.meta.nodeCount} 节点" } ?: "点击添加",
+                                    text = profileState.activeProfile?.let { s.formatNodeCount(it.meta.nodeCount) } ?: s.clickToAdd,
                                     style = WispDesktopType.small,
                                     color = c.quiet,
                                 )
@@ -766,7 +787,17 @@ internal fun WindowScope.WispDesktopApp(
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
-                                                Text("${p.nodeCount} 节点", style = WispDesktopType.small, color = c.quiet)
+                                                Text(
+                                                    text = buildString {
+                                                        append(s.formatNodeCount(p.nodeCount))
+                                                        p.quota?.remainingDays()?.let { d ->
+                                                            append(" · ")
+                                                            append(s.formatDaysLeft(d))
+                                                        }
+                                                    },
+                                                    style = WispDesktopType.small,
+                                                    color = c.quiet,
+                                                )
                                             }
                                             if (isSel) {
                                                 Icon(Icons.Rounded.Check, contentDescription = null, tint = c.accent, modifier = Modifier.size(14.dp))
@@ -793,7 +824,7 @@ internal fun WindowScope.WispDesktopApp(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    Text("管理配置", style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold), color = c.accent)
+                                    Text(s.manageProfiles.removeSuffix(" ›"), style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold), color = c.accent)
                                     Text("›", style = WispDesktopType.bodyStrong, color = c.accent)
                                 }
                             }
@@ -838,7 +869,7 @@ internal fun WindowScope.WispDesktopApp(
                         ) {
                             val tipShape = RoundedCornerShape(9.dp)
                             Text(
-                                text = "Wisp 有新版本 v${updateReady?.versionName.orEmpty()} 可更新",
+                                text = s.formatUpdateTooltip(updateReady?.versionName.orEmpty()),
                                 style = WispDesktopType.small.copy(fontWeight = FontWeight.Medium),
                                 color = c.ink,
                                 maxLines = 1,
@@ -930,7 +961,7 @@ internal fun WindowScope.WispDesktopApp(
                                     )
                                 }
                                 Text(
-                                    text = "未登录",
+                                    text = s.notSignedIn,
                                     style = WispDesktopType.bodyMedium,
                                     color = c.mid,
                                     maxLines = 1,
@@ -1142,6 +1173,7 @@ internal fun WindowScope.WispDesktopApp(
                 modifier = Modifier.align(Alignment.BottomEnd),
             )
         }
+        }
     }
 }
 
@@ -1160,6 +1192,7 @@ private fun LiquidGlassSidebarNav(
     onSelectTab: (DesktopTab) -> Unit,
 ) {
     val c = LocalDesktopColors.current
+    val s = LocalDesktopStrings.current
     val itemHeight = 42.dp
     val itemGap = 4.dp
     val stride = itemHeight + itemGap
@@ -1269,8 +1302,14 @@ private fun LiquidGlassSidebarNav(
                         tint = iconTint,
                         modifier = Modifier.size(16.5.dp),
                     )
+                    val tabLabel = when (tab) {
+                        DesktopTab.OVERVIEW -> s.navOverview
+                        DesktopTab.PROXIES -> s.navProxies
+                        DesktopTab.RULES -> s.navRules
+                        DesktopTab.ACTIVITY -> s.navActivity
+                    }
                     Text(
-                        text = tab.title,
+                        text = tabLabel,
                         style = if (selected) WispDesktopType.bodyStrong else WispDesktopType.bodyMedium,
                         color = labelColor,
                         modifier = Modifier.weight(1f),

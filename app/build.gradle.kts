@@ -46,8 +46,8 @@ android {
         applicationId = "com.wisp.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 44
-        versionName = "2.2.4"
+        versionCode = 45
+        versionName = "2.5.0"
     }
 
     if (abiSplits) {

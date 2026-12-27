@@ -33,6 +33,10 @@ import com.wisp.app.service.RunController
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -231,6 +235,9 @@ class AppGraph(val app: Application) {
         http.attachProxyTransport(probeTransport) { controller.activeProxyForDiagnostics()?.nodeId }
     }
 
+    private val applyingCloudPolicy = AtomicBoolean(false)
+    private var autoSyncJob: Job? = null
+
     fun start() {
         notifications.createChannel()
         maintenanceNotifications.createChannel()
@@ -272,6 +279,27 @@ class AppGraph(val app: Application) {
                 runCatching {
                     com.wisp.app.service.schedulePolicyCheck(app, settingsStore.current().lastPolicyDataAutoCheckAtMs)
                 }.onFailure { logStore.add(LogStore.LEVEL_WARN, "规则数据检查计划恢复失败") }
+                // Silent debounced cloud auto-sync when signed in & sync enabled.
+                scope.launch(Dispatchers.IO) {
+                    policyStore.state.drop(1).collect {
+                        if (applyingCloudPolicy.get()) return@collect
+                        val st = accountStore.state.value
+                        if (st.session == null || !st.session.syncEnabled || !cloudService.isServiceConfigured) return@collect
+                        autoSyncJob?.cancel()
+                        autoSyncJob = scope.launch(Dispatchers.IO) {
+                            delay(5000L)
+                            val fresh = accountStore.state.value
+                            if (fresh.session != null && fresh.session.syncEnabled) {
+                                applyingCloudPolicy.set(true)
+                                try {
+                                    cloudService.syncNow(vaultPassphrase = null)
+                                } finally {
+                                    applyingCloudPolicy.set(false)
+                                }
+                            }
+                        }
+                    }
+                }
             } catch (t: Throwable) {
                 Log.w("Wisp", "init failed: ${t.javaClass.simpleName}")
                 logStore.add(LogStore.LEVEL_ERROR, "启动初始化失败：${t.message ?: t.javaClass.simpleName}")
