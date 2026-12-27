@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -366,8 +367,12 @@ func (s *PostgresStore) RotateRefreshToken(ctx context.Context, oldTokenHash str
 	}
 	// Reuse detection: if an already-rotated token is presented again, revoke the entire family!
 	if cur.RotatedAt != nil || cur.RevokedAt != nil {
-		_, _ = tx.Exec(ctx, `UPDATE refresh_tokens SET revoked_at = $2 WHERE family_id = $1 AND revoked_at IS NULL`, cur.FamilyID, now)
-		_ = tx.Commit(ctx)
+		if _, err := tx.Exec(ctx, `UPDATE refresh_tokens SET revoked_at = $2 WHERE family_id = $1 AND revoked_at IS NULL`, cur.FamilyID, now); err != nil {
+			return model.User{}, model.Device{}, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return model.User{}, model.Device{}, err
+		}
 		return model.User{}, model.Device{}, ErrTokenReused
 	}
 	if !now.Before(cur.ExpiresAt) {
@@ -418,11 +423,6 @@ func (s *PostgresStore) RotateRefreshToken(ctx context.Context, oldTokenHash str
 	return u, d, nil
 }
 
-func (s *PostgresStore) RevokeRefreshToken(ctx context.Context, tokenHash string, now time.Time) error {
-	_, err := s.pool.Exec(ctx, `UPDATE refresh_tokens SET revoked_at = $2 WHERE token_hash = $1 AND revoked_at IS NULL`, tokenHash, now)
-	return err
-}
-
 func (s *PostgresStore) GetSyncState(ctx context.Context, userID string) (model.SyncState, error) {
 	var st model.SyncState
 	var vaultBytes []byte
@@ -456,6 +456,10 @@ func (s *PostgresStore) SaveSyncState(ctx context.Context, params SaveSyncParams
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	if _, err := tx.Exec(ctx, `SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE`, params.UserID); err != nil {
+		return model.SyncState{}, err
+	}
+
 	var cur model.SyncState
 	var curVault []byte
 	err = tx.QueryRow(ctx, `
@@ -477,12 +481,17 @@ func (s *PostgresStore) SaveSyncState(ctx context.Context, params SaveSyncParams
 	if len(curVault) > 0 && string(curVault) != "null" {
 		cur.VaultJSON = json.RawMessage(curVault)
 	}
-	cur.UpdatedAtMs = cur.UpdatedAt.UnixMilli()
+	if exists {
+		cur.UpdatedAtMs = cur.UpdatedAt.UnixMilli()
+	}
 
 	if params.ExpectedRevision != nil && *params.ExpectedRevision != cur.Revision {
 		return cur, ErrRevisionConflict
 	}
 
+	if params.PreserveVault {
+		params.VaultJSON = cur.VaultJSON
+	}
 	nextRev := cur.Revision + 1
 	updatedPayload, err := setPayloadRevisionAndTimestamp(params.PayloadJSON, params.SchemaVersion, nextRev, params.Now.UnixMilli())
 	if err != nil {
@@ -517,12 +526,14 @@ func (s *PostgresStore) SaveSyncState(ctx context.Context, params SaveSyncParams
 	}
 
 	if params.MaxSnapshots > 0 {
-		_, _ = tx.Exec(ctx, `
+		if _, err := tx.Exec(ctx, `
 			DELETE FROM sync_snapshots
 			WHERE user_id = $1 AND id NOT IN (
 				SELECT id FROM sync_snapshots WHERE user_id = $1 ORDER BY revision DESC LIMIT $2
 			)
-		`, params.UserID, params.MaxSnapshots)
+		`, params.UserID, params.MaxSnapshots); err != nil {
+			return model.SyncState{}, err
+		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -545,7 +556,7 @@ func (s *PostgresStore) ListSyncSnapshots(ctx context.Context, userID string, li
 		limit = 20
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, user_id, revision, schema_version, device_id, created_at
+		SELECT id, user_id, revision, schema_version, device_id, created_at, vault_json IS NOT NULL AND vault_json <> 'null'::jsonb
 		FROM sync_snapshots WHERE user_id = $1
 		ORDER BY revision DESC LIMIT $2
 	`, userID, limit)
@@ -556,7 +567,7 @@ func (s *PostgresStore) ListSyncSnapshots(ctx context.Context, userID string, li
 	out := make([]model.SyncSnapshot, 0)
 	for rows.Next() {
 		var sn model.SyncSnapshot
-		if err := rows.Scan(&sn.ID, &sn.UserID, &sn.Revision, &sn.SchemaVersion, &sn.DeviceID, &sn.CreatedAt); err != nil {
+		if err := rows.Scan(&sn.ID, &sn.UserID, &sn.Revision, &sn.SchemaVersion, &sn.DeviceID, &sn.CreatedAt, &sn.HasVault); err != nil {
 			return nil, err
 		}
 		sn.CreatedAtMs = sn.CreatedAt.UnixMilli()
@@ -863,16 +874,15 @@ func (s *PostgresStore) ListAuditLogs(ctx context.Context, filter AuditFilter) (
 }
 
 func setPayloadRevisionAndTimestamp(raw json.RawMessage, schemaVersion int, revision, updatedAtMs int64) (json.RawMessage, error) {
-	var obj map[string]any
+	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return nil, err
 	}
-	obj["schemaVersion"] = schemaVersion
-	obj["revision"] = revision
-	obj["updatedAtMs"] = updatedAtMs
-	b, err := json.Marshal(obj)
-	if err != nil {
-		return nil, err
+	if obj == nil {
+		return nil, errors.New("sync payload must be an object")
 	}
-	return json.RawMessage(b), nil
+	obj["schemaVersion"] = json.RawMessage(strconv.Itoa(schemaVersion))
+	obj["revision"] = json.RawMessage(strconv.FormatInt(revision, 10))
+	obj["updatedAtMs"] = json.RawMessage(strconv.FormatInt(updatedAtMs, 10))
+	return json.Marshal(obj)
 }

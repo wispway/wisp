@@ -20,11 +20,11 @@ import (
 )
 
 type testHarness struct {
-	t      *testing.T
-	st     *store.MemoryStore
-	srv    *httptest.Server
-	mu     sync.Mutex
-	now    time.Time
+	t   *testing.T
+	st  *store.MemoryStore
+	srv *httptest.Server
+	mu  sync.Mutex
+	now time.Time
 }
 
 func newHarness(t *testing.T, requireInvite bool) *testHarness {
@@ -334,7 +334,7 @@ func TestSyncOptimisticLockingSnapshotsAndVault(t *testing.T) {
 						"id":     "rule-1",
 						"type":   "DOMAIN_SUFFIX",
 						"value":  ruleValue,
-						"action": "PROXY",
+						"target": "PROXY",
 					},
 				},
 			},
@@ -346,7 +346,7 @@ func TestSyncOptimisticLockingSnapshotsAndVault(t *testing.T) {
 					"deleted":        false,
 					"value": map[string]any{
 						"serviceId": "openai",
-						"action":    "PROXY",
+						"target":    "PROXY",
 					},
 				},
 			},
@@ -389,10 +389,9 @@ func TestSyncOptimisticLockingSnapshotsAndVault(t *testing.T) {
 	// 5. Push rev 2 with expectedRevision=1
 	code, put2 := h.doJSON("PUT", "/v1/sync/state", token, map[string]any{
 		"payload":          validPayload("updated.com"),
-		"vault":            validVault,
 		"expectedRevision": 1,
 	})
-	if code != http.StatusOK || int(put2["revision"].(float64)) != 2 {
+	if code != http.StatusOK || int(put2["revision"].(float64)) != 2 || put2["vault"] == nil {
 		t.Fatalf("PUT rev 2 failed: %d %v", code, put2)
 	}
 
@@ -406,6 +405,10 @@ func TestSyncOptimisticLockingSnapshotsAndVault(t *testing.T) {
 		t.Fatalf("expected 2 snapshots, got %d", len(snaps))
 	}
 
+	if snaps[0].(map[string]any)["hasVault"] != true {
+		t.Error("missing vault flag")
+	}
+
 	code, rbResp := h.doJSON("POST", "/v1/sync/snapshots/1/rollback", token, nil)
 	if code != http.StatusOK {
 		t.Fatalf("rollback expected 200, got %d: %v", code, rbResp)
@@ -416,6 +419,16 @@ func TestSyncOptimisticLockingSnapshotsAndVault(t *testing.T) {
 	rbBytes, _ := json.Marshal(rbResp["state"])
 	if !strings.Contains(string(rbBytes), "example.com") {
 		t.Fatalf("rollback state should restore example.com, got %s", string(rbBytes))
+	}
+	code, cleared := h.doJSON("PUT", "/v1/sync/state", token, map[string]any{
+		"payload": validPayload("updated.com"), "vault": nil, "expectedRevision": 3,
+	})
+	if code != http.StatusOK || cleared["vault"] != nil {
+		t.Fatalf("explicit clear failed: %d", code)
+	}
+	code, restored := h.doJSON("POST", "/v1/sync/snapshots/2/rollback", token, nil)
+	if code != http.StatusOK || restored["state"].(map[string]any)["vault"] == nil {
+		t.Fatalf("vault rollback failed: %d", code)
 	}
 }
 
@@ -527,5 +540,25 @@ func TestRateLimiterBlocksBurst(t *testing.T) {
 	}
 	if lastStatus != http.StatusTooManyRequests {
 		t.Fatalf("expected 429 Too Many Requests after burst, got %d", lastStatus)
+	}
+}
+
+func TestDistributionMetadata(t *testing.T) {
+	h := newHarness(t, false)
+	token := h.loginAdmin()
+	for _, item := range []struct{ url, sha string }{
+		{"https://example.test/file", strings.Repeat("x", 64)},
+		{"https://user@example.test/file", strings.Repeat("a", 64)},
+		{"https://:443/file", strings.Repeat("a", 64)},
+	} {
+		asset := model.ReleaseAsset{Name: "app.apk", DownloadURL: item.url, SHA256: item.sha}
+		code, _ := h.doJSON("POST", "/admin/releases", token, map[string]any{"platform": "android", "versionName": "1", "versionCode": 1, "assets": []model.ReleaseAsset{asset}})
+		if code != http.StatusBadRequest {
+			t.Errorf("invalid release returned %d", code)
+		}
+		code, _ = h.doJSON("POST", "/admin/policy-data", token, map[string]any{"version": "1", "downloadUrl": item.url, "sha256": item.sha})
+		if code != http.StatusBadRequest {
+			t.Errorf("invalid policy returned %d", code)
+		}
 	}
 }

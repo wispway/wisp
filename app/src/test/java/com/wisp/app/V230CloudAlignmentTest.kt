@@ -2,6 +2,7 @@ package com.wisp.app
 
 import com.wisp.app.data.NetworkSceneStore
 import com.wisp.app.data.PolicyStore
+import com.wisp.app.data.WispAccountSession
 import com.wisp.app.data.WispAccountStore
 import com.wisp.app.service.cloud.CloudResult
 import com.wisp.app.service.cloud.WispCloudConfig
@@ -62,7 +63,7 @@ class V230CloudAlignmentTest {
             // Signing out preserves customServerUrl while removing both access & refresh tokens
             assertTrue(
                 reloaded.saveSession(
-                    com.wisp.app.data.WispAccountSession(accountId = "usr_1", username = "alice"),
+                    WispAccountSession(accountId = "usr_1", username = "alice"),
                     authToken = "acc_1",
                     refreshToken = "ref_1",
                 ),
@@ -87,7 +88,9 @@ class V230CloudAlignmentTest {
         val refreshCount = AtomicInteger(0)
         val receivedExpectedRevs = CopyOnWriteArrayList<Long?>()
 
-        val initialRemote = SyncPayload(revision = 2L, updatedAtMs = 1000L)
+        val initialRule = PersonalRule("win-r2", RuleTypes.DOMAIN_SUFFIX, "old.example", PolicyTargets.PROXY)
+        val initialRemote = SyncPayload(revision = 2L, updatedAtMs = 1000L,
+            globalRules = listOf(SyncRecord("win-r2", 1000L, "win-pc", value = initialRule)))
         val newerRemoteRule = PersonalRule("win-r2", RuleTypes.DOMAIN_SUFFIX, "claude.ai", PolicyTargets.PROXY)
         val conflictRemote = SyncPayload(
             revision = 3L,
@@ -199,6 +202,9 @@ class V230CloudAlignmentTest {
             assertEquals(4L, (syncRes as CloudResult.Success).data.revision)
             assertEquals(setOf("and-r1", "win-r2"), pol.current().global.personalRules.map { it.id }.toSet())
 
+            assertEquals(newerRemoteRule, pol.current().global.personalRules.single { it.id == "win-r2" })
+            assertEquals(1, reapplyCalls)
+
             // 3. Change password succeeds using rotated fresh token
             assertTrue(svc.changePassword("Password123!", "NewStrongPass456!") is CloudResult.Success)
 
@@ -210,6 +216,95 @@ class V230CloudAlignmentTest {
             assertEquals(5L, (rb as CloudResult.Success).data.revision)
             assertEquals(listOf("old-r1"), pol.current().global.personalRules.map { it.id })
             assertTrue(reapplyCalls >= 2)
+        } finally {
+            server.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun rejectedPushOrFailedMetadataWriteDoesNotApplyRemoteChanges() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-rejected-sync").toFile()
+        val remote = SyncPayload(revision = 1, androidAppPolicies = listOf(SyncRecord("app", 1, value = Targets.DIRECT)))
+        val accept = AtomicBoolean(false)
+        val server = LoopbackServer { method, _, _, _ ->
+            if (method == "GET") 200 to """{"payload":${WispJson.compact.encodeToString(SyncPayload.serializer(), remote)}}"""
+            else if (accept.get()) 200 to """{"revision":2}""" else 503 to "{}"
+        }
+        try {
+            val acc = WispAccountStore(dir).apply { initialize() }
+            val policies = PolicyStore(dir).apply { initialize() }
+            val original = policies.current()
+            assertTrue(acc.setCustomServerUrl(server.baseUrl))
+            assertTrue(acc.saveSession(WispAccountSession(accountId = "a"), "access"))
+            val service = WispCloudService(acc, policies, NetworkSceneStore(dir))
+            assertTrue(service.syncNow() is CloudResult.Error)
+            assertEquals(original, policies.current())
+            assertNull(acc.current().lastSyncPayload)
+            accept.set(true)
+            assertTrue(dir.resolve("account/account.json.tmp").mkdir())
+            assertTrue(service.syncNow() is CloudResult.Error)
+            assertEquals(original, policies.current())
+            assertNull(acc.current().lastSyncPayload)
+        } finally {
+            server.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun oldRequestsCannotRetryOrCommitAfterSessionReplacement() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-session-switch").toFile()
+        val acc = WispAccountStore(dir).apply { initialize() }
+        val policies = PolicyStore(dir).apply { initialize() }
+        val original = policies.current()
+        val remote = SyncPayload(revision = 7, androidAppPolicies = listOf(SyncRecord("app", 1, value = Targets.DIRECT)))
+        val requests = AtomicInteger()
+        val server = LoopbackServer { _, path, _, _ ->
+            requests.incrementAndGet()
+            if (path.endsWith("/devices")) {
+                runBlocking { acc.saveSession(WispAccountSession(accountId = "b"), "second") }
+                401 to "{}"
+            } else {
+                runBlocking { acc.saveSession(WispAccountSession(accountId = "b"), "third") }
+                200 to """{"revision":7,"state":{"payload":${WispJson.compact.encodeToString(SyncPayload.serializer(), remote)}}}"""
+            }
+        }
+        try {
+            assertTrue(acc.setCustomServerUrl(server.baseUrl))
+            assertTrue(acc.saveSession(WispAccountSession(accountId = "a"), "first"))
+            val service = WispCloudService(acc, policies, NetworkSceneStore(dir))
+            assertTrue(service.refreshDevices() is CloudResult.Error)
+            assertEquals(1, requests.get())
+            assertTrue(service.rollbackSyncSnapshot(1) is CloudResult.Error)
+            assertEquals(original, policies.current())
+            assertNull(acc.current().lastSyncPayload)
+            assertFalse(acc.setCustomServerUrl("https://other.example"))
+            assertEquals(server.baseUrl, acc.current().customServerUrl)
+        } finally {
+            server.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun conflictingVaultUpdatesAreNotAutomaticallyOverwritten() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-vault-conflict").toFile()
+        val writes = AtomicInteger()
+        val server = LoopbackServer { method, _, _, _ ->
+            if (method == "GET") 200 to """{"payload":{"revision":1}}""" else {
+                writes.incrementAndGet()
+                409 to """{"state":{"payload":{"revision":2},"vault":{"saltB64":"AA==","ivB64":"AA==","ciphertextB64":"AA=="}}}"""
+            }
+        }
+        try {
+            val acc = WispAccountStore(dir).apply { initialize() }
+            assertTrue(acc.setCustomServerUrl(server.baseUrl))
+            assertTrue(acc.saveSession(WispAccountSession(accountId = "a", vaultEnabled = true), "access"))
+            val service = WispCloudService(acc, PolicyStore(dir), NetworkSceneStore(dir), vaultExportProvider = { "{}" })
+            assertTrue(service.syncNow("test-passphrase") is CloudResult.Error)
+            assertEquals(1, writes.get())
+            assertNull(acc.current().lastSyncPayload)
         } finally {
             server.close()
             dir.deleteRecursively()

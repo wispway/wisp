@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/wispway/wisp/server/internal/crypto"
 	"github.com/wispway/wisp/server/internal/middleware"
@@ -34,10 +33,6 @@ type loginRequest struct {
 }
 
 type refreshRequest struct {
-	RefreshToken string `json:"refreshToken"`
-}
-
-type logoutRequest struct {
 	RefreshToken string `json:"refreshToken"`
 }
 
@@ -370,16 +365,11 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	auth, _ := middleware.AuthFromContext(r.Context())
 	now := s.nowFn().UTC()
 
-	// Optional JSON body carrying refreshToken (some clients send empty POST body).
-	if r.Body != nil && r.ContentLength != 0 {
-		var req logoutRequest
-		_ = decodeJSON(w, r, 64*1024, &req)
-		if rt := strings.TrimSpace(req.RefreshToken); rt != "" {
-			_ = s.store.RevokeRefreshToken(r.Context(), crypto.SHA256Hex(rt), now)
-		}
+	if err := s.store.RevokeDevice(r.Context(), auth.User.ID, auth.DeviceID, now); err != nil {
+		s.logger.Error("logout failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "移除设备失败")
+		return
 	}
-
-	_ = s.store.RevokeDevice(r.Context(), auth.User.ID, auth.DeviceID, now)
 	uid := auth.User.ID
 	s.recordAudit(r, &uid, auth.User.Role, "auth.logout", "device", auth.DeviceID, nil)
 
@@ -474,5 +464,3 @@ func markCurrentDevice(devices []model.Device, currentID string) {
 		}
 	}
 }
-
-var _ = time.Now

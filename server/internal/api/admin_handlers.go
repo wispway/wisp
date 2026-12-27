@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/url"
@@ -307,8 +308,11 @@ func (s *Server) handleAdminUpsertRelease(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, "请填写有效的版本号与版本代码")
 		return
 	}
-	for _, a := range req.Assets {
-		if strings.TrimSpace(a.Name) == "" || !isHTTPSURL(a.DownloadURL) || len(strings.TrimSpace(a.SHA256)) != 64 {
+	for i := range req.Assets {
+		a := &req.Assets[i]
+		a.DownloadURL = strings.TrimSpace(a.DownloadURL)
+		a.SHA256 = strings.ToLower(strings.TrimSpace(a.SHA256))
+		if strings.TrimSpace(a.Name) == "" || !isHTTPSURL(a.DownloadURL) || !validSHA256(a.SHA256) || a.SizeBytes < 0 {
 			writeError(w, http.StatusBadRequest, "发布文件必须包含 HTTPS 下载地址和 64 位 SHA-256 校验值")
 			return
 		}
@@ -350,7 +354,7 @@ func (s *Server) handleAdminCreatePolicyData(w http.ResponseWriter, r *http.Requ
 	}
 	version := strings.TrimSpace(req.Version)
 	sha := strings.ToLower(strings.TrimSpace(req.SHA256))
-	if version == "" || len(sha) != 64 || !isHTTPSURL(req.DownloadURL) {
+	if version == "" || !validSHA256(sha) || !isHTTPSURL(req.DownloadURL) {
 		writeError(w, http.StatusBadRequest, "策略数据包必须包含版本号、HTTPS 下载地址与 64 位 SHA-256")
 		return
 	}
@@ -398,5 +402,13 @@ func (s *Server) handleAdminAuditLogs(w http.ResponseWriter, r *http.Request) {
 
 func isHTTPSURL(raw string) bool {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	return err == nil && strings.EqualFold(u.Scheme, "https") && u.Host != ""
+	return err == nil && strings.EqualFold(u.Scheme, "https") && u.Hostname() != "" && u.User == nil
+}
+
+func validSHA256(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
 }

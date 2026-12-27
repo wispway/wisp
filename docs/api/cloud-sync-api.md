@@ -20,7 +20,7 @@ Platform-neutral JSON/REST API shared across Android, Windows, macOS, iOS, and W
 | `POST` | `/v1/auth/register` | Public | Register with `email`, `password`, optional `username`, `inviteCode`, and device info |
 | `POST` | `/v1/auth/login` | Public | Sign in with `email` (or `username`), `password`, and device info |
 | `POST` | `/v1/auth/refresh` | Public | Rotate `refreshToken` → fresh Access JWT + new `refreshToken` (reusing old token revokes entire family) |
-| `POST` | `/v1/auth/logout` | Bearer | Revoke current device session and optional `refreshToken` |
+| `POST` | `/v1/auth/logout` | Bearer | Revoke current device session and all its refresh tokens |
 | `POST` | `/v1/auth/change-password` | Bearer | Verify `currentPassword`, update password, and revoke all other devices |
 
 ## Account & Devices

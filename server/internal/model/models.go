@@ -100,6 +100,7 @@ type SyncSnapshot struct {
 	SchemaVersion int             `json:"schemaVersion"`
 	PayloadJSON   json.RawMessage `json:"payload,omitempty"`
 	VaultJSON     json.RawMessage `json:"vault,omitempty"`
+	HasVault      bool            `json:"hasVault"`
 	DeviceID      string          `json:"deviceId"`
 	CreatedAt     time.Time       `json:"createdAt"`
 	CreatedAtMs   int64           `json:"createdAtMs"`
@@ -206,7 +207,7 @@ func ValidReleasePlatform(p string) bool {
 // SyncPayloadHeader mirrors :core's SyncPayload v2 contract for strict server-side validation.
 type syncRecordEnvelope struct {
 	ID             string          `json:"id"`
-	UpdatedAtMs    int64           `json:"updatedAtMs"`
+	UpdatedAtMs    *int64          `json:"updatedAtMs"`
 	OriginDeviceID string          `json:"originDeviceId"`
 	Deleted        bool            `json:"deleted"`
 	Value          json.RawMessage `json:"value"`
@@ -227,12 +228,13 @@ type syncPayloadEnvelope struct {
 }
 
 type encryptedVaultEnvelope struct {
-	Version       int    `json:"version"`
-	KDF           string `json:"kdf"`
-	Iterations    int    `json:"iterations"`
-	SaltB64       string `json:"saltB64"`
-	IVB64         string `json:"ivB64"`
-	CiphertextB64 string `json:"ciphertextB64"`
+	Version       *int    `json:"version"`
+	Algorithm     *string `json:"algorithm"`
+	KDF           *string `json:"kdf"`
+	Iterations    *int    `json:"iterations"`
+	SaltB64       string  `json:"saltB64"`
+	IVB64         string  `json:"ivB64"`
+	CiphertextB64 string  `json:"ciphertextB64"`
 }
 
 // DefaultEmptySyncPayload returns a canonical empty SyncPayload v2 JSON object.
@@ -245,76 +247,95 @@ func ValidateSyncPayload(raw json.RawMessage) (schemaVersion int, revision int64
 	if len(raw) == 0 {
 		return 0, 0, errors.New("sync payload is required")
 	}
-	var p syncPayloadEnvelope
-	if err := json.Unmarshal(raw, &p); err != nil {
+	sv := MaxSchemaVersion
+	empty := []syncRecordEnvelope{}
+	p := &syncPayloadEnvelope{
+		SchemaVersion: &sv, GlobalRules: empty, AndroidAppPolicies: empty, WindowsAppPolicies: empty,
+		Scenes: empty, CustomGroups: empty, ServicePolicies: empty, ProxyChains: empty,
+	}
+	if err := json.Unmarshal(raw, &p); err != nil || p == nil {
 		return 0, 0, errors.New("invalid sync payload JSON")
 	}
-	sv := MaxSchemaVersion
-	if p.SchemaVersion != nil {
-		sv = *p.SchemaVersion
-	}
-	if sv < 1 || sv > MaxSchemaVersion {
+	if p.SchemaVersion == nil || *p.SchemaVersion < 1 || *p.SchemaVersion > MaxSchemaVersion {
 		return 0, 0, errors.New("unsupported sync schemaVersion")
 	}
 	if p.Revision < 0 || p.Revision >= math.MaxInt64 {
 		return 0, 0, errors.New("invalid sync revision")
 	}
-	validateList := func(items []syncRecordEnvelope, innerKey string) error {
-		for _, rec := range items {
-			if err := validateRecord(rec, innerKey); err != nil {
-				return err
+	for _, list := range []struct {
+		records []syncRecordEnvelope
+		kind    string
+	}{
+		{p.GlobalRules, "rule"}, {p.AndroidAppPolicies, "app"}, {p.WindowsAppPolicies, "app"},
+		{p.Scenes, "scene"}, {p.CustomGroups, "group"}, {p.ServicePolicies, "service"}, {p.ProxyChains, "chain"},
+	} {
+		if list.records == nil {
+			return 0, 0, errors.New("sync records must be an array")
+		}
+		for _, rec := range list.records {
+			if err := validateRecord(rec, list.kind); err != nil {
+				return 0, 0, err
 			}
 		}
-		return nil
-	}
-	if err := validateList(p.GlobalRules, "id"); err != nil {
-		return 0, 0, err
 	}
 	if p.AdSettings != nil {
-		if err := validateRecord(*p.AdSettings, ""); err != nil {
+		if err := validateRecord(*p.AdSettings, "ads"); err != nil {
 			return 0, 0, err
 		}
 	}
-	if err := validateList(p.AndroidAppPolicies, ""); err != nil {
-		return 0, 0, err
-	}
-	if err := validateList(p.WindowsAppPolicies, ""); err != nil {
-		return 0, 0, err
-	}
-	if err := validateList(p.Scenes, "id"); err != nil {
-		return 0, 0, err
-	}
-	if err := validateList(p.CustomGroups, "id"); err != nil {
-		return 0, 0, err
-	}
-	if err := validateList(p.ServicePolicies, "serviceId"); err != nil {
-		return 0, 0, err
-	}
-	if err := validateList(p.ProxyChains, "id"); err != nil {
-		return 0, 0, err
-	}
-	return sv, p.Revision, nil
+	return *p.SchemaVersion, p.Revision, nil
 }
 
-func validateRecord(rec syncRecordEnvelope, innerKey string) error {
-	if strings.TrimSpace(rec.ID) == "" {
-		return errors.New("sync record id cannot be blank")
+func validateRecord(rec syncRecordEnvelope, kind string) error {
+	if strings.TrimSpace(rec.ID) == "" || rec.UpdatedAtMs == nil {
+		return errors.New("sync record requires id and updatedAtMs")
 	}
-	if rec.Deleted {
-		return nil
-	}
-	trimmed := strings.TrimSpace(string(rec.Value))
-	if trimmed == "" || trimmed == "null" {
+	if len(rec.Value) == 0 || string(rec.Value) == "null" {
+		if rec.Deleted {
+			return nil
+		}
 		return errors.New("non-deleted sync record must carry a value")
 	}
-	if innerKey != "" {
-		var obj map[string]json.RawMessage
-		if err := json.Unmarshal(rec.Value, &obj); err != nil {
-			return errors.New("sync record value must be an object")
+	if kind == "app" {
+		if rec.Value[0] != '"' {
+			return errors.New("app policy must be a string")
 		}
-		var idVal string
-		if rawKey, ok := obj[innerKey]; !ok || json.Unmarshal(rawKey, &idVal) != nil || idVal != rec.ID {
-			return errors.New("sync record inner key does not match record id")
+		return nil
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(rec.Value, &obj); err != nil {
+		return errors.New("sync record value must be an object")
+	}
+	if kind == "ads" {
+		return nil
+	}
+	key := "id"
+	if kind == "service" {
+		key = "serviceId"
+	}
+	var id string
+	if json.Unmarshal(obj[key], &id) != nil || id != rec.ID {
+		return errors.New("sync record inner key does not match record id")
+	}
+	var fields []string
+	switch kind {
+	case "rule":
+		fields = []string{"type", "value", "target"}
+	case "scene":
+		fields = []string{"name", "trigger"}
+	case "group", "chain":
+		fields = []string{"name"}
+	}
+	for _, field := range fields {
+		if raw := obj[field]; len(raw) == 0 || raw[0] != '"' {
+			return errors.New("invalid sync record field: " + field)
+		}
+	}
+	if kind == "chain" {
+		for _, field := range []string{"front", "exit"} {
+			if raw := obj[field]; len(raw) == 0 || raw[0] != '{' {
+				return errors.New("invalid proxy chain hop")
+			}
 		}
 	}
 	return nil
@@ -327,20 +348,13 @@ func ValidateEncryptedVault(raw json.RawMessage) error {
 	if trimmed == "" || trimmed == "null" {
 		return nil
 	}
-	var v encryptedVaultEnvelope
+	version, algorithm, kdf, iterations := 1, "AES-256-GCM", "PBKDF2WithHmacSHA256", 120_000
+	v := encryptedVaultEnvelope{Version: &version, Algorithm: &algorithm, KDF: &kdf, Iterations: &iterations}
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return errors.New("invalid encrypted vault JSON")
 	}
-	if v.Version == 0 {
-		v.Version = 1
-	}
-	if strings.TrimSpace(v.KDF) == "" {
-		v.KDF = "PBKDF2WithHmacSHA256"
-	}
-	if v.Iterations == 0 {
-		v.Iterations = 120_000
-	}
-	if v.Version != 1 || v.KDF != "PBKDF2WithHmacSHA256" || v.Iterations < MinVaultPBKDF2 {
+	if v.Version == nil || v.Algorithm == nil || v.KDF == nil || v.Iterations == nil ||
+		*v.Version != 1 || *v.Algorithm != "AES-256-GCM" || *v.KDF != "PBKDF2WithHmacSHA256" || *v.Iterations < MinVaultPBKDF2 || *v.Iterations > 1_000_000 {
 		return errors.New("unsupported vault encryption parameters")
 	}
 	if strings.TrimSpace(v.SaltB64) == "" || strings.TrimSpace(v.IVB64) == "" || strings.TrimSpace(v.CiphertextB64) == "" {

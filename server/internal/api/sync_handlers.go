@@ -70,6 +70,7 @@ func (s *Server) handlePutSyncState(w http.ResponseWriter, r *http.Request) {
 		ExpectedRevision: req.ExpectedRevision,
 		PayloadJSON:      req.Payload,
 		VaultJSON:        req.Vault,
+		PreserveVault:    req.Vault == nil,
 		MaxSnapshots:     s.cfg.MaxSnapshots,
 		Now:              now,
 	})
@@ -106,7 +107,7 @@ func (s *Server) handleListSyncSnapshots(w http.ResponseWriter, r *http.Request)
 			SchemaVersion: sn.SchemaVersion,
 			DeviceID:      sn.DeviceID,
 			CreatedAtMs:   sn.CreatedAtMs,
-			HasVault:      len(sn.VaultJSON) > 0 && string(sn.VaultJSON) != "null",
+			HasVault:      sn.HasVault,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -149,35 +150,14 @@ func (s *Server) handleRollbackSyncSnapshot(w http.ResponseWriter, r *http.Reque
 }
 
 func buildSyncResponse(state model.SyncState) syncStateResponse {
-	patched := patchPayloadMetadata(state.PayloadJSON, state.Revision, state.UpdatedAtMs)
 	var vault json.RawMessage
 	if len(state.VaultJSON) > 0 && string(state.VaultJSON) != "null" {
 		vault = state.VaultJSON
 	}
 	return syncStateResponse{
-		Payload:     patched,
+		Payload:     state.PayloadJSON,
 		Vault:       vault,
 		Revision:    state.Revision,
 		UpdatedAtMs: state.UpdatedAtMs,
 	}
-}
-
-// patchPayloadMetadata aligns payload.revision and payload.updatedAtMs with the server-authoritative values.
-func patchPayloadMetadata(raw json.RawMessage, revision, updatedAtMs int64) json.RawMessage {
-	if len(raw) == 0 {
-		raw = model.DefaultEmptySyncPayload()
-	}
-	var obj map[string]any
-	if err := json.Unmarshal(raw, &obj); err != nil {
-		return raw
-	}
-	obj["revision"] = revision
-	if updatedAtMs > 0 {
-		obj["updatedAtMs"] = updatedAtMs
-	}
-	out, err := json.Marshal(obj)
-	if err != nil {
-		return raw
-	}
-	return out
 }

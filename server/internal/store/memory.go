@@ -270,18 +270,6 @@ func (m *MemoryStore) RotateRefreshToken(_ context.Context, oldTokenHash string,
 	return u, d, nil
 }
 
-func (m *MemoryStore) RevokeRefreshToken(_ context.Context, tokenHash string, now time.Time) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	rt, ok := m.refreshTokens[tokenHash]
-	if ok && rt.RevokedAt == nil {
-		t := now
-		rt.RevokedAt = &t
-		m.refreshTokens[tokenHash] = rt
-	}
-	return nil
-}
-
 func (m *MemoryStore) GetSyncState(_ context.Context, userID string) (model.SyncState, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -312,6 +300,9 @@ func (m *MemoryStore) SaveSyncState(_ context.Context, params SaveSyncParams) (m
 	if params.ExpectedRevision != nil && *params.ExpectedRevision != cur.Revision {
 		return cur, ErrRevisionConflict
 	}
+	if params.PreserveVault {
+		params.VaultJSON = cur.VaultJSON
+	}
 	nextRev := cur.Revision + 1
 	updatedPayload, err := setPayloadRevisionAndTimestamp(params.PayloadJSON, params.SchemaVersion, nextRev, params.Now.UnixMilli())
 	if err != nil {
@@ -340,6 +331,7 @@ func (m *MemoryStore) SaveSyncState(_ context.Context, params SaveSyncParams) (m
 		SchemaVersion: params.SchemaVersion,
 		PayloadJSON:   updatedPayload,
 		VaultJSON:     vaultCopy,
+		HasVault:      len(vaultCopy) > 0,
 		DeviceID:      params.DeviceID,
 		CreatedAt:     params.Now,
 		CreatedAtMs:   params.Now.UnixMilli(),

@@ -21,12 +21,12 @@ var (
 )
 
 type RegisterUserParams struct {
-	User           model.User
-	InviteCode     string
-	RequireInvite  bool
-	InitialDevice  model.Device
-	RefreshToken   model.RefreshToken
-	Now            time.Time
+	User          model.User
+	InviteCode    string
+	RequireInvite bool
+	InitialDevice model.Device
+	RefreshToken  model.RefreshToken
+	Now           time.Time
 }
 
 type SaveSyncParams struct {
@@ -36,6 +36,7 @@ type SaveSyncParams struct {
 	ExpectedRevision *int64
 	PayloadJSON      json.RawMessage
 	VaultJSON        json.RawMessage
+	PreserveVault    bool
 	MaxSnapshots     int
 	Now              time.Time
 }
@@ -72,7 +73,6 @@ type Store interface {
 	ListDevices(ctx context.Context, userID string) ([]model.Device, error)
 	RevokeDevice(ctx context.Context, userID, deviceID string, now time.Time) error
 	RotateRefreshToken(ctx context.Context, oldTokenHash string, nextToken model.RefreshToken, now time.Time) (model.User, model.Device, error)
-	RevokeRefreshToken(ctx context.Context, tokenHash string, now time.Time) error
 
 	// Cloud Sync & Snapshots
 	GetSyncState(ctx context.Context, userID string) (model.SyncState, error)
