@@ -6,12 +6,15 @@ import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.ProxyMode
 import com.wisp.core.compile.ResourceSnapshot
 import com.wisp.core.model.WispConfig
+import com.wisp.core.policy.CustomGroupResolution
 import com.wisp.core.policy.CustomGroupResolver
+import com.wisp.core.policy.ProxyChainResolution
 import com.wisp.core.policy.ProxyChainResolver
 import com.wisp.desktop.data.DesktopPaths
 import com.wisp.desktop.data.DesktopPolicyState
 import com.wisp.desktop.data.DesktopSettings
 import com.wisp.desktop.data.writeTextAtomic
+import com.wisp.desktop.ui.theme.DesktopFormat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
@@ -24,6 +27,19 @@ import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
+
+// Use the same injected outbounds as Compiler.compile. The store may already point at
+// a replacement profile while the old session is still returning connections.
+internal fun sessionOutboundResolver(
+    config: WispConfig,
+    groups: CustomGroupResolution,
+    chains: ProxyChainResolution,
+): (String) -> String {
+    val effective = ProxyChainResolver.injectOutbounds(CustomGroupResolver.injectOutbounds(config, groups), chains)
+    val nodeNames = effective.nodes.associate { it.id to it.name }
+    val groupNames = effective.groups.associate { it.id to it.name }
+    return { tag -> DesktopFormat.resolveOutboundTag(tag, nodeNames, groupNames) }
+}
 
 data class RunningCoreSession(
     val process: Process,
@@ -152,7 +168,7 @@ class SingBoxProcessManager(private val paths: DesktopPaths) {
                 workRoot.absolutePath,
             )
             pb.redirectErrorStream(true)
-            val apiClient = ClashApiClient(apiAddr, apiSecret)
+            val apiClient = ClashApiClient(apiAddr, apiSecret, sessionOutboundResolver(config, customGroupsRes, chainsRes))
             val proc = runCatching { pb.start() }.getOrElse {
                 apiClient.close()
                 return@withLock Result.failure(it)

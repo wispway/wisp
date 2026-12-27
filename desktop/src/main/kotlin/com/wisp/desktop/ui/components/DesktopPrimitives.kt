@@ -36,6 +36,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -203,6 +204,8 @@ fun <T> SlidingSegmentedControl(
             Box(
                 modifier = Modifier
                     .then(if (fillWidth) Modifier.weight(1f) else Modifier)
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .clickable(interactionSource = interaction, indication = null) { onSelect(value) }
                     .scale(scale)
                     .then(
                         if (isSel) {
@@ -226,9 +229,6 @@ fun <T> SlidingSegmentedControl(
                                 .background(if (hovered) c.rowHover else Color.Transparent)
                         },
                     )
-                    .pointerHoverIcon(PointerIcon.Hand)
-                    .hoverable(interaction)
-                    .clickable(interactionSource = interaction, indication = null) { onSelect(value) }
                     .padding(horizontal = if (fillWidth) 6.dp else 14.dp, vertical = 6.5.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -268,17 +268,22 @@ fun WispBloomSealButton(
         },
         animationSpec = spring(dampingRatio = 0.68f, stiffness = 400f),
     )
-    val inf = rememberInfiniteTransition()
-    val slowRot by inf.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(if (busy) 3200 else 28000, easing = LinearEasing)),
-    )
-    val breathe by inf.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(2400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-    )
+    // Compose 1.7 does not restart an infinite animation for a spec-only change.
+    // Recreate it at the busy/running boundary and don't schedule frames while idle.
+    val rotation = if (running || busy) key(busy) {
+        rememberInfiniteTransition().animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(tween(if (busy) 3200 else 28000, easing = LinearEasing)),
+        )
+    } else null
+    val pulse = if (running || busy) {
+        rememberInfiniteTransition().animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(2400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        )
+    } else null
 
     val topCol by animateColorAsState(
         targetValue = when {
@@ -308,21 +313,17 @@ fun WispBloomSealButton(
     Box(
         modifier = modifier
             .size(size)
-            .scale(scale)
-            .pointerHoverIcon(PointerIcon.Hand)
-            .hoverable(interaction)
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                onClick = onClick,
-            ),
+            .pointerHoverIcon(if (busy) PointerIcon.Default else PointerIcon.Hand)
+            .clickable(enabled = !busy, interactionSource = interaction, indication = null, onClick = onClick)
+            .scale(scale),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.fillMaxSize()) {
             val cx = this.size.width / 2f
             val cy = this.size.height / 2f
             val baseR = this.size.minDimension * 0.405f
-            val rotRad = Math.toRadians(if (running || busy) slowRot.toDouble() else 11.0).toFloat()
+            val rotRad = Math.toRadians(rotation?.value?.toDouble() ?: 11.0).toFloat()
+            val breathe = pulse?.value ?: 0f
 
             drawCircle(
                 brush = Brush.radialGradient(
@@ -652,12 +653,11 @@ fun DesktopButton(
     }
     Row(
         modifier = modifier
+            .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
+            .clickable(enabled = enabled, interactionSource = interaction, indication = null, onClick = onClick)
             .scale(scale)
             .clip(shape)
             .then(bgModifier)
-            .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
-            .hoverable(interaction)
-            .clickable(enabled = enabled, interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 9.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,

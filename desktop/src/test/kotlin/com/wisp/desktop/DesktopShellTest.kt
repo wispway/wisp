@@ -2,6 +2,11 @@ package com.wisp.desktop
 
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import com.sun.jna.Native
+import com.sun.jna.Platform
+import com.sun.jna.Pointer
+import com.sun.jna.ptr.IntByReference
+import com.sun.jna.win32.StdCallLibrary
 import com.wisp.core.model.Group
 import com.wisp.core.model.Node
 import com.wisp.core.model.WispConfig
@@ -9,6 +14,7 @@ import com.wisp.desktop.data.TrayStyle
 import com.wisp.desktop.runtime.ProfileOperations
 import com.wisp.desktop.ui.TrayAnchor
 import com.wisp.desktop.ui.TrayPopoverWindow
+import com.wisp.desktop.ui.WindowsDwmStyler
 import com.wisp.desktop.ui.components.DesktopToastController
 import com.wisp.desktop.ui.dialogs.ImportDraft
 import com.wisp.desktop.ui.dialogs.parseBatchSubscriptions
@@ -146,6 +152,31 @@ class DesktopShellTest {
         val small = Rectangle(-280, 80, 280, 400)
         val panel = trayPopoverBounds(Point(-14, 500), TrayStyle.PANEL, small)
         assertEquals(Rectangle(-270, 90, 260, 380), panel)
+    }
+
+    private interface DwmQuery : StdCallLibrary {
+        fun DwmGetWindowAttribute(hwnd: Pointer, attribute: Int, result: IntByReference, size: Int): Int
+    }
+
+    @Test fun nativeDecorationRoundTripsOnSupportedWindowsPeers() {
+        org.junit.Assume.assumeTrue(Platform.isWindows() && !GraphicsEnvironment.isHeadless())
+        val api = Native.load("dwmapi", DwmQuery::class.java)
+        SwingUtilities.invokeAndWait {
+            val window = java.awt.Frame().apply { isUndecorated = true }
+            try {
+                window.addNotify()
+                val hwnd = checkNotNull(Native.getComponentPointer(window))
+                val result = IntByReference()
+                for (dark in listOf(true, false)) {
+                    WindowsDwmStyler.apply(window, dark, rounded = dark)
+                    // Older builds may not implement one or both attributes.
+                    if (api.DwmGetWindowAttribute(hwnd, 20, result, 4) == 0) assertEquals(if (dark) 1 else 0, result.value)
+                    if (api.DwmGetWindowAttribute(hwnd, 33, result, 4) == 0) assertEquals(if (dark) 2 else 1, result.value)
+                }
+            } finally {
+                window.dispose()
+            }
+        }
     }
 
     @Test fun trayWindowIsUtilityBeforePeerCreationAndIgnoresLateEvents() {

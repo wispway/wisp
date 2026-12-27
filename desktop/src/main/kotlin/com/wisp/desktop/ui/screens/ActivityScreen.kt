@@ -64,6 +64,12 @@ import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.WispDesktopType
 import kotlinx.coroutines.launch
 
+internal fun LiveConnection.matchesQuery(query: String): Boolean =
+    query.isEmpty() || host.contains(query, ignoreCase = true) || process.contains(query, ignoreCase = true) ||
+        rule.contains(query, ignoreCase = true) || outbound.contains(query, ignoreCase = true) ||
+        displayChains.any { it.contains(query, ignoreCase = true) } ||
+        DesktopFormat.formatRuleLabel(rule, rulePayload).contains(query, ignoreCase = true)
+
 @Composable
 fun ActivityScreen(
     graph: DesktopAppGraph,
@@ -79,6 +85,7 @@ fun ActivityScreen(
 
     val sourceList = if (tab == 0) runtime.connections else runtime.recentHistory
     val filtered = remember(sourceList, filter, query) {
+        val q = query.trim()
         sourceList.filter { conn ->
             val passFilter = when (filter) {
                 1 -> !conn.isDirect && !conn.isReject
@@ -86,13 +93,7 @@ fun ActivityScreen(
                 3 -> conn.isReject
                 else -> true
             }
-            val q = query.trim()
-            val passQuery = q.isEmpty() ||
-                conn.host.contains(q, ignoreCase = true) ||
-                conn.process.contains(q, ignoreCase = true) ||
-                conn.rule.contains(q, ignoreCase = true) ||
-                conn.outbound.contains(q, ignoreCase = true)
-            passFilter && passQuery
+            passFilter && conn.matchesQuery(q)
         }
     }
     val selectedConn = filtered.firstOrNull { it.id == selectedConnId } ?: filtered.firstOrNull()

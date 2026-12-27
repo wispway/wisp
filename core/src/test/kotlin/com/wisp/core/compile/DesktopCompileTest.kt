@@ -71,8 +71,28 @@ class DesktopCompileTest {
         assertEquals(7890, mixed["listen_port"]!!.jsonPrimitive.content.toInt())
 
         // 3. Windows app policy emitted as process_name (not package_name)
+        assertEquals("true", root.getValue("route").jsonObject.getValue("find_process").jsonPrimitive.content)
         assertTrue(res.configJson.contains("\"process_name\""))
         assertTrue(res.configJson.contains("steam.exe"))
         assertFalse(res.configJson.contains("\"package_name\""))
+    }
+
+    @Test fun processLookupIsDesktopOnlyAndDoesNotRequireAnAppRule() {
+        val cfg = WispConfig(
+            nodes = listOf(Node("n1", "Node", type = NodeTypes.SOCKS, server = "198.51.100.1", port = 1080)),
+            defaultProxy = "n1",
+        )
+        val desktop = Compiler.compile(cfg, ProxyMode.GLOBAL, EffectiveSettings(useProcessNameForApps = true))
+        val route = Json.parseToJsonElement(desktop.configJson).jsonObject.getValue("route").jsonObject
+        assertEquals("true", route.getValue("find_process").jsonPrimitive.content)
+
+        val android = Compiler.compile(
+            cfg, ProxyMode.RULE, EffectiveSettings(),
+            globalPolicy = ProfilePolicy(appPolicies = mapOf("org.example.app" to Targets.DIRECT)),
+        )
+        assertFalse(android.configJson.contains("find_process"))
+        assertFalse(android.configJson.contains("process_name"))
+        assertTrue(android.configJson.contains("package_name"))
+        assertTrue(android.configJson.contains("org.example.app"))
     }
 }

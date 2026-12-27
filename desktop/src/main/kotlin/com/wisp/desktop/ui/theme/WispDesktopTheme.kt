@@ -18,6 +18,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.platform.Font
 import androidx.compose.ui.unit.sp
+import com.wisp.core.compile.Compiler
+import com.wisp.core.policy.BundledServiceCatalog
 import java.io.File
 import java.util.Locale
 
@@ -378,17 +380,19 @@ object DesktopFormat {
 
     /** Formats raw sing-box rule identifiers (`final`, `domain_suffix`, `rule_set`, etc.) into readable Chinese labels. */
     fun formatRuleLabel(rawRule: String, payload: String = ""): String {
-        val r = rawRule.trim().lowercase(Locale.US)
+        val condition = rawRule.substringBefore(" => ").trim()
+        val r = condition.substringBefore('=').trim().lowercase(Locale.US)
         return when {
             r.isEmpty() || r == "final" || r == "default" || r == "match" -> "默认路由"
             r == "rule_set" || r == "ruleset" -> {
-                val p = payload.lowercase(Locale.US)
-                when {
-                    "ad" in p || "reject" in p -> "广告拦截"
-                    "cn" in p || "direct" in p || "private" in p -> "国内直连"
-                    "ai" in p || "openai" in p || "claude" in p -> "AI 服务"
-                    "media" in p || "youtube" in p || "netflix" in p -> "流媒体"
-                    else -> "规则集"
+                val tag = condition.substringAfter('=', payload).trim().lowercase(Locale.US)
+                when (tag) {
+                    Compiler.POLICY_AD_BLOCK_TAG, "wisp_ad_reject" -> "广告拦截"
+                    Compiler.POLICY_DOMESTIC_DOMAINS_TAG, Compiler.POLICY_DOMESTIC_IPS_TAG, Compiler.GEOSITE_CN_TAG -> "国内直连"
+                    else -> if (tag.startsWith(Compiler.SERVICE_RULESET_TAG_PREFIX)) {
+                        val service = BundledServiceCatalog.data.byId(tag.removePrefix(Compiler.SERVICE_RULESET_TAG_PREFIX))
+                        service?.category ?: "规则集"
+                    } else "规则集"
                 }
             }
             r == "domain" || r == "domain_suffix" -> "域名规则"
@@ -399,7 +403,7 @@ object DesktopFormat {
             r == "geoip" -> "地区路由"
             r == "protocol" -> "协议规则"
             r == "port" -> "端口规则"
-            else -> rawRule.trim()
+            else -> condition
         }
     }
 

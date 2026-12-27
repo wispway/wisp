@@ -22,10 +22,7 @@ internal fun trayPopoverBounds(point: Point, style: TrayStyle, area: Rectangle):
 }
 
 /** One owner per keyed popover. A late native event must not close its replacement. */
-internal class TrayPopoverWindow(
-    private val isDarkProvider: () -> Boolean = { false },
-    private val dismiss: () -> Unit,
-) : WindowAdapter() {
+internal class TrayPopoverWindow(private val dismiss: () -> Unit) : WindowAdapter() {
     private var owner: Window? = null
     // A window denied foreground activation will never receive WINDOW_LOST_FOCUS.
     private val activationTimeout = Timer(750) {
@@ -55,7 +52,6 @@ internal class TrayPopoverWindow(
 
     override fun windowOpened(e: WindowEvent) {
         if (e.window !== owner || !e.window.isShowing) return
-        WindowsDwmStyler.apply(e.window, dark = isDarkProvider(), rounded = true)
         e.window.toFront()
         e.window.requestFocus()
         if (!e.window.isFocused) activationTimeout.restart()

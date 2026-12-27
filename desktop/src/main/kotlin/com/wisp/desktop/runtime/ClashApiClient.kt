@@ -54,8 +54,8 @@ private data class ClashConnMeta(
     val host: String = "",
     val destinationIP: String = "",
     val destinationPort: String = "",
-    val process: String = "",
-    val processPath: String = "",
+    val process: String? = null,
+    val processPath: String? = null,
 )
 
 @Serializable
@@ -78,6 +78,7 @@ data class ConnectionsSnapshot(
 class ClashApiClient(
     private val hostPort: String,
     private val secret: String,
+    private val resolveOutbound: (String) -> String = { it },
 ) {
     private val baseUrl = "http://$hostPort"
     private val wsBaseUrl = "ws://$hostPort"
@@ -141,10 +142,11 @@ class ClashApiClient(
                 if (!resp.isSuccessful) return@runCatching null
                 val text = resp.body?.let { DesktopHttp.readLimitedText(it, 4L * 1024L * 1024L) } ?: return@runCatching null
                 val parsed = json.decodeFromString(ClashConnectionsResp.serializer(), text)
+                val labels = mutableMapOf<String, String>()
                 val items = parsed.connections.map { c ->
-                    val procName = c.metadata.process
-                        .ifBlank { c.metadata.processPath.replace('\\', '/').substringAfterLast('/') }
-                        .ifBlank { "未知进程" }
+                    val procName = sequenceOf(c.metadata.process, c.metadata.processPath)
+                        .map { it.orEmpty().trim().substringAfterLast('\\').substringAfterLast('/') }
+                        .firstOrNull { it.isNotBlank() } ?: "未知进程"
                     val host = c.metadata.host.ifBlank { c.metadata.destinationIP }
                     val startMs = runCatching { Instant.parse(c.start).toEpochMilli() }.getOrDefault(System.currentTimeMillis())
                     LiveConnection(
@@ -154,8 +156,10 @@ class ClashApiClient(
                         port = c.metadata.destinationPort,
                         network = c.metadata.network.uppercase().ifBlank { "TCP" },
                         rule = c.rule,
-                        rulePayload = c.rulePayload,
+                        // sing-box sends "condition => route(tag)" with an empty rulePayload.
+                        rulePayload = c.rulePayload.ifBlank { c.rule.substringBefore(" => ", "") },
                         chains = c.chains,
+                        displayChains = c.chains.map { tag -> labels.getOrPut(tag) { resolveOutbound(tag) } },
                         downloadBytes = c.download,
                         uploadBytes = c.upload,
                         startEpochMs = startMs,

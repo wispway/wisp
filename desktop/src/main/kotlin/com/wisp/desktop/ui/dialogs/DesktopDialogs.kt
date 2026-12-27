@@ -226,7 +226,7 @@ fun ProfilesDialog(
     val batchEntries = remember(batchText) { parseBatchSubscriptions(batchText) }
 
     fun editProfile(success: String, failure: String, edit: suspend () -> Boolean) {
-        val pending = operations.submit { graph.controller.saveAndReload(edit).await() } ?: return
+        val pending = graph.submitProfileEdit(edit) ?: return
         scope.launch {
             if (pending.await()) toast.info(success) else toast.error(failure)
         }

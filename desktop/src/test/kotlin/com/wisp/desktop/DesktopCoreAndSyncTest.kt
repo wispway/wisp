@@ -1,10 +1,15 @@
 package com.wisp.desktop
 
+import com.wisp.core.model.Group
+import com.wisp.core.model.Node
 import com.wisp.core.model.RuleTypes
 import com.wisp.core.model.Targets
+import com.wisp.core.model.WispConfig
 import com.wisp.core.model.WispJson
 import com.wisp.core.policy.AdSettings
+import com.wisp.core.policy.CustomGroupResolution
 import com.wisp.core.policy.PersonalRule
+import com.wisp.core.policy.ProxyChainResolution
 import com.wisp.core.policy.PolicyTargets
 import com.wisp.core.sync.SyncPayload
 import com.wisp.core.sync.SyncRecord
@@ -17,8 +22,11 @@ import com.wisp.desktop.data.DesktopAccountStore
 import com.wisp.desktop.data.DesktopPaths
 import com.wisp.desktop.data.DesktopPolicyStore
 import com.wisp.desktop.data.DesktopProfileStore
+import com.wisp.desktop.runtime.ClashApiClient
+import com.wisp.desktop.runtime.sessionOutboundResolver
 import com.wisp.desktop.ui.dialogs.importBatch
 import com.wisp.desktop.ui.dialogs.parseBatchSubscriptions
+import com.wisp.desktop.ui.screens.matchesQuery
 import com.wisp.desktop.ui.theme.DesktopFormat
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.Serializable
@@ -52,6 +60,49 @@ class DesktopCoreAndSyncTest {
         assertEquals("东京 01", DesktopFormat.cleanNodeName("🇯🇵 JP - 东京 01", "JP"))
         assertEquals("2.00 GB", DesktopFormat.bytes(2L * 1024L * 1024L * 1024L))
         assertEquals("01:01:05", DesktopFormat.duration(3_665_000L))
+    }
+
+    @Test fun singBoxConnectionsKeepRawRoutingAndSearchSessionLabels() = runBlocking {
+        val labels = sessionOutboundResolver(
+            WispConfig(groups = listOf(Group("g_default", "Original", members = listOf("pc_exit")))),
+            CustomGroupResolution(),
+            ProxyChainResolution(
+                detouredExitNodes = listOf(Node("pcx:1", "JP Tokyo")),
+                exitGroups = listOf(Group("pc_exit", "Landing", members = listOf("pcx:1"))),
+            ),
+        )
+        val response = """{"connections":[
+            {"id":"1","metadata":{"processPath":"C:\\Programs\\app.exe","destinationPort":"443"},
+             "chains":["pcx:1","pc_exit","g_default"],"rule":"process_name=app.exe => route(g_default)","rulePayload":""},
+            {"id":"2","metadata":{"process":"browser.exe","processPath":"/bin/other"},"chains":["direct","g_default"]},
+            {"id":"3","metadata":{"process":null,"processPath":"/bin/tool"},"chains":["block"]},
+            {"id":"4","metadata":{},"chains":["direct"]}
+        ]}"""
+        LoopbackServer { _, _, _, _ -> 200 to response }.use { server ->
+            val client = ClashApiClient(server.baseUrl.removePrefix("http://"), "test", labels)
+            try {
+                val items = checkNotNull(client.fetchConnections()).connections
+                assertEquals(listOf("app.exe", "browser.exe", "tool", "未知进程"), items.map { it.process })
+                val first = items.first()
+                assertEquals("pcx:1", first.outbound)
+                assertEquals(listOf("Tokyo", "Landing", "Original"), first.displayChains)
+                assertEquals("process_name=app.exe", first.rulePayload)
+                assertEquals("应用分流", DesktopFormat.formatRuleLabel(first.rule, first.rulePayload))
+                assertTrue(first.matchesQuery("tokyo") && first.matchesQuery("Landing") && first.matchesQuery("应用"))
+                assertTrue(items[1].isDirect && items[1].matchesQuery("直连"))
+                assertTrue(items[2].isReject)
+            } finally {
+                client.close()
+            }
+        }
+    }
+
+    @Test fun singBoxRuleLabelsUseCompilerTagsNotSubstringGuesses() {
+        assertEquals("国内直连", DesktopFormat.formatRuleLabel("rule_set=policy-domestic-ips => route(direct)"))
+        assertEquals("AI 服务", DesktopFormat.formatRuleLabel("rule_set=service-chatgpt => route(g_default)"))
+        assertEquals("规则集", DesktopFormat.formatRuleLabel("rule_set", "custom-download"))
+        assertEquals("IP 规则", DesktopFormat.formatRuleLabel("ip_cidr=[127.0.0.0/8 10.0.0.0/8] => route(direct)"))
+        assertEquals("port_range=100:200", DesktopFormat.formatRuleLabel("port_range=100:200 => route(n_123)"))
     }
 
     @Test

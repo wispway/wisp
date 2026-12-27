@@ -135,7 +135,7 @@ fun OverviewScreen(
                     busy = runtime.isBusy,
                     onClick = {
                         if (activeProfile == null) onOpenImportProfile()
-                        else graph.controller.toggleStartStop()
+                        else graph.controller.setRunning(!runtime.isRunning)
                     },
                     size = 70.dp,
                 )

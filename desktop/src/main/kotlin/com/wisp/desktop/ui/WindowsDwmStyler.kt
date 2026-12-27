@@ -1,10 +1,11 @@
 package com.wisp.desktop.ui
 
-import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer
 import com.sun.jna.platform.win32.WinDef.HWND
 import com.sun.jna.ptr.IntByReference
+import com.sun.jna.win32.StdCallLibrary
+import java.awt.EventQueue
 import java.awt.Window
 
 /**
@@ -22,7 +23,7 @@ object WindowsDwmStyler {
     private const val DWMWCP_ROUND = 2
     private const val DWMWCP_ROUNDSMALL = 3
 
-    private interface DwmApi : Library {
+    private interface DwmApi : StdCallLibrary {
         fun DwmSetWindowAttribute(
             hwnd: HWND,
             dwAttribute: Int,
@@ -41,7 +42,7 @@ object WindowsDwmStyler {
 
     /**
      * Styles a displayable AWT Window with native Windows 11 rounded corners and subtle border tint.
-     * Safe no-op on Windows 10 / non-Windows / headless tests.
+     * Older Windows builds can apply dark mode but ignore unsupported corner/border attributes.
      */
     fun apply(
         window: Window,
@@ -49,9 +50,10 @@ object WindowsDwmStyler {
         rounded: Boolean = true,
         smallRadius: Boolean = false,
     ) {
+        // Keep peer lookup and use on the EDT, serialized with disposal.
+        if (!EventQueue.isDispatchThread() || !window.isDisplayable) return
         val api = dwm ?: return
         runCatching {
-            if (!window.isDisplayable) return
             val ptr = Native.getComponentPointer(window) ?: return
             val hwnd = HWND(ptr)
 
