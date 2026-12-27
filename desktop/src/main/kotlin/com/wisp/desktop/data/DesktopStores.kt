@@ -101,6 +101,7 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
         name: String,
         sourceUrl: String? = null,
         existingId: String? = null,
+        activate: Boolean = true,
     ): Result<LoadedDesktopProfile> = withContext(Dispatchers.IO) {
         val id = existingId ?: "p_${UUID.randomUUID().toString().replace("-", "").take(12)}"
         val parsed = ProfileParser.parse(
@@ -137,7 +138,7 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
             // Publish the index last. A failed refresh must leave the previous config readable.
             val file = configFile(meta)
             val nextList = if (existing == null) cur.profiles + meta else cur.profiles.map { if (it.id == id) meta else it }
-            val activeId = if (existing == null) id else cur.activeProfileId
+            val activeId = if (existing == null && activate) id else cur.activeProfileId
             try {
                 writeTextAtomic(file, WispJson.compact.encodeToString(WispConfig.serializer(), config))
                 persistIndexLocked(ProfileIndexFile(activeId, nextList))
@@ -152,7 +153,12 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
         }
     }
 
-    suspend fun importFromUrl(url: String, name: String? = null, existingId: String? = null): Result<LoadedDesktopProfile> =
+    suspend fun importFromUrl(
+        url: String,
+        name: String? = null,
+        existingId: String? = null,
+        activate: Boolean = true,
+    ): Result<LoadedDesktopProfile> =
         withContext(Dispatchers.IO) {
             val cleanUrl = url.trim()
             if (!cleanUrl.startsWith("https://", ignoreCase = true) &&
@@ -176,7 +182,7 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
             val derivedName = name?.trim()?.takeIf { it.isNotEmpty() }
                 ?: runCatching { java.net.URI(cleanUrl).host?.removePrefix("www.") }.getOrNull()
                 ?: "订阅配置"
-            importFromText(body, derivedName, sourceUrl = cleanUrl, existingId = existingId)
+            importFromText(body, derivedName, sourceUrl = cleanUrl, existingId = existingId, activate = activate)
         }
 
     suspend fun selectProfile(profileId: String): Boolean = withContext(Dispatchers.IO) {
@@ -190,9 +196,21 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
         }
     }
 
-    suspend fun updateSelection(profileId: String, groupTag: String, targetTag: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun updateSelection(
+        profileId: String,
+        groupTag: String,
+        targetTag: String,
+        expected: DesktopProfileMeta? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             val cur = _state.value
+            // A queued tray click may cross a batch activation or subscription refresh.
+            if (expected != null) {
+                val active = cur.activeProfile?.meta ?: return@withLock false
+                if (active.id != profileId || active.id != expected.id || active.configVersion != expected.configVersion) {
+                    return@withLock false
+                }
+            }
             val idx = cur.profiles.indexOfFirst { it.id == profileId }
             if (idx < 0) return@withLock false
             val updated = cur.profiles[idx].let { m ->

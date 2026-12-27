@@ -17,6 +17,8 @@ import com.wisp.desktop.data.DesktopAccountStore
 import com.wisp.desktop.data.DesktopPaths
 import com.wisp.desktop.data.DesktopPolicyStore
 import com.wisp.desktop.data.DesktopProfileStore
+import com.wisp.desktop.ui.dialogs.importBatch
+import com.wisp.desktop.ui.dialogs.parseBatchSubscriptions
 import com.wisp.desktop.ui.theme.DesktopFormat
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.Serializable
@@ -434,6 +436,40 @@ class DesktopCoreAndSyncTest {
             assertNull(acc.current().lastSyncPayload)
             assertTrue(svc.rollbackSnapshot(1) is DesktopCloudResult.Success)
             assertEquals(before, policy.current())
+        } finally {
+            server.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun batchKeepsOldProfileUntilFinalSuccessAndPreservesFailuresForRetry() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-batch").toFile()
+        val link = "socks://dXNlcjpwYXNz@node.example.com:1080#Test"
+        val server = LoopbackServer { _, path, _, _ -> if (path == "/bad") 404 to "" else 200 to link }
+        try {
+            val store = DesktopProfileStore(DesktopPaths(dir))
+            val original = store.importFromText(link, "original").getOrThrow()
+            val url = server.baseUrl
+            val rows = parseBatchSubscriptions("first | $url/1\n$url/bad\nlast | $url/2\nmissing |")
+            val progress = mutableListOf<String>()
+            val result = importBatch(store, rows) {
+                progress += it
+                assertEquals(original.meta.id, store.current().activeProfileId)
+            }
+            assertEquals(4, progress.size)
+            assertTrue(result.activated)
+            assertEquals(2, result.count)
+            assertEquals(2L, result.nodes)
+            assertEquals(listOf("$url/bad", "missing |"), result.failed)
+            val reloaded = DesktopProfileStore(DesktopPaths(dir)).apply { initialize() }
+            assertEquals("last", reloaded.current().activeProfile?.meta?.name)
+            assertFalse(importBatch(reloaded, parseBatchSubscriptions("missing |")) {}.activated)
+            assertEquals(store.current().activeProfileId, reloaded.current().activeProfileId)
+            assertFalse(store.updateSelection(original.meta.id, "g_default", "n", original.meta))
+            val beforeRefresh = checkNotNull(store.current().activeProfile).meta
+            store.importFromText(link, "replacement", existingId = beforeRefresh.id).getOrThrow()
+            assertFalse(store.updateSelection(beforeRefresh.id, "g_default", "n", beforeRefresh))
+            assertTrue(store.current().activeProfile!!.meta.selections.isEmpty())
         } finally {
             server.close()
             dir.deleteRecursively()

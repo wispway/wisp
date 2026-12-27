@@ -3,13 +3,31 @@ package com.wisp.desktop
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import com.wisp.core.model.Group
+import com.wisp.core.model.Node
+import com.wisp.core.model.WispConfig
+import com.wisp.desktop.data.TrayStyle
+import com.wisp.desktop.runtime.ProfileOperations
+import com.wisp.desktop.ui.TrayAnchor
+import com.wisp.desktop.ui.TrayPopoverWindow
+import com.wisp.desktop.ui.components.DesktopToastController
+import com.wisp.desktop.ui.dialogs.ImportDraft
+import com.wisp.desktop.ui.dialogs.parseBatchSubscriptions
+import com.wisp.desktop.ui.trayPopoverBounds
+import com.wisp.desktop.ui.trayTargets
 import com.wisp.desktop.ui.screens.proxyGroupTabs
 import com.wisp.desktop.ui.screens.recentProxyPercent
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.awt.GraphicsEnvironment
+import java.awt.Point
+import java.awt.Window
+import java.awt.event.WindowEvent
 import java.awt.Insets
 import java.awt.Rectangle
 import javax.swing.SwingUtilities
@@ -99,5 +117,119 @@ class DesktopShellTest {
         val firstId = tc.items.value.first().id
         tc.dismiss(firstId)
         assertEquals(2, tc.items.value.size)
+    }
+
+    @Test fun trayDoesNotDropNestedSelectorChoicesOrTestThemAsNodes() {
+        val root = Group("root", "Root", members = listOf("auto", "n"))
+        val group = Group("auto", "Automatic", members = listOf("n"))
+        val config = WispConfig(nodes = listOf(Node("n", "Node")), groups = listOf(root, group))
+        val choices = trayTargets(config, root)
+        assertEquals(listOf("Automatic", "Node"), choices.map { it.name })
+        assertEquals(listOf("n"), choices.filter { it.isNode }.map { it.id })
+    }
+
+    @Test fun traySettingsAreNotReplayedOnNormalRestore() = SwingUtilities.invokeAndWait {
+        val lifecycle = DesktopWindowLifecycle()
+        lifecycle.settingsVisible = true
+        lifecycle.show()
+        assertTrue(lifecycle.settingsVisible)
+        lifecycle.close(true, true)
+        lifecycle.show()
+        assertFalse(lifecycle.settingsVisible)
+    }
+
+    @Test fun trayUsesTopTaskbarAndFitsSmallNegativeOriginWorkAreas() {
+        val upper = Rectangle(-1024, -680, 1024, 680)
+        val below = trayPopoverBounds(Point(-50, -700), TrayStyle.MENU, upper)
+        assertEquals(-670, below.y)
+        assertTrue(upper.contains(below))
+        val small = Rectangle(-280, 80, 280, 400)
+        val panel = trayPopoverBounds(Point(-14, 500), TrayStyle.PANEL, small)
+        assertEquals(Rectangle(-270, 90, 260, 380), panel)
+    }
+
+    @Test fun trayWindowIsUtilityBeforePeerCreationAndIgnoresLateEvents() {
+        org.junit.Assume.assumeFalse(GraphicsEnvironment.isHeadless())
+        SwingUtilities.invokeAndWait {
+            val gc = GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice.defaultConfiguration
+            var dismissed = 0
+            val popover = TrayPopoverWindow { dismissed++ }
+            val window = popover.create(TrayAnchor(Point(150, 200), gc), TrayStyle.MENU)
+            val lost = WindowEvent(window, WindowEvent.WINDOW_LOST_FOCUS)
+            try {
+                assertEquals(Window.Type.UTILITY, window.type)
+                assertTrue(window.isUndecorated && window.isTransparent && !window.isResizable)
+                assertFalse(window.isDisplayable)
+                window.addNotify()
+                assertTrue(window.isDisplayable)
+                popover.windowLostFocus(lost)
+                assertEquals(1, dismissed)
+            } finally {
+                popover.dispose(window)
+            }
+            assertFalse(window.isDisplayable)
+            popover.windowLostFocus(lost)
+            assertEquals(1, dismissed)
+        }
+    }
+
+    @Test fun importCompletionPreservesLaterEditsAndOtherTabs() {
+        val batch = ImportDraft(tab = 1, batch = "a\nb")
+        val edited = batch.copy(batch = "a\nb\nc")
+        assertEquals(edited, edited.afterImport(batch, listOf("b")))
+        assertFalse(edited.afterImport(batch).canDismiss(batch))
+        assertEquals("b", batch.afterImport(batch, listOf("b")).batch)
+        assertTrue(batch.afterImport(batch).canDismiss(batch))
+        val single = ImportDraft(url = "https://example.com", name = "one")
+        val renamed = single.copy(name = "two")
+        assertEquals(renamed, renamed.afterImport(single))
+        val switched = single.copy(tab = 2, raw = "other draft").afterImport(single)
+        assertEquals("other draft", switched.raw)
+        assertFalse(switched.canDismiss(single))
+        assertTrue(single.afterImport(single).canDismiss(single))
+    }
+
+    @Test fun malformedNamedLinesAreNotSilentlyLostAndBareUrlsKeepPipes() {
+        val url = "https://example.com/?filter=a|b"
+        val entries = parseBatchSubscriptions("incomplete |\r\n$url")
+        assertEquals("incomplete |", entries.first().rawLine)
+        assertEquals("", entries.first().url)
+        assertEquals(url, entries.last().url)
+        assertNull(entries.last().name)
+    }
+
+    @Test fun reopenedDialogCannotRacePendingProfileOperation() = runTest {
+        val operations = ProfileOperations(this)
+        val resume = CompletableDeferred<Unit>()
+        val pending = checkNotNull(operations.submit { report -> report("1/2"); resume.await() })
+        val dialog = launch { pending.await() }
+        testScheduler.runCurrent()
+        dialog.cancel()
+        assertEquals("1/2", operations.progress.value)
+        assertNull(operations.submit { error("must not run") })
+        resume.complete(Unit)
+        pending.await()
+        assertNull(operations.progress.value)
+        assertTrue(checkNotNull(operations.submit { true }).await())
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun toastExpiresWithoutAWindowButHoverPausesAndReplacementSurvives() = runTest {
+        val controller = DesktopToastController()
+        controller.info("notice")
+        val item = controller.items.value.single()
+        item.paused = true
+        val timer = launch { controller.expire(item) { testScheduler.currentTime * 1_000_000 } }
+        testScheduler.advanceTimeBy(5000)
+        assertEquals(item.durationMs, item.remainingMs)
+        item.paused = false
+        testScheduler.advanceTimeBy(3250)
+        assertEquals(0L, item.remainingMs)
+        controller.info("notice")
+        timer.join()
+        val replacement = controller.items.value.single()
+        assertTrue(replacement.id != item.id)
+        controller.expire(replacement) { testScheduler.currentTime * 1_000_000 }
+        assertTrue(controller.items.value.isEmpty())
     }
 }

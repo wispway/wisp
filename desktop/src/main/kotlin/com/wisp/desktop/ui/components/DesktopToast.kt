@@ -33,13 +33,14 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -68,7 +69,10 @@ data class DesktopToastItem(
     val message: String,
     val kind: ToastKind,
     val durationMs: Long,
-)
+) {
+    internal var remainingMs by mutableLongStateOf(durationMs)
+    internal var paused = false
+}
 
 @Stable
 class DesktopToastController {
@@ -94,6 +98,22 @@ class DesktopToastController {
         _items.update { cur -> cur.filterNot { it.id == id } }
     }
 
+    // The application owns expiry, not the disposable main window. Account for
+    // delayed EDT wakeups and never dismiss a replacement with the same text.
+    internal suspend fun expire(item: DesktopToastItem, now: () -> Long = System::nanoTime) {
+        var last = now()
+        while (item.remainingMs > 0) {
+            delay(30)
+            val current = now()
+            if (!item.paused) {
+                item.remainingMs = (item.remainingMs - (current - last) / 1_000_000).coerceAtLeast(0)
+            }
+            last = current
+        }
+        delay(200)
+        dismiss(item.id)
+    }
+
     private fun defaultDuration(kind: ToastKind): Long = when (kind) {
         ToastKind.ERROR -> 4200L
         ToastKind.SUCCESS -> 3000L
@@ -102,6 +122,16 @@ class DesktopToastController {
 }
 
 val LocalDesktopToast = compositionLocalOf { DesktopToastController() }
+
+@Composable
+internal fun DesktopToastTimers(controller: DesktopToastController) {
+    val items by controller.items.collectAsState()
+    items.forEach { item ->
+        key(item.id) {
+            LaunchedEffect(item.id) { controller.expire(item) }
+        }
+    }
+}
 
 /**
  * Global bottom-right floating Toast stack with smooth countdown progress bar
@@ -139,26 +169,13 @@ private fun DesktopToastCard(
     val hovered by interaction.collectIsHoveredAsState()
 
     var visible by remember { mutableStateOf(false) }
-    var remainingMs by remember { mutableStateOf(item.durationMs) }
-    var progress by remember { mutableFloatStateOf(1f) }
-
-    LaunchedEffect(item.id) {
-        visible = true
+    LaunchedEffect(item.id) { visible = true }
+    DisposableEffect(item, hovered) {
+        item.paused = hovered
+        onDispose { item.paused = false }
     }
 
-    LaunchedEffect(item.id, hovered) {
-        if (hovered) return@LaunchedEffect
-        val step = 30L
-        while (remainingMs > 0L) {
-            delay(step)
-            remainingMs = (remainingMs - step).coerceAtLeast(0L)
-            progress = remainingMs.toFloat() / item.durationMs.toFloat()
-        }
-        visible = false
-        delay(200L)
-        onDismiss()
-    }
-
+    val progress = item.remainingMs.toFloat() / item.durationMs
     val smoothProgress by animateFloatAsState(
         targetValue = progress.coerceIn(0f, 1f),
         animationSpec = tween(durationMillis = 40, easing = LinearEasing),
@@ -179,7 +196,7 @@ private fun DesktopToastCard(
     val cardBorder = if (c.dark) Color(0x1EFFFFFF) else Color(0x140F172A)
 
     AnimatedVisibility(
-        visible = visible,
+        visible = visible && item.remainingMs > 0,
         enter = slideInHorizontally(tween(210)) { it / 3 } + fadeIn(tween(180)),
         exit = slideOutHorizontally(tween(180)) { it / 3 } + fadeOut(tween(160)),
     ) {

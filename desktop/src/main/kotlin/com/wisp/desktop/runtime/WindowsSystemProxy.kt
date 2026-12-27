@@ -149,13 +149,20 @@ internal fun runPowerShell(script: String, extraEnv: Map<String, String>): Pair<
     pb.environment().putAll(extraEnv)
     val proc = pb.start()
     try {
+        // Encoded commands never use stdin. Close the parent pipe now rather
+        // than keeping a Windows handle open until Process is collected.
+        proc.outputStream.close()
         // Drain while waiting: readText() on the caller would block the timeout itself.
         val output = FutureTask { proc.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() } }
         thread(isDaemon = true, name = "wisp-wininet-output") { output.run() }
         check(proc.waitFor(15, TimeUnit.SECONDS))
         proc.exitValue() to output.get(1, TimeUnit.SECONDS)
     } finally {
-        if (proc.isAlive) proc.destroyForcibly()
-        proc.inputStream.close()
+        try {
+            // TerminateProcess is asynchronous; let a timed-out writer exit before rollback.
+            if (proc.isAlive) proc.destroyForcibly().waitFor(2, TimeUnit.SECONDS)
+        } finally {
+            proc.inputStream.close()
+        }
     }
 }.getOrElse { -1 to "" }

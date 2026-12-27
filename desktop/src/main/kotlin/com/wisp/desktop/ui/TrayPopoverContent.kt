@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -46,6 +48,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import com.wisp.core.compile.ProxyMode
+import com.wisp.core.model.Group
+import com.wisp.core.model.WispConfig
 import com.wisp.desktop.data.DesktopProfileState
 import com.wisp.desktop.data.DesktopRuntimeState
 import com.wisp.desktop.data.DesktopSettings
@@ -76,17 +80,30 @@ internal fun computeTrayPopoverLocation(
     heightPx: Int,
     workArea: Rectangle,
 ): Point {
-    val margin = 10
+    val marginX = ((workArea.width - widthPx) / 2).coerceIn(0, 10)
+    val marginY = ((workArea.height - heightPx) / 2).coerceIn(0, 10)
     val desiredX = anchor.x - widthPx / 2
-    val minX = workArea.x + margin
-    val maxX = (workArea.x + workArea.width - widthPx - margin).coerceAtLeast(minX)
+    val minX = workArea.x + marginX
+    val maxX = (workArea.x + workArea.width - widthPx - marginX).coerceAtLeast(minX)
     val x = desiredX.coerceIn(minX, maxX)
 
     val aboveY = anchor.y - heightPx - 12
-    val minY = workArea.y + margin
-    val maxY = (workArea.y + workArea.height - heightPx - margin).coerceAtLeast(minY)
-    val y = if (aboveY >= minY) aboveY.coerceAtMost(maxY) else maxY
+    val minY = workArea.y + marginY
+    val maxY = (workArea.y + workArea.height - heightPx - marginY).coerceAtLeast(minY)
+    val y = if (aboveY >= minY) aboveY.coerceAtMost(maxY) else (anchor.y + 12).coerceIn(minY, maxY)
     return Point(x, y)
+}
+
+internal data class TrayTarget(val id: String, val name: String, val isNode: Boolean)
+
+// Selectors can contain other selectors or URL-test groups. Those are valid
+// choices, but aren't individual nodes for latency tests or region labels.
+internal fun trayTargets(config: WispConfig, group: Group): List<TrayTarget> {
+    val names = config.nodes.associate { it.id to it.name }
+    val groups = config.groups.associate { it.id to it.name }
+    return group.members.mapNotNull { id ->
+        names[id]?.let { TrayTarget(id, it, true) } ?: groups[id]?.let { TrayTarget(id, it, false) }
+    }
 }
 
 /**
@@ -111,23 +128,15 @@ fun WispTrayPanelContent(
     val activeProfile = profileState.activeProfile
     val activeGroup = activeProfile?.config?.groups?.firstOrNull { it.id == activeProfile.config.defaultProxy }
         ?: activeProfile?.config?.groups?.firstOrNull()
-    val nodesById = remember(activeProfile?.config?.nodes) {
-        activeProfile?.config?.nodes.orEmpty().associateBy { it.id }
+    val choices = remember(activeProfile?.config, activeGroup) {
+        if (activeProfile == null || activeGroup == null) emptyList() else trayTargets(activeProfile.config, activeGroup)
     }
-    val groupNodes = remember(activeGroup, activeProfile?.config?.nodes, nodesById) {
-        if (activeGroup != null) activeGroup.members.mapNotNull { nodesById[it] }
-        else activeProfile?.config?.nodes.orEmpty()
-    }
-    val selectedId = if (activeProfile != null && activeGroup != null) {
-        activeProfile.meta.selections[activeGroup.id] ?: activeGroup.members.firstOrNull()
-    } else {
-        activeProfile?.config?.nodes?.firstOrNull()?.id
-    }
-    val activeNode = activeProfile?.config?.nodes?.firstOrNull { it.id == selectedId }
-        ?: activeProfile?.config?.nodes?.firstOrNull()
+    val selectedId = activeGroup?.let { activeProfile?.meta?.selections?.get(it.id) ?: it.members.firstOrNull() }
+    val activeTarget = choices.firstOrNull { it.id == selectedId }
+    val activeNode = activeTarget?.takeIf { it.isNode }
     val nodeRegion = activeNode?.let { DesktopFormat.regionCode(it.name) } ?: runtime.egress.countryCode
     val cleanNodeTitle = activeNode?.let { DesktopFormat.cleanNodeName(it.name, nodeRegion.ifBlank { null }) }
-        ?: if (activeProfile == null) "尚未导入配置" else activeProfile.meta.name
+        ?: activeTarget?.name ?: activeProfile?.meta?.name ?: "尚未导入配置"
     val activeDelay = activeNode?.let { runtime.nodeDelays[it.id] }?.takeIf { it > 0 }
 
     Column(
@@ -199,7 +208,7 @@ fun WispTrayPanelContent(
         // Main Body
         Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 14.dp)) {
             if (tab == 0) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     // Mini Ceramic Hero Start/Stop
                     val heroShape = RoundedCornerShape(14.dp)
                     val heroBrush = if (runtime.isRunning) {
@@ -240,9 +249,9 @@ fun WispTrayPanelContent(
                                 if (activeDelay != null) add("${activeDelay} ms")
                             }.joinToString(" · ")
                             Text(
-                                text = sub,
+                                text = runtime.lastError ?: sub,
                                 style = WispDesktopType.small,
-                                color = if (runtime.isRunning) c.success else c.mid,
+                                color = if (runtime.lastError != null) c.red else if (runtime.isRunning) c.success else c.mid,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -328,16 +337,16 @@ fun WispTrayPanelContent(
                             style = WispDesktopType.small,
                             color = c.mid,
                         )
-                        if (groupNodes.isNotEmpty()) {
+                        if (choices.any { it.isNode }) {
                             TextActionLink(if (runtime.testingNodes) "测速中…" else "测速") {
                                 if (!runtime.testingNodes) {
-                                    graph.controller.batchTestNodes(groupNodes.map { it.id })
+                                    graph.controller.batchTestNodes(choices.filter { it.isNode }.map { it.id })
                                 }
                             }
                         }
                     }
 
-                    if (groupNodes.isEmpty()) {
+                    if (choices.isEmpty()) {
                         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                             Text("尚未导入节点配置", style = WispDesktopType.caption, color = c.quiet)
                         }
@@ -352,9 +361,9 @@ fun WispTrayPanelContent(
                             contentPadding = PaddingValues(6.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            items(groupNodes, key = { it.id }) { node ->
+                            items(choices, key = { it.id }) { node ->
                                 val isSel = node.id == selectedId
-                                val cc = DesktopFormat.regionCode(node.name)
+                                val cc = if (node.isNode) DesktopFormat.regionCode(node.name) else null
                                 val delayMs = runtime.nodeDelays[node.id]
                                 val hover = remember { MutableInteractionSource() }
                                 val hovered by hover.collectIsHoveredAsState()
@@ -366,8 +375,8 @@ fun WispTrayPanelContent(
                                         .pointerHoverIcon(PointerIcon.Hand)
                                         .hoverable(hover)
                                         .clickable(interactionSource = hover, indication = null) {
-                                            if (activeGroup != null) {
-                                                graph.controller.selectNode(activeGroup.id, node.id)
+                                            if (activeGroup != null && activeProfile != null) {
+                                                graph.controller.selectNode(activeProfile.meta, activeGroup.id, node.id)
                                             }
                                         }
                                         .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -378,7 +387,7 @@ fun WispTrayPanelContent(
                                         Text(cc, style = WispDesktopType.monoStrong, color = if (isSel) c.accent else c.quiet)
                                     }
                                     Text(
-                                        text = DesktopFormat.cleanNodeName(node.name, cc),
+                                        text = if (node.isNode) DesktopFormat.cleanNodeName(node.name, cc) else "组 · ${node.name}",
                                         style = if (isSel) WispDesktopType.bodyStrong else WispDesktopType.caption,
                                         color = if (isSel) c.accent else c.ink,
                                         maxLines = 1,
@@ -452,7 +461,8 @@ fun WispTrayMenuContent(
             .clip(shape)
             .background(c.canvas)
             .border(1.dp, outerRim, shape)
-            .padding(6.dp),
+            .padding(6.dp)
+            .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         TrayMenuRow(label = "打开 Wisp", bold = true) {

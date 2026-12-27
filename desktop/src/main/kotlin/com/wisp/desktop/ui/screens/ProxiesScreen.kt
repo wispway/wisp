@@ -233,7 +233,7 @@ fun ProxiesScreen(
                         onClick = {
                             inspectedNodeId = node.id
                             if (currentGroup != null) {
-                                graph.controller.selectNode(currentGroup.id, node.id)
+                                graph.controller.selectNode(activeProfile.meta, currentGroup.id, node.id)
                             }
                         },
                     )

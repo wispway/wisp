@@ -46,7 +46,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -70,19 +69,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowDecoration
 import androidx.compose.ui.window.WindowPlacement
-import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.WindowScope
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.wisp.desktop.data.TrayStyle
 import com.wisp.desktop.runtime.DesktopAppGraph
+import com.wisp.desktop.ui.TrayAnchor
+import com.wisp.desktop.ui.TrayPopoverWindow
 import com.wisp.desktop.ui.WindowsTrayController
 import com.wisp.desktop.ui.WispTrayMenuContent
 import com.wisp.desktop.ui.WispTrayPanelContent
 import com.wisp.desktop.ui.components.DesktopToastController
 import com.wisp.desktop.ui.components.DesktopToastHost
+import com.wisp.desktop.ui.components.DesktopToastTimers
 import com.wisp.desktop.ui.components.LocalDesktopToast
-import com.wisp.desktop.ui.computeTrayPopoverLocation
 import com.wisp.desktop.ui.dialogs.AccountCloudDialog
 import com.wisp.desktop.ui.dialogs.ProfilesDialog
 import com.wisp.desktop.ui.dialogs.SettingsDialog
@@ -94,24 +94,19 @@ import com.wisp.desktop.ui.theme.DesktopFormat
 import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.WispDesktopTheme
 import com.wisp.desktop.ui.theme.WispDesktopType
-import com.wisp.desktop.ui.trayPopoverSize
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.awt.Dimension
 import java.awt.GraphicsEnvironment
 import java.awt.Insets
-import java.awt.Point
 import java.awt.Rectangle
 import java.awt.Toolkit
-import java.awt.event.WindowEvent
-import java.awt.event.WindowFocusListener
 import java.awt.image.BufferedImage
 import java.nio.channels.FileChannel
 import java.nio.channels.OverlappingFileLockException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
-import javax.swing.SwingUtilities
 
 private enum class DesktopTab(val title: String, val icon: ImageVector) {
     OVERVIEW("概览", Icons.Outlined.Home),
@@ -144,6 +139,8 @@ internal class DesktopWindowLifecycle {
     var restoreRequest by mutableStateOf(0)
         private set
 
+    var settingsVisible by mutableStateOf(false)
+
     fun show() {
         if (quitting) return
         visible = true
@@ -151,6 +148,7 @@ internal class DesktopWindowLifecycle {
     }
 
     fun close(minimizeToTray: Boolean, trayInstalled: Boolean) {
+        settingsVisible = false
         if (minimizeToTray && trayInstalled) visible = false else quit()
     }
 
@@ -168,14 +166,6 @@ internal fun workArea(bounds: Rectangle, insets: Insets) = Rectangle(
 )
 
 internal fun initialWindowSize(area: Rectangle) = DpSize(minOf(1280, area.width).dp, minOf(810, area.height).dp)
-
-private fun screenWorkAreaForPoint(point: Point): Rectangle = runCatching {
-    val env = GraphicsEnvironment.getLocalGraphicsEnvironment()
-    val dev = env.screenDevices.firstOrNull { it.defaultConfiguration.bounds.contains(point) }
-        ?: env.defaultScreenDevice
-    val gc = dev.defaultConfiguration
-    workArea(gc.bounds, Toolkit.getDefaultToolkit().getScreenInsets(gc))
-}.getOrElse { Rectangle(0, 0, 1920, 1040) }
 
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 fun main() {
@@ -210,9 +200,8 @@ fun main() {
         val runtime by graph.controller.state.collectAsState()
         val toastController = remember { DesktopToastController() }
 
-        var trayPopoverAnchor by remember { mutableStateOf<Point?>(null) }
-        var trayPopoverClosedAtMs by remember { mutableStateOf(0L) }
-        var openSettingsRequest by remember { mutableIntStateOf(0) }
+        var trayPopoverAnchor by remember { mutableStateOf<TrayAnchor?>(null) }
+        var trayPopoverClosedAt by remember { mutableStateOf<Long?>(null) }
 
         val initialArea = remember {
             val gc = GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice.defaultConfiguration
@@ -232,17 +221,15 @@ fun main() {
             WindowsTrayController(
                 iconImage = appIconImage,
                 trayStyleProvider = { graph.settingsStore.current().trayStyle },
-                onShowMainWindow = {
-                    SwingUtilities.invokeLater { showMain() }
-                },
+                onShowMainWindow = showMain,
                 onToggleTrayUi = { anchor ->
-                    SwingUtilities.invokeLater {
-                        if (trayPopoverAnchor != null) {
-                            trayPopoverAnchor = null
-                            trayPopoverClosedAtMs = System.currentTimeMillis()
-                        } else if (System.currentTimeMillis() - trayPopoverClosedAtMs > 180L) {
-                            trayPopoverAnchor = anchor
-                        }
+                    val now = System.nanoTime()
+                    val closed = trayPopoverClosedAt
+                    if (trayPopoverAnchor != null) {
+                        trayPopoverAnchor = null
+                        trayPopoverClosedAt = now
+                    } else if (closed == null || now - closed > 180_000_000L) {
+                        trayPopoverAnchor = anchor
                     }
                 },
             )
@@ -255,16 +242,9 @@ fun main() {
             trayController.updateTooltip(runtime.isRunning)
         }
 
-        // Emit crisp global error toast whenever runtime reports a new error
-        var lastShownError by remember { mutableStateOf<String?>(null) }
-        LaunchedEffect(runtime.lastError) {
-            val err = runtime.lastError
-            if (!err.isNullOrBlank() && err != lastShownError) {
-                lastShownError = err
-                toastController.error(err)
-            } else if (err == null) {
-                lastShownError = null
-            }
+        DesktopToastTimers(toastController)
+        LaunchedEffect(runtime.errorSequence) {
+            runtime.lastError?.let(toastController::error)
         }
 
         val requestClose = {
@@ -304,7 +284,7 @@ fun main() {
                     WispDesktopApp(
                         graph = graph,
                         toastController = toastController,
-                        openSettingsRequest = openSettingsRequest,
+                        lifecycle = lifecycle,
                         isMaximized = isMaximized,
                         onMinimize = { windowState.isMinimized = true },
                         onToggleMaximize = toggleMaximize,
@@ -318,53 +298,25 @@ fun main() {
         val anchor = trayPopoverAnchor
         if (anchor != null) {
             val trayStyle = settings.trayStyle
-            val popSize = trayPopoverSize(trayStyle)
-            val area = remember(anchor) { screenWorkAreaForPoint(anchor) }
-            val pos = remember(anchor, trayStyle, area) {
-                computeTrayPopoverLocation(anchor, popSize.width.value.toInt(), popSize.height.value.toInt(), area)
-            }
-            val popState = rememberWindowState(
-                size = popSize,
-                position = WindowPosition(pos.x.dp, pos.y.dp),
-            )
             key(anchor, trayStyle) {
-                Window(
-                    onCloseRequest = {
+                val dismiss = {
+                    if (trayPopoverAnchor === anchor) {
                         trayPopoverAnchor = null
-                        trayPopoverClosedAtMs = System.currentTimeMillis()
-                    },
-                    state = popState,
-                    title = "Wisp Tray",
-                    undecorated = true,
-                    transparent = true,
-                    resizable = false,
-                    alwaysOnTop = true,
-                    focusable = true,
-                    onKeyEvent = { ev ->
+                        trayPopoverClosedAt = System.nanoTime()
+                    }
+                }
+                val popover = remember { TrayPopoverWindow(dismiss) }
+                Window(
+                    create = { popover.create(anchor, trayStyle) },
+                    dispose = popover::dispose,
+                    update = {},
+                    onPreviewKeyEvent = { ev ->
                         if (ev.key == Key.Escape) {
-                            trayPopoverAnchor = null
-                            trayPopoverClosedAtMs = System.currentTimeMillis()
+                            dismiss()
                             true
                         } else false
                     },
                 ) {
-                    DisposableEffect(window) {
-                        window.type = java.awt.Window.Type.UTILITY
-                        val listener = object : WindowFocusListener {
-                            override fun windowGainedFocus(e: WindowEvent) = Unit
-                            override fun windowLostFocus(e: WindowEvent) {
-                                trayPopoverAnchor = null
-                                trayPopoverClosedAtMs = System.currentTimeMillis()
-                            }
-                        }
-                        window.addWindowFocusListener(listener)
-                        SwingUtilities.invokeLater {
-                            window.toFront()
-                            window.requestFocus()
-                        }
-                        onDispose { window.removeWindowFocusListener(listener) }
-                    }
-
                     WispDesktopTheme(darkOverride = settings.darkTheme) {
                         when (trayStyle) {
                             TrayStyle.PANEL -> WispTrayPanelContent(
@@ -374,7 +326,7 @@ fun main() {
                                 runtime = runtime,
                                 onOpenMain = showMain,
                                 onOpenSettings = {
-                                    openSettingsRequest++
+                                    lifecycle.settingsVisible = true
                                     showMain()
                                 },
                                 onQuit = {
@@ -387,10 +339,7 @@ fun main() {
                                 settings = settings,
                                 runtime = runtime,
                                 onOpenMain = showMain,
-                                onDismiss = {
-                                    trayPopoverAnchor = null
-                                    trayPopoverClosedAtMs = System.currentTimeMillis()
-                                },
+                                onDismiss = dismiss,
                                 onQuit = {
                                     trayPopoverAnchor = null
                                     lifecycle.quit()
@@ -412,10 +361,10 @@ private fun updateTaskbarSafeMaximizedBounds(window: java.awt.Frame) {
 }
 
 @Composable
-fun WindowScope.WispDesktopApp(
+internal fun WindowScope.WispDesktopApp(
     graph: DesktopAppGraph,
     toastController: DesktopToastController,
-    openSettingsRequest: Int,
+    lifecycle: DesktopWindowLifecycle,
     isMaximized: Boolean,
     onMinimize: () -> Unit,
     onToggleMaximize: () -> Unit,
@@ -430,16 +379,7 @@ fun WindowScope.WispDesktopApp(
     var activeTab by remember { mutableStateOf(DesktopTab.OVERVIEW) }
     var showProfilesDialog by remember { mutableStateOf(false) }
     var showAccountDialog by remember { mutableStateOf(false) }
-    var showSettingsDialog by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-
-    LaunchedEffect(openSettingsRequest) {
-        if (openSettingsRequest > 0) {
-            showProfilesDialog = false
-            showAccountDialog = false
-            showSettingsDialog = true
-        }
-    }
 
     WispDesktopTheme(darkOverride = settings.darkTheme) {
         val c = LocalDesktopColors.current
@@ -660,7 +600,7 @@ fun WindowScope.WispDesktopApp(
                                 .size(17.dp)
                                 .pointerHoverIcon(PointerIcon.Hand)
                                 .hoverable(gearHover)
-                                .clickable(interactionSource = gearHover, indication = null) { showSettingsDialog = true },
+                                .clickable(interactionSource = gearHover, indication = null) { lifecycle.settingsVisible = true },
                         )
                     }
                 }
@@ -787,12 +727,15 @@ fun WindowScope.WispDesktopApp(
                 ProfilesDialog(graph, profileState) { showProfilesDialog = false }
             }
             if (showAccountDialog) {
+                // Auth itself changes the epoch. Its completion belongs to the
+                // dialog, while forms and account-specific requests belong to the epoch.
+                val authScope = rememberCoroutineScope()
                 key(accountState.sessionEpoch) {
-                    AccountCloudDialog(graph, accountState) { showAccountDialog = false }
+                    AccountCloudDialog(graph, accountState, authScope) { showAccountDialog = false }
                 }
             }
-            if (showSettingsDialog) {
-                SettingsDialog(graph, settings, runtime) { showSettingsDialog = false }
+            if (lifecycle.settingsVisible) {
+                SettingsDialog(graph, settings, runtime) { lifecycle.settingsVisible = false }
             }
 
             // Global Floating Bottom-Right Toast Stack (renders above all pages and modals!)

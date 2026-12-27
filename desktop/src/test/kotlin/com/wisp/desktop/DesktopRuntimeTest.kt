@@ -114,6 +114,34 @@ class DesktopRuntimeTest {
         assertNotEquals(0, runPowerShell("Write-Error 'failure'; exit 0", emptyMap()).first)
     }
 
+    @Test fun powershellBindsUnicodeDwordAndMissingValuesWithoutTouchingRegistry() = runBlocking {
+        assumeTrue(WindowsSystemProxy.isWindows())
+        val scripts = mutableListOf<String>()
+        val proxy = WindowsSystemProxy(paths, true) { script, _ -> scripts += script; 0 to encoded }
+        assertTrue(proxy.enable(7890))
+        // Run just the conversion loop against fake cmdlets and a non-registry path.
+        val loop = scripts.last().substringAfter("Internet Settings'").substringBefore("Add-Type")
+        assertTrue(loop.contains("ConvertFrom-Json") && !loop.contains("HKCU"))
+        val script = """
+            if ([Console]::In.Read() -ne -1) { throw 'expected closed stdin' }
+            ${'$'}reg = 'mock:'
+            function New-ItemProperty(${'$'}Path, ${'$'}Name, ${'$'}PropertyType, ${'$'}Value, [switch]${'$'}Force) {
+                if (!${'$'}Force) { throw 'missing Force' }
+                [Console]::WriteLine("${'$'}Name ${'$'}PropertyType ${'$'}Value")
+            }
+            function Get-Item {
+                ${'$'}key = [PSCustomObject]@{}
+                Add-Member -InputObject ${'$'}key -MemberType ScriptMethod -Name GetValueNames -Value { 'ProxyOverride' }
+                return ${'$'}key
+            }
+            function Remove-ItemProperty(${'$'}Path, ${'$'}Name) { [Console]::WriteLine("remove ${'$'}Name") }
+            $loop
+        """.trimIndent()
+        val (code, output) = runPowerShell(script, mapOf("WISP_PROXY_SNAPSHOT" to encoded))
+        assertEquals(0, code)
+        assertEquals(listOf("ProxyServer String 旧代理:8080", "remove ProxyOverride", "ProxyEnable DWord 0"), output.trim().lines())
+    }
+
     @Test fun failedReloadRestoresProxyAndShutdownPreventsFurtherStarts() = runBlocking {
         val manager = SingBoxProcessManager(paths)
         assumeTrue(File("bin/sing-box.exe").isFile || File("desktop/bin/sing-box.exe").isFile)
@@ -221,6 +249,18 @@ class DesktopRuntimeTest {
             scope.cancel()
             controller.shutdown()
         }
+    }
+
+    @Test fun repeatedTrayStartFailuresAreDistinctNotifications() = runBlocking {
+        val controller = DesktopEngineController(this, DesktopSettingsStore(paths), DesktopProfileStore(paths),
+            DesktopPolicyStore(paths), WindowsSystemProxy(paths, false), SingBoxProcessManager(paths))
+        controller.setRunning(true).join()
+        val first = controller.state.value
+        controller.setRunning(true).join()
+        val second = controller.state.value
+        assertNotNull(first.lastError)
+        assertEquals(first.lastError, second.lastError)
+        assertTrue(second.errorSequence > first.errorSequence)
     }
 
     @Test fun staleTrayStopDoesNotAttemptToStartTheEngine() = runBlocking {

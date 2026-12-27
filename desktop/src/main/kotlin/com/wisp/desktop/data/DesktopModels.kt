@@ -148,6 +148,7 @@ data class DesktopRuntimeState(
     val phase: EnginePhase = EnginePhase.STOPPED,
     val startedAtMs: Long = 0L,
     val lastError: String? = null,
+    val errorSequence: Long = 0L,
     val downBps: Long = 0L,
     val upBps: Long = 0L,
     val trafficHistory: List<TrafficSample> = emptyList(),

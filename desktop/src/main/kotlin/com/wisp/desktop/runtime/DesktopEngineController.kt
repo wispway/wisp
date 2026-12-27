@@ -11,6 +11,7 @@ import com.wisp.desktop.data.DesktopHttp
 import com.wisp.desktop.data.DesktopPaths
 import com.wisp.desktop.data.DesktopPolicyState
 import com.wisp.desktop.data.DesktopPolicyStore
+import com.wisp.desktop.data.DesktopProfileMeta
 import com.wisp.desktop.data.DesktopProfileStore
 import com.wisp.desktop.data.DesktopRuntimeState
 import com.wisp.desktop.data.DesktopSettingsStore
@@ -58,6 +59,7 @@ class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaul
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val settingsStore = DesktopSettingsStore(paths)
     val profileStore = DesktopProfileStore(paths)
+    internal val profileOperations = ProfileOperations(scope)
     val policyStore = DesktopPolicyStore(paths)
     val accountStore = DesktopAccountStore(paths)
     val systemProxy = WindowsSystemProxy(paths)
@@ -121,7 +123,7 @@ class DesktopEngineController(
     private val batchMutex = Mutex()
 
     internal fun reportProxyFailure() {
-        _state.update { it.copy(lastError = "系统代理设置或恢复失败，请检查 Windows 代理设置") }
+        _state.update { it.copy(errorSequence = it.errorSequence + 1, lastError = "系统代理设置或恢复失败，请检查 Windows 代理设置") }
     }
 
     // Dialog/window jobs can disappear mid-reload. Once admitted, finish the transition
@@ -245,6 +247,7 @@ class DesktopEngineController(
                 coreMemoryBytes = 0L,
                 egress = EgressInfo(), probes = DesktopRuntimeState.defaultProbes(),
                 lastError = error,
+                errorSequence = if (error == null) it.errorSequence else it.errorSequence + 1,
             )
         }
         if (!restored) reportProxyFailure()
@@ -284,13 +287,14 @@ class DesktopEngineController(
         }
     }
 
-    fun selectNode(groupTag: String, targetTag: String) {
+    fun selectNode(expected: DesktopProfileMeta, groupTag: String, targetTag: String) {
         scope.launch {
             transition {
                 val active = profileStore.current().activeProfile ?: return@transition
+                if (active.meta.id != expected.id || active.meta.configVersion != expected.configVersion) return@transition
                 val group = active.config.groups.firstOrNull { it.id == groupTag } ?: return@transition
                 if (group.type == GroupType.URL_TEST || targetTag !in group.members) return@transition
-                if (!profileStore.updateSelection(active.meta.id, groupTag, targetTag)) return@transition
+                if (!profileStore.updateSelection(active.meta.id, groupTag, targetTag, expected)) return@transition
                 val sess = processManager.current() ?: return@transition
                 if (!sess.apiClient.selectGroupProxy(groupTag, targetTag)) {
                     startLocked()
@@ -362,7 +366,7 @@ class DesktopEngineController(
         scope.launch {
             val sess = processManager.current()
             if (sess == null) {
-                _state.update { it.copy(lastError = "请先启动代理后再测速") }
+                _state.update { it.copy(errorSequence = it.errorSequence + 1, lastError = "请先启动代理后再测速") }
                 return@launch
             }
             if (!batchMutex.tryLock()) return@launch
