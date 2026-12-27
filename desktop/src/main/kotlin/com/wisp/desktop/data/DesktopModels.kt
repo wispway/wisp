@@ -77,6 +77,12 @@ data class DesktopProfileState(
     val activeProfile: LoadedDesktopProfile? = null,
 )
 
+// Both the activity inspector and manual editor create Windows basename rules.
+internal fun windowsProcessName(value: String): String? = value.trim().takeIf { name ->
+    name.length in 1..255 && name != "未知进程" && !name.endsWith('.') &&
+        name.none { it < ' ' || it in "<>:\"/\\|?*" }
+}
+
 @Serializable
 data class DesktopPolicyState(
     val global: ProfilePolicy = ProfilePolicy(),

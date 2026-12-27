@@ -24,12 +24,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,6 +54,7 @@ import com.wisp.core.model.Targets
 import com.wisp.core.policy.PolicyTargets
 import com.wisp.desktop.data.DesktopRuntimeState
 import com.wisp.desktop.data.LiveConnection
+import com.wisp.desktop.data.windowsProcessName
 import com.wisp.desktop.runtime.DesktopAppGraph
 import com.wisp.desktop.ui.components.DesktopButton
 import com.wisp.desktop.ui.components.DesktopTextField
@@ -238,8 +241,10 @@ fun ActivityScreen(
 
             // Right Floating Rounded Inspector
             SoftSurface(modifier = Modifier.width(316.dp).fillMaxHeight(), padding = PaddingValues(20.dp)) {
-                if (selectedConn != null) {
-                    Column {
+                // A live row can disappear between press and release. Do not retarget
+                // that gesture to the next connection or carry over its scroll state.
+                if (selectedConn != null) key(selectedConn.id) {
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                         Row(
                             Modifier.fillMaxWidth().padding(bottom = 6.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -279,58 +284,56 @@ fun ActivityScreen(
                                 color = c.quiet,
                             )
                         }
-                    }
 
-                    Spacer(Modifier.height(18.dp))
+                        Spacer(Modifier.height(18.dp))
 
-                    val lineCol = c.track
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .drawBehind {
-                                val x = 4.dp.toPx()
-                                drawLine(lineCol, Offset(x, 8.dp.toPx()), Offset(x, size.height - 8.dp.toPx()), strokeWidth = 1.5f)
-                            },
-                        verticalArrangement = Arrangement.spacedBy(13.dp),
-                    ) {
-                        ChainStepRow(c.quiet, selectedConn.process, "进程", mono = true)
-                        ChainStepRow(c.accent, DesktopFormat.formatRuleLabel(selectedConn.rule, selectedConn.rulePayload), "规则")
-                        val chainText = selectedConn.displayChains.reversed().joinToString(" → ").ifBlank { selectedConn.displayOutbound }
-                        ChainStepRow(if (selectedConn.isReject) c.red else c.success, chainText, "出站", accentText = !selectedConn.isDirect)
-                    }
-
-                    Spacer(Modifier.height(20.dp))
-
-                    Row(Modifier.fillMaxWidth()) {
-                        Column(Modifier.weight(1f)) {
-                            Text("↓ 下载", style = WispDesktopType.small, color = c.quiet)
-                            Spacer(Modifier.height(3.dp))
-                            Text(DesktopFormat.bytes(selectedConn.downloadBytes), style = WispDesktopType.heading, color = c.accent)
+                        val lineCol = c.track
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .drawBehind {
+                                    val x = 4.dp.toPx()
+                                    drawLine(lineCol, Offset(x, 8.dp.toPx()), Offset(x, size.height - 8.dp.toPx()), strokeWidth = 1.5f)
+                                },
+                            verticalArrangement = Arrangement.spacedBy(13.dp),
+                        ) {
+                            ChainStepRow(c.quiet, selectedConn.process, "进程", mono = true)
+                            ChainStepRow(c.accent, DesktopFormat.formatRuleLabel(selectedConn.rule, selectedConn.rulePayload), "规则")
+                            val chainText = selectedConn.displayChains.reversed().joinToString(" → ").ifBlank { selectedConn.displayOutbound }
+                            ChainStepRow(if (selectedConn.isReject) c.red else c.success, chainText, "出站", accentText = !selectedConn.isDirect)
                         }
-                        Column(Modifier.weight(1f)) {
-                            Text("↑ 上传", style = WispDesktopType.small, color = c.quiet)
-                            Spacer(Modifier.height(3.dp))
-                            Text(DesktopFormat.bytes(selectedConn.uploadBytes), style = WispDesktopType.heading, color = c.amber)
+
+                        Spacer(Modifier.height(20.dp))
+
+                        Row(Modifier.fillMaxWidth()) {
+                            Column(Modifier.weight(1f)) {
+                                Text("↓ 下载", style = WispDesktopType.small, color = c.quiet)
+                                Spacer(Modifier.height(3.dp))
+                                Text(DesktopFormat.bytes(selectedConn.downloadBytes), style = WispDesktopType.heading, color = c.accent)
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text("↑ 上传", style = WispDesktopType.small, color = c.quiet)
+                                Spacer(Modifier.height(3.dp))
+                                Text(DesktopFormat.bytes(selectedConn.uploadBytes), style = WispDesktopType.heading, color = c.amber)
+                            }
                         }
+
+                        Spacer(Modifier.height(16.dp))
+
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (selectedConn.destinationIp.isNotBlank()) {
+                                DetailRow("目标地址", selectedConn.destinationIp, mono = true)
+                            }
+                            if (selectedConn.rulePayload.isNotBlank()) {
+                                DetailRow("匹配条件", selectedConn.rulePayload, mono = true)
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
                     }
-
-                    Spacer(Modifier.height(16.dp))
-
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (selectedConn.destinationIp.isNotBlank()) {
-                            DetailRow("目标地址", selectedConn.destinationIp, mono = true)
-                        }
-                        if (selectedConn.rulePayload.isNotBlank()) {
-                            DetailRow("匹配条件", selectedConn.rulePayload, mono = true)
-                        }
-                    }
-
-                    Spacer(Modifier.weight(1f))
 
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         val validHost = LocalNetworkOptions.host(selectedConn.host) != null
-                        val cleanProc = selectedConn.process.trim()
-                        val validProc = cleanProc.isNotEmpty() && cleanProc != "未知进程" && !cleanProc.contains('/') && !cleanProc.contains('\\')
+                        val validProc = windowsProcessName(selectedConn.process) != null
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             DesktopButton(
                                 text = "域名直连",

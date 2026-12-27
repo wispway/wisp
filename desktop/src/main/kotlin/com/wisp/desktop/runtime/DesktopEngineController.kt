@@ -5,6 +5,7 @@ import com.wisp.core.compile.LocalNetworkOptions
 import com.wisp.core.model.GroupType
 import com.wisp.core.model.RuleTypes
 import com.wisp.core.policy.PersonalRule
+import com.wisp.core.policy.PolicyTargets
 import com.wisp.desktop.cloud.DesktopCloudService
 import com.wisp.desktop.data.DesktopAccountStore
 import com.wisp.desktop.data.DesktopHttp
@@ -18,6 +19,7 @@ import com.wisp.desktop.data.DesktopSettingsStore
 import com.wisp.desktop.data.EgressInfo
 import com.wisp.desktop.data.EnginePhase
 import com.wisp.desktop.data.TrafficSample
+import com.wisp.desktop.data.windowsProcessName
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -363,10 +365,8 @@ class DesktopEngineController(
     }
 
     fun addQuickProcessRule(processName: String, target: String): Deferred<Boolean> = saveAndReload {
-        val clean = processName.trim()
-        if (clean.isEmpty() || clean == "未知进程" || clean.contains('/') || clean.contains('\\')) {
-            return@saveAndReload false
-        }
+        val clean = windowsProcessName(processName) ?: return@saveAndReload false
+        if (!PolicyTargets.isGlobalAllowed(target)) return@saveAndReload false
         policyStore.update { cur ->
             val filtered = cur.global.appPolicies.filterKeys { !it.equals(clean, ignoreCase = true) }
             cur.copy(global = cur.global.copy(appPolicies = filtered + (clean to target)))

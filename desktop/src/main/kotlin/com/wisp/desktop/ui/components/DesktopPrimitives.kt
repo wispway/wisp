@@ -30,7 +30,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -47,6 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,6 +73,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
@@ -197,18 +199,9 @@ fun <T> SlidingSegmentedControl(
     val trackShape = RoundedCornerShape(11.dp)
     val thumbShape = RoundedCornerShape(8.5.dp)
 
-    val selectedIndex = items.indexOfFirst { it.first == selected }.coerceAtLeast(0)
-    val bounds = remember(items.size) { mutableStateMapOf<Int, Pair<Float, Pair<Int, Int>>>() }
+    val selectedIndex = items.indexOfFirst { it.first == selected }
+    val bounds = remember(items.size) { mutableStateMapOf<Int, Pair<Float, IntSize>>() }
     val target = bounds[selectedIndex]
-
-    val thumbX by animateFloatAsState(
-        targetValue = target?.first ?: 0f,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = 430f),
-    )
-    val thumbW by animateFloatAsState(
-        targetValue = (target?.second?.first ?: 0).toFloat(),
-        animationSpec = spring(dampingRatio = 0.80f, stiffness = 430f),
-    )
 
     Box(
         modifier = modifier
@@ -217,13 +210,23 @@ fun <T> SlidingSegmentedControl(
             .border(0.75.dp, c.surfaceBorder, trackShape)
             .padding(3.dp),
     ) {
-        // Real sliding glass thumb pill gliding smoothly underneath the labels
-        if (target != null && thumbW > 1f) {
-            val hDp = with(density) { target.second.second.toDp() }
-            val wDp = with(density) { thumbW.toDp() }
+        // Start at the first measured selection, not at an invented zero-width preset.
+        if (target != null && target.second.width > 0) {
+            val thumbX by animateFloatAsState(
+                targetValue = target.first,
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = 430f),
+            )
+            val thumbW by animateFloatAsState(
+                targetValue = target.second.width.toFloat(),
+                animationSpec = spring(dampingRatio = 0.80f, stiffness = 430f),
+            )
+            val hDp = with(density) { target.second.height.toDp() }
+            val wDp = with(density) { thumbW.coerceAtLeast(0f).toDp() }
             Box(
                 modifier = Modifier
-                    .offset { IntOffset(thumbX.roundToInt(), 0) }
+                    // positionInParent already includes the Row's RTL placement.
+                    .align(AbsoluteAlignment.TopLeft)
+                    .absoluteOffset { IntOffset(thumbX.roundToInt(), 0) }
                     .width(wDp)
                     .height(hDp)
                     .shadow(
@@ -268,7 +271,7 @@ fun <T> SlidingSegmentedControl(
                     modifier = Modifier
                         .then(if (fillWidth) Modifier.weight(1f) else Modifier)
                         .onGloballyPositioned { coords ->
-                            bounds[idx] = coords.positionInParent().x to (coords.size.width to coords.size.height)
+                            bounds[idx] = coords.positionInParent().x to coords.size
                         }
                         .pointerHoverIcon(PointerIcon.Hand)
                         .clickable(interactionSource = interaction, indication = null) { onSelect(value) }

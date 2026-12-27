@@ -3,6 +3,7 @@ package com.wisp.desktop.runtime
 import com.wisp.core.model.WispJson
 import com.wisp.desktop.data.DesktopHttp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import okhttp3.OkHttpClient
@@ -113,6 +114,7 @@ object DesktopUpdateChecker {
         if (normServer != null) {
             val fromServer = fetchFromServer(normServer, currentVersion)
             if (fromServer.isSuccess) return@withContext fromServer
+            ensureActive()
         }
         fetchFromGitHub(currentVersion)
     }

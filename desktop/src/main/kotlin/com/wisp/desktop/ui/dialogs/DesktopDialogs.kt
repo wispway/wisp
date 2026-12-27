@@ -90,6 +90,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.LocalNetworkOptions
+import com.wisp.core.compile.ProbeSpec
 import com.wisp.core.util.NetUtil
 import com.wisp.desktop.cloud.DesktopAuthConfig
 import com.wisp.desktop.cloud.DesktopCloudResult
@@ -887,8 +888,9 @@ fun SettingsDialog(
     graph: DesktopAppGraph,
     settings: DesktopSettings,
     runtime: DesktopRuntimeState,
-    availableUpdate: DesktopUpdateInfo? = null,
-    onUpdateResult: (DesktopUpdateInfo) -> Unit = {},
+    availableUpdate: DesktopUpdateInfo?,
+    checkingUpdate: Boolean,
+    onCheckUpdate: () -> Unit,
     visibilityScope: AnimatedVisibilityScope? = null,
     onDismiss: () -> Unit,
 ) {
@@ -907,8 +909,6 @@ fun SettingsDialog(
     var directDns by remember(settings.directDns) { mutableStateOf(settings.directDns) }
     var remoteDoh by remember(settings.remoteDoh) { mutableStateOf(settings.remoteDoh) }
     var binPath by remember(settings.singBoxPath) { mutableStateOf(settings.singBoxPath.orEmpty()) }
-    var checkingUpdate by remember { mutableStateOf(false) }
-    var updateInfo by remember(availableUpdate) { mutableStateOf(availableUpdate) }
 
     fun openExternalUrl(url: String) {
         runCatching {
@@ -1291,7 +1291,9 @@ fun SettingsDialog(
 
                                 SettingsGroupPanel(title = "终端代理命令") {
                                     val proxyCmd = remember(shellKind, settings.mixedPort) {
-                                        DesktopFormat.terminalProxyCommand(shellKind, settings.mixedPort)
+                                        settings.mixedPort.takeIf(LocalNetworkOptions::validPort)?.let {
+                                            DesktopFormat.terminalProxyCommand(shellKind, it)
+                                        }
                                     }
                                     Row(
                                         Modifier.fillMaxWidth(),
@@ -1305,16 +1307,22 @@ fun SettingsDialog(
                                         )
                                         DesktopButton(
                                             text = "复制命令",
+                                            enabled = proxyCmd != null,
                                             accentSoft = true,
                                             leading = { Icon(Icons.Outlined.ContentCopy, contentDescription = null, tint = c.accent, modifier = Modifier.size(13.5.dp)) },
                                             onClick = {
-                                                clipboard.setText(AnnotatedString(proxyCmd))
-                                                toast.success("已复制终端代理命令")
+                                                if (proxyCmd == null) return@DesktopButton
+                                                try {
+                                                    clipboard.setText(AnnotatedString(proxyCmd))
+                                                    toast.success("已复制终端代理命令")
+                                                } catch (_: IllegalStateException) {
+                                                    toast.warning("剪贴板暂不可用，请稍后重试")
+                                                }
                                             },
                                         )
                                     }
                                     Text(
-                                        text = proxyCmd,
+                                        text = proxyCmd ?: "本地端口无效，请先在网络设置中修改",
                                         style = WispDesktopType.mono.copy(fontSize = 11.5.sp),
                                         color = c.mid,
                                         maxLines = 2,
@@ -1370,7 +1378,8 @@ fun SettingsDialog(
                                         if (saving) return@DesktopButton
                                         val port = portText.toIntOrNull()
                                         if (port == null || !LocalNetworkOptions.validPort(port)) {
-                                            toast.warning("本地端口无效，请填写 1024–65535")
+                                            val reservedEnd = ProbeSpec.BASE_PORT + ProbeSpec.SLOT_COUNT - 1
+                                            toast.warning("请填写 1024–65535，避开保留端口 ${ProbeSpec.BASE_PORT}–$reservedEnd")
                                             return@DesktopButton
                                         }
                                         if ((directDns.isNotBlank() && !NetUtil.isValidDirectDns(directDns.trim())) ||
@@ -1430,32 +1439,18 @@ fun SettingsDialog(
                                         DesktopButton(
                                             text = when {
                                                 checkingUpdate -> "检查中…"
-                                                updateInfo?.isNewer == true -> "发现 v${updateInfo!!.versionName}"
+                                                availableUpdate != null -> "发现 v${availableUpdate.versionName}"
                                                 else -> "检查更新"
                                             },
-                                            primary = updateInfo?.isNewer == true,
-                                            accentSoft = updateInfo?.isNewer != true,
+                                            primary = availableUpdate != null,
+                                            accentSoft = availableUpdate == null,
                                             enabled = !checkingUpdate,
-                                            onClick = {
-                                                checkingUpdate = true
-                                                scope.launch {
-                                                    val res = DesktopUpdateChecker.checkLatest(graph.cloudService.effectiveBaseUrl())
-                                                    checkingUpdate = false
-                                                    res.onSuccess { info ->
-                                                        updateInfo = info
-                                                        onUpdateResult(info)
-                                                        if (info.isNewer) toast.info("发现新版本 v${info.versionName}")
-                                                        else toast.info("当前已是最新版本")
-                                                    }.onFailure {
-                                                        toast.warning("暂时无法连接更新服务")
-                                                    }
-                                                }
-                                            },
+                                            onClick = onCheckUpdate,
                                         )
                                     }
                                 }
 
-                                val found = updateInfo?.takeIf { it.isNewer }
+                                val found = availableUpdate
                                 AnimatedVisibility(visible = found != null) {
                                     if (found != null) {
                                         SettingsGroupPanel(title = "新版本 v${found.versionName}") {

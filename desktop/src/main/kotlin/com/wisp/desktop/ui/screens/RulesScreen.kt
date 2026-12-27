@@ -63,6 +63,7 @@ import com.wisp.core.policy.SERVICE_FOLLOW
 import com.wisp.desktop.data.DesktopProfileMeta
 import com.wisp.desktop.data.DesktopPolicyState
 import com.wisp.desktop.data.DesktopProfileState
+import com.wisp.desktop.data.windowsProcessName
 import com.wisp.desktop.runtime.DesktopAppGraph
 import com.wisp.desktop.ui.components.DesktopButton
 import com.wisp.desktop.ui.components.DesktopTextField
@@ -393,14 +394,14 @@ fun RulesScreen(
                             DesktopButton(
                                 text = "添加应用策略",
                                 primary = true,
-                                enabled = newProcess.trim().isNotEmpty(),
+                                enabled = windowsProcessName(newProcess) != null,
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = {
                                     val input = newProcess
-                                    val proc = input.trim()
-                                    val target = newProcTarget
-                                    save(onSaved = { if (newProcess == input) newProcess = "" }) { cur ->
-                                        cur.copy(global = cur.global.copy(appPolicies = cur.global.appPolicies + (proc to target)))
+                                    val result = graph.controller.addQuickProcessRule(input, newProcTarget)
+                                    scope.launch {
+                                        if (!result.await()) toast.error("保存规则失败")
+                                        else if (newProcess == input) newProcess = ""
                                     }
                                 },
                             )

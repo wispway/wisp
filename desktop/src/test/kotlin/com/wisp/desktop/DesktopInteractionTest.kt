@@ -20,8 +20,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerButton
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.platform.ClipboardManager
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.WindowScope
+import com.wisp.core.model.Targets
 import com.wisp.desktop.cloud.DesktopAuthConfig
 import com.wisp.desktop.data.DesktopProfileState
 import com.wisp.desktop.data.DesktopRuntimeState
@@ -29,18 +35,25 @@ import com.wisp.desktop.data.DesktopSettings
 import com.wisp.desktop.data.LiveConnection
 import com.wisp.desktop.data.DesktopPaths
 import com.wisp.desktop.runtime.DesktopAppGraph
+import com.wisp.desktop.runtime.DesktopUpdateInfo
 import com.wisp.desktop.ui.components.DesktopSmoothSparkline
 import com.wisp.desktop.ui.components.DesktopSpeedSparkTile
 import com.wisp.desktop.ui.components.DesktopToastController
 import com.wisp.desktop.ui.components.FluidSpeedStream
 import com.wisp.desktop.ui.components.LocalDesktopToast
+import com.wisp.desktop.ui.components.SlidingSegmentedControl
+import com.wisp.desktop.ui.components.ToastKind
 import com.wisp.desktop.ui.components.WispBloomSealButton
 import com.wisp.desktop.ui.dialogs.DesktopModalFrame
 import com.wisp.desktop.ui.dialogs.InvitePolicy
+import com.wisp.desktop.ui.dialogs.SettingsDialog
 import com.wisp.desktop.ui.dialogs.registrationPolicy
+import com.wisp.desktop.ui.screens.ActivityScreen
 import com.wisp.desktop.ui.screens.OverviewScreen
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.jetbrains.skia.Bitmap
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -246,6 +259,56 @@ class DesktopInteractionTest {
         }
     }
 
+    @Test fun updateChecksSurviveTrayRestoreAndDoNotPublishFromAnOldSource() {
+        val lifecycle = DesktopWindowLifecycle(initialVisible = false)
+        val toast = DesktopToastController()
+        val endpoint = mutableStateOf("first")
+        val pending = CompletableDeferred<Result<DesktopUpdateInfo>>()
+        val newer = DesktopUpdateInfo("3.0", "", "https://example.org", isNewer = true)
+        val calls = mutableListOf<String?>()
+        lateinit var updates: DesktopUpdates
+        val scene = ImageComposeScene(100, 100) {
+            updates = rememberDesktopUpdates(lifecycle, endpoint.value, toast) { source ->
+                calls.add(source)
+                when (calls.size) {
+                    1 -> pending.await()
+                    2 -> Result.success(newer)
+                    else -> Result.success(newer.copy(isNewer = false))
+                }
+            }
+        }
+        try {
+            var time = 0L
+            fun settle() = repeat(4) { scene.render(time).close(); time += 100_000_000L }
+            settle()
+            assertTrue(calls.isEmpty())
+            lifecycle.show()
+            settle()
+            assertTrue(updates.checking)
+            updates.refresh()
+            lifecycle.close(true, true)
+            settle()
+            lifecycle.show()
+            settle()
+            assertEquals(listOf("first"), calls)
+            endpoint.value = "second"
+            settle()
+            pending.complete(Result.success(newer.copy(versionName = "4.0")))
+            settle()
+            assertEquals(newer, updates.available)
+            assertTrue(toast.items.value.isEmpty())
+            updates.refresh()
+            updates.refresh()
+            settle()
+            assertEquals(listOf("first", "second", "second"), calls)
+            assertNull(updates.available)
+            assertFalse(updates.checking)
+            assertEquals("当前已是最新版本", toast.items.value.single().message)
+        } finally {
+            scene.close()
+        }
+    }
+
     @Test fun expandedProfilesLeaveFooterUsableOnShortWorkAreas() {
         assumeFalse(GraphicsEnvironment.isHeadless())
         val graph = DesktopAppGraph(DesktopPaths(tmp.root))
@@ -262,7 +325,7 @@ class DesktopInteractionTest {
                 val toast = DesktopToastController()
                 val scene = ImageComposeScene(1000, 540) {
                     CompositionLocalProvider(LocalDesktopToast provides toast) {
-                        scope.WispDesktopApp(graph, toast, lifecycle, false, {}, {}, {})
+                        scope.WispDesktopApp(graph, toast, lifecycle, false, {}, {}, {}, DesktopUpdates(null, false) {})
                     }
                 }
                 try {
@@ -283,6 +346,113 @@ class DesktopInteractionTest {
             }
         } finally {
             graph.shutdownBlocking()
+        }
+    }
+
+    @Test fun terminalCopyRejectsReservedPortsAndHandlesABusyWindowsClipboard() {
+        val graph = DesktopAppGraph(DesktopPaths(tmp.root))
+        runBlocking { graph.initialize() }
+        val toast = DesktopToastController()
+        val port = mutableStateOf(com.wisp.core.compile.ProbeSpec.BASE_PORT)
+        val writes = mutableListOf<String>()
+        val clipboard = object : ClipboardManager {
+            override fun getText(): AnnotatedString? = null
+            override fun setText(annotatedString: AnnotatedString) {
+                writes.add(annotatedString.text)
+                if (writes.size == 1) error("busy")
+            }
+        }
+        val scene = ImageComposeScene(676, 544) {
+            CompositionLocalProvider(LocalClipboardManager provides clipboard, LocalDesktopToast provides toast) {
+                SettingsDialog(graph, DesktopSettings(mixedPort = port.value), DesktopRuntimeState(), null, false, {}) {}
+            }
+        }
+        try {
+            var time = 0L
+            fun settle() = repeat(6) { scene.render(time).close(); time += 100_000_000L }
+            settle()
+            scene.click(80f, 115f) // 运行与常规
+            settle()
+            scene.click(590f, 400f) // 复制命令
+            assertTrue(writes.isEmpty())
+            port.value = 10808
+            settle()
+            scene.click(590f, 400f)
+            assertEquals(ToastKind.WARNING, toast.items.value.single().kind)
+            scene.click(590f, 400f)
+            assertEquals(ToastKind.SUCCESS, toast.items.value.last().kind)
+            assertEquals(2, writes.size)
+            assertTrue(writes.last().contains("127.0.0.1:10808"))
+        } finally {
+            scene.close()
+            graph.shutdownBlocking()
+        }
+    }
+
+    @Test fun shortInspectorKeepsProcessActionsUsableWithoutRetargetingAnActivePress() {
+        val graph = DesktopAppGraph(DesktopPaths(tmp.root))
+        runBlocking { graph.initialize() }
+        val connection = mutableStateOf(LiveConnection(
+            id = "1", process = "first.exe", host = "very-long-subdomain.example.test", port = "443",
+            network = "TCP", rule = "domain", rulePayload = "example.test", chains = listOf("direct"),
+            downloadBytes = 1, uploadBytes = 0, startEpochMs = 0, destinationIp = "192.0.2.1",
+        ))
+        val scene = ImageComposeScene(740, 380) {
+            ActivityScreen(graph, DesktopRuntimeState(connections = listOf(connection.value)))
+        }
+        try {
+            var time = 0L
+            fun settle() = repeat(5) { scene.render(time).close(); time += 100_000_000L }
+            settle()
+            val point = Offset(490f, 320f)
+            scene.sendPointerEvent(PointerEventType.Press, point, button = PointerButton.Primary)
+            connection.value = connection.value.copy(id = "2", process = "other.exe")
+            settle()
+            scene.sendPointerEvent(PointerEventType.Release, point, button = PointerButton.Primary)
+            connection.value = connection.value.copy(id = "3", process = "third.exe")
+            settle()
+            scene.click(point.x, point.y)
+            runBlocking {
+                withTimeout(5000) { graph.policyStore.state.first { "third.exe" in it.global.appPolicies } }
+            }
+            assertEquals(mapOf("third.exe" to Targets.DIRECT), graph.policyStore.current().global.appPolicies)
+        } finally {
+            scene.close()
+            graph.shutdownBlocking()
+        }
+    }
+
+    @Test fun segmentedThumbTracksPhysicalBoundsAndDoesNotInventASelection() {
+        val selected = mutableStateOf("group") // Synced service target not represented by a preset.
+        val scene = ImageComposeScene(300, 50) {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                Box {
+                    SlidingSegmentedControl(
+                        items = listOf("default" to "A", "proxy" to "B"), selected = selected.value,
+                        onSelect = { selected.value = it }, fillWidth = true,
+                    )
+                }
+            }
+        }
+        try {
+            var time = 0L
+            fun thumbPixels(): Pair<Boolean, Boolean> {
+                repeat(10) { scene.render(time).close(); time += 100_000_000L }
+                return scene.render(time).use { image ->
+                    Bitmap.makeFromImage(image).use { pixels ->
+                        (pixels.getColor(25, 15) == -1) to (pixels.getColor(275, 15) == -1)
+                    }
+                }
+            }
+            assertEquals(false to false, thumbPixels())
+            scene.click(275f, 15f)
+            assertEquals("default", selected.value)
+            assertEquals(false to true, thumbPixels())
+            scene.click(25f, 15f)
+            assertEquals(true to false, thumbPixels())
+            assertFalse(scene.hasInvalidations())
+        } finally {
+            scene.close()
         }
     }
 

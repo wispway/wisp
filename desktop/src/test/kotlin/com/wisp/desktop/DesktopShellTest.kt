@@ -504,10 +504,25 @@ class DesktopShellTest {
         assertTrue(ps.contains("\$env:HTTP_PROXY=\"http://127.0.0.1:7890\""))
         assertTrue(ps.contains("\$env:HTTPS_PROXY=\"http://127.0.0.1:7890\""))
         val cmd = com.wisp.desktop.ui.theme.DesktopFormat.terminalProxyCommand("cmd", 10808)
-        assertTrue(cmd.contains("set HTTP_PROXY=http://127.0.0.1:10808"))
-        assertTrue(cmd.contains("set HTTPS_PROXY=http://127.0.0.1:10808"))
+        assertEquals("set \"HTTP_PROXY=http://127.0.0.1:10808\" && set \"HTTPS_PROXY=http://127.0.0.1:10808\"", cmd)
         val bash = com.wisp.desktop.ui.theme.DesktopFormat.terminalProxyCommand("bash", 99999)
         assertTrue(bash.contains("all_proxy=socks5://127.0.0.1:65535"))
+    }
+
+    @Test fun cmdProxyValuesHaveNoTrailingWhitespace() {
+        org.junit.Assume.assumeTrue(Platform.isWindows())
+        val cmd = com.wisp.desktop.ui.theme.DesktopFormat.terminalProxyCommand("cmd", 10808)
+        val process = ProcessBuilder("cmd.exe", "/d", "/q").redirectErrorStream(true).start()
+        try {
+            process.outputStream.bufferedWriter().use {
+                it.write("$cmd\r\necho [%HTTP_PROXY%][%HTTPS_PROXY%]\r\nexit\r\n")
+            }
+            assertTrue(process.waitFor(5, TimeUnit.SECONDS))
+            val output = process.inputStream.bufferedReader().use { it.readText() }
+            assertTrue(output.contains("[http://127.0.0.1:10808][http://127.0.0.1:10808]"))
+        } finally {
+            process.destroyForcibly()
+        }
     }
 
     @Test fun toastControllerSupportsWarningTierAndDuration() {

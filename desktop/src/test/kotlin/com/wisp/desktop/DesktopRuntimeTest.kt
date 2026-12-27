@@ -354,6 +354,11 @@ class DesktopRuntimeTest {
         assertFalse(controller.addQuickProcessRule("未知进程", Targets.DIRECT).await())
         assertFalse(controller.addQuickProcessRule("C:\\Windows\\notepad.exe", Targets.DIRECT).await())
         assertTrue(controller.addQuickProcessRule("Code.exe", Targets.DIRECT).await())
+        for (invalid in listOf("..", "*.exe", "a:b", "foo\nbar.exe", "x".repeat(256))) {
+            assertFalse(controller.addQuickProcessRule(invalid, Targets.REJECT).await())
+        }
+        assertFalse(controller.addQuickProcessRule("Code.exe", "NODE:profile-only").await())
+        assertEquals(mapOf("Code.exe" to Targets.DIRECT), policies.current().global.appPolicies)
         assertTrue(controller.addQuickProcessRule("code.exe", com.wisp.core.policy.PolicyTargets.PROXY).await())
         val appPolicies = policies.current().global.appPolicies
         assertEquals(1, appPolicies.size)

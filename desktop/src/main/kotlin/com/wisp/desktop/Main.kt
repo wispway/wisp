@@ -62,10 +62,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -118,6 +120,7 @@ import com.wisp.desktop.ui.theme.DesktopFormat
 import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.WispDesktopTheme
 import com.wisp.desktop.ui.theme.WispDesktopType
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.awt.Dimension
@@ -224,6 +227,43 @@ internal class DesktopWindowLifecycle(initialVisible: Boolean = true) {
     }
 }
 
+internal class DesktopUpdates(
+    val available: DesktopUpdateInfo?,
+    val checking: Boolean,
+    val refresh: () -> Unit,
+)
+
+// The window is disposed when hidden to tray. Keep one check and result per
+// effective release source in the application, shared by the badge and About.
+@Composable
+internal fun rememberDesktopUpdates(
+    lifecycle: DesktopWindowLifecycle,
+    endpoint: String?,
+    toast: DesktopToastController,
+    fetch: suspend (String?) -> Result<DesktopUpdateInfo> = { DesktopUpdateChecker.checkLatest(it) },
+): DesktopUpdates {
+    var available by remember(endpoint) { mutableStateOf<DesktopUpdateInfo?>(null) }
+    var checking by remember(endpoint) { mutableStateOf(true) }
+    var request by remember(endpoint) { mutableIntStateOf(0) }
+    LaunchedEffect(endpoint, request) {
+        val manual = request != 0
+        if (!manual) snapshotFlow { lifecycle.visible }.first { it }
+        fetch(endpoint).onSuccess { info ->
+            available = info.takeIf { it.isNewer }
+            if (manual) toast.info(if (info.isNewer) "发现新版本 v${info.versionName}" else "当前已是最新版本")
+        }.onFailure {
+            if (manual) toast.warning("暂时无法连接更新服务")
+        }
+        checking = false
+    }
+    return DesktopUpdates(available, checking) {
+        if (!checking) {
+            checking = true
+            request++
+        }
+    }
+}
+
 internal fun workArea(bounds: Rectangle, insets: Insets) = Rectangle(
     bounds.x + insets.left,
     bounds.y + insets.top,
@@ -266,6 +306,8 @@ fun main(args: Array<String>) {
         val profileState by graph.profileStore.state.collectAsState()
         val runtime by graph.controller.state.collectAsState()
         val toastController = remember { DesktopToastController() }
+        val account by graph.accountStore.state.collectAsState()
+        val updates = rememberDesktopUpdates(lifecycle, graph.cloudService.effectiveBaseUrl(account), toastController)
 
         var trayPopoverAnchor by remember { mutableStateOf<TrayAnchor?>(null) }
         var trayPopoverClosedAt by remember { mutableStateOf<Long?>(null) }
@@ -380,6 +422,7 @@ fun main(args: Array<String>) {
                     WispDesktopApp(
                         graph = graph,
                         toastController = toastController,
+                        updates = updates,
                         lifecycle = lifecycle,
                         isMaximized = isMaximized,
                         onMinimize = { windowState.isMinimized = true },
@@ -491,6 +534,7 @@ internal fun WindowScope.WispDesktopApp(
     onMinimize: () -> Unit,
     onToggleMaximize: () -> Unit,
     onClose: () -> Unit,
+    updates: DesktopUpdates,
 ) {
     val settings by graph.settingsStore.state.collectAsState()
     val profileState by graph.profileStore.state.collectAsState()
@@ -502,19 +546,11 @@ internal fun WindowScope.WispDesktopApp(
     val activeTab = navigation.tab
     var showProfilesDialog by remember { mutableStateOf(false) }
     val accountDialog = remember { AccountDialogState() }
-    var availableUpdate by remember { mutableStateOf<DesktopUpdateInfo?>(null) }
     val profileProgress by graph.profileOperations.progress.collectAsState()
     val canSwitch = profileState.profiles.isNotEmpty() && profileProgress == null &&
         !showProfilesDialog && !accountDialog.visible && !lifecycle.settingsVisible
     var profileDropdownOpen by remember(activeTab, canSwitch) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-
-    LaunchedEffect(Unit) {
-        val found = DesktopUpdateChecker.checkLatest(graph.cloudService.effectiveBaseUrl()).getOrNull()
-        if (found?.isNewer == true) {
-            availableUpdate = found
-        }
-    }
 
     WispDesktopTheme(darkOverride = settings.darkTheme, accentKey = settings.accentTheme) {
         val c = LocalDesktopColors.current
@@ -787,7 +823,7 @@ internal fun WindowScope.WispDesktopApp(
                     val gearHover = remember { MutableInteractionSource() }
                     val gearHovered by gearHover.collectIsHoveredAsState()
                     val gearRot by animateFloatAsState(if (gearHovered) 30f else 0f, spring(0.7f, 380f))
-                    val updateReady = availableUpdate?.takeIf { it.isNewer }
+                    val updateReady = updates.available
 
                     AnimatedVisibility(
                         visible = gearHovered && updateReady != null,
@@ -1094,8 +1130,9 @@ internal fun WindowScope.WispDesktopApp(
                     graph = graph,
                     settings = settings,
                     runtime = runtime,
-                    availableUpdate = availableUpdate,
-                    onUpdateResult = { info -> if (info.isNewer) availableUpdate = info else availableUpdate = null },
+                    availableUpdate = updates.available,
+                    checkingUpdate = updates.checking,
+                    onCheckUpdate = updates.refresh,
                     visibilityScope = this,
                 ) { lifecycle.settingsVisible = false }
             }
