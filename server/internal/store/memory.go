@@ -23,6 +23,7 @@ type MemoryStore struct {
 	releases      []model.AppRelease
 	bundles       []model.PolicyBundle
 	auditLogs     []model.AuditLog
+	settings      *model.ServerSettings
 	nextSeq       int64
 }
 
@@ -581,6 +582,27 @@ func (m *MemoryStore) GetAdminStats(_ context.Context) (model.AdminStats, error)
 		}
 	}
 	return st, nil
+}
+
+func (m *MemoryStore) GetServerSettings(_ context.Context, defaultRequireInvite bool) (model.ServerSettings, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.settings == nil {
+		return model.ServerSettings{RequireInvite: defaultRequireInvite}, nil
+	}
+	return *m.settings, nil
+}
+
+func (m *MemoryStore) UpdateServerSettings(_ context.Context, requireInvite bool, now time.Time) (model.ServerSettings, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t := now.UTC()
+	next := model.ServerSettings{
+		RequireInvite: requireInvite,
+		UpdatedAt:     &t,
+	}
+	m.settings = &next
+	return next, nil
 }
 
 func (m *MemoryStore) AppendAuditLog(_ context.Context, entry model.AuditLog) error {

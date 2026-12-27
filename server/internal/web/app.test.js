@@ -267,11 +267,17 @@ test('latest release platform wins even when the independent policy feed fails',
 test('expired invites are not labelled revoked and notes render as literal text', async () => {
   const { $, requests, click } = await ready();
   click('invites');
-  requests.shift().reply(200, { invites: [
+  const [invReq, setReq] = requests.splice(0);
+  assert.match(invReq.path, /\/admin\/invites/);
+  assert.equal(setReq.path, '/admin/settings');
+  invReq.reply(200, { invites: [
     { code: 'A', expiresAt: '2000-01-01T00:00:00Z', note: '<b>note</b>' },
     { code: 'B', revoked: true },
   ] });
+  setReq.reply(200, { requireInvite: true });
   await tick();
+  assert.equal($('reg-require-invite').checked, true);
+  assert.equal($('reg-policy-tag').textContent, '仅邀请注册');
   click('expired');
   const rows = $('invites-tbody').children;
   assert.equal(rows.length, 1);
@@ -279,4 +285,32 @@ test('expired invites are not labelled revoked and notes render as literal text'
   click('revoked');
   assert.equal(rows.length, 1);
   assert.equal(rows[0].firstChild.textContent, 'B');
+});
+
+test('registration policy toggle patches /admin/settings and reverts on failure', async () => {
+  const { $, requests, click } = await ready();
+  click('invites');
+  const [invReq, setReq] = requests.splice(0);
+  invReq.reply(200, { invites: [] });
+  setReq.reply(200, { requireInvite: true });
+  await tick();
+
+  const toggle = $('reg-require-invite');
+  toggle.checked = false;
+  const openPatch = toggle.emit('change');
+  const req1 = requests.shift();
+  assert.equal(req1.method, 'PATCH');
+  assert.equal(req1.path, '/admin/settings');
+  assert.deepEqual(JSON.parse(req1.body), { requireInvite: false });
+  req1.reply(200, { requireInvite: false });
+  await openPatch;
+  assert.equal(toggle.checked, false);
+  assert.equal($('reg-policy-tag').textContent, '开放注册');
+
+  toggle.checked = true;
+  const failPatch = toggle.emit('change');
+  requests.shift().reply(500, { message: 'db error' });
+  await failPatch;
+  assert.equal(toggle.checked, false);
+  assert.equal($('reg-policy-tag').textContent, '开放注册');
 });

@@ -74,11 +74,11 @@ import com.wisp.desktop.ui.theme.WispDesktopType
 
 internal fun proxyGroupTabs(groups: List<Group>, nodes: Set<String>): List<Pair<String, String>> =
     if (groups.isEmpty()) {
-        listOf("__all__" to "全部节点 · ${nodes.size}")
+        listOf("__all__" to "全部节点 ${nodes.size}")
     } else {
         groups.map { group ->
             val count = group.members.count { it in nodes }
-            group.id to if (count > 0) "${group.name} · $count" else group.name
+            group.id to if (count > 0) "${group.name} $count" else group.name
         }
     }
 
@@ -87,6 +87,7 @@ fun ProxiesScreen(
     graph: DesktopAppGraph,
     profileState: DesktopProfileState,
     runtime: DesktopRuntimeState,
+    initialGroupId: String? = null,
     onOpenImportProfile: () -> Unit,
 ) {
     val c = LocalDesktopColors.current
@@ -106,8 +107,13 @@ fun ProxiesScreen(
 
     val config = activeProfile.config
     val groups = config.groups
-    var activeGroupId by remember(activeProfile.meta.id, groups, config.defaultProxy) {
-        mutableStateOf(groups.firstOrNull { it.id == config.defaultProxy }?.id ?: groups.firstOrNull()?.id ?: "__all__")
+    var activeGroupId by remember(activeProfile.meta.id, groups, config.defaultProxy, initialGroupId) {
+        mutableStateOf(
+            groups.firstOrNull { it.id == initialGroupId }?.id
+                ?: groups.firstOrNull { it.id == config.defaultProxy }?.id
+                ?: groups.firstOrNull()?.id
+                ?: "__all__",
+        )
     }
     var search by remember { mutableStateOf("") }
     var sortByLatency by remember { mutableStateOf(false) }
@@ -295,8 +301,8 @@ fun ProxiesScreen(
                         }
                         val delayColor = when {
                             delayMs == null || delayMs < 0 -> c.quiet
-                            delayMs < 120 -> c.success
-                            delayMs < 260 -> c.amber
+                            delayMs < 180 -> c.success
+                            delayMs < 420 -> c.amber
                             else -> c.red
                         }
                         InspectorKv("当前延迟", delayLabel, valueColor = delayColor)
@@ -423,8 +429,8 @@ private fun NodeTileClean(
                 delayMs == null -> "—" to c.quiet
                 delayMs < 0 -> "超时" to c.quiet
                 else -> "$delayMs ms" to when {
-                    delayMs < 120 -> c.success
-                    delayMs < 260 -> c.amber
+                    delayMs < 180 -> c.success
+                    delayMs < 420 -> c.amber
                     else -> c.red
                 }
             }

@@ -401,6 +401,32 @@ class DesktopCoreAndSyncTest {
     }
 
     @Test
+    fun fetchAuthConfigReflectsServerInvitePolicyDynamically() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-auth-cfg").toFile()
+        var requireInvite = true
+        val server = LoopbackServer { method, path, _, _ ->
+            if (method == "GET" && path == "/v1/auth/config") {
+                200 to """{"requireInvite":$requireInvite}"""
+            } else {
+                404 to "{}"
+            }
+        }
+        try {
+            val paths = DesktopPaths(dir)
+            val acc = DesktopAccountStore(paths).apply { initialize() }
+            val pol = DesktopPolicyStore(paths).apply { initialize() }
+            assertTrue(acc.setCustomServerUrl(server.baseUrl))
+            val svc = DesktopCloudService(acc, pol)
+            assertEquals(true, svc.fetchAuthConfig()?.requireInvite)
+            requireInvite = false
+            assertEquals(false, svc.fetchAuthConfig()?.requireInvite)
+        } finally {
+            server.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun profileRefreshAndDeleteRequireIndexCommitAndCannotResurrectDeletedProfiles() = runBlocking {
         val dir = Files.createTempDirectory("wisp-index").toFile()
         try {

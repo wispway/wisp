@@ -14,6 +14,7 @@ import com.wisp.desktop.runtime.DesktopAppGraph
 import com.wisp.desktop.ui.components.DesktopSmoothSparkline
 import com.wisp.desktop.ui.components.DesktopSpeedSparkTile
 import com.wisp.desktop.ui.components.DesktopToastController
+import com.wisp.desktop.ui.components.FluidSpeedStream
 import com.wisp.desktop.ui.components.LocalDesktopToast
 import com.wisp.desktop.ui.components.WispBloomSealButton
 import kotlinx.coroutines.CompletableDeferred
@@ -67,6 +68,22 @@ class DesktopInteractionTest {
         val history = mutableStateOf(emptyList<Long>())
         val scene = ImageComposeScene(166, 128) {
             DesktopSpeedSparkTile("↑ 上传", "0", "B/s", "累计 0 B", history.value, Color.Blue, history.value.isEmpty())
+        }
+        try {
+            repeat(3) { scene.render(it * 100_000_000L).close() }
+            assertTrue(scene.hasInvalidations())
+            history.value = listOf(0L)
+            repeat(8) { scene.render((it + 1) * 500_000_000L).close() }
+            assertFalse(scene.hasInvalidations())
+        } finally {
+            scene.close()
+        }
+    }
+
+    @Test fun fluidSpeedStreamStopsShimmerAfterFirstSample() {
+        val history = mutableStateOf(emptyList<Long>())
+        val scene = ImageComposeScene(220, 124) {
+            FluidSpeedStream("↓ 下载", "0", "B/s", "累计 0 B", history.value, Color.Blue, history.value.isEmpty())
         }
         try {
             repeat(3) { scene.render(it * 100_000_000L).close() }

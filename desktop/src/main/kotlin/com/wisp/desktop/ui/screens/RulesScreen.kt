@@ -88,9 +88,9 @@ fun RulesScreen(
     ) {
         SlidingSegmentedControl(
             items = listOf(
-                0 to "个人规则 · ${policy.global.personalRules.size}",
-                1 to "常用服务 · ${policy.servicePolicies.count { it.value.isActive }}",
-                2 to "Windows 应用 · ${policy.global.appPolicies.size}",
+                0 to "个人规则 ${policy.global.personalRules.size}",
+                1 to "常用服务 ${policy.servicePolicies.count { it.value.isActive }}",
+                2 to "Windows 应用 ${policy.global.appPolicies.size}",
                 3 to "广告拦截",
             ),
             selected = tab,

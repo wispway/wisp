@@ -249,7 +249,6 @@ fun main() {
         val trayController = remember {
             WindowsTrayController(
                 iconImage = trayIconImage,
-                trayStyleProvider = { graph.settingsStore.current().trayStyle },
                 onShowMainWindow = showMain,
                 onToggleTrayUi = { anchor ->
                     val now = System.nanoTime()
@@ -433,6 +432,7 @@ internal fun WindowScope.WispDesktopApp(
     val runtime by graph.controller.state.collectAsState()
 
     var activeTab by remember { mutableStateOf(DesktopTab.OVERVIEW) }
+    var targetProxyGroupId by remember { mutableStateOf<String?>(null) }
     var showProfilesDialog by remember { mutableStateOf(false) }
     var showAccountDialog by remember { mutableStateOf(false) }
     val profileProgress by graph.profileOperations.progress.collectAsState()
@@ -920,7 +920,10 @@ internal fun WindowScope.WispDesktopApp(
                                 settings = settings,
                                 profileState = profileState,
                                 runtime = runtime,
-                                onOpenProxies = { activeTab = DesktopTab.PROXIES },
+                                onOpenProxies = { groupId ->
+                                    targetProxyGroupId = groupId
+                                    activeTab = DesktopTab.PROXIES
+                                },
                                 onOpenActivity = { activeTab = DesktopTab.ACTIVITY },
                                 onOpenImportProfile = { showProfilesDialog = true },
                             )
@@ -928,6 +931,7 @@ internal fun WindowScope.WispDesktopApp(
                                 graph = graph,
                                 profileState = profileState,
                                 runtime = runtime,
+                                initialGroupId = targetProxyGroupId,
                                 onOpenImportProfile = { showProfilesDialog = true },
                             )
                             DesktopTab.RULES -> RulesScreen(
@@ -943,16 +947,28 @@ internal fun WindowScope.WispDesktopApp(
                 }
             }
 
-            if (showProfilesDialog) {
-                ProfilesDialog(graph, profileState) { showProfilesDialog = false }
+            AnimatedVisibility(
+                visible = showProfilesDialog,
+                enter = fadeIn(tween(180, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(140)),
+            ) {
+                ProfilesDialog(graph, profileState, visibilityScope = this) { showProfilesDialog = false }
             }
-            if (showAccountDialog) {
+            AnimatedVisibility(
+                visible = showAccountDialog,
+                enter = fadeIn(tween(180, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(140)),
+            ) {
                 key(accountState.sessionEpoch) {
-                    AccountCloudDialog(graph, accountState, scope) { showAccountDialog = false }
+                    AccountCloudDialog(graph, accountState, scope, visibilityScope = this) { showAccountDialog = false }
                 }
             }
-            if (lifecycle.settingsVisible) {
-                SettingsDialog(graph, settings, runtime) { lifecycle.settingsVisible = false }
+            AnimatedVisibility(
+                visible = lifecycle.settingsVisible,
+                enter = fadeIn(tween(180, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(140)),
+            ) {
+                SettingsDialog(graph, settings, runtime, visibilityScope = this) { lifecycle.settingsVisible = false }
             }
 
             DesktopToastHost(

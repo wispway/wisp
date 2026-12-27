@@ -143,3 +143,55 @@ func TestWebAdminInputBounds(t *testing.T) {
 		t.Fatalf("version code outside PostgreSQL INTEGER range: %d", code)
 	}
 }
+
+func TestDynamicRegistrationPolicyEndToEnd(t *testing.T) {
+	h := newHarness(t, true)
+	token := h.loginAdmin()
+
+	// Public config starts with invite required (from cfg default)
+	code, cfgResp := h.doJSON("GET", "/v1/auth/config", "", nil)
+	if code != http.StatusOK || cfgResp["requireInvite"] != true {
+		t.Fatalf("expected requireInvite=true initially, got %d %v", code, cfgResp)
+	}
+
+	// Register without invite fails while requireInvite=true
+	regBody := map[string]any{
+		"username": "alice",
+		"email":    "alice@example.com",
+		"password": "Password123!",
+	}
+	if code, _ := h.doJSON("POST", "/v1/auth/register", "", regBody); code != http.StatusForbidden {
+		t.Fatalf("expected 403 when invite required, got %d", code)
+	}
+
+	// Admin switches to open registration
+	code, patched := h.doJSON("PATCH", "/admin/settings", token, map[string]any{"requireInvite": false})
+	if code != http.StatusOK || patched["requireInvite"] != false {
+		t.Fatalf("expected requireInvite=false after patch, got %d %v", code, patched)
+	}
+
+	// Public config immediately reflects open registration
+	code, cfgResp = h.doJSON("GET", "/v1/auth/config", "", nil)
+	if code != http.StatusOK || cfgResp["requireInvite"] != false {
+		t.Fatalf("expected public requireInvite=false, got %d %v", code, cfgResp)
+	}
+
+	// Registration now succeeds without invite code
+	if code, resp := h.doJSON("POST", "/v1/auth/register", "", regBody); code != http.StatusCreated {
+		t.Fatalf("expected 201 after opening registration, got %d %v", code, resp)
+	}
+
+	// Admin switches back to invite-only; subsequent open registration is rejected
+	code, patched = h.doJSON("PATCH", "/admin/settings", token, map[string]any{"requireInvite": true})
+	if code != http.StatusOK || patched["requireInvite"] != true {
+		t.Fatalf("expected requireInvite=true after re-enabling, got %d %v", code, patched)
+	}
+	regBody2 := map[string]any{
+		"username": "bob_user",
+		"email":    "bob@example.com",
+		"password": "Password123!",
+	}
+	if code, _ := h.doJSON("POST", "/v1/auth/register", "", regBody2); code != http.StatusForbidden {
+		t.Fatalf("expected 403 after re-enabling invite requirement, got %d", code)
+	}
+}

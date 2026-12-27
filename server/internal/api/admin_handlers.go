@@ -46,6 +46,10 @@ type createPolicyBundleRequest struct {
 	Published   *bool  `json:"published"`
 }
 
+type patchServerSettingsRequest struct {
+	RequireInvite *bool `json:"requireInvite"`
+}
+
 func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 	stats, err := s.store.GetAdminStats(r.Context())
 	if err != nil {
@@ -54,6 +58,40 @@ func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, stats)
+}
+
+func (s *Server) handleAdminGetSettings(w http.ResponseWriter, r *http.Request) {
+	settings, err := s.store.GetServerSettings(r.Context(), s.cfg.RequireInvite)
+	if err != nil {
+		s.logger.Error("admin get settings failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "加载系统设置失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, settings)
+}
+
+func (s *Server) handleAdminPatchSettings(w http.ResponseWriter, r *http.Request) {
+	auth, _ := middleware.AuthFromContext(r.Context())
+	var req patchServerSettingsRequest
+	if err := decodeJSON(w, r, defaultJSONBodyLimit, &req); err != nil {
+		handleDecodeErr(w, err)
+		return
+	}
+	if req.RequireInvite == nil {
+		writeError(w, http.StatusBadRequest, "缺少注册策略参数")
+		return
+	}
+	updated, err := s.store.UpdateServerSettings(r.Context(), *req.RequireInvite, s.nowFn().UTC())
+	if err != nil {
+		s.logger.Error("admin update settings failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "更新系统设置失败")
+		return
+	}
+	actorID := auth.User.ID
+	s.recordAudit(r, &actorID, auth.User.Role, "admin.settings.update", "settings", "registration", map[string]any{
+		"requireInvite": updated.RequireInvite,
+	})
+	writeJSON(w, http.StatusOK, updated)
 }
 
 func (s *Server) handleAdminListInvites(w http.ResponseWriter, r *http.Request) {

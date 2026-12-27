@@ -59,6 +59,7 @@ import com.wisp.desktop.ui.components.LocalDesktopToast
 import com.wisp.desktop.ui.components.SlidingSegmentedControl
 import com.wisp.desktop.ui.components.SoftSurface
 import com.wisp.desktop.ui.components.TextActionLink
+import com.wisp.desktop.ui.components.WindowsAppBadge
 import com.wisp.desktop.ui.theme.DesktopFormat
 import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.WispDesktopType
@@ -124,8 +125,8 @@ fun ActivityScreen(
         ) {
             SlidingSegmentedControl(
                 items = listOf(
-                    0 to "实时连接 · ${runtime.connections.size}",
-                    1 to "历史记录 · ${runtime.recentHistory.size}",
+                    0 to "实时连接 ${runtime.connections.size}",
+                    1 to "历史记录 ${runtime.recentHistory.size}",
                     2 to "内核日志",
                 ),
                 selected = tab,
@@ -189,7 +190,7 @@ fun ActivityScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text("进程", style = WispDesktopType.small, color = c.quiet, modifier = Modifier.width(104.dp))
+                    Text("进程", style = WispDesktopType.small, color = c.quiet, modifier = Modifier.width(126.dp))
                     Text("目标主机", style = WispDesktopType.small, color = c.quiet, modifier = Modifier.weight(1.4f))
                     Text("命中规则", style = WispDesktopType.small, color = c.quiet, modifier = Modifier.width(86.dp))
                     Text("出站", style = WispDesktopType.small, color = c.quiet, modifier = Modifier.width(96.dp))
@@ -252,11 +253,21 @@ fun ActivityScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "${selectedConn.network} · ${DesktopFormat.shortDuration(nowMs - selectedConn.startEpochMs)}",
-                            style = WispDesktopType.mono,
-                            color = c.quiet,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            WindowsAppBadge(
+                                processName = selectedConn.process,
+                                processPath = selectedConn.processPath,
+                                size = 18.dp,
+                            )
+                            Text(
+                                text = "${selectedConn.network}  ${DesktopFormat.shortDuration(nowMs - selectedConn.startEpochMs)}",
+                                style = WispDesktopType.mono,
+                                color = c.quiet,
+                            )
+                        }
                     }
 
                     Spacer(Modifier.height(18.dp))
@@ -357,14 +368,25 @@ private fun ConnectionRowClean(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(
-            text = conn.process,
-            style = WispDesktopType.monoStrong,
-            color = c.ink,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.width(104.dp),
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.width(126.dp),
+        ) {
+            WindowsAppBadge(
+                processName = conn.process,
+                processPath = conn.processPath,
+                size = 20.dp,
+            )
+            Text(
+                text = conn.process,
+                style = WispDesktopType.monoStrong,
+                color = c.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
         Column(Modifier.weight(1.4f)) {
             Text(
                 text = if (conn.port.isNotBlank()) "${conn.host}:${conn.port}" else conn.host,

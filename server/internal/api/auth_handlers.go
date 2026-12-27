@@ -54,6 +54,18 @@ type authResponse struct {
 	Devices      []model.Device `json:"devices,omitempty"`
 }
 
+func (s *Server) handleAuthConfig(w http.ResponseWriter, r *http.Request) {
+	settings, err := s.store.GetServerSettings(r.Context(), s.cfg.RequireInvite)
+	if err != nil {
+		s.logger.Error("load auth config failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "无法读取注册策略")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{
+		"requireInvite": settings.RequireInvite,
+	})
+}
+
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	var req registerRequest
 	if err := decodeJSON(w, r, defaultJSONBodyLimit, &req); err != nil {
@@ -76,8 +88,15 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	settings, err := s.store.GetServerSettings(r.Context(), s.cfg.RequireInvite)
+	if err != nil {
+		s.logger.Error("load registration settings failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "无法读取注册策略，请稍后重试")
+		return
+	}
+
 	inviteCode := strings.ToUpper(strings.TrimSpace(req.InviteCode))
-	if s.cfg.RequireInvite && inviteCode == "" {
+	if settings.RequireInvite && inviteCode == "" {
 		writeError(w, http.StatusForbidden, "当前服务器仅支持邀请码注册，请输入邀请码")
 		return
 	}
@@ -147,7 +166,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	created, err := s.store.RegisterUser(r.Context(), store.RegisterUserParams{
 		User:          user,
 		InviteCode:    inviteCode,
-		RequireInvite: s.cfg.RequireInvite,
+		RequireInvite: settings.RequireInvite,
 		InitialDevice: device,
 		RefreshToken:  rt,
 		Now:           now,

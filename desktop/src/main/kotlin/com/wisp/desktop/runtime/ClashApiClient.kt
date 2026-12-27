@@ -149,7 +149,8 @@ class ClashApiClient(
                 val parsed = json.decodeFromString(ClashConnectionsResp.serializer(), text)
                 val labels = mutableMapOf<String, String>()
                 val items = parsed.connections.map { c ->
-                    val procName = sequenceOf(c.metadata.process, c.metadata.processPath)
+                    val rawPath = c.metadata.processPath.orEmpty().trim()
+                    val procName = sequenceOf(c.metadata.process, rawPath)
                         .map { it.orEmpty().trim().substringAfterLast('\\').substringAfterLast('/') }
                         .firstOrNull { it.isNotBlank() } ?: "未知进程"
                     val host = c.metadata.host.ifBlank { c.metadata.destinationIP }
@@ -157,6 +158,7 @@ class ClashApiClient(
                     LiveConnection(
                         id = c.id,
                         process = procName,
+                        processPath = rawPath,
                         host = host,
                         port = c.metadata.destinationPort,
                         network = c.metadata.network.uppercase().ifBlank { "TCP" },

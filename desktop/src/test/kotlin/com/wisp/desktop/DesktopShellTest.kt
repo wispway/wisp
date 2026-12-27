@@ -76,8 +76,8 @@ class DesktopShellTest {
         val groups = (1..8).map { Group("g$it", "Group $it", members = listOf("n", "nested")) }
         val tabs = proxyGroupTabs(groups, setOf("n"))
         assertEquals(groups.map { it.id }, tabs.map { it.first })
-        assertEquals("Group 8 · 1", tabs.last().second)
-        assertEquals("全部节点 · 1", proxyGroupTabs(emptyList(), setOf("n")).single().second)
+        assertEquals("Group 8 1", tabs.last().second)
+        assertEquals("全部节点 1", proxyGroupTabs(emptyList(), setOf("n")).single().second)
     }
 
     @Test fun directOnlyTrafficIsNotAnEmptySampleAndLargeCountersDoNotOverflow() {
@@ -281,5 +281,37 @@ class DesktopShellTest {
         val icon64 = loadWispIcon("icons/wisp-64.png")
         assertEquals(256, icon256.width)
         assertEquals(64, icon64.width)
+    }
+
+    @Test fun trayLeftClickShowsMainWindowAndOnlyRightClickOpensTrayUi() {
+        org.junit.Assume.assumeFalse(GraphicsEnvironment.isHeadless())
+        var mainShown = 0
+        var trayToggled = 0
+        val controller = com.wisp.desktop.ui.WindowsTrayController(
+            iconImage = loadWispIcon("icons/wisp-64.png"),
+            onShowMainWindow = { mainShown++ },
+            onToggleTrayUi = { trayToggled++ },
+        )
+        val dummyComp = java.awt.Button()
+        val leftClick = java.awt.event.MouseEvent(
+            dummyComp, java.awt.event.MouseEvent.MOUSE_CLICKED, 0L, 0, 100, 100, 1, false, java.awt.event.MouseEvent.BUTTON1,
+        )
+        val rightRelease = java.awt.event.MouseEvent(
+            dummyComp, java.awt.event.MouseEvent.MOUSE_RELEASED, 0L, 0, 100, 100, 1, true, java.awt.event.MouseEvent.BUTTON3,
+        )
+        controller.dispatchMouseClick(leftClick)
+        assertEquals(1, mainShown)
+        assertEquals(0, trayToggled)
+        controller.dispatchMouseRelease(rightRelease)
+        assertEquals(1, mainShown)
+        assertEquals(1, trayToggled)
+    }
+
+    @Test fun appIconCacheFiltersUnsafePathsAndBuildsCleanMonograms() {
+        assertTrue(com.wisp.desktop.ui.components.WindowsAppIconCache.isSafeLocalExecutablePath("C:\\Program Files\\Chrome\\chrome.exe"))
+        assertFalse(com.wisp.desktop.ui.components.WindowsAppIconCache.isSafeLocalExecutablePath("\\\\fileserver\\share\\app.exe"))
+        assertFalse(com.wisp.desktop.ui.components.WindowsAppIconCache.isSafeLocalExecutablePath("C:\\temp\\notes.txt"))
+        assertEquals("C", com.wisp.desktop.ui.components.WindowsAppIconCache.monogramFor("chrome.exe"))
+        assertEquals("王", com.wisp.desktop.ui.components.WindowsAppIconCache.monogramFor("王者万象棋.exe"))
     }
 }

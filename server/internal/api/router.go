@@ -107,6 +107,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /readyz", s.handleReadyz)
 
 	// Authentication (public, strictly rate-limited)
+	mux.Handle("GET /v1/auth/config", rateGeneral(s.handleAuthConfig))
 	mux.Handle("POST /v1/auth/register", rateAuth("auth_register", s.handleRegister))
 	mux.Handle("POST /v1/auth/login", rateAuth("auth_login", s.handleLogin))
 	mux.Handle("POST /v1/auth/refresh", rateAuth("auth_refresh", s.handleRefresh))
@@ -130,6 +131,8 @@ func (s *Server) Handler() http.Handler {
 
 	// Admin Control Plane
 	mux.Handle("GET /admin/stats", adminOnly(s.handleAdminStats))
+	mux.Handle("GET /admin/settings", adminOnly(s.handleAdminGetSettings))
+	mux.Handle("PATCH /admin/settings", adminOnly(s.handleAdminPatchSettings))
 	mux.Handle("GET /admin/invites", adminOnly(s.handleAdminListInvites))
 	mux.Handle("POST /admin/invites", adminOnly(s.handleAdminCreateInvites))
 	mux.Handle("DELETE /admin/invites/{code}", adminOnly(s.handleAdminRevokeInvite))

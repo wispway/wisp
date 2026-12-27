@@ -155,6 +155,11 @@ type AdminStats struct {
 	SyncedAccounts    int `json:"syncedAccounts"`
 }
 
+type ServerSettings struct {
+	RequireInvite bool       `json:"requireInvite"`
+	UpdatedAt     *time.Time `json:"updatedAt,omitempty"`
+}
+
 // NormalizeEmail validates and canonicalizes an email address.
 func NormalizeEmail(raw string) (string, error) {
 	trimmed := strings.ToLower(strings.TrimSpace(raw))

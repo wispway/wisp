@@ -26,6 +26,7 @@
     "admin.device.revoke": "强制下线设备",
     "admin.release.upsert": "发布客户端版本",
     "admin.policy_data.create": "发布策略数据包",
+    "admin.settings.update": "更新注册策略",
   };
 
   const $ = (id) => document.getElementById(id);
@@ -39,6 +40,7 @@
       tab: "overview",
       invites: [],
       inviteFilter: "all",
+      requireInvite: null,
       users: [],
       selectedUserId: null,
       releases: [],
@@ -406,12 +408,36 @@
     }
   }
 
-  // ---- Invites ----
+  // ---- Invites & Registration Policy ----
   function loadInvites() {
-    return latest("invites", () => apiFetch("/admin/invites?limit=200"), (resp) => {
-      state.invites = resp.invites || [];
-      renderInvites();
-    });
+    return Promise.all([
+      latest("invites", () => apiFetch("/admin/invites?limit=200"), (resp) => {
+        state.invites = resp.invites || [];
+        renderInvites();
+      }),
+      latest("settings", () => apiFetch("/admin/settings"), (resp) => {
+        state.requireInvite = Boolean(resp.requireInvite);
+        renderRegistrationPolicy();
+      }),
+    ]);
+  }
+
+  function renderRegistrationPolicy() {
+    const toggle = $("reg-require-invite");
+    const tag = $("reg-policy-tag");
+    const desc = $("reg-policy-desc");
+    if (state.requireInvite === null) {
+      tag.className = "tag";
+      tag.textContent = "读取中";
+      return;
+    }
+    const req = Boolean(state.requireInvite);
+    toggle.checked = req;
+    tag.className = "tag " + (req ? "accent" : "ok");
+    tag.textContent = req ? "仅邀请注册" : "开放注册";
+    desc.textContent = req
+      ? "新用户注册必须填写有效邀请码"
+      : "已开放注册，客户端邀请码自动变为选填";
   }
 
   function renderInvites() {
@@ -876,6 +902,34 @@
     });
     document.querySelectorAll("[data-jump]").forEach((btn) => {
       btn.addEventListener("click", () => switchTab(btn.dataset.jump));
+    });
+
+    // Registration policy toggle
+    $("reg-require-invite").addEventListener("change", async (e) => {
+      const toggle = e.currentTarget;
+      const next = Boolean(toggle.checked);
+      const prev = state.requireInvite;
+      if (toggle.disabled) return;
+      toggle.disabled = true;
+      try {
+        const resp = await apiFetch("/admin/settings", {
+          method: "PATCH",
+          body: JSON.stringify({ requireInvite: next }),
+        });
+        state.requireInvite = Boolean(resp.requireInvite);
+        renderRegistrationPolicy();
+        showToast(state.requireInvite ? "已开启强制邀请码注册" : "已开放注册（邀请码选填）", "success");
+      } catch (err) {
+        if (prev !== null) {
+          state.requireInvite = prev;
+          renderRegistrationPolicy();
+        } else {
+          toggle.checked = !next;
+        }
+        reportError(err);
+      } finally {
+        toggle.disabled = false;
+      }
     });
 
     // Invites filter & form

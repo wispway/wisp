@@ -172,35 +172,51 @@
                 </div>
               </article>
 
-              <article class="surface side-panel">
-                <h3>生成邀请码</h3>
-                <form id="invite-create-form" class="form-stack">
-                  <label class="field">
-                    <span>生成数量（1–50）</span>
-                    <input id="inv-count" type="number" min="1" max="50" value="5" required />
-                  </label>
-                  <label class="field">
-                    <span>单码最大使用次数</span>
-                    <input id="inv-max-uses" type="number" min="1" max="10000" value="1" required />
-                  </label>
-                  <label class="field">
-                    <span>有效期（小时，留空为永不过期）</span>
-                    <input id="inv-expires" type="number" min="1" max="43800" placeholder="例如 168（7天）" />
-                  </label>
-                  <label class="field">
-                    <span>备注（选填）</span>
-                    <input id="inv-note" type="text" maxlength="200" placeholder="例如 内测批次" />
-                  </label>
-                  <button id="inv-submit" type="submit" class="btn btn-primary btn-full">立即生成</button>
-                </form>
-                <div id="inv-created-box" class="created-box hidden">
+              <div class="stack-col">
+                <article class="surface side-panel">
                   <div class="section-head">
-                    <span class="small muted">新生成的邀请码</span>
-                    <button id="btn-copy-new-invites" type="button" class="link-btn">全部复制</button>
+                    <h3>注册策略</h3>
+                    <span id="reg-policy-tag" class="tag">读取中</span>
                   </div>
-                  <pre id="inv-created-codes" class="mono code-block"></pre>
-                </div>
-              </article>
+                  <label class="switch-row">
+                    <span>
+                      <strong>强制邀请码注册</strong>
+                      <small id="reg-policy-desc" class="muted">关闭后允许公开注册，客户端邀请码变为选填</small>
+                    </span>
+                    <input id="reg-require-invite" type="checkbox" class="switch-input" />
+                  </label>
+                </article>
+
+                <article class="surface side-panel">
+                  <h3>生成邀请码</h3>
+                  <form id="invite-create-form" class="form-stack">
+                    <label class="field">
+                      <span>生成数量（1–50）</span>
+                      <input id="inv-count" type="number" min="1" max="50" value="5" required />
+                    </label>
+                    <label class="field">
+                      <span>单码最大使用次数</span>
+                      <input id="inv-max-uses" type="number" min="1" max="10000" value="1" required />
+                    </label>
+                    <label class="field">
+                      <span>有效期（小时，留空为永不过期）</span>
+                      <input id="inv-expires" type="number" min="1" max="43800" placeholder="例如 168（7天）" />
+                    </label>
+                    <label class="field">
+                      <span>备注（选填）</span>
+                      <input id="inv-note" type="text" maxlength="200" placeholder="例如 内测批次" />
+                    </label>
+                    <button id="inv-submit" type="submit" class="btn btn-primary btn-full">立即生成</button>
+                  </form>
+                  <div id="inv-created-box" class="created-box hidden">
+                    <div class="section-head">
+                      <span class="small muted">新生成的邀请码</span>
+                      <button id="btn-copy-new-invites" type="button" class="link-btn">全部复制</button>
+                    </div>
+                    <pre id="inv-created-codes" class="mono code-block"></pre>
+                  </div>
+                </article>
+              </div>
             </div>
           </section>
 

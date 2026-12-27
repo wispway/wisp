@@ -67,6 +67,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.wisp.desktop.data.TrafficSample
 import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.WispDesktopType
@@ -142,7 +143,7 @@ fun WispBrandMark(
 }
 
 /**
- * Strictly 1-layer soft tonal Liquid-Glass surface with top specular edge bevel.
+ * Strictly 1-layer luminous elevated card on the cool mist canvas with crisp specular edge & soft lift.
  */
 @Composable
 fun SoftSurface(
@@ -155,11 +156,17 @@ fun SoftSurface(
     val shape = RoundedCornerShape(radius)
     Column(
         modifier = modifier
+            .shadow(
+                elevation = if (c.dark) 3.dp else 2.5.dp,
+                shape = shape,
+                ambientColor = Color.Black.copy(alpha = if (c.dark) 0.34f else 0.06f),
+                spotColor = Color.Black.copy(alpha = if (c.dark) 0.34f else 0.06f),
+            )
             .clip(shape)
             .background(c.surface)
             .border(
                 width = 1.dp,
-                brush = Brush.verticalGradient(listOf(c.glassSpecularTop, c.glassSpecularBot)),
+                brush = Brush.verticalGradient(listOf(c.glassSpecularTop, c.surfaceBorder)),
                 shape = shape,
             )
             .padding(padding),
@@ -533,6 +540,116 @@ fun DesktopSmoothSparkline(
 }
 
 /**
+ * Borderless flowing upload/download stream designed for the luminous right half of the Fluid-Horizon Hero.
+ * Zero nested card box; gradient sparkline glides cleanly along the bottom contour.
+ */
+@Composable
+fun FluidSpeedStream(
+    label: String,
+    rateNumber: String,
+    rateUnit: String,
+    totalText: String,
+    samples: List<Long>,
+    accentColor: Color,
+    warmingUp: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalDesktopColors.current
+    val shimmerAlpha = if (warmingUp) {
+        val inf = rememberInfiniteTransition()
+        val a by inf.animateFloat(
+            initialValue = 0.36f,
+            targetValue = 0.82f,
+            animationSpec = infiniteRepeatable(tween(820, easing = LinearEasing), RepeatMode.Reverse),
+        )
+        a
+    } else 0.6f
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = label,
+                    style = WispDesktopType.small.copy(fontWeight = FontWeight.SemiBold),
+                    color = accentColor,
+                )
+                Text(
+                    text = totalText,
+                    style = WispDesktopType.small,
+                    color = c.quiet,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.height(5.dp))
+            AnimatedContent(
+                targetState = warmingUp,
+                transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(140)) },
+            ) { isWarming ->
+                if (isWarming) {
+                    Box(Modifier.height(28.dp).fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+                        Box(
+                            Modifier
+                                .width(72.dp)
+                                .height(15.dp)
+                                .clip(RoundedCornerShape(7.5.dp))
+                                .background(c.track.copy(alpha = shimmerAlpha)),
+                        )
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            text = rateNumber,
+                            style = WispDesktopType.rate.copy(fontSize = 21.sp),
+                            color = c.ink,
+                            maxLines = 1,
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = rateUnit,
+                            style = WispDesktopType.small,
+                            color = c.mid,
+                            modifier = Modifier.padding(bottom = 2.5.dp),
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        if (warmingUp) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(36.dp)
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(CircleShape)
+                        .background(accentColor.copy(alpha = 0.25f * shimmerAlpha)),
+                )
+            }
+        } else {
+            DesktopSmoothSparkline(
+                samples = samples,
+                color = accentColor,
+                height = 36.dp,
+            )
+        }
+    }
+}
+
+/**
  * Android-aligned Upload / Download live speed card with flush-bottom gradient sparkline,
  * cumulative session total, and calm shimmer warmup state.
  */
@@ -790,7 +907,7 @@ fun DesktopTextField(
     Row(
         modifier = modifier
             .clip(shape)
-            .background(c.surface)
+            .background(c.surfaceSubtle)
             .border(1.dp, c.surfaceBorder, shape)
             .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,

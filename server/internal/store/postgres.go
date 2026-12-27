@@ -833,6 +833,43 @@ func (s *PostgresStore) GetAdminStats(ctx context.Context) (model.AdminStats, er
 	return st, err
 }
 
+func (s *PostgresStore) GetServerSettings(ctx context.Context, defaultRequireInvite bool) (model.ServerSettings, error) {
+	var requireInvite bool
+	var updatedAt time.Time
+	err := s.pool.QueryRow(ctx, `
+		SELECT require_invite, updated_at
+		FROM server_settings WHERE id = 1
+	`).Scan(&requireInvite, &updatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return model.ServerSettings{RequireInvite: defaultRequireInvite}, nil
+	}
+	if err != nil {
+		return model.ServerSettings{}, err
+	}
+	return model.ServerSettings{
+		RequireInvite: requireInvite,
+		UpdatedAt:     &updatedAt,
+	}, nil
+}
+
+func (s *PostgresStore) UpdateServerSettings(ctx context.Context, requireInvite bool, now time.Time) (model.ServerSettings, error) {
+	t := now.UTC()
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO server_settings (id, require_invite, updated_at)
+		VALUES (1, $1, $2)
+		ON CONFLICT (id) DO UPDATE SET
+			require_invite = EXCLUDED.require_invite,
+			updated_at = EXCLUDED.updated_at
+	`, requireInvite, t)
+	if err != nil {
+		return model.ServerSettings{}, err
+	}
+	return model.ServerSettings{
+		RequireInvite: requireInvite,
+		UpdatedAt:     &t,
+	}, nil
+}
+
 func (s *PostgresStore) AppendAuditLog(ctx context.Context, entry model.AuditLog) error {
 	detail := "{}"
 	if len(entry.Detail) > 0 {
