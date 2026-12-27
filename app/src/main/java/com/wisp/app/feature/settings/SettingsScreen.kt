@@ -108,13 +108,13 @@ fun SettingsScreen(
     var showNetworkScenes by rememberSaveable { mutableStateOf(false) }
     val accountState by graph.accountStore.state.collectAsStateWithLifecycle()
     val accountAvailable = graph.cloudService.isServiceConfigured || accountState.session != null
-    val inSubPage = (showAccount && accountAvailable) || showNetworkControl || showNetworkScenes || showDiagnostics || showRuntime || showPolicyTransfer || showAbout
+    val inSubPage = showAccount || showNetworkControl || showNetworkScenes || showDiagnostics || showRuntime || showPolicyTransfer || showAbout
     androidx.compose.runtime.DisposableEffect(inSubPage) {
         onSubPageActive(inSubPage)
         onDispose { onSubPageActive(false) }
     }
     val sceneState by graph.networkSceneStore.state.collectAsStateWithLifecycle()
-    if (showAccount && accountAvailable) {
+    if (showAccount) {
         com.wisp.app.feature.account.AccountScreen(
             graph = graph,
             sheets = sheets,
@@ -159,6 +159,7 @@ fun SettingsScreen(
             settings = settings,
             state = state,
             sheets = sheets,
+            onOpenAccount = { showAccount = true },
             onOpenDiagnostics = { showDiagnostics = true },
             onOpenPolicyTransfer = { showPolicyTransfer = true },
             onBack = { showNetworkControl = false },
@@ -330,16 +331,23 @@ private fun NetworkControlScreen(
     settings: AppSettings,
     state: RunState,
     sheets: SheetController,
+    onOpenAccount: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     onOpenPolicyTransfer: () -> Unit,
     onBack: () -> Unit,
 ) {
     androidx.activity.compose.BackHandler(onBack = onBack)
     val c = LocalWispColors.current
+    val accountState by graph.accountStore.state.collectAsStateWithLifecycle()
     val scopeLabel = when (settings.perAppMode) {
         PerAppMode.ALL -> "全部"
         PerAppMode.ALLOW -> "仅代理 ${settings.allowPackages.size} 个"
         PerAppMode.DISALLOW -> "已排除 ${settings.disallowPackages.size} 个"
+    }
+    val cloudValue = when {
+        accountState.session != null -> accountState.session!!.username
+        graph.cloudService.isServiceConfigured -> "未登录"
+        else -> "未配置"
     }
     WispPage(
         title = "网络与控制",
@@ -360,6 +368,14 @@ private fun NetworkControlScreen(
         }
 
         Panel(padding = PaddingValues(0.dp)) {
+            WispRow(
+                title = "云端同步",
+                value = cloudValue,
+                valueColor = if (accountState.session != null) c.accent else c.mid,
+                leading = { RowSymbol(WispIcons.Devices, tint = c.mid) },
+                onClick = onOpenAccount,
+            )
+            InsetDivider(start = 52.dp)
             WispRow(
                 title = "网络诊断",
                 leading = { RowSymbol(WispIcons.Radar, tint = c.mid) },

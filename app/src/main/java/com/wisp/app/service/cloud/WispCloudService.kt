@@ -1,6 +1,7 @@
 package com.wisp.app.service.cloud
 
 import android.os.Build
+import com.wisp.app.BuildConfig
 import com.wisp.app.data.NetworkScene
 import com.wisp.app.data.NetworkSceneState
 import com.wisp.app.data.NetworkSceneStore
@@ -16,6 +17,7 @@ import com.wisp.app.data.WispAccountSession
 import com.wisp.app.data.WispAccountState
 import com.wisp.app.data.WispAccountStore
 import com.wisp.app.data.WispDeviceSession
+import com.wisp.app.data.WispHttp
 import com.wisp.app.data.readLimitedText
 import com.wisp.core.model.WispJson
 import com.wisp.core.policy.AdSettings
@@ -43,9 +45,9 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.concurrent.TimeUnit
 
 /**
- * Cloud service endpoint configuration (v1.8.0).
- * Keep [officialBaseUrl] null until official cloud hosting goes live; setting it (or configuring a
- * custom self-hosted URL in Account settings) activates the full REST auth + sync pipeline immediately.
+ * Cloud service endpoint configuration.
+ * Keep [officialBaseUrl] null until official cloud hosting goes live; setting it or configuring a
+ * custom self-hosted URL in Account settings activates the full REST auth + sync pipeline immediately.
  */
 data class WispCloudConfig(
     val officialBaseUrl: String? = null,
@@ -65,13 +67,41 @@ data class SyncOutcome(
 )
 
 @Serializable
+data class SyncSnapshotItem(
+    val id: Long = 0L,
+    val revision: Long = 0L,
+    val schemaVersion: Int = 2,
+    val deviceId: String = "",
+    val createdAtMs: Long = 0L,
+    val hasVault: Boolean = false,
+)
+
+@Serializable
 private data class AuthRequestBody(
-    val username: String,
+    val username: String? = null,
     val password: String,
     val email: String? = null,
+    val inviteCode: String? = null,
     val deviceId: String,
     val deviceName: String,
     val platform: String = "android",
+    val appVersion: String = BuildConfig.VERSION_NAME,
+)
+
+@Serializable
+private data class RefreshRequestBody(
+    val refreshToken: String,
+)
+
+@Serializable
+private data class LogoutRequestBody(
+    val refreshToken: String? = null,
+)
+
+@Serializable
+private data class ChangePasswordRequestBody(
+    val currentPassword: String,
+    val newPassword: String,
 )
 
 @Serializable
@@ -79,7 +109,9 @@ private data class AuthResponseBody(
     val accountId: String = "",
     val username: String = "",
     val email: String? = null,
+    val role: String = "user",
     val token: String = "",
+    val refreshToken: String? = null,
     val createdAtMs: Long = 0L,
     val devices: List<WispDeviceSession> = emptyList(),
 )
@@ -96,9 +128,34 @@ private data class SyncStateEnvelope(
 )
 
 @Serializable
+private data class SyncPushRequestBody(
+    val payload: SyncPayload,
+    val vault: EncryptedVaultBlob? = null,
+    val expectedRevision: Long? = null,
+)
+
+@Serializable
 private data class SyncPushResponse(
     val revision: Long = 0L,
     val updatedAtMs: Long = 0L,
+)
+
+@Serializable
+private data class SyncConflictBody(
+    val message: String? = null,
+    val state: SyncStateEnvelope? = null,
+)
+
+@Serializable
+private data class SnapshotsResponseBody(
+    val snapshots: List<SyncSnapshotItem> = emptyList(),
+)
+
+@Serializable
+private data class RollbackResponseBody(
+    val revision: Long = 0L,
+    val updatedAtMs: Long = 0L,
+    val state: SyncStateEnvelope? = null,
 )
 
 @Serializable
@@ -108,12 +165,12 @@ private data class CloudErrorBody(
 )
 
 /**
- * Pluggable Wisp Account & cross-platform Cloud Sync service (v1.8.0):
+ * Pluggable Wisp Account & cross-platform Cloud Sync service:
  * - Local-first: never invoked automatically while signed out; never blocks local VPN features.
+ * - Supports self-hosted Docker Compose servers (HTTPS or loopback HTTP) with Email + Password + Invite Code,
+ *   rotating Refresh Tokens, 409 Conflict optimistic-lock re-merge, and rolling snapshots.
  * - Routes requests through the active proxy node over loopback SOCKS5 when VPN is connected
  *   (with automatic direct fallback), bypassing Android's VPN self-exclusion.
- * - Uses pure `:core` [SyncMergeEngine] (LWW + tombstones) and [CloudVaultCrypto] (client-side
- *   AES-256-GCM + PBKDF2 zero-knowledge vault encryption).
  */
 class WispCloudService(
     private val accountStore: WispAccountStore,
@@ -128,16 +185,21 @@ class WispCloudService(
     private val deviceNameProvider: () -> String = { defaultDeviceName() },
 ) {
     private val syncMutex = Mutex()
+    private val refreshMutex = Mutex()
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val directClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .callTimeout(45, TimeUnit.SECONDS)
+        .followRedirects(false)
         .followSslRedirects(false)
         .build()
 
-    fun effectiveBaseUrl(): String? =
-        WispAccountStore.normalizeBaseUrl(config.officialBaseUrl)
+    fun effectiveBaseUrl(): String? = effectiveBaseUrl(accountStore.current())
+
+    private fun effectiveBaseUrl(state: WispAccountState): String? =
+        WispAccountStore.normalizeBaseUrl(state.customServerUrl)
+            ?: WispAccountStore.normalizeBaseUrl(config.officialBaseUrl)
 
     val isServiceConfigured: Boolean get() = effectiveBaseUrl() != null
 
@@ -145,46 +207,71 @@ class WispCloudService(
         username: String,
         password: String,
         email: String? = null,
+        inviteCode: String? = null,
     ): CloudResult<WispAccountSession> = authenticate(
         path = "/v1/auth/register",
-        username = username,
+        identifier = username,
         password = password,
         email = email?.trim()?.takeIf { it.isNotEmpty() },
+        inviteCode = inviteCode?.trim()?.uppercase()?.takeIf { it.isNotEmpty() },
+        isRegister = true,
     )
 
     suspend fun login(
-        username: String,
+        identifier: String,
         password: String,
     ): CloudResult<WispAccountSession> = authenticate(
         path = "/v1/auth/login",
-        username = username,
+        identifier = identifier,
         password = password,
         email = null,
+        inviteCode = null,
+        isRegister = false,
     )
 
     private suspend fun authenticate(
         path: String,
-        username: String,
+        identifier: String,
         password: String,
         email: String?,
+        inviteCode: String?,
+        isRegister: Boolean,
     ): CloudResult<WispAccountSession> = withContext(Dispatchers.IO) {
-        val cleanUser = username.trim()
-        if (cleanUser.length < 3 || cleanUser.length > 32) {
-            return@withContext CloudResult.Error("用户名需为 3 至 32 位字符")
+        val cleanId = identifier.trim()
+        val cleanEmail = email?.trim()?.takeIf { it.isNotEmpty() }
+            ?: cleanId.takeIf { it.contains("@") }
+        val cleanUser = cleanId.takeIf { it.isNotEmpty() && !it.contains("@") }
+
+        if (isRegister) {
+            if (cleanEmail != null && !isLikelyEmail(cleanEmail)) {
+                return@withContext CloudResult.Error("请输入有效邮箱地址")
+            }
+            if (cleanUser != null && cleanUser.length !in 3..32) {
+                return@withContext CloudResult.Error("用户名需为 3 至 32 位字符")
+            }
+            if (cleanEmail == null && cleanUser == null) {
+                return@withContext CloudResult.Error("请输入邮箱或用户名")
+            }
+        } else {
+            if (cleanEmail == null && (cleanUser == null || cleanUser.length !in 3..32)) {
+                return@withContext CloudResult.Error("请输入有效邮箱或用户名")
+            }
         }
         if (password.length < 8) {
             return@withContext CloudResult.Error("密码至少需要 8 位")
         }
-        val baseUrl = effectiveBaseUrl()
-            ?: return@withContext CloudResult.Unavailable("云端服务筹备中，开放后即可注册登录")
+        val state = accountStore.current()
+        val baseUrl = effectiveBaseUrl(state)
+            ?: return@withContext CloudResult.Unavailable("云端服务筹备中，开放或配置自建服务器后即可登录")
 
-        val deviceId = accountStore.current().deviceId.ifBlank { "and_local" }
+        val deviceId = state.deviceId.ifBlank { "and_local" }
         val bodyJson = WispJson.json.encodeToString(
             AuthRequestBody.serializer(),
             AuthRequestBody(
                 username = cleanUser,
                 password = password,
-                email = email,
+                email = cleanEmail,
+                inviteCode = inviteCode,
                 deviceId = deviceId,
                 deviceName = deviceNameProvider(),
                 platform = "android",
@@ -198,6 +285,7 @@ class WispCloudService(
                 if (parsed == null || parsed.accountId.isBlank() || parsed.token.isBlank()) {
                     return@withContext CloudResult.Error("服务器返回数据无效")
                 }
+                val fallbackName = cleanUser ?: cleanEmail?.substringBefore("@").orEmpty().ifBlank { "Wisp" }
                 val devices = parsed.devices.ifEmpty {
                     listOf(
                         WispDeviceSession(
@@ -211,14 +299,15 @@ class WispCloudService(
                 }.map { it.copy(current = it.deviceId == deviceId) }
                 val session = WispAccountSession(
                     accountId = parsed.accountId,
-                    username = parsed.username.ifBlank { cleanUser },
-                    email = parsed.email ?: email,
+                    username = parsed.username.ifBlank { fallbackName },
+                    email = parsed.email ?: cleanEmail,
+                    role = parsed.role.ifBlank { "user" },
                     createdAtMs = parsed.createdAtMs.takeIf { it > 0L } ?: clock(),
                     syncEnabled = true,
                     vaultEnabled = false,
                     devices = devices,
                 )
-                if (!accountStore.saveSession(session, parsed.token)) {
+                if (!accountStore.saveSession(session, parsed.token, parsed.refreshToken, state)) {
                     return@withContext CloudResult.Error("本机保存登录状态失败")
                 }
                 CloudResult.Success(session)
@@ -229,27 +318,51 @@ class WispCloudService(
 
     /** Signs out locally in all cases and notifies remote server best-effort without deleting local data. */
     suspend fun logout(): Boolean = withContext(Dispatchers.IO) {
-        val baseUrl = effectiveBaseUrl()
-        val token = accountStore.readAuthToken()
-        if (baseUrl != null && !token.isNullOrBlank()) {
-            runCatching { executeRequest("POST", "$baseUrl/v1/auth/logout", "{}", token = token) }
+        val state = accountStore.current()
+        val baseUrl = effectiveBaseUrl(state)
+        if (baseUrl != null && state.isSignedIn) {
+            val refresh = accountStore.readRefreshToken(state)
+            val payload = WispJson.json.encodeToString(
+                LogoutRequestBody.serializer(),
+                LogoutRequestBody(refreshToken = refresh),
+            )
+            runCatching { executeAuthedRequest(state, "POST", "$baseUrl/v1/auth/logout", payload) }
         }
-        accountStore.signOut()
+        withContext(NonCancellable) { accountStore.signOut(state) }
+    }
+
+    suspend fun changePassword(currentPassword: String, newPassword: String): CloudResult<Unit> = withContext(Dispatchers.IO) {
+        if (currentPassword.isEmpty() || newPassword.length !in 8..128) {
+            return@withContext CloudResult.Error("新密码长度需为 8 至 128 位")
+        }
+        if (currentPassword == newPassword) {
+            return@withContext CloudResult.Error("新密码不能与当前密码相同")
+        }
+        val state = accountStore.current()
+        val baseUrl = effectiveBaseUrl(state)
+            ?: return@withContext CloudResult.Unavailable("未配置云端服务器")
+        val body = WispJson.json.encodeToString(
+            ChangePasswordRequestBody.serializer(),
+            ChangePasswordRequestBody(currentPassword = currentPassword, newPassword = newPassword),
+        )
+        when (val res = executeAuthedRequest(state, "POST", "$baseUrl/v1/auth/change-password", body)) {
+            is HttpOutcome.Success -> CloudResult.Success(Unit)
+            is HttpOutcome.Failure -> CloudResult.Error(res.message)
+        }
     }
 
     suspend fun refreshDevices(): CloudResult<List<WispDeviceSession>> = withContext(Dispatchers.IO) {
-        val baseUrl = effectiveBaseUrl()
+        val state = accountStore.current()
+        val baseUrl = effectiveBaseUrl(state)
             ?: return@withContext CloudResult.Unavailable("未配置云端服务器")
-        val token = accountStore.readAuthToken()
-            ?: return@withContext CloudResult.Error("登录凭据已失效，请重新登录")
-        val myDeviceId = accountStore.current().deviceId
-        when (val res = executeRequest("GET", "$baseUrl/v1/account/devices", bodyJson = null, token = token)) {
+        val myDeviceId = state.deviceId
+        when (val res = executeAuthedRequest(state, "GET", "$baseUrl/v1/account/devices", bodyJson = null)) {
             is HttpOutcome.Success -> {
                 val parsed = runCatching {
                     WispJson.json.decodeFromString(DevicesResponseBody.serializer(), res.body)
                 }.getOrNull() ?: return@withContext CloudResult.Error("无法解析设备列表")
                 val marked = parsed.devices.map { it.copy(current = it.deviceId == myDeviceId) }
-                accountStore.updateDevices(marked)
+                if (!accountStore.updateDevices(marked, state)) return@withContext CloudResult.Error("本机保存登录状态失败")
                 CloudResult.Success(marked)
             }
             is HttpOutcome.Failure -> CloudResult.Error(res.message)
@@ -257,22 +370,78 @@ class WispCloudService(
     }
 
     suspend fun revokeDevice(targetDeviceId: String): CloudResult<Unit> = withContext(Dispatchers.IO) {
-        val baseUrl = effectiveBaseUrl()
+        val state = accountStore.current()
+        val baseUrl = effectiveBaseUrl(state)
             ?: return@withContext CloudResult.Unavailable("未配置云端服务器")
-        val token = accountStore.readAuthToken()
-            ?: return@withContext CloudResult.Error("登录凭据已失效，请重新登录")
-        when (val res = executeRequest("DELETE", "$baseUrl/v1/account/devices/$targetDeviceId", bodyJson = null, token = token)) {
+        when (val res = executeAuthedRequest(state, "DELETE", "$baseUrl/v1/account/devices/$targetDeviceId", bodyJson = null)) {
             is HttpOutcome.Success -> {
                 val remaining = accountStore.current().session?.devices.orEmpty().filterNot { it.deviceId == targetDeviceId }
-                accountStore.updateDevices(remaining)
+                if (!accountStore.updateDevices(remaining, state)) return@withContext CloudResult.Error("本机保存登录状态失败")
                 CloudResult.Success(Unit)
             }
             is HttpOutcome.Failure -> CloudResult.Error(res.message)
         }
     }
 
+    suspend fun listSyncSnapshots(limit: Int = 20): CloudResult<List<SyncSnapshotItem>> = withContext(Dispatchers.IO) {
+        val state = accountStore.current()
+        val baseUrl = effectiveBaseUrl(state)
+            ?: return@withContext CloudResult.Unavailable("未配置云端服务器")
+        when (val res = executeAuthedRequest(state, "GET", "$baseUrl/v1/sync/snapshots?limit=${limit.coerceIn(1, 50)}", bodyJson = null)) {
+            is HttpOutcome.Success -> {
+                val parsed = runCatching {
+                    WispJson.json.decodeFromString(SnapshotsResponseBody.serializer(), res.body)
+                }.getOrNull() ?: return@withContext CloudResult.Error("无法解析历史快照")
+                CloudResult.Success(parsed.snapshots)
+            }
+            is HttpOutcome.Failure -> CloudResult.Error(res.message)
+        }
+    }
+
+    suspend fun rollbackSyncSnapshot(targetRevision: Long): CloudResult<SyncOutcome> = syncMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val state = accountStore.current()
+            val session = state.session ?: return@withContext CloudResult.Error("请先登录 Wisp 账号")
+            val baseUrl = effectiveBaseUrl(state)
+                ?: return@withContext CloudResult.Unavailable("未配置云端服务器")
+            val policy = policyStore.current()
+            val scenes = sceneStore.current()
+            when (val res = executeAuthedRequest(state, "POST", "$baseUrl/v1/sync/snapshots/$targetRevision/rollback", "{}")) {
+                is HttpOutcome.Success -> {
+                    val parsed = runCatching {
+                        WispJson.json.decodeFromString(RollbackResponseBody.serializer(), res.body)
+                    }.getOrNull()
+                    val rolledPayload = parsed?.state?.payload
+                    if (parsed == null || rolledPayload == null || !rolledPayload.isSupported()) {
+                        return@withContext CloudResult.Error("服务器返回数据无效")
+                    }
+                    val rev = parsed.revision.takeIf { it > 0L } ?: rolledPayload.revision
+                    if (rev !in 1 until Long.MAX_VALUE || hasUnknownSceneTrigger(rolledPayload)) {
+                        return@withContext CloudResult.Error("服务器返回数据无效")
+                    }
+                    val syncedAt = parsed.updatedAtMs.takeIf { it > 0L } ?: clock()
+                    val saved = accountStore.recordSyncComplete(rev, syncedAt, rolledPayload.copy(revision = rev), session.accountId, state) { commit ->
+                        applyMergedPayload(rolledPayload, policyStore, sceneStore, policy, scenes, commit)
+                    }
+                    if (!saved) return@withContext CloudResult.Error("本地应用快照失败")
+                    runCatching { onLocalPolicySynced() }
+                    CloudResult.Success(
+                        SyncOutcome(
+                            revision = rev,
+                            remoteChangesApplied = 1,
+                            localChangesPushed = 0,
+                            vaultUploaded = false,
+                        ),
+                    )
+                }
+                is HttpOutcome.Failure -> CloudResult.Error(res.message)
+            }
+        }
+    }
+
     /**
      * Two-way deterministic sync (Pull -> `:core` LWW/Tombstone Merge -> Local Apply -> Optional E2EE Vault -> Push).
+     * Automatically resolves HTTP 409 optimistic-lock conflicts by re-merging against the returned server state once.
      */
     suspend fun syncNow(vaultPassphrase: String? = null): CloudResult<SyncOutcome> = syncMutex.withLock {
         val state = accountStore.current()
@@ -281,7 +450,7 @@ class WispCloudService(
         } finally {
             if (state.session != null && accountStore.current().syncStatus == SyncUiStatus.SYNCING) {
                 withContext(NonCancellable) {
-                    accountStore.setSyncStatus(state.session.accountId, state.syncStatus, state.lastError)
+                    accountStore.setSyncStatus(state, state.syncStatus, state.lastError)
                 }
             }
         }
@@ -289,20 +458,21 @@ class WispCloudService(
 
     private suspend fun syncLocked(state: WispAccountState, vaultPassphrase: String?): CloudResult<SyncOutcome> = withContext(Dispatchers.IO) {
         val session = state.session ?: return@withContext CloudResult.Error("请先登录 Wisp 账号")
-        val baseUrl = effectiveBaseUrl()
+        val baseUrl = effectiveBaseUrl(state)
             ?: return@withContext CloudResult.Unavailable("云端服务筹备中")
-        val token = accountStore.readAuthToken()
-            ?: return@withContext CloudResult.Error("登录凭据已失效，请重新登录")
+        if (accountStore.readAuthToken(state).isNullOrBlank()) {
+            return@withContext CloudResult.Error("登录凭据已失效，请重新登录")
+        }
 
-        fun sameAccount() = accountStore.current().session?.accountId == session.accountId
+        fun sameAccount() = accountStore.current().sessionEpoch == state.sessionEpoch
         suspend fun fail(message: String): CloudResult.Error {
-            accountStore.setSyncStatus(session.accountId, SyncUiStatus.ERROR, message)
+            accountStore.setSyncStatus(state, SyncUiStatus.ERROR, message)
             return CloudResult.Error(message)
         }
-        if (!accountStore.setSyncStatus(session.accountId, SyncUiStatus.SYNCING)) {
+        if (!accountStore.setSyncStatus(state, SyncUiStatus.SYNCING)) {
             return@withContext CloudResult.Error("请先登录 Wisp 账号")
         }
-        val remoteEnvelope = when (val pull = executeRequest("GET", "$baseUrl/v1/sync/state", bodyJson = null, token = token)) {
+        var remoteEnvelope = when (val pull = executeAuthedRequest(state, "GET", "$baseUrl/v1/sync/state", bodyJson = null)) {
             is HttpOutcome.Success -> {
                 runCatching {
                     WispJson.json.decodeFromString(SyncStateEnvelope.serializer(), pull.body)
@@ -311,90 +481,167 @@ class WispCloudService(
             is HttpOutcome.Failure -> return@withContext fail(pull.message)
         }
         if (!sameAccount()) return@withContext CloudResult.Error("请先登录 Wisp 账号")
-        val unknownScene = remoteEnvelope.payload.scenes.any { rec ->
-            !rec.deleted && SceneTrigger.entries.none { it.name == rec.value?.trigger }
-        }
-        if (state.lastSyncPayload?.isSupported() == false || unknownScene) return@withContext fail("服务器返回数据无效")
-        val policy = policyStore.current()
-        val scenes = sceneStore.current()
-        val now = clock()
-        val localPayload = buildLocalPayload(
-            policyState = policy,
-            sceneState = scenes,
-            previous = state.lastSyncPayload,
-            deviceId = state.deviceId,
-            nowMs = now,
-        )
-
-        val mergedResult = try {
-            SyncMergeEngine.merge(localPayload, remoteEnvelope.payload)
-        } catch (_: IllegalArgumentException) {
+        if (state.lastSyncPayload?.isSupported() == false || hasUnknownSceneTrigger(remoteEnvelope.payload)) {
             return@withContext fail("服务器返回数据无效")
-        }
-        if (mergedResult.remoteChangesApplied > 0) {
-            if (!applyMergedPayload(mergedResult.merged, policyStore, sceneStore, policy, scenes)) {
-                return@withContext fail("本地保存同步结果失败")
-            }
-            runCatching { onLocalPolicySynced() }
         }
 
         var vaultBlob: EncryptedVaultBlob? = null
-        if (session.vaultEnabled && !vaultPassphrase.isNullOrBlank()) {
-            val plaintext = try {
-                vaultExportProvider()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                return@withContext fail("本地保存同步结果失败")
-            }
-            if (!plaintext.isNullOrBlank()) {
-                vaultBlob = runCatching {
-                    CloudVaultCrypto.encrypt(
-                        plaintext = plaintext,
-                        passphrase = vaultPassphrase,
-                        accountId = session.accountId,
-                    )
-                }.getOrElse { return@withContext fail("本地保存同步结果失败") }
-            }
-        }
+        var vaultPrepared = false
+        val now = clock()
 
-        if (!sameAccount()) return@withContext CloudResult.Error("请先登录 Wisp 账号")
-        currentCoroutineContext().ensureActive()
-        val pushPayload = mergedResult.merged
-        val pushBody = WispJson.json.encodeToString(
-            SyncStateEnvelope.serializer(),
-            SyncStateEnvelope(payload = pushPayload, vault = vaultBlob ?: remoteEnvelope.vault),
-        )
-        when (val push = executeRequest("PUT", "$baseUrl/v1/sync/state", pushBody, token = token)) {
-            is HttpOutcome.Success -> {
-                val resp = runCatching {
-                    WispJson.json.decodeFromString(SyncPushResponse.serializer(), push.body)
-                }.getOrNull()
-                if (push.body.isNotBlank() && (resp == null || resp.revision !in 1 until Long.MAX_VALUE)) {
-                    return@withContext fail("服务器返回数据无效")
-                }
-                val nextRev = resp?.revision ?: pushPayload.revision
-                val finalPayload = pushPayload.copy(revision = nextRev)
-                val syncedAt = resp?.updatedAtMs?.takeIf { it > 0L } ?: now
-                if (!accountStore.recordSyncComplete(nextRev, syncedAt, finalPayload, session.accountId)) {
+        for (attempt in 0..1) {
+            val policy = policyStore.current()
+            val scenes = sceneStore.current()
+            val localPayload = buildLocalPayload(
+                policyState = policy,
+                sceneState = scenes,
+                previous = state.lastSyncPayload,
+                deviceId = state.deviceId,
+                nowMs = now,
+            )
+
+            val mergedResult = try {
+                SyncMergeEngine.merge(localPayload, remoteEnvelope.payload)
+            } catch (_: IllegalArgumentException) {
+                return@withContext fail("服务器返回数据无效")
+            }
+            if (!vaultPrepared && session.vaultEnabled && !vaultPassphrase.isNullOrBlank()) {
+                val plaintext = try {
+                    vaultExportProvider()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
                     return@withContext fail("本地保存同步结果失败")
                 }
-                CloudResult.Success(
-                    SyncOutcome(
-                        revision = nextRev,
-                        remoteChangesApplied = mergedResult.remoteChangesApplied,
-                        localChangesPushed = mergedResult.localOnlyChanges,
-                        vaultUploaded = vaultBlob != null,
-                    ),
-                )
+                if (!plaintext.isNullOrBlank()) {
+                    vaultBlob = runCatching {
+                        CloudVaultCrypto.encrypt(
+                            plaintext = plaintext,
+                            passphrase = vaultPassphrase,
+                            accountId = session.accountId,
+                        )
+                    }.getOrElse { return@withContext fail("本地保存同步结果失败") }
+                }
+                vaultPrepared = true
             }
-            is HttpOutcome.Failure -> fail(push.message)
+
+            if (!sameAccount()) return@withContext CloudResult.Error("请先登录 Wisp 账号")
+            currentCoroutineContext().ensureActive()
+            val pushPayload = mergedResult.merged
+            val pushBody = WispJson.json.encodeToString(
+                SyncPushRequestBody.serializer(),
+                SyncPushRequestBody(
+                    payload = pushPayload,
+                    vault = vaultBlob ?: remoteEnvelope.vault,
+                    expectedRevision = remoteEnvelope.payload.revision,
+                ),
+            )
+            when (val push = executeAuthedRequest(state, "PUT", "$baseUrl/v1/sync/state", pushBody)) {
+                is HttpOutcome.Success -> {
+                    val resp = runCatching {
+                        WispJson.json.decodeFromString(SyncPushResponse.serializer(), push.body)
+                    }.getOrNull()
+                    if (push.body.isNotBlank() && (resp == null || resp.revision !in 1 until Long.MAX_VALUE)) {
+                        return@withContext fail("服务器返回数据无效")
+                    }
+                    val nextRev = resp?.revision ?: pushPayload.revision
+                    val finalPayload = pushPayload.copy(revision = nextRev)
+                    val syncedAt = resp?.updatedAtMs?.takeIf { it > 0L } ?: now
+                    val applyRemote = mergedResult.remoteChangesApplied > 0
+                    val saved = accountStore.recordSyncComplete(nextRev, syncedAt, finalPayload, session.accountId, state) { commit ->
+                        if (applyRemote) applyMergedPayload(finalPayload, policyStore, sceneStore, policy, scenes, commit) else commit()
+                    }
+                    if (!saved) return@withContext fail("本地保存同步结果失败")
+                    if (applyRemote) runCatching { onLocalPolicySynced() }
+                    return@withContext CloudResult.Success(
+                        SyncOutcome(
+                            revision = nextRev,
+                            remoteChangesApplied = mergedResult.remoteChangesApplied,
+                            localChangesPushed = mergedResult.localOnlyChanges,
+                            vaultUploaded = vaultBlob != null,
+                        ),
+                    )
+                }
+                is HttpOutcome.Failure -> {
+                    if (attempt == 0 && push.statusCode == 409 && !push.rawBody.isNullOrBlank()) {
+                        val conflictState = runCatching {
+                            WispJson.json.decodeFromString(SyncConflictBody.serializer(), push.rawBody).state
+                        }.getOrNull()
+                        if (conflictState != null && conflictState.payload.isSupported() && !hasUnknownSceneTrigger(conflictState.payload)) {
+                            if (vaultBlob != null && conflictState.vault != remoteEnvelope.vault && conflictState.vault != vaultBlob) {
+                                return@withContext fail(push.message)
+                            }
+                            remoteEnvelope = conflictState
+                            continue
+                        }
+                    }
+                    return@withContext fail(push.message)
+                }
+            }
+        }
+        fail("云端配置存在并发冲突，请稍后重试")
+    }
+
+    private fun hasUnknownSceneTrigger(payload: SyncPayload): Boolean =
+        payload.scenes.any { rec -> !rec.deleted && SceneTrigger.entries.none { it.name == rec.value?.trigger } }
+
+    /**
+     * Executes an authenticated API call with transparent, mutex-serialized refresh token rotation on HTTP 401.
+     */
+    private suspend fun executeAuthedRequest(
+        state: WispAccountState,
+        method: String,
+        url: String,
+        bodyJson: String?,
+    ): HttpOutcome {
+        val token = accountStore.readAuthToken(state)
+            ?: return HttpOutcome.Failure("登录凭据已失效，请重新登录", statusCode = 401)
+        val first = executeRequest(method, url, bodyJson, token = token)
+        val result = if (first is HttpOutcome.Failure && first.statusCode == 401) {
+            val refreshedToken = tryRefreshSession(state, failedToken = token) ?: return first
+            executeRequest(method, url, bodyJson, token = refreshedToken)
+        } else first
+        if (accountStore.current().sessionEpoch != state.sessionEpoch) return HttpOutcome.Failure("请先登录 Wisp 账号")
+        return result
+    }
+
+    private suspend fun tryRefreshSession(state: WispAccountState, failedToken: String): String? = refreshMutex.withLock {
+        val currentAccountId = state.session?.accountId ?: return@withLock null
+        // Another concurrent request may have already rotated the token while we waited for refreshMutex.
+        val latestAccess = accountStore.readAuthToken(state)
+        if (!latestAccess.isNullOrBlank() && latestAccess != failedToken) {
+            return@withLock latestAccess
+        }
+        val baseUrl = effectiveBaseUrl(state) ?: return@withLock null
+        val refreshToken = accountStore.readRefreshToken(state) ?: return@withLock null
+        val body = WispJson.json.encodeToString(
+            RefreshRequestBody.serializer(),
+            RefreshRequestBody(refreshToken = refreshToken),
+        )
+        when (val res = executeRequest("POST", "$baseUrl/v1/auth/refresh", body, token = null)) {
+            is HttpOutcome.Success -> {
+                val parsed = runCatching {
+                    WispJson.json.decodeFromString(AuthResponseBody.serializer(), res.body)
+                }.getOrNull()
+                if (parsed == null || parsed.accountId != currentAccountId || parsed.token.isBlank() || parsed.refreshToken.isNullOrBlank()) return@withLock null
+                val saved = withContext(NonCancellable) {
+                    accountStore.updateTokens(parsed.token, parsed.refreshToken, currentAccountId, state)
+                }
+                if (!saved) return@withLock null
+                parsed.token
+            }
+            is HttpOutcome.Failure -> null
         }
     }
 
     private sealed interface HttpOutcome {
         data class Success(val body: String) : HttpOutcome
-        data class Failure(val message: String, val retryable: Boolean = false) : HttpOutcome
+        data class Failure(
+            val message: String,
+            val retryable: Boolean = false,
+            val statusCode: Int = 0,
+            val rawBody: String? = null,
+        ) : HttpOutcome
     }
 
     private suspend fun executeRequest(
@@ -403,7 +650,7 @@ class WispCloudService(
         bodyJson: String?,
         token: String?,
     ): HttpOutcome {
-        val isLoopback = url.startsWith("http://127.0.0.1") || url.startsWith("http://localhost")
+        val isLoopback = WispHttp.isLoopbackUrl(url)
         val hasProxy = !isLoopback && probeTransport != null && !activeProxyNodeId().isNullOrBlank()
         val first = executeOnce(method, url, bodyJson, token, allowProxy = hasProxy)
         if (hasProxy && first is HttpOutcome.Failure && first.retryable) {
@@ -419,12 +666,14 @@ class WispCloudService(
         token: String?,
         allowProxy: Boolean,
     ): HttpOutcome {
+        currentCoroutineContext().ensureActive()
+        var started = false
         return try {
             withClient(allowProxy) { client ->
                 val reqBuilder = Request.Builder()
                     .url(url)
                     .header("Accept", "application/json")
-                    .header("User-Agent", "Wisp-Android")
+                    .header("User-Agent", "Wisp-Android/${BuildConfig.VERSION_NAME}")
                 if (!token.isNullOrBlank()) {
                     reqBuilder.header("Authorization", "Bearer $token")
                 }
@@ -434,9 +683,10 @@ class WispCloudService(
                     "PUT" -> reqBuilder.put((bodyJson ?: "{}").toRequestBody(jsonMedia))
                     else -> reqBuilder.post((bodyJson ?: "{}").toRequestBody(jsonMedia))
                 }
+                started = true
                 client.newCall(reqBuilder.build()).execute().use { resp ->
                     val text = resp.body?.let { body ->
-                        body.readLimitedText(16 * 1024 * 1024) ?: return@withClient HttpOutcome.Failure("服务器返回数据无效")
+                        body.readLimitedText(16 * 1024 * 1024) ?: return@withClient HttpOutcome.Failure("服务器返回数据无效", statusCode = resp.code)
                     }.orEmpty()
                     if (resp.isSuccessful) {
                         HttpOutcome.Success(text)
@@ -445,19 +695,25 @@ class WispCloudService(
                             WispJson.json.decodeFromString(CloudErrorBody.serializer(), text)
                         }.getOrNull()?.let { it.message ?: it.error }?.takeIf { it.isNotBlank() }
                         val msg = serverMsg ?: when (resp.code) {
-                            401 -> "用户名或密码错误"
+                            401 -> "登录凭据无效或已过期"
                             403 -> "无权限执行该操作"
-                            409 -> "用户名已被使用"
+                            409 -> "数据冲突或已被使用"
+                            429 -> "请求过于频繁，请稍后重试"
                             else -> "云端请求失败（HTTP ${resp.code}）"
                         }
-                        HttpOutcome.Failure(msg, retryable = resp.code >= 500)
+                        HttpOutcome.Failure(
+                            message = msg,
+                            retryable = method == "GET" && resp.code >= 500,
+                            statusCode = resp.code,
+                            rawBody = text,
+                        )
                     }
                 }
             }
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Exception) {
-            HttpOutcome.Failure("无法连接云端服务，请检查网络后重试", retryable = true)
+            HttpOutcome.Failure("无法连接云端服务，请检查网络后重试", retryable = !started || method == "GET")
         }
     }
 
@@ -483,6 +739,13 @@ class WispCloudService(
     }
 
     companion object {
+        private fun isLikelyEmail(raw: String): Boolean {
+            val at = raw.indexOf('@')
+            if (at <= 0 || at != raw.lastIndexOf('@')) return false
+            val domain = raw.substring(at + 1)
+            return domain.contains('.') && !domain.startsWith('.') && !domain.endsWith('.') && !raw.any { it.isWhitespace() }
+        }
+
         private fun defaultDeviceName(): String {
             val brand = Build.BRAND?.trim().orEmpty()
             val model = Build.MODEL?.trim().orEmpty()
@@ -652,6 +915,7 @@ class WispCloudService(
             sceneStore: NetworkSceneStore,
             expectedPolicy: PolicyState = policyStore.current(),
             curSceneState: NetworkSceneState = sceneStore.current(),
+            commit: () -> Boolean = { true },
         ): Boolean {
             val ruleOrder = expectedPolicy.global.personalRules.withIndex().associate { it.value.id to it.index }
             val mergedGlobalRules = merged.globalRules.filterNot { it.deleted }.mapNotNull { it.value }
@@ -714,7 +978,10 @@ class WispCloudService(
                     if (nextPolicy != expectedPolicy) policyStore.replaceState(nextPolicy, expectedPolicy)
                     return@withContext false
                 }
-                true
+                if (commit()) return@withContext true
+                if (nextSceneState != curSceneState) sceneStore.replaceState(nextSceneState, curSceneState)
+                if (nextPolicy != expectedPolicy) policyStore.replaceState(nextPolicy, expectedPolicy)
+                false
             }
         }
     }

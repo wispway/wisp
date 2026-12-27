@@ -28,6 +28,7 @@ data class WispAccountSession(
     val accountId: String = "",
     val username: String = "",
     val email: String? = null,
+    val role: String = "user",
     val createdAtMs: Long = 0L,
     val syncEnabled: Boolean = true,
     val vaultEnabled: Boolean = false,
@@ -41,30 +42,34 @@ enum class SyncUiStatus { IDLE, SYNCING, SYNCED, ERROR }
 @Serializable
 private data class PersistedAccountFile(
     val deviceId: String = "",
+    val customServerUrl: String? = null,
     val session: WispAccountSession? = null,
     val lastSyncPayload: SyncPayload? = null,
 )
 
 data class WispAccountState(
     val deviceId: String = "",
+    val customServerUrl: String? = null,
     val session: WispAccountSession? = null,
     val lastSyncPayload: SyncPayload? = null,
     val syncStatus: SyncUiStatus = SyncUiStatus.IDLE,
     val lastError: String? = null,
+    internal val sessionEpoch: Long = 0L,
 ) {
     val isSignedIn: Boolean get() = session != null && session.accountId.isNotBlank()
 }
 
 /**
- * Local-first Wisp Account session & sync metadata store (v1.8.0).
+ * Local-first Wisp Account session & sync metadata store.
  * - Unregistered users keep 100% of local proxy, routing, profile, and scene features.
- * - Signing out clears ONLY cloud session & token; local profiles, rules, and scenes are never deleted.
- * - Auth tokens are stored in a dedicated private file separate from sync payloads and exports.
+ * - Signing out clears ONLY cloud session & tokens; local profiles, rules, and scenes are never deleted.
+ * - Access and refresh tokens are stored in dedicated private files separate from sync payloads and exports.
  */
 class WispAccountStore(filesDir: File) {
     private val dir = File(filesDir, "account")
     private val metaFile = File(dir, "account.json")
     private val tokenFile = File(dir, "session.tok")
+    private val refreshTokenFile = File(dir, "refresh.tok")
     private val mutex = Mutex()
 
     private val _state = MutableStateFlow(WispAccountState())
@@ -81,12 +86,18 @@ class WispAccountStore(filesDir: File) {
             }.getOrNull()
             val deviceId = loaded?.deviceId?.takeIf { it.isNotBlank() }
                 ?: "and_${UUID.randomUUID().toString().replace("-", "").take(16)}"
-            val persisted = (loaded ?: PersistedAccountFile(deviceId = deviceId)).copy(deviceId = deviceId)
-            if (loaded == null || loaded.deviceId != deviceId) {
+            val normalizedUrl = normalizeBaseUrl(loaded?.customServerUrl)
+            val persisted = (loaded ?: PersistedAccountFile(deviceId = deviceId)).copy(
+                deviceId = deviceId,
+                customServerUrl = normalizedUrl,
+            )
+            if (loaded == null || loaded.deviceId != deviceId || loaded.customServerUrl != normalizedUrl) {
                 persistLocked(persisted)
             }
             _state.value = WispAccountState(
+                sessionEpoch = _state.value.sessionEpoch + 1,
                 deviceId = persisted.deviceId,
+                customServerUrl = persisted.customServerUrl,
                 session = persisted.session,
                 lastSyncPayload = persisted.lastSyncPayload.takeIf { persisted.session != null },
                 syncStatus = if ((persisted.session?.lastSyncedAtMs ?: 0L) > 0L) SyncUiStatus.SYNCED else SyncUiStatus.IDLE,
@@ -94,35 +105,105 @@ class WispAccountStore(filesDir: File) {
         }
     }
 
-    suspend fun readAuthToken(): String? = withContext(Dispatchers.IO) {
+    suspend fun setCustomServerUrl(raw: String?): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
+            val cur = _state.value
+            val nextUrl = if (raw.isNullOrBlank()) {
+                null
+            } else {
+                normalizeBaseUrl(raw) ?: return@withLock false
+            }
+            if (cur.customServerUrl == nextUrl) return@withLock true
+            if (cur.session != null) return@withLock false
+            persistStateLocked(cur.copy(customServerUrl = nextUrl, sessionEpoch = cur.sessionEpoch + 1))
+        }
+    }
+
+    suspend fun readAuthToken(expected: WispAccountState = current()): String? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (!expected.isSignedIn || _state.value.sessionEpoch != expected.sessionEpoch) return@withLock null
             runCatching {
                 if (tokenFile.isFile) tokenFile.readText(Charsets.UTF_8).trim().takeIf { it.isNotEmpty() } else null
             }.getOrNull()
         }
     }
 
-    suspend fun saveSession(session: WispAccountSession, authToken: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun readRefreshToken(expected: WispAccountState = current()): String? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (!expected.isSignedIn || _state.value.sessionEpoch != expected.sessionEpoch) return@withLock null
+            runCatching {
+                if (refreshTokenFile.isFile) refreshTokenFile.readText(Charsets.UTF_8).trim().takeIf { it.isNotEmpty() } else null
+            }.getOrNull()
+        }
+    }
+
+    suspend fun saveSession(
+        session: WispAccountSession,
+        authToken: String,
+        refreshToken: String? = null,
+        expected: WispAccountState = current(),
+    ): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             val cur = _state.value
+            if (cur.sessionEpoch != expected.sessionEpoch) return@withLock false
             if (session.accountId.isBlank() || authToken.isBlank()) return@withLock false
             val previousToken = if (tokenFile.isFile) runCatching { tokenFile.readText() }.getOrNull() else null
-            val tokenOk = runCatching {
+            val previousRefresh = if (refreshTokenFile.isFile) runCatching { refreshTokenFile.readText() }.getOrNull() else null
+            val cleanRefresh = refreshToken?.trim()?.takeIf { it.isNotEmpty() }
+
+            val tokensOk = runCatching {
                 dir.mkdirs()
                 writeTextAtomic(tokenFile, authToken.trim())
+                if (cleanRefresh != null) {
+                    writeTextAtomic(refreshTokenFile, cleanRefresh)
+                } else if (refreshTokenFile.exists()) {
+                    check(refreshTokenFile.delete())
+                }
             }.isSuccess
-            if (!tokenOk) return@withLock false
+            if (!tokensOk) {
+                rollbackTokens(previousToken, previousRefresh)
+                return@withLock false
+            }
+
             val next = cur.copy(
+                sessionEpoch = cur.sessionEpoch + 1,
                 session = session,
                 lastSyncPayload = cur.lastSyncPayload.takeIf { cur.session?.accountId == session.accountId },
                 syncStatus = if (session.lastSyncedAtMs > 0L) SyncUiStatus.SYNCED else SyncUiStatus.IDLE,
                 lastError = null,
             )
             if (persistStateLocked(next)) return@withLock true
-            runCatching {
-                if (previousToken == null) tokenFile.delete() else writeTextAtomic(tokenFile, previousToken)
-            }
+            rollbackTokens(previousToken, previousRefresh)
             false
+        }
+    }
+
+    suspend fun updateTokens(
+        authToken: String,
+        refreshToken: String? = null,
+        expectedAccountId: String? = null,
+        expected: WispAccountState = current(),
+    ): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val cur = _state.value
+            if (cur.sessionEpoch != expected.sessionEpoch) return@withLock false
+            val sess = cur.session ?: return@withLock false
+            if (expectedAccountId != null && sess.accountId != expectedAccountId) return@withLock false
+            if (authToken.isBlank()) return@withLock false
+            val previousToken = if (tokenFile.isFile) runCatching { tokenFile.readText() }.getOrNull() else null
+            val previousRefresh = if (refreshTokenFile.isFile) runCatching { refreshTokenFile.readText() }.getOrNull() else null
+            val cleanRefresh = refreshToken?.trim()?.takeIf { it.isNotEmpty() }
+            val ok = runCatching {
+                dir.mkdirs()
+                writeTextAtomic(tokenFile, authToken.trim())
+                if (cleanRefresh != null) {
+                    writeTextAtomic(refreshTokenFile, cleanRefresh)
+                }
+            }.isSuccess
+            if (!ok) {
+                rollbackTokens(previousToken, previousRefresh)
+            }
+            ok
         }
     }
 
@@ -141,17 +222,18 @@ class WispAccountStore(filesDir: File) {
         }
     }
 
-    suspend fun updateDevices(devices: List<WispDeviceSession>): Boolean = withContext(Dispatchers.IO) {
+    suspend fun updateDevices(devices: List<WispDeviceSession>, expected: WispAccountState = current()): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             val cur = _state.value
             val sess = cur.session ?: return@withLock false
+            if (cur.sessionEpoch != expected.sessionEpoch) return@withLock false
             persistStateLocked(cur.copy(session = sess.copy(devices = devices)))
         }
     }
 
-    internal suspend fun setSyncStatus(accountId: String, status: SyncUiStatus, error: String? = null): Boolean = mutex.withLock {
+    internal suspend fun setSyncStatus(expected: WispAccountState, status: SyncUiStatus, error: String? = null): Boolean = mutex.withLock {
         val current = _state.value
-        if (current.session?.accountId != accountId) return@withLock false
+        if (!current.isSignedIn || current.sessionEpoch != expected.sessionEpoch) return@withLock false
         _state.value = current.copy(syncStatus = status, lastError = error)
         true
     }
@@ -161,9 +243,12 @@ class WispAccountStore(filesDir: File) {
         syncedAtMs: Long,
         payload: SyncPayload,
         expectedAccountId: String? = null,
+        expected: WispAccountState = current(),
+        applyLocal: suspend (commit: () -> Boolean) -> Boolean = { it() },
     ): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             val cur = _state.value
+            if (cur.sessionEpoch != expected.sessionEpoch) return@withLock false
             val sess = cur.session ?: return@withLock false
             if (expectedAccountId != null && sess.accountId != expectedAccountId) return@withLock false
             val next = cur.copy(
@@ -172,16 +257,20 @@ class WispAccountStore(filesDir: File) {
                 syncStatus = SyncUiStatus.SYNCED,
                 lastError = null,
             )
-            persistStateLocked(next)
+            applyLocal { persistStateLocked(next) }
         }
     }
 
-    /** Clears cloud session & token while preserving 100% of local profiles, rules, and scenes. */
-    suspend fun signOut(): Boolean = withContext(Dispatchers.IO) {
+    /** Clears cloud session & tokens while preserving 100% of local profiles, rules, scenes, and server URL. */
+    suspend fun signOut(expected: WispAccountState = current()): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
-            if (!runCatching { !tokenFile.exists() || tokenFile.delete() }.getOrDefault(false)) return@withLock false
+            if (_state.value.sessionEpoch != expected.sessionEpoch) return@withLock false
+            val tokDeleted = runCatching { !tokenFile.exists() || tokenFile.delete() }.getOrDefault(false)
+            val refDeleted = runCatching { !refreshTokenFile.exists() || refreshTokenFile.delete() }.getOrDefault(false)
+            if (!tokDeleted || !refDeleted) return@withLock false
             val cur = _state.value
             val next = cur.copy(
+                sessionEpoch = cur.sessionEpoch + 1,
                 session = null,
                 lastSyncPayload = null,
                 syncStatus = SyncUiStatus.IDLE,
@@ -191,9 +280,19 @@ class WispAccountStore(filesDir: File) {
         }
     }
 
+    private fun rollbackTokens(previousToken: String?, previousRefresh: String?) {
+        runCatching {
+            if (previousToken == null) tokenFile.delete() else writeTextAtomic(tokenFile, previousToken)
+        }
+        runCatching {
+            if (previousRefresh == null) refreshTokenFile.delete() else writeTextAtomic(refreshTokenFile, previousRefresh)
+        }
+    }
+
     private fun persistStateLocked(state: WispAccountState): Boolean {
         val fileObj = PersistedAccountFile(
             deviceId = state.deviceId,
+            customServerUrl = state.customServerUrl,
             session = state.session,
             lastSyncPayload = state.lastSyncPayload,
         )

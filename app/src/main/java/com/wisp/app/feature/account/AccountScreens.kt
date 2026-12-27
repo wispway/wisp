@@ -5,7 +5,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -86,8 +85,10 @@ import com.wisp.app.AppGraph
 import com.wisp.app.R
 import com.wisp.app.data.SyncUiStatus
 import com.wisp.app.data.WispAccountState
+import com.wisp.app.data.WispAccountStore
 import com.wisp.app.data.WispDeviceSession
 import com.wisp.app.service.cloud.CloudResult
+import com.wisp.app.service.cloud.SyncSnapshotItem
 import com.wisp.app.ui.Chevron
 import com.wisp.app.ui.GroupTitle
 import com.wisp.app.ui.InsetDivider
@@ -100,12 +101,14 @@ import com.wisp.app.ui.RowAction
 import com.wisp.app.ui.RowSymbol
 import com.wisp.app.ui.SheetController
 import com.wisp.app.ui.SheetHeader
-import com.wisp.app.ui.SheetHint
+import com.wisp.app.ui.SheetPanel
 import com.wisp.app.ui.SheetSpec
 import com.wisp.app.ui.SmallSpinner
 import com.wisp.app.ui.ToggleRow
 import com.wisp.app.ui.WispAlert
+import com.wisp.app.ui.WispEmptyRow
 import com.wisp.app.ui.WispIcons
+import com.wisp.app.ui.WispLoadingRow
 import com.wisp.app.ui.WispPage
 import com.wisp.app.ui.WispRow
 import com.wisp.app.ui.WispTextField
@@ -114,10 +117,10 @@ import com.wisp.app.ui.relativeTime
 import com.wisp.app.ui.rowPressFeedback
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.net.URI
 
 /**
- * Apple Settings-grade top Account card (v1.8.0):
- * Sculptural iOS-style silhouette avatar when signed out, luminous monogram when signed in.
+ * Top Account card shown in Settings once a cloud server is configured or signed in.
  */
 @Composable
 fun AccountSettingsCard(
@@ -167,12 +170,6 @@ fun AccountSettingsCard(
     }
 }
 
-/**
- * Flagship iOS-style sculptural account avatar:
- * - Signed out: metallic cool-slate vertical gradient disc with a clean solid white Apple-grade
- *   head & shoulder silhouette anchored seamlessly into the lower boundary + subtle top specular rim.
- * - Signed in: layered luminous ice-to-cobalt gradient disc with crisp optically centered monogram.
- */
 @Composable
 private fun AccountAvatar(username: String?, size: Dp) {
     val c = LocalWispColors.current
@@ -237,7 +234,6 @@ private fun AccountAvatar(username: String?, size: Dp) {
     }
 }
 
-/** Crisp 1st-party sculpted Wisp brand squircle (clean, zero decorative rings). */
 @Composable
 private fun WispBrandMark(size: Dp = 56.dp) {
     val c = LocalWispColors.current
@@ -268,13 +264,6 @@ private fun WispBrandMark(size: Dp = 56.dp) {
     }
 }
 
-/**
- * Dedicated Wisp Account & Cloud Sync screen (v1.8.0):
- * - Signed out: True iOS 18 Apple Account / Things 3 / Linear hierarchy — cardless full-canvas layout,
- *   strong typographic anchor at top, single progressive focus field (Username -> Continue -> Password),
- *   and unmistakable full-width primary CTA anchored in the bottom thumb zone (with quiet secondary link).
- * - Signed in: Monogram profile header, sync controls, device management, and non-destructive sign-out.
- */
 @Composable
 fun AccountScreen(
     graph: AppGraph,
@@ -285,7 +274,12 @@ fun AccountScreen(
     val session = accountState.session
 
     if (session == null) {
-        SignedOutAccountScreen(graph = graph, onBack = onBack)
+        SignedOutAccountScreen(
+            graph = graph,
+            accountState = accountState,
+            sheets = sheets,
+            onBack = onBack,
+        )
     } else {
         BackHandler(onBack = onBack)
         WispPage(
@@ -305,6 +299,8 @@ fun AccountScreen(
 @Composable
 private fun SignedOutAccountScreen(
     graph: AppGraph,
+    accountState: WispAccountState,
+    sheets: SheetController,
     onBack: () -> Unit,
 ) {
     val c = LocalWispColors.current
@@ -312,19 +308,43 @@ private fun SignedOutAccountScreen(
     val scope = rememberCoroutineScope()
 
     var isRegister by rememberSaveable { mutableStateOf(false) }
-    var step by rememberSaveable { mutableIntStateOf(0) } // 0 = 用户名, 1 = 密码(+邮箱)
-    var username by rememberSaveable { mutableStateOf("") }
+    var step by rememberSaveable { mutableIntStateOf(0) } // 0 = 邮箱/账号, 1 = 密码(+邀请码/昵称)
+    var identifier by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
-    var email by rememberSaveable { mutableStateOf("") }
+    var inviteCode by rememberSaveable { mutableStateOf("") }
+    var nickname by rememberSaveable { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
     var feedbackIsError by remember { mutableStateOf(false) }
 
     val passwordFocus = remember { FocusRequester() }
-    val emailFocus = remember { FocusRequester() }
+    val inviteFocus = remember { FocusRequester() }
+    val nicknameFocus = remember { FocusRequester() }
 
-    // Hardware/gesture Back in Step 2 gracefully steps back to Step 1 first (native iOS feel)
+    val serverUrl = graph.cloudService.effectiveBaseUrl()
+    val serverHost = remember(serverUrl) {
+        serverUrl?.let { runCatching { URI(it).host }.getOrNull() }
+    }
+
+    fun openServerSheet() {
+        sheets.open(SheetSpec("cloud-server-url") { ctl ->
+            ServerUrlSheet(
+                initialUrl = accountState.customServerUrl.orEmpty(),
+                controller = ctl,
+                onSave = { raw ->
+                    scope.launch {
+                        val ok = graph.accountStore.setCustomServerUrl(raw)
+                        if (ok) {
+                            feedback = null
+                            ctl.close()
+                        }
+                    }
+                },
+            )
+        })
+    }
+
     BackHandler {
         if (step == 1 && !busy) {
             step = 0
@@ -342,13 +362,17 @@ private fun SignedOutAccountScreen(
         }
     }
 
-    val cleanUser = username.trim()
-    val usernameReady = cleanUser.length in 3..32
+    val cleanId = identifier.trim()
+    val idReady = if (isRegister) {
+        cleanId.contains("@") && cleanId.substringAfter("@").contains(".") && !cleanId.any { it.isWhitespace() }
+    } else {
+        cleanId.length >= 3 && !cleanId.any { it.isWhitespace() }
+    }
     val passwordReady = password.length >= 8
 
     fun advanceToPassword() {
-        if (!usernameReady) {
-            feedback = "用户名需为 3 至 32 位字符"
+        if (!idReady) {
+            feedback = if (isRegister) "请输入有效邮箱地址" else "请输入有效邮箱或用户名"
             feedbackIsError = true
             return
         }
@@ -359,9 +383,9 @@ private fun SignedOutAccountScreen(
 
     fun submitCredentials() {
         if (busy) return
-        if (!usernameReady) {
+        if (!idReady) {
             step = 0
-            feedback = "用户名需为 3 至 32 位字符"
+            feedback = if (isRegister) "请输入有效邮箱地址" else "请输入有效邮箱或用户名"
             feedbackIsError = true
             return
         }
@@ -370,19 +394,29 @@ private fun SignedOutAccountScreen(
             feedbackIsError = true
             return
         }
+        if (serverUrl == null) {
+            openServerSheet()
+            return
+        }
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         busy = true
         feedback = null
         scope.launch {
             val res = if (isRegister) {
-                graph.cloudService.register(cleanUser, password, email)
+                graph.cloudService.register(
+                    username = nickname.trim(),
+                    password = password,
+                    email = cleanId,
+                    inviteCode = inviteCode.trim(),
+                )
             } else {
-                graph.cloudService.login(cleanUser, password)
+                graph.cloudService.login(cleanId, password)
             }
             busy = false
             when (res) {
                 is CloudResult.Success -> {
                     password = ""
+                    inviteCode = ""
                     feedback = null
                 }
                 is CloudResult.Unavailable -> {
@@ -397,7 +431,6 @@ private fun SignedOutAccountScreen(
         }
     }
 
-    // True full-viewport iOS 18 layout: top content + flexible whitespace + thumb-anchored bottom dock
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -407,7 +440,6 @@ private fun SignedOutAccountScreen(
             .imePadding()
             .padding(horizontal = 24.dp),
     ) {
-        // Minimal navigation bar (Back button only; steps back from Step 2 -> Step 1 naturally)
         PageTitleBar(
             title = "",
             onBack = {
@@ -419,9 +451,14 @@ private fun SignedOutAccountScreen(
                     onBack()
                 }
             },
+            actions = {
+                RowAction(
+                    text = if (serverHost != null) "服务器" else "配置服务器",
+                    onClick = { openServerSheet() },
+                )
+            },
         )
 
-        // Scrollable upper zone so small screens with keyboard open never clip
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -429,9 +466,8 @@ private fun SignedOutAccountScreen(
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(20.dp))
 
-            // Tier 1 Header Anchor: Clean Wisp icon + Large Bold iOS Title 1 + concise 1-line subtitle
             WispBrandMark(size = 56.dp)
             Spacer(Modifier.height(20.dp))
             AnimatedContent(
@@ -451,28 +487,23 @@ private fun SignedOutAccountScreen(
                 )
             }
             Spacer(Modifier.height(8.dp))
-            AnimatedContent(
-                targetState = Triple(isRegister, step, cleanUser),
-                transitionSpec = { fadeIn(tween(170)) togetherWith fadeOut(tween(130)) },
-                label = "iosAuthSub",
-            ) { (reg, curStep, usr) ->
-                val sub = when {
-                    curStep == 1 && reg -> "为 $usr 设置登录密码"
-                    curStep == 1 -> "输入 $usr 的密码以继续"
-                    reg -> "创建一个账号以跨端同步"
-                    else -> "登录以同步规则、场景与加密配置"
-                }
-                Text(
-                    text = sub,
-                    style = WispType.body.copy(fontSize = 15.sp),
-                    color = c.mid,
-                    textAlign = TextAlign.Center,
-                )
-            }
+            Text(
+                text = serverHost ?: "点击右上角配置自建服务器",
+                style = WispType.caption.copy(fontSize = 14.sp),
+                color = if (serverHost != null) c.mid else c.accent,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { openServerSheet() },
+                    )
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+            )
 
-            Spacer(Modifier.height(34.dp))
+            Spacer(Modifier.height(30.dp))
 
-            // Tier 1 Action Core: Native iOS grouped surface directly on canvas (NO card-in-card!)
             val fieldSurfaceShape = RoundedCornerShape(14.dp)
             val surfaceBg = if (c.dark) Color(0xFF15171D) else Color.White
             Column(
@@ -484,15 +515,15 @@ private fun SignedOutAccountScreen(
             ) {
                 if (step == 0) {
                     NativeInputRow(
-                        value = username,
-                        onValueChange = { username = it; feedback = null },
-                        placeholder = "用户名",
+                        value = identifier,
+                        onValueChange = { identifier = it; feedback = null },
+                        placeholder = if (isRegister) "邮箱地址" else "邮箱或用户名",
                         keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Ascii,
+                            keyboardType = KeyboardType.Email,
                             imeAction = ImeAction.Next,
                         ),
                         keyboardActions = KeyboardActions(onNext = { advanceToPassword() }),
-                        trailing = if (username.isNotEmpty()) {
+                        trailing = if (identifier.isNotEmpty()) {
                             {
                                 Box(
                                     modifier = Modifier
@@ -502,7 +533,7 @@ private fun SignedOutAccountScreen(
                                             interactionSource = remember { MutableInteractionSource() },
                                             indication = null,
                                             role = Role.Button,
-                                            onClick = { username = ""; feedback = null },
+                                            onClick = { identifier = ""; feedback = null },
                                         ),
                                     contentAlignment = Alignment.Center,
                                 ) {
@@ -512,7 +543,6 @@ private fun SignedOutAccountScreen(
                         } else null,
                     )
                 } else {
-                    // Locked username row at top of unified native grouped container
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -521,7 +551,7 @@ private fun SignedOutAccountScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = cleanUser,
+                            text = cleanId,
                             style = WispType.bodyStrong,
                             color = c.ink,
                             maxLines = 1,
@@ -540,7 +570,6 @@ private fun SignedOutAccountScreen(
                     }
                 }
 
-                // Apple Progressive Reveal: Password (+ optional Email on Register) expands seamlessly below hairline
                 AnimatedVisibility(
                     visible = step == 1,
                     enter = fadeIn(tween(200)) + expandVertically(
@@ -561,7 +590,7 @@ private fun SignedOutAccountScreen(
                                 imeAction = if (isRegister) ImeAction.Next else ImeAction.Done,
                             ),
                             keyboardActions = KeyboardActions(
-                                onNext = { runCatching { emailFocus.requestFocus() } },
+                                onNext = { runCatching { inviteFocus.requestFocus() } },
                                 onDone = { submitCredentials() },
                             ),
                             trailing = {
@@ -589,12 +618,26 @@ private fun SignedOutAccountScreen(
                         if (isRegister) {
                             InsetDivider(16.dp)
                             NativeInputRow(
-                                value = email,
-                                onValueChange = { email = it; feedback = null },
-                                placeholder = "邮箱 选填",
-                                modifier = Modifier.focusRequester(emailFocus),
+                                value = inviteCode,
+                                onValueChange = { inviteCode = it.uppercase(); feedback = null },
+                                placeholder = "邀请码",
+                                modifier = Modifier.focusRequester(inviteFocus),
                                 keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Email,
+                                    keyboardType = KeyboardType.Ascii,
+                                    imeAction = ImeAction.Next,
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onNext = { runCatching { nicknameFocus.requestFocus() } },
+                                ),
+                            )
+                            InsetDivider(16.dp)
+                            NativeInputRow(
+                                value = nickname,
+                                onValueChange = { nickname = it; feedback = null },
+                                placeholder = "昵称  选填",
+                                modifier = Modifier.focusRequester(nicknameFocus),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Text,
                                     imeAction = ImeAction.Done,
                                 ),
                                 keyboardActions = KeyboardActions(onDone = { submitCredentials() }),
@@ -604,14 +647,12 @@ private fun SignedOutAccountScreen(
                 }
             }
 
-            // Thin 3-segment strength bar only while creating a password
             AnimatedVisibility(visible = step == 1 && isRegister && password.isNotEmpty()) {
                 Box(Modifier.fillMaxWidth().padding(top = 10.dp)) {
                     PasswordStrengthBar(password)
                 }
             }
 
-            // Actionable feedback message (only visible on validation or server response)
             AnimatedVisibility(visible = !feedback.isNullOrBlank()) {
                 Text(
                     text = feedback.orEmpty(),
@@ -623,7 +664,6 @@ private fun SignedOutAccountScreen(
             }
         }
 
-        // Bottom Thumb-Zone Action Dock (Unmistakable Primary CTA + Quiet Secondary Link)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -637,7 +677,7 @@ private fun SignedOutAccountScreen(
                     else -> "登录"
                 },
                 busy = busy,
-                enabled = if (step == 0) usernameReady else passwordReady,
+                enabled = if (step == 0) idReady else passwordReady,
                 onClick = {
                     if (step == 0) advanceToPassword() else submitCredentials()
                 },
@@ -651,6 +691,7 @@ private fun SignedOutAccountScreen(
                     isRegister = !isRegister
                     step = 0
                     password = ""
+                    inviteCode = ""
                     feedback = null
                 },
             )
@@ -658,7 +699,6 @@ private fun SignedOutAccountScreen(
     }
 }
 
-/** Crisp full-width native iOS input row inside a unified grouped field surface. */
 @Composable
 private fun NativeInputRow(
     value: String,
@@ -705,7 +745,6 @@ private fun NativeInputRow(
     }
 }
 
-/** Restrained 3-segment cool-blue password strength cue (zero prose clutter). */
 @Composable
 private fun PasswordStrengthBar(password: String) {
     val c = LocalWispColors.current
@@ -758,6 +797,10 @@ private fun SignedInAccountContent(
     var confirmSignOut by remember { mutableStateOf(false) }
     var revokingId by remember { mutableStateOf<String?>(null) }
 
+    val serverHost = remember(accountState.customServerUrl) {
+        graph.cloudService.effectiveBaseUrl()?.let { runCatching { URI(it).host }.getOrNull() }
+    }
+
     LaunchedEffect(session.accountId) {
         graph.cloudService.refreshDevices()
     }
@@ -780,10 +823,13 @@ private fun SignedInAccountContent(
         AccountAvatar(username = session.username, size = 64.dp)
         Spacer(Modifier.height(12.dp))
         Text(session.username, style = WispType.heroTitle, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        val sub = session.email?.takeIf { it.isNotBlank() }
-        if (!sub.isNullOrBlank()) {
+        val subLine = listOfNotNull(
+            session.email?.takeIf { it.isNotBlank() },
+            serverHost,
+        ).joinToString("  ")
+        if (subLine.isNotBlank()) {
             Spacer(Modifier.height(3.dp))
-            Text(sub, style = WispType.caption, color = c.mid, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subLine, style = WispType.caption, color = c.mid, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 
@@ -799,7 +845,6 @@ private fun SignedInAccountContent(
         InsetDivider(16.dp)
         ToggleRow(
             title = "加密配置库",
-            subtitle = "本机端到端加密",
             checked = session.vaultEnabled,
             onChange = { on ->
                 scope.launch { graph.accountStore.updateSyncPreferences(vaultEnabled = on) }
@@ -835,6 +880,16 @@ private fun SignedInAccountContent(
                     runSync(null)
                 }
             }),
+        )
+        InsetDivider(16.dp)
+        WispRow(
+            title = "历史快照",
+            value = if (session.lastSyncRevision > 0L) "v${session.lastSyncRevision}" else null,
+            onClick = {
+                sheets.open(SheetSpec("sync-snapshots") { ctl ->
+                    SyncSnapshotsSheet(graph = graph, controller = ctl)
+                })
+            },
         )
     }
 
@@ -898,7 +953,17 @@ private fun SignedInAccountContent(
         }
     }
 
+    GroupTitle("账号安全", top = 2.dp, bottom = 6.dp)
     Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
+        WispRow(
+            title = "修改密码",
+            onClick = {
+                sheets.open(SheetSpec("account-change-password") { ctl ->
+                    ChangePasswordSheet(graph = graph, controller = ctl)
+                })
+            },
+        )
+        InsetDivider(16.dp)
         WispRow(
             title = "退出登录",
             titleColor = c.red,
@@ -923,6 +988,201 @@ private fun SignedInAccountContent(
 }
 
 @Composable
+private fun ServerUrlSheet(
+    initialUrl: String,
+    controller: SheetController,
+    onSave: (String?) -> Unit,
+) {
+    val c = LocalWispColors.current
+    var urlText by remember(initialUrl) { mutableStateOf(initialUrl) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    SheetHeader(title = "服务器地址", controller = controller)
+    WispTextField(
+        value = urlText,
+        onValueChange = { urlText = it; error = null },
+        label = "云端同步地址",
+        placeholder = "https://sync.yourdomain.com",
+    )
+    if (error != null) {
+        Text(error!!, style = WispType.caption, color = c.warn, modifier = Modifier.padding(start = 2.dp, top = 6.dp))
+    }
+    PrimaryButton(
+        text = "保存",
+        onClick = {
+            val trimmed = urlText.trim()
+            if (trimmed.isEmpty()) {
+                onSave(null)
+            } else if (WispAccountStore.normalizeBaseUrl(trimmed) == null) {
+                error = "请输入有效的 HTTPS 地址"
+            } else {
+                onSave(trimmed)
+            }
+        },
+        modifier = Modifier.padding(top = 14.dp),
+    )
+    if (initialUrl.isNotBlank()) {
+        LaterButton(
+            text = "清除服务器地址",
+            onClick = { onSave(null) },
+        )
+    }
+}
+
+@Composable
+private fun ChangePasswordSheet(
+    graph: AppGraph,
+    controller: SheetController,
+) {
+    val c = LocalWispColors.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var currentPw by remember { mutableStateOf("") }
+    var newPw by remember { mutableStateOf("") }
+    var confirmPw by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    SheetHeader(title = "修改密码", controller = controller)
+    WispTextField(
+        value = currentPw,
+        onValueChange = { currentPw = it; error = null },
+        label = "当前密码",
+        placeholder = "输入当前密码",
+        visualTransformation = PasswordVisualTransformation(),
+    )
+    Spacer(Modifier.height(10.dp))
+    WispTextField(
+        value = newPw,
+        onValueChange = { newPw = it; error = null },
+        label = "新密码",
+        placeholder = "至少 8 位",
+        visualTransformation = PasswordVisualTransformation(),
+    )
+    Spacer(Modifier.height(10.dp))
+    WispTextField(
+        value = confirmPw,
+        onValueChange = { confirmPw = it; error = null },
+        label = "确认新密码",
+        placeholder = "再次输入新密码",
+        visualTransformation = PasswordVisualTransformation(),
+    )
+    if (error != null) {
+        Text(error!!, style = WispType.caption, color = c.warn, modifier = Modifier.padding(start = 2.dp, top = 8.dp))
+    }
+    PrimaryButton(
+        text = "更新密码",
+        busy = busy,
+        enabled = currentPw.isNotEmpty() && newPw.length >= 8 && confirmPw.isNotEmpty(),
+        onClick = {
+            if (newPw != confirmPw) {
+                error = "两次输入的新密码不一致"
+                return@PrimaryButton
+            }
+            busy = true
+            error = null
+            scope.launch {
+                when (val res = graph.cloudService.changePassword(currentPw, newPw)) {
+                    is CloudResult.Success -> {
+                        Toast.makeText(context, "密码已更新", Toast.LENGTH_SHORT).show()
+                        controller.close()
+                    }
+                    is CloudResult.Unavailable -> error = res.message
+                    is CloudResult.Error -> error = res.message
+                }
+                busy = false
+            }
+        },
+        modifier = Modifier.padding(top = 14.dp),
+    )
+}
+
+@Composable
+private fun SyncSnapshotsSheet(
+    graph: AppGraph,
+    controller: SheetController,
+) {
+    val c = LocalWispColors.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var snapshots by remember { mutableStateOf<List<SyncSnapshotItem>>(emptyList()) }
+    var rollingBackRev by remember { mutableStateOf<Long?>(null) }
+    var confirmRev by remember { mutableStateOf<Long?>(null) }
+
+    LaunchedEffect(Unit) {
+        when (val res = graph.cloudService.listSyncSnapshots()) {
+            is CloudResult.Success -> snapshots = res.data
+            is CloudResult.Unavailable -> error = res.message
+            is CloudResult.Error -> error = res.message
+        }
+        loading = false
+    }
+
+    SheetHeader(title = "历史快照", controller = controller)
+    SheetPanel {
+        when {
+            loading -> WispLoadingRow("正在加载历史快照")
+            error != null -> WispEmptyRow(error!!)
+            snapshots.isEmpty() -> WispEmptyRow("暂无云端历史快照")
+            else -> {
+                snapshots.forEachIndexed { idx, item ->
+                    if (idx > 0) InsetDivider(16.dp)
+                    val timeText = if (item.createdAtMs > 0L) {
+                        relativeTime(java.time.Instant.ofEpochMilli(item.createdAtMs).toString())
+                    } else ""
+                    val subtitle = listOfNotNull(
+                        timeText.takeIf { it.isNotBlank() },
+                        if (item.hasVault) "含加密配置库" else null,
+                    ).joinToString("  ")
+                    WispRow(
+                        title = "版本 v${item.revision}",
+                        subtitle = subtitle.takeIf { it.isNotBlank() },
+                        chevron = false,
+                        trailing = {
+                            if (rollingBackRev == item.revision) {
+                                SmallSpinner(size = 16.dp)
+                            } else {
+                                RowAction(
+                                    text = "恢复",
+                                    onClick = { confirmRev = item.revision },
+                                    color = c.accent,
+                                )
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    confirmRev?.let { targetRev ->
+        WispAlert(
+            title = "恢复至 v$targetRev",
+            message = "将以该历史快照生成新版本并覆盖当前云端与本机同步配置",
+            confirmText = "恢复",
+            onConfirm = {
+                confirmRev = null
+                rollingBackRev = targetRev
+                scope.launch {
+                    when (val res = graph.cloudService.rollbackSyncSnapshot(targetRev)) {
+                        is CloudResult.Success -> {
+                            Toast.makeText(context, "已恢复至 v${res.data.revision}", Toast.LENGTH_SHORT).show()
+                            controller.close()
+                        }
+                        is CloudResult.Unavailable -> Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
+                        is CloudResult.Error -> Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
+                    }
+                    rollingBackRev = null
+                }
+            },
+            onDismiss = { confirmRev = null },
+        )
+    }
+}
+
+@Composable
 private fun VaultPassphraseSheet(
     controller: SheetController,
     onConfirm: (String) -> Unit,
@@ -936,7 +1196,7 @@ private fun VaultPassphraseSheet(
         value = passphrase,
         onValueChange = { passphrase = it; error = null },
         label = "同步口令",
-        placeholder = "仅在本机加密，不会上传明文",
+        placeholder = "输入同步口令",
         visualTransformation = PasswordVisualTransformation(),
     )
     if (error != null) {
@@ -954,5 +1214,4 @@ private fun VaultPassphraseSheet(
         },
         modifier = Modifier.padding(top = 14.dp),
     )
-    SheetHint("请妥善保存口令，遗忘后无法解密云端配置库")
 }
