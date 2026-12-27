@@ -119,7 +119,7 @@ internal fun NodeDiagnosticsSheet(
 
     if (!canProbe) {
         SheetPanel {
-            SheetRow(title = "请先连接当前配置", subtitle = "所有检测均通过该节点的独立测速通道发出")
+            SheetRow(title = "请先连接当前配置")
         }
         Spacer(Modifier.height(12.dp))
     }
@@ -280,7 +280,7 @@ internal fun NodeDiagnosticsSheet(
         Column(Modifier.fillMaxWidth()) {
             SheetRow(
                 title = "下载测速",
-                subtitle = "上限 5 MB / 6 秒，仅手动触发以节省流量",
+                subtitle = "上限 5 MB / 6 秒",
                 value = if (testingDownload) (liveMbps?.let { String.format(Locale.US, "%.1f Mbps", it) } ?: "测速中") else "开始",
                 valueColor = if (testingDownload) c.accent else c.mid,
                 onClick = if (effectiveOutboundTag != null && busyStep == null) {
@@ -321,7 +321,6 @@ internal fun NodeDiagnosticsSheet(
         Column(Modifier.fillMaxWidth()) {
             SheetRow(
                 title = "UDP 连通性检测",
-                subtitle = "通过 SOCKS5 UDP 转发实测 DNS 响应",
                 value = if (testingUdp) "检测中" else "开始",
                 valueColor = if (testingUdp) c.accent else c.mid,
                 onClick = if (effectiveOutboundTag != null && busyStep == null) {

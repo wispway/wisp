@@ -260,12 +260,11 @@ fun RuleManageSheet(
 
     SheetHeader(
         title = "管理个人规则",
-        subtitle = "当前配置规则优先于通用规则，同层按顺序匹配",
         controller = controller,
     )
 
     WispSegment(
-        options = listOf("通用 · ${draftGlobal.size}", "当前配置 · ${draftProfile.size}"),
+        options = listOf("通用 ${draftGlobal.size}", "当前配置 ${draftProfile.size}"),
         selectedIndex = tab,
         onSelect = {
             if (tab != it) {
@@ -447,7 +446,4 @@ fun RuleManageSheet(
             }
         },
     )
-    if (tab == 1 && draftProfile.any { !PolicyTargets.isGlobalAllowed(it.target) }) {
-        SheetHint("绑定节点或策略组的规则仅保留在当前配置", top = 2)
-    }
 }

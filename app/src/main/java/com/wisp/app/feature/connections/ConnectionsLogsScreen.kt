@@ -401,6 +401,9 @@ private fun ActivityLazyPage(
         else emptyList()
     }
 
+    val debugDns = settings.logLevel.equals("debug", true) || settings.logLevel.equals("trace", true)
+    var confirmClearUsage by remember { mutableStateOf(false) }
+
     WispLazyPage(
         title = "活动",
         listState = when (topSection) {
@@ -410,8 +413,28 @@ private fun ActivityLazyPage(
             else -> connListState
         },
         actions = {
-            if (live && supportsAppView && topSection == 0) {
-                RowAction("专项排查", { openInspectorSheet(null) })
+            when (topSection) {
+                0 -> if (live && supportsAppView) {
+                    RowAction("专项排查", { openInspectorSheet(null) })
+                }
+                1 -> if (live) {
+                    RowAction(
+                        text = if (debugDns) "精简 DNS" else "完整 DNS",
+                        color = if (debugDns) c.accent else c.mid,
+                        onClick = {
+                            val nextLvl = if (debugDns) "info" else "debug"
+                            dnsScope.launch {
+                                graph.settingsStore.setLogLevel(nextLvl)
+                                graph.controller.reapplySettings()
+                            }
+                        },
+                    )
+                }
+                2 -> RowAction(
+                    text = "清空统计",
+                    color = c.mid,
+                    onClick = { confirmClearUsage = true },
+                )
             }
         },
     ) {
@@ -443,7 +466,6 @@ private fun ActivityLazyPage(
         }
 
         if (topSection == 1) {
-            val debugDns = settings.logLevel.equals("debug", true) || settings.logLevel.equals("trace", true)
             inlineDnsInsightItems(
                 records = dnsRecords,
                 query = dnsQuery,
@@ -451,14 +473,6 @@ private fun ActivityLazyPage(
                 kindFilter = dnsKindFilter,
                 onSelectKind = { dnsKindFilterName = it?.name },
                 live = live,
-                debugDnsEnabled = debugDns,
-                onToggleDebugDns = {
-                    val nextLvl = if (debugDns) "info" else "debug"
-                    dnsScope.launch {
-                        graph.settingsStore.setLogLevel(nextLvl)
-                        graph.controller.reapplySettings()
-                    }
-                },
                 onInspectDomain = { domain ->
                     val pid = profileId ?: return@inlineDnsInsightItems
                     if (nav != null) {
@@ -859,6 +873,20 @@ private fun ActivityLazyPage(
                 graph.controller.closeConnections(targets)
             },
             onDismiss = { confirmCloseBatch = null },
+        )
+    }
+
+    if (confirmClearUsage) {
+        WispAlert(
+            title = "清空流量统计",
+            message = "将清除本地保存的今日、本周和本月设备及应用流量汇总，操作不可撤销",
+            confirmText = "清空",
+            danger = true,
+            onConfirm = {
+                confirmClearUsage = false
+                graph.controller.clearUsage()
+            },
+            onDismiss = { confirmClearUsage = false },
         )
     }
 }

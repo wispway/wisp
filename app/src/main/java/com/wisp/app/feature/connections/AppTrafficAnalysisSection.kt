@@ -108,8 +108,6 @@ internal fun AppTrafficAnalysisSection(
         }
     }
 
-    var confirmClear by remember { mutableStateOf(false) }
-
     WispSegment(
         options = UsagePeriod.entries.map { it.label },
         selectedIndex = periodIdx,
@@ -122,7 +120,7 @@ internal fun AppTrafficAnalysisSection(
 
     // Per-app ranked breakdown
     GroupTitle(
-        text = if (report.rows.isNotEmpty()) "应用流量排行 · ${report.rows.size}" else "应用流量排行",
+        text = if (report.rows.isNotEmpty()) "应用排行 ${report.rows.size}" else "应用排行",
         horizontal = 4.dp,
         top = 16.dp,
         bottom = 8.dp,
@@ -162,27 +160,6 @@ internal fun AppTrafficAnalysisSection(
                 UnattributedTrafficRow(report)
             }
         }
-    }
-
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RowAction("清空统计", onClick = { confirmClear = true }, enabled = !deviceSnap.isEmpty || report.rows.isNotEmpty())
-    }
-
-    if (confirmClear) {
-        WispAlert(
-            title = "清空流量统计",
-            message = "将清除本地保存的今日、本周和本月设备及应用流量汇总，操作不可撤销",
-            confirmText = "清空",
-            danger = true,
-            onConfirm = {
-                confirmClear = false
-                graph.controller.clearUsage()
-            },
-            onDismiss = { confirmClear = false },
-        )
     }
 }
 

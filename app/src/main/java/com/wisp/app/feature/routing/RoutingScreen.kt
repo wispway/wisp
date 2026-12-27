@@ -163,11 +163,6 @@ private fun AppsRoutingSection(
         PerAppMode.ALLOW -> "仅代理 ${settings.allowPackages.size} 个"
         PerAppMode.DISALLOW -> "已排除 ${settings.disallowPackages.size} 个"
     }
-    val scopeSub = when (settings.perAppMode) {
-        PerAppMode.ALL -> "设备所有应用流量均经由 Wisp 路由"
-        PerAppMode.ALLOW -> "仅勾选的应用进入代理通道，其余系统直连"
-        PerAppMode.DISALLOW -> "已排除的应用绕过 VPN，其余进入代理通道"
-    }
 
     if ((state.policyDirty || state.nodeDirty) && live) {
         PolicyDirtyPanel(graph, Modifier.padding(bottom = 10.dp))
@@ -176,7 +171,6 @@ private fun AppsRoutingSection(
     Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
         WispRow(
             title = "VPN 代理范围",
-            subtitle = scopeSub,
             value = scopeLabel,
             valueColor = if (settings.perAppMode == PerAppMode.ALL) c.mid else c.accent,
             leading = { RowIconBadge(WispIcons.Shield, tint = c.accent, containerColor = c.focus) },
@@ -255,7 +249,6 @@ private fun AppsRoutingSection(
         Panel(padding = PaddingValues(0.dp)) {
             WispRow(
                 title = "为指定应用单独指定线路",
-                subtitle = "支持直连、默认代理、自定义策略组或链式代理",
                 titleColor = c.accent,
                 chevron = false,
                 trailing = {

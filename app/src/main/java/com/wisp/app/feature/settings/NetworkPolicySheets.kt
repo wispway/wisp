@@ -107,7 +107,6 @@ fun WifiSchemeSheet(
                 )
             }
         }
-        SheetHint("切换当前网络方案会重新加载连接")
         SheetRow(title = "返回列表", onClick = { editingSsid = null })
         return
     }
@@ -150,7 +149,9 @@ fun WifiSchemeSheet(
 
     GroupTitle("已指定的 Wi-Fi", top = 14.dp, bottom = 8.dp)
     if (liveSettings.wifiSchemeMap.isEmpty()) {
-        SheetHint("点击当前 Wi-Fi 或输入名称添加")
+        SheetPanel {
+            com.wisp.app.ui.WispEmptyRow("暂未指定 Wi-Fi 方案")
+        }
     } else {
         SheetPanel {
             val entries = liveSettings.wifiSchemeMap.entries.sortedBy { it.key }
@@ -183,7 +184,6 @@ fun WifiSchemeSheet(
             editingSsid = clean
         },
     )
-    SheetHint("手动切换分流优先，直到下次切网")
 }
 
 @Composable
@@ -194,13 +194,13 @@ fun CellularSchemeSheet(
 ) {
     val scope = rememberCoroutineScope()
     val liveSettings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = settings)
-    SheetHeader(title = "蜂窝网络方案", subtitle = "仅在规则模式下生效", controller = controller)
+    SheetHeader(title = "蜂窝网络方案", controller = controller)
     SheetPanel {
         val options = listOf<Pair<String?, String>>(
-            null to "不切换，沿用你的选择",
-            Scheme.ORIGINAL to "订阅自带规则与兜底",
-            Scheme.SMART to "国内与局域网直连，其余代理",
-            Scheme.PROXY_ONLY to "仅显式指定流量走代理",
+            null to "沿用当前选择",
+            Scheme.ORIGINAL to "沿用配置自带规则",
+            Scheme.SMART to "国内直连，其余代理",
+            Scheme.PROXY_ONLY to "仅指定流量走代理",
         )
         options.forEachIndexed { index, pair ->
             if (index > 0) InsetDivider(16.dp)
@@ -217,7 +217,6 @@ fun CellularSchemeSheet(
             )
         }
     }
-    SheetHint("切换当前网络方案会重新加载连接")
 }
 
 @Composable

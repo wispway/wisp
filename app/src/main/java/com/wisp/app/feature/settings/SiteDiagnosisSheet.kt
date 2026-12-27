@@ -290,8 +290,9 @@ internal fun SiteDiagnosisSection(
         }
     }
 
-    Panel(padding = PaddingValues(0.dp), modifier = modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Panel(padding = PaddingValues(0.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
             Text("指定网站诊断", style = WispType.bodyStrong, color = c.ink)
             Spacer(Modifier.height(10.dp))
             Row(
@@ -338,29 +339,28 @@ internal fun SiteDiagnosisSection(
                     }
                 }
             }
-            if (errorMsg != null) {
-                Spacer(Modifier.height(8.dp))
-                Text(errorMsg!!, style = WispType.caption, color = c.warn)
+                if (errorMsg != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(errorMsg!!, style = WispType.caption, color = c.warn)
+                }
             }
-            report?.takeIf { it.profileId == activeProfileId && it.host == input }?.let { rep ->
-                Spacer(Modifier.height(12.dp))
-                InsetDivider(0.dp)
-                Spacer(Modifier.height(12.dp))
-                SiteDiagnosisReportBody(
-                    report = rep,
-                    busy = running || applying,
-                    canSwitchNode = sheets != null && activeProfileId != null &&
-                        (graph.repository.currentConfig.value?.nodes?.size ?: 0) > 1,
-                    onSetDirect = { applyOverride(rep.host, Targets.DIRECT) },
-                    onSetProxy = { applyOverride(rep.host, PolicyTargets.PROXY) },
-                    onSwitchNode = {
-                        sheets?.open(SheetSpec("site-diag-pick-node") { ctl ->
-                            DefaultProxyPicker(graph, rep.profileId, ctl)
-                        })
-                    },
-                    onRetest = { trigger(rep.host) },
-                )
-            }
+        }
+        report?.takeIf { it.profileId == activeProfileId && it.host == input }?.let { rep ->
+            Spacer(Modifier.height(10.dp))
+            SiteDiagnosisReportBody(
+                report = rep,
+                busy = running || applying,
+                canSwitchNode = sheets != null && activeProfileId != null &&
+                    (graph.repository.currentConfig.value?.nodes?.size ?: 0) > 1,
+                onSetDirect = { applyOverride(rep.host, Targets.DIRECT) },
+                onSetProxy = { applyOverride(rep.host, PolicyTargets.PROXY) },
+                onSwitchNode = {
+                    sheets?.open(SheetSpec("site-diag-pick-node") { ctl ->
+                        DefaultProxyPicker(graph, rep.profileId, ctl)
+                    })
+                },
+                onRetest = { trigger(rep.host) },
+            )
         }
     }
 }
@@ -451,22 +451,18 @@ internal fun SiteDiagnosisSheet(
         }
     } else {
         report?.let { rep ->
-            SheetPanel {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
-                    SiteDiagnosisReportBody(
-                        report = rep,
-                        busy = running || applying,
-                        canSwitchNode = onSwitchNode != null,
-                        onSetDirect = { applyOverride(rep.host, Targets.DIRECT) },
-                        onSetProxy = { applyOverride(rep.host, PolicyTargets.PROXY) },
-                        onSwitchNode = {
-                            controller.close()
-                            onSwitchNode?.invoke()
-                        },
-                        onRetest = ::runNow,
-                    )
-                }
-            }
+            SiteDiagnosisReportBody(
+                report = rep,
+                busy = running || applying,
+                canSwitchNode = onSwitchNode != null,
+                onSetDirect = { applyOverride(rep.host, Targets.DIRECT) },
+                onSetProxy = { applyOverride(rep.host, PolicyTargets.PROXY) },
+                onSwitchNode = {
+                    controller.close()
+                    onSwitchNode?.invoke()
+                },
+                onRetest = ::runNow,
+            )
         }
     }
 }
@@ -488,35 +484,156 @@ private fun SiteDiagnosisReportBody(
         SiteStepStatus.FAIL -> StatusTone.DANGER
         SiteStepStatus.INFO -> StatusTone.ACCENT
     }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        StatusDot(tone = tone, size = 8.dp)
-        Spacer(Modifier.width(9.dp))
-        Text(
-            report.headline,
-            style = WispType.bodyStrong.copy(fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold),
-            color = c.ink,
-            modifier = Modifier.weight(1f),
-        )
-        Spacer(Modifier.width(8.dp))
-        StatusPill(text = report.contextLabel, tone = if (report.liveSession) StatusTone.ACCENT else StatusTone.NEUTRAL)
+    val verdictTitle = when {
+        report.target?.kind == PolicyTargetKind.REJECT -> "已被规则拦截"
+        !report.liveSession && !report.isDirect -> "未连接"
+        report.overallStatus == SiteStepStatus.OK -> if (report.isDirect) "直连正常" else "代理正常"
+        report.overallStatus == SiteStepStatus.WARN -> if (report.probeStep.summary.contains("限制")) "访问受限" else "连接异常"
+        report.overallStatus == SiteStepStatus.FAIL -> if (report.isDirect) "直连失败" else "代理失败"
+        else -> "诊断完成"
     }
-    if (!report.failureReason.isNullOrBlank()) {
-        Spacer(Modifier.height(5.dp))
-        Text(report.failureReason, style = WispType.caption, color = c.warn, lineHeight = 19.sp)
+    val latencyBadge = report.proxyLatencyMs?.let { "$it ms" }
+        ?: Regex("""(\d+)\s*ms""").find(report.probeStep.summary)?.groupValues?.getOrNull(1)?.let { "$it ms" }
+
+    val routeTargetText = remember(report) {
+        val leaf = report.resolvedNodeName?.takeIf { it.isNotBlank() }
+        val chain = report.resolvedPath.filter { it.isNotBlank() }
+        when {
+            report.target?.kind == PolicyTargetKind.REJECT -> "拒绝"
+            report.isDirect -> "直连"
+            chain.size > 1 -> "${chain.first()} → ${chain.last()}"
+            leaf != null -> leaf
+            else -> report.targetLabel.removePrefix("默认代理 · ")
+        }
     }
+    val dnsValue = remember(report) {
+        when {
+            report.dnsStep.summary.startsWith("本地 Host") -> "本机 Hosts"
+            report.dnsStep.summary.contains("代理解析") -> "代理解析"
+            report.dnsStep.status == SiteStepStatus.FAIL -> "解析失败"
+            else -> Regex("""(\d+)\s*ms""").find(report.dnsStep.summary)?.value?.let { "直连 $it" } ?: "直连解析"
+        }
+    }
+    val dnsSub = remember(report) {
+        val raw = report.dnsStep.detail?.trim().orEmpty()
+        when {
+            raw.isEmpty() -> null
+            report.dnsStep.summary.contains("代理解析") -> null
+            else -> raw
+        }
+    }
+    val probeValue = remember(report) {
+        when {
+            report.target?.kind == PolicyTargetKind.REJECT -> "已拦截"
+            !report.liveSession && !report.isDirect -> "未实测"
+            report.probeStep.status == SiteStepStatus.OK -> latencyBadge ?: "正常"
+            report.probeStep.status == SiteStepStatus.WARN ->
+                Regex("""HTTP\s*\d+""").find(report.probeStep.detail.orEmpty() + " " + report.probeStep.summary)?.value ?: "受限"
+            report.probeStep.status == SiteStepStatus.FAIL -> "失败"
+            else -> "跳过"
+        }
+    }
+    val probeSub = remember(report) {
+        when {
+            report.probeStep.status == SiteStepStatus.OK -> null
+            report.probeStep.status == SiteStepStatus.FAIL -> report.probeStep.detail
+            report.probeStep.status == SiteStepStatus.WARN ->
+                Regex("""HTTP\s*\d+""").find(report.probeStep.detail.orEmpty())?.value
+            else -> null
+        }
+    }
+
+    // 1. Clean Verdict Card
+    SheetPanel {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            StatusDot(tone = tone, size = 8.dp)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    verdictTitle,
+                    style = WispType.heroTitle.copy(fontSize = 16.5.sp),
+                    color = c.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!report.failureReason.isNullOrBlank() && report.overallStatus != SiteStepStatus.OK) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        report.failureReason,
+                        style = WispType.caption,
+                        color = if (report.overallStatus == SiteStepStatus.FAIL) c.red else c.warn,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (latencyBadge != null) {
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    latencyBadge,
+                    style = WispType.stat.copy(fontSize = 15.sp),
+                    color = if (report.overallStatus == SiteStepStatus.OK) c.success else c.warn,
+                    maxLines = 1,
+                )
+            } else {
+                Spacer(Modifier.width(8.dp))
+                StatusPill(
+                    text = if (report.liveSession) "当前连接" else "预览",
+                    tone = if (report.liveSession) StatusTone.ACCENT else StatusTone.NEUTRAL,
+                )
+            }
+        }
+    }
+
     Spacer(Modifier.height(10.dp))
 
-    StepLine(report.routeStep)
-    report.topology?.takeIf { it.hops.size > 1 }?.let { topo ->
-        Spacer(Modifier.height(8.dp))
-        com.wisp.app.feature.proxy.TopologyTrail(topology = topo, showHeader = true)
+    // 2. Structured 3-row Telemetry Panel (走向 / 解析 / 连通)
+    SheetPanel {
+        com.wisp.app.ui.SheetRow(
+            title = "走向",
+            subtitle = report.ruleSource.takeIf { it.isNotBlank() },
+            value = routeTargetText,
+            valueColor = when {
+                report.target?.kind == PolicyTargetKind.REJECT -> c.red
+                report.isDirect -> c.ink
+                else -> c.accent
+            },
+        )
+        report.topology?.takeIf { it.hops.size > 1 }?.let { topo ->
+            InsetDivider(16.dp)
+            androidx.compose.foundation.layout.Box(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            ) {
+                com.wisp.app.feature.proxy.TopologyTrail(topology = topo, showHeader = false)
+            }
+        }
+        InsetDivider(16.dp)
+        com.wisp.app.ui.SheetRow(
+            title = "解析",
+            subtitle = dnsSub,
+            value = dnsValue,
+            valueColor = if (report.dnsStep.status == SiteStepStatus.FAIL) c.red else c.mid,
+        )
+        InsetDivider(16.dp)
+        com.wisp.app.ui.SheetRow(
+            title = "连通",
+            subtitle = probeSub,
+            value = probeValue,
+            valueColor = when (report.probeStep.status) {
+                SiteStepStatus.OK -> c.success
+                SiteStepStatus.WARN -> c.warn
+                SiteStepStatus.FAIL -> c.red
+                SiteStepStatus.INFO -> c.mid
+            },
+        )
     }
-    Spacer(Modifier.height(8.dp))
-    StepLine(report.dnsStep)
-    Spacer(Modifier.height(8.dp))
-    StepLine(report.probeStep)
 
     Spacer(Modifier.height(12.dp))
+
+    // 3. Clean Action Bar
     val isDirect = report.isDirect
     val isReject = report.target?.kind == PolicyTargetKind.REJECT
     Row(
@@ -537,41 +654,7 @@ private fun SiteDiagnosisReportBody(
         if (busy) {
             SmallSpinner(size = 15.dp)
         } else {
-            RowAction("重新验证", onClick = onRetest)
-        }
-    }
-}
-
-@Composable
-private fun StepLine(step: SiteDiagnosisStep) {
-    val c = LocalWispColors.current
-    val summaryColor = when (step.status) {
-        SiteStepStatus.OK -> c.ink
-        SiteStepStatus.WARN -> c.warn
-        SiteStepStatus.FAIL -> c.red
-        SiteStepStatus.INFO -> c.mid
-    }
-    Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(step.title, style = WispType.caption, color = c.mid)
-            Spacer(Modifier.width(10.dp))
-            Text(
-                step.summary,
-                style = WispType.label.copy(fontWeight = FontWeight.Medium),
-                color = summaryColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-        }
-        if (!step.detail.isNullOrBlank()) {
-            Spacer(Modifier.height(2.dp))
-            Text(
-                step.detail,
-                style = WispType.caption,
-                color = c.mid,
-                lineHeight = 18.sp,
-            )
+            RowAction("复测", onClick = onRetest)
         }
     }
 }

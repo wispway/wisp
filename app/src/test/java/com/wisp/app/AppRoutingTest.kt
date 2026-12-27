@@ -226,8 +226,8 @@ class AppRoutingTest {
         val chrome = groups.single { it.packageName == "com.chrome" }
         assertFalse(chrome.showPackageDisambiguator)
         assertTrue(chrome.exitSummary.isMixed)
-        assertTrue(chrome.exitSummary.label.startsWith("混合 · "))
-        assertTrue(chrome.exitSummary.label.contains("直连") && chrome.exitSummary.label.contains("日本 02"))
+        assertEquals("混合", chrome.exitSummary.label)
+        assertTrue(chrome.exitSummary.distinctExits.any { it.label == "直连" } && chrome.exitSummary.distinctExits.any { it.label == "日本 02" })
 
         val shared = groups.single { it.kind == AppBucketKind.SHARED }
         val unknown = groups.single { it.kind == AppBucketKind.UNKNOWN }
@@ -236,7 +236,7 @@ class AppRoutingTest {
         assertTrue(unknown.exitSummary.hasUnknown)
         assertEquals("未知", unknown.exitSummary.label)
 
-        // 3 distinct exits summarize as "混合 · 3 个出口"
+        // Multiple distinct exits summarize cleanly as "混合" (individual flows show exact exit in detail)
         val three = summarizeExits(
             listOf(
                 uiConn("a", outbound = "direct", chain = listOf("direct")),
@@ -246,7 +246,7 @@ class AppRoutingTest {
             config,
         )
         assertTrue(three.isMixed)
-        assertEquals("混合 · 3 个出口", three.label)
+        assertEquals("混合", three.label)
 
         // Post-change aggregation uses generation watermark so pre-change flows do not pollute the list summary.
         val preFlow = uiConn("pre", pkgs = listOf("com.uu"), outbound = "n_jp", chain = listOf("g_default", "n_jp"), closedAtMs = 9_000L, gen = 0)
@@ -557,7 +557,7 @@ class AppRoutingTest {
         val cfg = config.copy(nodes = config.nodes.map { it.copy(name = "线路") })
         val exits = summarizeExits(listOf(uiConn("a"), uiConn("b", outbound = "n_hk")), cfg)
         assertTrue(exits.isMixed)
-        assertEquals("混合 · 2 个出口", exits.label)
+        assertEquals("混合", exits.label)
     }
 
     @Test

@@ -319,11 +319,10 @@ fun summarizeExits(
     val label = when {
         known.isEmpty() -> "未知"
         known.size == 1 -> known.single().label
-        known.size == 2 && known[0].label != known[1].label -> "混合 · ${known[0].label} / ${known[1].label}"
-        else -> "混合 · ${known.size} 个出口"
+        else -> "混合"
     }
     return ExitSummary(
-        label = if (hasUnknown && known.isNotEmpty()) "$label · 部分未知" else label,
+        label = label,
         isMixed = known.size > 1,
         distinctExits = ordered,
         hasUnknown = hasUnknown,

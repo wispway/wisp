@@ -639,9 +639,6 @@ fun PersonalRuleSheet(
             )
         }
     }
-    if (targetRequiresProfile) {
-        SheetHint("绑定节点或策略组的规则仅在当前配置生效", top = 2)
-    }
 
     if (confirmDelete) {
         WispAlert(
