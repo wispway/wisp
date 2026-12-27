@@ -211,7 +211,8 @@ fun WispApp(graph: AppGraph) {
         navigator.pop()
     }
 
-    val appStrings = remember(settings.language) { appStringsFor(settings.language) }
+    val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
+    val appStrings = remember(settings.language, locale) { appStringsFor(settings.language, locale) }
     CompositionLocalProvider(LocalRouteNavigator provides navigator, LocalAppStrings provides appStrings) {
         val c = LocalWispColors.current
         Box(Modifier.fillMaxSize().background(c.paper)) {

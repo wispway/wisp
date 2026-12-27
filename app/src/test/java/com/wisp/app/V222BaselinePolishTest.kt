@@ -82,7 +82,11 @@ class V222BaselinePolishTest {
         val idxScenes = rootSettingsBlock.indexOf("title = s.networkScenes")
         assertTrue("设置页顺序应为：网络与控制 -> 网络与运行 -> 网络场景", idxControl in 0 until idxRuntime && idxRuntime < idxScenes)
         assertTrue("设置页应包含独立语言切换项", rootSettingsBlock.contains("title = s.languageLabel"))
+        val languageSheet = settingsSrc.substringAfter("private fun LanguageSheet(").substringBefore("@Composable")
+        assertTrue("关闭语言面板不应取消写入", languageSheet.contains("graph.scope.launch"))
         assertEquals("轻盈、克制的多端网络引擎", com.wisp.app.ui.ZhAppStrings.brandTagline)
+        assertEquals("设置", com.wisp.app.ui.appStringsFor("zh", java.util.Locale.US).settingsTitle)
+        assertEquals("Settings", com.wisp.app.ui.appStringsFor("en", java.util.Locale.CHINA).settingsTitle)
         assertEquals("en", com.wisp.app.ui.resolveAppLanguage("system", java.util.Locale.US))
         assertEquals("zh", com.wisp.app.ui.resolveAppLanguage("system", java.util.Locale.SIMPLIFIED_CHINESE))
 

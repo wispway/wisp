@@ -474,7 +474,8 @@
                 </div>
                 <pre id="dockerCmd">git clone https://github.com/wispway/wisp.git
 cd wisp/server &amp;&amp; cp .env.example .env
-docker compose up -d --build</pre>
+# POSTGRES_PASSWORD, WISP_JWT_SECRET (32+), WISP_BOOTSTRAP_ADMIN_*
+${EDITOR:-vi} .env &amp;&amp; docker compose up -d --build</pre>
               </div>
               <p class="server-note" data-i18n="dl.serverNote">
                 启动后内置单容器云同步 API 与 Web 管理后台，亦可将本官网静态目录直接挂载至自有域名。

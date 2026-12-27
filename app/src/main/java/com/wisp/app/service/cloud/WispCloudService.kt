@@ -467,9 +467,11 @@ class WispCloudService(
     suspend fun syncNow(
         vaultPassphrase: String? = null,
         expected: WispAccountState = accountStore.current(),
+        automatic: Boolean = false,
     ): CloudResult<SyncOutcome> = syncMutex.withLock {
         val state = accountStore.current()
         if (state.sessionEpoch != expected.sessionEpoch) return@withLock CloudResult.Error("账号状态已变更")
+        if (automatic && state.session?.syncEnabled != true) return@withLock CloudResult.Error("云同步已关闭")
         if (vaultPassphrase != null && (state.session?.vaultEnabled != true || vaultPassphrase.isBlank())) {
             return@withLock CloudResult.Error("请开启加密配置库并输入口令")
         }
@@ -1049,14 +1051,14 @@ class WispCloudService(
             val nextSceneState = curSceneState.copy(scenes = nextScenes.sortedBy { sceneOrder[it.id] ?: Int.MAX_VALUE })
             currentCoroutineContext().ensureActive()
             return withContext(NonCancellable) {
-                if (nextPolicy != expectedPolicy && !policyStore.replaceState(expectedPolicy, nextPolicy)) return@withContext false
+                if (nextPolicy != expectedPolicy && !policyStore.replaceState(expectedPolicy, nextPolicy, local = false)) return@withContext false
                 if (nextSceneState != curSceneState && !sceneStore.replaceState(curSceneState, nextSceneState)) {
-                    if (nextPolicy != expectedPolicy) policyStore.replaceState(nextPolicy, expectedPolicy)
+                    if (nextPolicy != expectedPolicy) policyStore.replaceState(nextPolicy, expectedPolicy, local = false)
                     return@withContext false
                 }
                 if (commit()) return@withContext true
                 if (nextSceneState != curSceneState) sceneStore.replaceState(nextSceneState, curSceneState)
-                if (nextPolicy != expectedPolicy) policyStore.replaceState(nextPolicy, expectedPolicy)
+                if (nextPolicy != expectedPolicy) policyStore.replaceState(nextPolicy, expectedPolicy, local = false)
                 false
             }
         }

@@ -148,7 +148,7 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
                     config.groups.any { it.id == group && it.type != GroupType.URL_TEST && choice in it.members }
                 },
                 configVersion = UUID.randomUUID().toString(),
-                quota = quota ?: existing?.quota,
+                quota = quota ?: existing?.quota?.takeIf { sourceUrl.isNullOrBlank() },
             )
             // Publish the index last. A failed refresh must leave the previous config readable.
             val file = configFile(meta)
@@ -288,8 +288,9 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
     private fun DesktopProfileState.containsEntry(entry: VaultProfileEntry) =
         profiles.any { entry.matches(it.vaultId ?: it.id, it.sourceUrl) }
 
-    suspend fun importVaultEntries(entries: List<VaultProfileEntry>): Int {
+    suspend fun importVaultEntries(entries: List<VaultProfileEntry>, reportFailures: Boolean = false): Int {
         var imported = 0
+        var failed = 0
         for (entry in entries) {
             if (entry.deleted || current().containsEntry(entry)) continue
             val url = entry.sourceUrl?.trim()
@@ -297,10 +298,11 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
             val result = when {
                 !url.isNullOrEmpty() -> importFromUrl(url, entry.name, vaultEntry = entry)
                 !raw.isNullOrBlank() -> importFromText(raw, entry.name, vaultEntry = entry)
-                else -> continue
+                else -> null
             }
-            if (result.isSuccess) imported++
+            if (result?.isSuccess == true) imported++ else failed++
         }
+        check(!reportFailures || failed == 0) { "规则已恢复，已导入 $imported 个配置，另有 $failed 个配置导入失败" }
         return imported
     }
 
@@ -320,7 +322,7 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
     }
 }
 
-class DesktopPolicyStore(private val paths: DesktopPaths) {
+class DesktopPolicyStore(private val paths: DesktopPaths, private val onLocalEdit: () -> Unit = {}) {
     private val mutex = Mutex()
     private val _state = MutableStateFlow(DesktopPolicyState())
     val state: StateFlow<DesktopPolicyState> = _state.asStateFlow()
@@ -363,7 +365,10 @@ class DesktopPolicyStore(private val paths: DesktopPaths) {
         mutex.withLock {
             val next = transform(_state.value)
             val ok = persistLocked(next)
-            if (ok) _state.value = next
+            if (ok && next != _state.value) {
+                _state.value = next
+                onLocalEdit()
+            }
             ok
         }
     }

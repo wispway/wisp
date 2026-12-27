@@ -44,6 +44,27 @@ class OfflineBackupAndQuotaTest {
         assertFailsWith<IllegalArgumentException> { WispOfflineBackupCrypto.seal(snapshot, "short") }
     }
 
+    @Test fun sealRejectsIncompleteOrUnreadableSnapshots() {
+        val incomplete = VaultProfileEntry("id", "too large", rawContent = null)
+        val snapshot = WispOfflineSnapshot(vault = VaultPayload(profiles = listOf(incomplete)))
+        assertFailsWith<IllegalArgumentException> { WispOfflineBackupCrypto.seal(snapshot, "abcdef") }
+        assertFailsWith<IllegalArgumentException> { WispOfflineBackupCrypto.seal(WispOfflineSnapshot(), "abcdef", 9999) }
+        // Base64 expansion alone puts this otherwise supported payload past the file limit.
+        val data = "x".repeat(VaultPayload.MAX_MANUAL_RAW_BYTES)
+        val profiles = List(12) { incomplete.copy(id = "$it", rawContent = data) }
+        assertFailsWith<IllegalArgumentException> {
+            WispOfflineBackupCrypto.seal(snapshot.copy(vault = VaultPayload(profiles = profiles)), "abcdef", 10_000)
+        }
+    }
+
+    @Test fun restorePreservesFirstMatchRuleOrderAfterMergingById() {
+        fun rule(id: String) = SyncRecord(id, 1L, value = PersonalRule(id, RuleTypes.DOMAIN_SUFFIX, "$id.org", Targets.DIRECT))
+        val snapshot = WispOfflineSnapshot(syncPayload = SyncPayload(globalRules = listOf(rule("z"), rule("a"))))
+        assertEquals(snapshot.syncPayload.globalRules, snapshot.mergePolicyInto(SyncPayload()).globalRules)
+        val local = SyncPayload(globalRules = listOf(rule("y"), rule("z")))
+        assertEquals(listOf("y", "z", "a"), snapshot.mergePolicyInto(local).globalRules.map { it.id })
+    }
+
     @Test
     fun subscriptionQuotaParsesTrafficMillisAndExpiry() {
         val q = SubscriptionQuota.parse("upload=1073741824; download=3221225472; total=10737418240; expire=1900000000")

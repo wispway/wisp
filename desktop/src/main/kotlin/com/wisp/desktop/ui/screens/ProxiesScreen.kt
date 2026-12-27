@@ -90,6 +90,10 @@ internal fun proxyGroupTabs(groups: List<Group>, nodes: Set<String>): List<Pair<
     }
 
 @Composable
+internal fun rememberRegionFilter(profileId: String, groupId: String, regions: List<String>) =
+    remember(profileId, groupId, regions) { mutableStateOf<String?>(null) }
+
+@Composable
 fun ProxiesScreen(
     graph: DesktopAppGraph,
     profileState: DesktopProfileState,
@@ -126,7 +130,6 @@ fun ProxiesScreen(
     var search by remember { mutableStateOf("") }
     var sortByLatency by remember { mutableStateOf(false) }
     var hideTimeout by remember { mutableStateOf(false) }
-    var selectedRegion by remember(activeProfile.meta.id, activeGroupId) { mutableStateOf<String?>(null) }
     var inspectedNodeId by remember(activeProfile.meta.id, activeGroupId, activeProfile.meta.configVersion) { mutableStateOf<String?>(null) }
 
     val currentGroup = groups.firstOrNull { it.id == activeGroupId }
@@ -145,6 +148,7 @@ fun ProxiesScreen(
         if (hasOther && list.isNotEmpty()) list += "__OTHER__"
         list
     }
+    var selectedRegion by rememberRegionFilter(activeProfile.meta.id, activeGroupId, availableRegions)
     val groupNodes: List<Node> = remember(rawGroupNodes, search, sortByLatency, hideTimeout, selectedRegion, runtime.nodeDelays) {
         var filtered = rawGroupNodes
         if (selectedRegion != null) {
@@ -237,7 +241,8 @@ fun ProxiesScreen(
             )
         }
 
-        if (availableRegions.size > 1 || runtime.nodeDelays.values.any { it < 0 }) {
+        val showTimeoutFilter = hideTimeout || runtime.nodeDelays.values.any { it < 0 }
+        if (availableRegions.size > 1 || showTimeoutFilter) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -273,7 +278,7 @@ fun ProxiesScreen(
                 } else {
                     Spacer(Modifier.weight(1f))
                 }
-                if (runtime.nodeDelays.values.any { it < 0 } || hideTimeout) {
+                if (showTimeoutFilter) {
                     DesktopButton(
                         text = s.hideTimeout,
                         accentSoft = hideTimeout,

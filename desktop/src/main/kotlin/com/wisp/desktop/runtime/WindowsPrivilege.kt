@@ -46,6 +46,8 @@ object WindowsPrivilege {
 
     fun isElevated(): Boolean = cachedElevation
 
+    internal fun canSetTun(enable: Boolean, elevated: Boolean = isElevated()): Boolean = !enable || elevated
+
     internal fun queryElevation(): Boolean {
         if (!Platform.isWindows()) return false
         return runCatching {

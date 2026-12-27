@@ -1433,11 +1433,16 @@ fun SettingsDialog(
                                                         val pass = backupPassphrase
                                                         val chosen = pickWispBackupFile(isSave = mode == "export")
                                                         if (chosen == null) return@DesktopButton
+                                                        val target = if (mode == "export") backupDestination(chosen) { file ->
+                                                            val prompt = if (s.isEnglish) "Replace ${file.name}?" else "覆盖 ${file.name}？"
+                                                            javax.swing.JOptionPane.showConfirmDialog(
+                                                                null, prompt, s.exportBackup, javax.swing.JOptionPane.YES_NO_OPTION,
+                                                            ) == javax.swing.JOptionPane.YES_OPTION
+                                                        } ?: return@DesktopButton else chosen
                                                         backupBusy = true
                                                         scope.launch {
                                                             if (mode == "export") {
-                                                                val outFile = if (chosen.name.endsWith(".wisp", ignoreCase = true)) chosen else File(chosen.parentFile, "${chosen.name}.wisp")
-                                                                graph.exportOfflineBackup(outFile, pass)
+                                                                graph.exportOfflineBackup(target, pass)
                                                                     .onSuccess {
                                                                         toast.success("加密备份已导出")
                                                                         backupMode = null
@@ -1579,7 +1584,7 @@ fun SettingsDialog(
                                 val found = availableUpdate
                                 AnimatedVisibility(visible = found != null) {
                                     if (found != null) {
-                                        val canDirectInstall = DesktopUpdateChecker.isDirectInstallerUrl(found.downloadUrl, found.assetName)
+                                        val canDirectInstall = DesktopUpdateChecker.canInstall(found)
                                         val prog = updateDownloadProgress
                                         SettingsGroupPanel(title = "v${found.versionName}") {
                                             Text(
@@ -1724,15 +1729,23 @@ private fun SettingsInsetDivider() {
     Box(Modifier.fillMaxWidth().height(0.8.dp).background(c.surfaceBorder))
 }
 
+// The native dialog only confirms overwrites for the exact path the user selected.
+internal fun backupDestination(chosen: File, confirm: (File) -> Boolean): File? {
+    if (chosen.name.endsWith(".wisp", ignoreCase = true)) return chosen
+    val target = File(chosen.parentFile, "${chosen.name}.wisp")
+    return target.takeIf { !it.exists() || confirm(it) }
+}
+
 private fun pickWispBackupFile(isSave: Boolean): File? {
     val dialog = FileDialog(null as Frame?, if (isSave) "导出 Wisp 备份" else "选择 Wisp 备份文件", if (isSave) FileDialog.SAVE else FileDialog.LOAD)
     if (isSave) dialog.file = "wisp-backup.wisp"
     dialog.setFilenameFilter { _, name -> name.endsWith(".wisp", ignoreCase = true) }
-    dialog.isVisible = true
-    val dir = dialog.directory
-    val file = dialog.file
-    dialog.dispose()
-    return if (dir != null && file != null) File(dir, file) else null
+    return try {
+        dialog.isVisible = true
+        dialog.files.firstOrNull()
+    } finally {
+        dialog.dispose()
+    }
 }
 
 @Composable

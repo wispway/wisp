@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.Modifier
@@ -215,6 +216,23 @@ class DesktopInteractionTest {
         }
     }
 
+    @Test fun refreshedProfileCannotKeepAnInvisibleRegionFilter() {
+        val regions = mutableStateOf(listOf("HK", "JP"))
+        lateinit var filter: androidx.compose.runtime.MutableState<String?>
+        val scene = ImageComposeScene(100, 100) {
+            filter = com.wisp.desktop.ui.screens.rememberRegionFilter("profile", "group", regions.value)
+        }
+        try {
+            scene.render(0L).close()
+            filter.value = "JP"
+            Snapshot.withMutableSnapshot { regions.value = listOf("HK") }
+            scene.render(100_000_000L).close()
+            assertNull(filter.value)
+        } finally {
+            scene.close()
+        }
+    }
+
     @Test fun recentHostStillRendersAtMinimumWindowWidth() {
         val graph = DesktopAppGraph(DesktopPaths(tmp.root))
         runBlocking { graph.initialize() }
@@ -397,12 +415,26 @@ class DesktopInteractionTest {
             network = "TCP", rule = "domain", rulePayload = "example.test", chains = listOf("direct"),
             downloadBytes = 1, uploadBytes = 0, startEpochMs = 0, destinationIp = "192.0.2.1",
         ))
+        var renderedId: String? = null
         val scene = ImageComposeScene(740, 380) {
-            ActivityScreen(graph, DesktopRuntimeState(connections = listOf(connection.value)))
+            val displayed = connection.value
+            ActivityScreen(graph, DesktopRuntimeState(connections = listOf(displayed)))
+            androidx.compose.runtime.SideEffect { renderedId = displayed.id }
         }
         try {
             var time = 0L
-            fun settle() = repeat(5) { scene.render(time).close(); time += 100_000_000L }
+            // Rendering five frames can outrun snapshot notifications. A release on the old row
+            // is a valid click, so wait for the intended row before sending each pointer event.
+            fun settle() = runBlocking {
+                val expectedId = connection.value.id
+                withTimeout(5000) {
+                    do {
+                        scene.render(time).close()
+                        time += 100_000_000L
+                        if (renderedId != expectedId) kotlinx.coroutines.delay(5)
+                    } while (renderedId != expectedId)
+                }
+            }
             settle()
             val point = Offset(490f, 320f)
             scene.sendPointerEvent(PointerEventType.Press, point, button = PointerButton.Primary)

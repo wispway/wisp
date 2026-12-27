@@ -383,9 +383,11 @@ class DesktopCloudService(
     suspend fun syncNow(
         vaultPassphrase: String? = null,
         expected: DesktopAccountState = accountStore.current(),
+        automatic: Boolean = false,
     ): DesktopCloudResult<DesktopSyncOutcome> = syncMutex.withLock {
         val state = accountStore.current()
         if (state.sessionEpoch != expected.sessionEpoch) return@withLock DesktopCloudResult.Error("账号状态已变更")
+        if (automatic && state.session?.syncEnabled != true) return@withLock DesktopCloudResult.Error("云同步已关闭")
         if (vaultPassphrase != null && (state.session?.vaultEnabled != true || vaultPassphrase.isBlank())) {
             return@withLock DesktopCloudResult.Error("请开启加密配置库并输入口令")
         }

@@ -20,6 +20,20 @@ data class WispOfflineSnapshot(
     fun isSupported(): Boolean =
         schemaVersion in 1..SCHEMA_VERSION && syncPayload.isSupported() && vault.isSupported()
 
+    /** The cloud merge canonicalizes by ID. Restore local priority first, then backup priority. */
+    fun mergePolicyInto(local: SyncPayload): SyncPayload {
+        val merged = SyncMergeEngine.merge(local, syncPayload).merged
+        fun <T> ordered(current: List<SyncRecord<T>>, saved: List<SyncRecord<T>>, winners: List<SyncRecord<T>>): List<SyncRecord<T>> {
+            val byId = winners.associateBy { it.id }
+            return (current + saved).distinctBy { it.id }.map { byId.getValue(it.id) }
+        }
+        return merged.copy(
+            globalRules = ordered(local.globalRules, syncPayload.globalRules, merged.globalRules),
+            customGroups = ordered(local.customGroups, syncPayload.customGroups, merged.customGroups),
+            proxyChains = ordered(local.proxyChains, syncPayload.proxyChains, merged.proxyChains),
+        )
+    }
+
     companion object {
         const val SCHEMA_VERSION = 1
     }
@@ -51,6 +65,10 @@ object WispOfflineBackupCrypto {
         iterations: Int = EncryptedVaultBlob.DEFAULT_ITERATIONS,
     ): String {
         require(passphrase.length >= 6) { "Passphrase must be at least 6 characters" }
+        require(iterations in 10_000..1_000_000) { "备份迭代次数不受支持" }
+        require(snapshot.vault.profiles.all { it.deleted || !it.sourceUrl.isNullOrBlank() || !it.rawContent.isNullOrBlank() }) {
+            "手动配置内容缺失或超过 256 KiB，无法完整备份"
+        }
         require(snapshot.isSupported()) { "Unsupported offline snapshot payload" }
         val plaintext = WispJson.compact.encodeToString(WispOfflineSnapshot.serializer(), snapshot)
         val blob = CloudVaultCrypto.encrypt(
@@ -60,7 +78,9 @@ object WispOfflineBackupCrypto {
             iterations = iterations,
         )
         val envelope = WispOfflineBackupEnvelope(encrypted = blob)
-        return WispJson.json.encodeToString(WispOfflineBackupEnvelope.serializer(), envelope)
+        val encoded = WispJson.json.encodeToString(WispOfflineBackupEnvelope.serializer(), envelope)
+        require(encoded.toByteArray(Charsets.UTF_8).size <= WispOfflineBackupEnvelope.MAX_BACKUP_BYTES) { "备份文件过大" }
+        return encoded
     }
 
     fun open(rawText: String, passphrase: String): Result<WispOfflineSnapshot> = runCatching {

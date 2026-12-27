@@ -178,13 +178,20 @@
   if (bloomPath) bloomPath.setAttribute("d", buildBloomPath(60, 60, 48, 5.2, 10));
 
   // 2. Theme (Light / Dark)
-  const storedTheme = localStorage.getItem("wisp_site_theme");
+  // Browsers can deny even reading localStorage. Keep the page usable without persistence.
+  function preference(key) {
+    try { return localStorage.getItem(key); } catch { return null; }
+  }
+  function savePreference(key, value) {
+    try { localStorage.setItem(key, value); } catch { /* In-memory selection still applies. */ }
+  }
+  const storedTheme = preference("wisp_site_theme");
   const systemDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
   root.dataset.theme = storedTheme || (systemDark ? "dark" : "light");
   document.getElementById("themeToggle")?.addEventListener("click", () => {
     const next = root.dataset.theme === "dark" ? "light" : "dark";
     root.dataset.theme = next;
-    localStorage.setItem("wisp_site_theme", next);
+    savePreference("wisp_site_theme", next);
   });
 
   // 3. Language (system / zh / en)
@@ -192,7 +199,7 @@
     if (pref === "zh" || pref === "en") return pref;
     return (navigator.language || "zh").toLowerCase().startsWith("zh") ? "zh" : "en";
   }
-  let langPref = localStorage.getItem("wisp_site_lang") || "system";
+  let langPref = preference("wisp_site_lang") || "system";
   let runningDemo = true;
 
   function applyLang() {
@@ -215,7 +222,7 @@
   document.querySelectorAll(".lang-switch button").forEach((btn) => {
     btn.addEventListener("click", () => {
       langPref = btn.dataset.lang || "system";
-      localStorage.setItem("wisp_site_lang", langPref);
+      savePreference("wisp_site_lang", langPref);
       applyLang();
     });
   });
@@ -287,7 +294,7 @@
       await navigator.clipboard.writeText(cmd);
       const dict = I18N[resolveLang(langPref)] || I18N.zh;
       copyBtn.textContent = dict["dl.copied"];
-      setTimeout(() => { copyBtn.textContent = dict["dl.copy"]; }, 1800);
+      setTimeout(() => { copyBtn.textContent = I18N[resolveLang(langPref)]["dl.copy"]; }, 1800);
     } catch {
       // Clipboard blocked on file:// origin in some browsers; fail silently.
     }
@@ -351,8 +358,8 @@
       const findUrl = (pred) => assets.find((a) => pred((a.name || "").toLowerCase()))?.browser_download_url;
       const msi = findUrl((n) => n.endsWith(".msi"));
       const zip = findUrl((n) => n.includes("windows") && n.endsWith(".zip"));
-      const apk = findUrl((n) => n.endsWith(".apk"));
-      const sha = findUrl((n) => n.includes("sha256"));
+      const apk = findUrl((n) => /(?:^|[-_.])(?:arm64(?:-v8a)?|aarch64)\.apk$/.test(n) && !n.includes("debug"));
+      const sha = findUrl((n) => /^sha256sums(?:\.txt)?$/.test(n));
       if (msi) document.getElementById("winMsiLink")?.setAttribute("href", msi);
       if (zip) document.getElementById("winZipLink")?.setAttribute("href", zip);
       if (apk) document.getElementById("androidApkLink")?.setAttribute("href", apk);

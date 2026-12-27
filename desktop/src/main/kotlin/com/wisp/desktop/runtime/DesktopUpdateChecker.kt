@@ -10,6 +10,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.net.URI
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
@@ -41,6 +43,7 @@ private data class ServerReleaseResp(
 private data class GitHubAsset(
     val name: String = "",
     val browser_download_url: String = "",
+    val digest: String? = null,
 )
 
 @Serializable
@@ -68,6 +71,12 @@ object DesktopUpdateChecker {
             .followSslRedirects(false)
             .build()
     }
+
+    private val sha256Pattern = Regex("[0-9a-fA-F]{64}")
+
+    internal fun canInstall(info: DesktopUpdateInfo): Boolean =
+        isDirectInstallerUrl(info.downloadUrl, info.assetName) &&
+            (info.sha256?.matches(sha256Pattern) == true || info.sha256AssetUrl?.let(::isSafeHttpsUrl) == true)
 
     private val versionPattern = Regex(
         """[vV]?([0-9]+(?:\.[0-9]+)*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?""",
@@ -133,19 +142,25 @@ object DesktopUpdateChecker {
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) error("服务器返回 HTTP ${resp.code}")
             val text = resp.body?.let { DesktopHttp.readLimitedText(it, 512 * 1024) } ?: error("响应为空")
-            val parsed = WispJson.json.decodeFromString(ServerReleaseResp.serializer(), text)
-            val ver = parsed.versionName.trim().removePrefix("v").removePrefix("V")
-            require(ver.isNotEmpty()) { "版本号无效" }
-            val asset = parsed.assets.firstOrNull { isSafeHttpsUrl(it.downloadUrl) }
-                ?: error("未找到有效的 HTTPS 安装包地址")
-            DesktopUpdateInfo(
-                versionName = ver,
-                releaseNotes = parsed.releaseNotes.trim(),
-                downloadUrl = asset.downloadUrl.trim(),
-                sha256 = asset.sha256.trim().takeIf { it.length == 64 },
-                isNewer = compareSemver(ver, currentVersion) > 0,
-            )
+            parseServerRelease(text, currentVersion)
         }
+    }
+
+    internal fun parseServerRelease(text: String, currentVersion: String): DesktopUpdateInfo {
+        val parsed = WispJson.json.decodeFromString(ServerReleaseResp.serializer(), text)
+        val ver = parsed.versionName.trim().removePrefix("v").removePrefix("V")
+        require(ver.isNotEmpty()) { "版本号无效" }
+        val assets = parsed.assets.filter { isSafeHttpsUrl(it.downloadUrl) }
+        val asset = assets.firstOrNull { isDirectInstallerUrl(it.downloadUrl, it.name.trim().ifBlank { null }) }
+            ?: assets.firstOrNull() ?: error("未找到有效的 HTTPS 安装包地址")
+        return DesktopUpdateInfo(
+            versionName = ver,
+            releaseNotes = parsed.releaseNotes.trim(),
+            downloadUrl = asset.downloadUrl.trim(),
+            assetName = asset.name.trim().ifBlank { null },
+            sha256 = asset.sha256.trim().takeIf { it.matches(sha256Pattern) },
+            isNewer = compareSemver(ver, currentVersion) > 0,
+        )
     }
 
     private fun fetchFromGitHub(currentVersion: String): Result<DesktopUpdateInfo> = runCatching {
@@ -173,9 +188,9 @@ object DesktopUpdateChecker {
             val n = a.name.lowercase()
             (n.endsWith(".exe") || (n.contains("windows") && n.endsWith(".zip"))) && isSafeHttpsUrl(a.browser_download_url)
         }
-        val checksumAsset = parsed.assets.firstOrNull { a ->
-            val n = a.name.lowercase()
-            (n == "sha256sums" || n == "sha256sums.txt" || n.endsWith(".sha256")) && isSafeHttpsUrl(a.browser_download_url)
+        val checksumNames = listOf("sha256sums.txt", "sha256sums", "${winAsset?.name}.sha256", "${winAsset?.name}.sha256.txt")
+        val checksumAsset = checksumNames.firstNotNullOfOrNull { name ->
+            parsed.assets.firstOrNull { it.name.equals(name, true) && isSafeHttpsUrl(it.browser_download_url) }
         }
         val url = winAsset?.browser_download_url ?: parsed.html_url
         require(isSafeHttpsUrl(url)) { "无效的下载链接" }
@@ -183,7 +198,7 @@ object DesktopUpdateChecker {
             versionName = ver,
             releaseNotes = parsed.body.orEmpty().trim(),
             downloadUrl = url.trim(),
-            sha256 = null,
+            sha256 = winAsset?.digest?.removePrefix("sha256:")?.takeIf { it.matches(sha256Pattern) },
             sha256AssetUrl = checksumAsset?.browser_download_url?.trim(),
             assetName = winAsset?.name?.trim(),
             isNewer = compareSemver(ver, currentVersion) > 0,
@@ -215,6 +230,7 @@ object DesktopUpdateChecker {
     suspend fun downloadAndVerifyInstaller(
         info: DesktopUpdateInfo,
         targetDir: File,
+        httpClient: OkHttpClient = client,
         onProgress: (Float) -> Unit = {},
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
@@ -222,19 +238,17 @@ object DesktopUpdateChecker {
             val rawName = info.assetName?.takeIf { it.isNotBlank() }
                 ?: URI(info.downloadUrl).path.substringAfterLast('/')
             val safeName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "Wisp-${info.versionName}.msi" }
-            val expectedSha = info.sha256?.lowercase()?.takeIf { it.matches(Regex("[0-9a-f]{64}")) }
-                ?: info.sha256AssetUrl?.takeIf { isSafeHttpsUrl(it) }?.let { url ->
-                    runCatching {
-                        val req = Request.Builder().url(url).header("User-Agent", "Wisp-Desktop/$CURRENT_VERSION").get().build()
-                        client.newCall(req).execute().use { resp ->
-                            if (!resp.isSuccessful) null
-                            else resp.body?.let { DesktopHttp.readLimitedText(it, 256 * 1024) }
-                                ?.let { parseSha256ForFile(it, rawName) }
-                        }
-                    }.getOrNull()
-                }
+            val expectedSha = info.sha256?.takeIf { it.matches(sha256Pattern) }
+                ?: info.sha256AssetUrl?.takeIf(::isSafeHttpsUrl)?.let { url ->
+                    val req = Request.Builder().url(url).header("User-Agent", "Wisp-Desktop/$CURRENT_VERSION").get().build()
+                    httpClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) error("校验文件下载失败（HTTP ${resp.code}）")
+                        resp.body?.let { DesktopHttp.readLimitedText(it, 256 * 1024) }
+                            ?.let { parseSha256ForFile(it, rawName) }
+                    }
+                } ?: error("未找到安装包的 SHA-256 校验值，请在浏览器下载")
 
-            val dlClient = OkHttpClient.Builder()
+            val dlClient = httpClient.newBuilder()
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(45, TimeUnit.SECONDS)
                 .callTimeout(5, TimeUnit.MINUTES)
@@ -242,11 +256,9 @@ object DesktopUpdateChecker {
                 .build()
 
             targetDir.mkdirs()
-            val tmpFile = File(targetDir, "$safeName.part")
-            val finalFile = File(targetDir, safeName)
-            tmpFile.delete()
-
             val digest = MessageDigest.getInstance("SHA-256")
+            val finalFile = File(targetDir, "${expectedSha.lowercase()}-$safeName")
+            val tmpFile = File.createTempFile("wisp-", ".part", targetDir)
             try {
                 val req = Request.Builder()
                     .url(info.downloadUrl)
@@ -276,14 +288,12 @@ object DesktopUpdateChecker {
                     }
                 }
                 val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-                if (expectedSha != null && !actualSha.equals(expectedSha, ignoreCase = true)) {
+                if (!actualSha.equals(expectedSha, ignoreCase = true)) {
                     error("安装包校验未通过（SHA-256 不匹配）")
                 }
-                if (finalFile.exists()) finalFile.delete()
-                if (!tmpFile.renameTo(finalFile)) {
-                    tmpFile.copyTo(finalFile, overwrite = true)
-                    tmpFile.delete()
-                }
+                ensureActive()
+                check(tmpFile.length() > 0) { "安装包响应为空" }
+                Files.move(tmpFile.toPath(), finalFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
                 onProgress(1f)
                 finalFile
             } catch (t: Throwable) {

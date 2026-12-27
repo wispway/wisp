@@ -55,6 +55,7 @@ import com.wisp.desktop.data.DesktopRuntimeState
 import com.wisp.desktop.data.DesktopSettings
 import com.wisp.desktop.data.TrayStyle
 import com.wisp.desktop.runtime.DesktopAppGraph
+import com.wisp.desktop.runtime.WindowsPrivilege
 import com.wisp.desktop.ui.components.SlidingSegmentedControl
 import com.wisp.desktop.ui.components.TextActionLink
 import com.wisp.desktop.ui.components.WispBloomSealButton
@@ -284,7 +285,10 @@ fun WispTrayPanelContent(
                         TraySwitchTile(
                             label = "TUN 网卡",
                             checked = settings.tunEnabled,
-                            onCheckedChange = { graph.controller.setTunEnabled(it) },
+                            onCheckedChange = { enable ->
+                                if (WindowsPrivilege.canSetTun(enable)) graph.controller.setTunEnabled(enable)
+                                else onOpenMain()
+                            },
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -478,8 +482,9 @@ fun WispTrayMenuContent(
             onDismiss()
         }
         TrayMenuRow(label = "TUN 虚拟网卡", checked = settings.tunEnabled) {
-            graph.controller.setTunEnabled(!settings.tunEnabled)
             onDismiss()
+            val enable = !settings.tunEnabled
+            if (WindowsPrivilege.canSetTun(enable)) graph.controller.setTunEnabled(enable) else onOpenMain()
         }
         TrayMenuDivider()
         TrayMenuRow(label = "退出 Wisp", danger = true) {

@@ -251,7 +251,6 @@ private fun LanguageSheet(
     controller: SheetController,
 ) {
     val s = LocalAppStrings.current
-    val scope = rememberCoroutineScope()
     val liveSettings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = settings)
     val options = listOf(
         AppSettings.LANG_SYSTEM to s.languageSystem,
@@ -267,7 +266,15 @@ private fun LanguageSheet(
                 checked = liveSettings.language == code,
                 onClick = {
                     if (liveSettings.language != code) {
-                        scope.launch { graph.settingsStore.setLanguage(code) }
+                        // Closing the sheet disposes its scope immediately when animations are off.
+                        graph.scope.launch {
+                            try {
+                                graph.settingsStore.setLanguage(code)
+                            } catch (_: java.io.IOException) {
+                                val message = if (s.isEnglish) "Could not save language" else "未能保存语言设置"
+                                Toast.makeText(graph.app, message, Toast.LENGTH_SHORT).show()
+                            }
+                        }
                     }
                     controller.close()
                 },

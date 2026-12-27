@@ -188,13 +188,20 @@ internal class AccountDialogState {
 }
 
 // Recovery, the proxy backup and the running config belong to a single desktop instance.
-internal fun acquireInstance(root: Path): FileChannel? {
+internal fun acquireInstance(root: Path, waitForHandoff: Boolean = false): FileChannel? {
     Files.createDirectories(root)
     val channel = FileChannel.open(root.resolve("desktop.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
     try {
-        if (channel.tryLock() != null) return channel
-    } catch (_: OverlappingFileLockException) {
-        // The same JVM already owns it.
+        // ShellExecute can start the elevated child before the old process has restored the proxy.
+        val retries = if (waitForHandoff) 150 else 0
+        for (attempt in 0..retries) {
+            try {
+                if (channel.tryLock() != null) return channel
+            } catch (_: OverlappingFileLockException) {
+                // The same JVM already owns it.
+            }
+            if (attempt < retries) Thread.sleep(100)
+        }
     } catch (ex: Exception) {
         channel.close()
         throw ex
@@ -281,12 +288,13 @@ fun main(args: Array<String>) {
     val startMinimized = args.any { it.equals("--minimized", ignoreCase = true) }
     val enableTunOnStart = args.any { it.equals("--enable-tun", ignoreCase = true) }
     val graph = DesktopAppGraph()
-    val instance = acquireInstance(graph.paths.rootDir.toPath()) ?: return
+    val elevatedHandoff = enableTunOnStart && WindowsPrivilege.isElevated()
+    val instance = acquireInstance(graph.paths.rootDir.toPath(), waitForHandoff = elevatedHandoff) ?: return
     try {
         runBlocking {
             graph.initialize()
-            if (enableTunOnStart && WindowsPrivilege.isElevated()) {
-                graph.settingsStore.update { it.copy(tunEnabled = true) }
+            if (elevatedHandoff && !graph.settingsStore.update { it.copy(tunEnabled = true) }) {
+                throw java.io.IOException("无法保存 TUN 设置")
             }
         }
     } catch (ex: java.io.IOException) {
@@ -323,7 +331,7 @@ fun main(args: Array<String>) {
             val st = graph.accountStore.current()
             if (st.isSignedIn && st.session?.syncEnabled == true && graph.cloudService.effectiveBaseUrl(st) != null) {
                 kotlinx.coroutines.delay(1800L)
-                graph.cloudService.syncNow(vaultPassphrase = null, expected = st)
+                graph.cloudService.syncNow(expected = st, automatic = true)
             }
         }
 

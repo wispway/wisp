@@ -237,7 +237,7 @@ data class PolicyState(
  * - [PolicyState.profiles] holds profile-specific overrides and node/group bindings.
  * - [PolicyState.adSettings] is shared globally.
  */
-class PolicyStore(filesDir: File) {
+class PolicyStore(filesDir: File, private val onLocalEdit: () -> Unit = {}) {
     private val dir = File(filesDir, "policy")
     private val file = File(dir, "policy.json")
     private val mutex = Mutex()
@@ -302,20 +302,23 @@ class PolicyStore(filesDir: File) {
         }
     }
 
-    private suspend fun mutate(transform: (PolicyState) -> PolicyState?): Boolean = withContext(Dispatchers.IO) {
+    private suspend fun mutate(local: Boolean = true, transform: (PolicyState) -> PolicyState?): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             val next = transform(_state.value) ?: return@withLock false
             val ok = runCatching {
                 writeTextAtomic(file, WispJson.json.encodeToString(PolicyState.serializer(), next))
             }.isSuccess
-            if (ok) _state.value = next
+            if (ok && next != _state.value) {
+                _state.value = next
+                if (local) onLocalEdit()
+            }
             ok
         }
     }
 
     /** Compare-and-swap full state update so stale commits or rollbacks never clobber newer edits. */
-    internal suspend fun replaceState(expected: PolicyState, replacement: PolicyState): Boolean =
-        mutate { st -> if (st == expected) replacement else null }
+    internal suspend fun replaceState(expected: PolicyState, replacement: PolicyState, local: Boolean = true): Boolean =
+        mutate(local) { st -> if (st == expected) replacement else null }
 
     suspend fun setPersonalRules(profileId: String, rules: List<PersonalRule>): Boolean =
         mutate { st ->

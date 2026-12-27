@@ -463,7 +463,7 @@ class DesktopShellTest {
         assertTrue(checker.compareSemver("2.5.0", "2.5.0-rc.1") > 0)
         assertTrue(runCatching { checker.compareSemver("invalid", "2.5.0") }.isFailure)
         val release = checker.parseGitHubRelease("""{"tag_name":"v2.5.1+build.2","body":null,"assets":[
-            {"name":"Wisp-windows.sha256","browser_download_url":"https://example.org/hash"},
+            {"name":"Wisp.msi.sha256","browser_download_url":"https://example.org/hash"},
             {"name":"Wisp.msi","browser_download_url":"https://example.org/setup"}]}""", checker.CURRENT_VERSION)
         assertTrue(release.isNewer)
         assertEquals("", release.releaseNotes)

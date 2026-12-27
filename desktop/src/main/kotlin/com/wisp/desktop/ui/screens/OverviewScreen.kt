@@ -464,7 +464,7 @@ fun OverviewScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(s.tunVirtualNic, style = WispDesktopType.bodyStrong, color = c.ink)
-                        if (!elevated && !settings.tunEnabled) {
+                        if (!elevated) {
                             TextActionLink(
                                 text = s.relaunchAdmin,
                                 onClick = {
@@ -481,7 +481,7 @@ fun OverviewScreen(
                     WispDesktopSwitch(
                         checked = settings.tunEnabled,
                         onCheckedChange = { enable ->
-                            if (enable && !elevated) {
+                            if (!WindowsPrivilege.canSetTun(enable, elevated)) {
                                 toast.warning(s.tunNeedsAdmin)
                             } else {
                                 graph.controller.setTunEnabled(enable)
