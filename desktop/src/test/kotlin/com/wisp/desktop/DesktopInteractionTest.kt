@@ -2,10 +2,15 @@ package com.wisp.desktop
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -278,6 +283,45 @@ class DesktopInteractionTest {
             }
         } finally {
             graph.shutdownBlocking()
+        }
+    }
+
+    @Test fun brandIconsAndSlidingSegmentedControlRenderCrisply() {
+        val scene = ImageComposeScene(480, 220) {
+            com.wisp.desktop.ui.theme.WispDesktopTheme(darkOverride = false) {
+                Column(
+                    modifier = Modifier
+                        .background(Color(0xFFF6F8FC))
+                        .padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(24.dp),
+                    ) {
+                        com.wisp.desktop.ui.components.ConnectivityBrandIcon("Google", 48.dp)
+                        com.wisp.desktop.ui.components.ConnectivityBrandIcon("GitHub", 48.dp)
+                        com.wisp.desktop.ui.components.ConnectivityBrandIcon("OpenAI", 48.dp)
+                        com.wisp.desktop.ui.components.ConnectivityBrandIcon("YouTube", 48.dp)
+                    }
+                    com.wisp.desktop.ui.components.SlidingSegmentedControl(
+                        items = listOf("a" to "跟随系统", "b" to "浅色", "c" to "深色"),
+                        selected = "b",
+                        onSelect = {},
+                    )
+                }
+            }
+        }
+        try {
+            var time = 0L
+            repeat(5) { scene.render(time).close(); time += 100_000_000L }
+            val png = scene.render(time).use { image -> image.encodeToData()!!.use { it.bytes } }
+            assertTrue(png.size > 500)
+            val exportPath = System.getenv("WISP_RENDER_BRAND_CHECK")
+            if (!exportPath.isNullOrBlank()) {
+                java.io.File(exportPath).apply { parentFile?.mkdirs(); writeBytes(png) }
+            }
+        } finally {
+            scene.close()
         }
     }
 }

@@ -345,4 +345,18 @@ class DesktopRuntimeTest {
         assertEquals(listOf(RuleTypes.DOMAIN_SUFFIX, RuleTypes.DOMAIN), policies.current().global.personalRules.map { it.type })
         assertEquals(exact, policies.current().global.personalRules.last())
     }
+
+    @Test fun quickProcessRuleValidatesAndReplacesExistingProcessRule() = runBlocking {
+        val policies = DesktopPolicyStore(paths)
+        val controller = DesktopEngineController(this, DesktopSettingsStore(paths), DesktopProfileStore(paths),
+            policies, WindowsSystemProxy(paths, false), SingBoxProcessManager(paths))
+        assertFalse(controller.addQuickProcessRule("", Targets.DIRECT).await())
+        assertFalse(controller.addQuickProcessRule("未知进程", Targets.DIRECT).await())
+        assertFalse(controller.addQuickProcessRule("C:\\Windows\\notepad.exe", Targets.DIRECT).await())
+        assertTrue(controller.addQuickProcessRule("Code.exe", Targets.DIRECT).await())
+        assertTrue(controller.addQuickProcessRule("code.exe", com.wisp.core.policy.PolicyTargets.PROXY).await())
+        val appPolicies = policies.current().global.appPolicies
+        assertEquals(1, appPolicies.size)
+        assertEquals(com.wisp.core.policy.PolicyTargets.PROXY, appPolicies["code.exe"])
+    }
 }

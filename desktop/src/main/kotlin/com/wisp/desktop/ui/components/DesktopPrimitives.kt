@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -44,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,12 +64,17 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import com.wisp.desktop.data.TrafficSample
 import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.WispDesktopType
@@ -175,7 +182,7 @@ fun SoftSurface(
 }
 
 /**
- * macOS-style sliding rounded segmented control with Liquid-Glass elevated thumb & tactile press physics.
+ * macOS-style sliding rounded segmented control with a physics-driven gliding Liquid-Glass thumb pill.
  */
 @Composable
 fun <T> SlidingSegmentedControl(
@@ -186,73 +193,99 @@ fun <T> SlidingSegmentedControl(
     fillWidth: Boolean = false,
 ) {
     val c = LocalDesktopColors.current
+    val density = LocalDensity.current
     val trackShape = RoundedCornerShape(11.dp)
     val thumbShape = RoundedCornerShape(8.5.dp)
 
-    Row(
+    val selectedIndex = items.indexOfFirst { it.first == selected }.coerceAtLeast(0)
+    val bounds = remember(items.size) { mutableStateMapOf<Int, Pair<Float, Pair<Int, Int>>>() }
+    val target = bounds[selectedIndex]
+
+    val thumbX by animateFloatAsState(
+        targetValue = target?.first ?: 0f,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 430f),
+    )
+    val thumbW by animateFloatAsState(
+        targetValue = (target?.second?.first ?: 0).toFloat(),
+        animationSpec = spring(dampingRatio = 0.80f, stiffness = 430f),
+    )
+
+    Box(
         modifier = modifier
             .clip(trackShape)
             .background(c.segTrack)
             .border(0.75.dp, c.surfaceBorder, trackShape)
             .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        items.forEach { (value, label) ->
-            val isSel = value == selected
-            val interaction = remember { MutableInteractionSource() }
-            val hovered by interaction.collectIsHoveredAsState()
-            val pressed by interaction.collectIsPressedAsState()
-            val scale by animateFloatAsState(
-                targetValue = if (pressed) 0.96f else 1f,
-                animationSpec = spring(dampingRatio = 0.65f, stiffness = 520f),
-            )
-            val textColor by animateColorAsState(
-                when {
-                    isSel -> c.ink
-                    hovered -> c.ink.copy(alpha = 0.88f)
-                    else -> c.mid
-                },
-                tween(140),
-            )
+        // Real sliding glass thumb pill gliding smoothly underneath the labels
+        if (target != null && thumbW > 1f) {
+            val hDp = with(density) { target.second.second.toDp() }
+            val wDp = with(density) { thumbW.toDp() }
             Box(
                 modifier = Modifier
-                    .then(if (fillWidth) Modifier.weight(1f) else Modifier)
-                    .pointerHoverIcon(PointerIcon.Hand)
-                    .clickable(interactionSource = interaction, indication = null) { onSelect(value) }
-                    .scale(scale)
-                    .then(
-                        if (isSel) {
-                            Modifier
-                                .shadow(
-                                    elevation = if (c.dark) 3.5.dp else 2.5.dp,
-                                    shape = thumbShape,
-                                    ambientColor = Color.Black.copy(alpha = if (c.dark) 0.45f else 0.14f),
-                                    spotColor = Color.Black.copy(alpha = if (c.dark) 0.45f else 0.14f),
-                                )
-                                .clip(thumbShape)
-                                .background(c.segThumb)
-                                .border(
-                                    width = 0.85.dp,
-                                    brush = Brush.verticalGradient(listOf(c.glassSpecularTop, c.glassSpecularBot)),
-                                    shape = thumbShape,
-                                )
-                        } else {
-                            Modifier
-                                .clip(thumbShape)
-                                .background(if (hovered) c.rowHover else Color.Transparent)
-                        },
+                    .offset { IntOffset(thumbX.roundToInt(), 0) }
+                    .width(wDp)
+                    .height(hDp)
+                    .shadow(
+                        elevation = if (c.dark) 3.5.dp else 2.5.dp,
+                        shape = thumbShape,
+                        ambientColor = Color.Black.copy(alpha = if (c.dark) 0.45f else 0.14f),
+                        spotColor = Color.Black.copy(alpha = if (c.dark) 0.45f else 0.14f),
                     )
-                    .padding(horizontal = if (fillWidth) 6.dp else 14.dp, vertical = 6.5.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label,
-                    style = if (isSel) WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold) else WispDesktopType.caption.copy(fontWeight = FontWeight.Medium),
-                    color = textColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    .clip(thumbShape)
+                    .background(c.segThumb)
+                    .border(
+                        width = 0.85.dp,
+                        brush = Brush.verticalGradient(listOf(c.glassSpecularTop, c.glassSpecularBot)),
+                        shape = thumbShape,
+                    ),
+            )
+        }
+
+        Row(
+            modifier = if (fillWidth) Modifier.fillMaxWidth() else Modifier,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            items.forEachIndexed { idx, (value, label) ->
+                val isSel = idx == selectedIndex
+                val interaction = remember { MutableInteractionSource() }
+                val hovered by interaction.collectIsHoveredAsState()
+                val pressed by interaction.collectIsPressedAsState()
+                val scale by animateFloatAsState(
+                    targetValue = if (pressed) 0.96f else 1f,
+                    animationSpec = spring(dampingRatio = 0.65f, stiffness = 520f),
                 )
+                val textColor by animateColorAsState(
+                    when {
+                        isSel -> c.ink
+                        hovered -> c.ink.copy(alpha = 0.88f)
+                        else -> c.mid
+                    },
+                    tween(140),
+                )
+                Box(
+                    modifier = Modifier
+                        .then(if (fillWidth) Modifier.weight(1f) else Modifier)
+                        .onGloballyPositioned { coords ->
+                            bounds[idx] = coords.positionInParent().x to (coords.size.width to coords.size.height)
+                        }
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable(interactionSource = interaction, indication = null) { onSelect(value) }
+                        .scale(scale)
+                        .clip(thumbShape)
+                        .background(if (!isSel && hovered) c.rowHover else Color.Transparent)
+                        .padding(horizontal = if (fillWidth) 6.dp else 14.dp, vertical = 6.5.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        style = if (isSel) WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold) else WispDesktopType.caption.copy(fontWeight = FontWeight.Medium),
+                        color = textColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }

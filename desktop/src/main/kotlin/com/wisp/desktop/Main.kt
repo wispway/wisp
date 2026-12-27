@@ -41,7 +41,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ShowChart
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DarkMode
-import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.LightMode
@@ -95,6 +94,8 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.wisp.desktop.data.TrayStyle
 import com.wisp.desktop.runtime.DesktopAppGraph
+import com.wisp.desktop.runtime.DesktopUpdateChecker
+import com.wisp.desktop.runtime.DesktopUpdateInfo
 import com.wisp.desktop.ui.TrayAnchor
 import com.wisp.desktop.ui.TrayPopoverWindow
 import com.wisp.desktop.ui.WindowsDwmStyler
@@ -333,7 +334,12 @@ fun main(args: Array<String>) {
 
         DesktopToastTimers(toastController)
         LaunchedEffect(runtime.errorSequence) {
-            runtime.lastError?.let(toastController::error)
+            val msg = runtime.lastError ?: return@LaunchedEffect
+            if (msg.contains("连接代理后") || msg.startsWith("请先")) {
+                toastController.warning(msg)
+            } else {
+                toastController.error(msg)
+            }
         }
 
         val requestClose = {
@@ -496,11 +502,19 @@ internal fun WindowScope.WispDesktopApp(
     val activeTab = navigation.tab
     var showProfilesDialog by remember { mutableStateOf(false) }
     val accountDialog = remember { AccountDialogState() }
+    var availableUpdate by remember { mutableStateOf<DesktopUpdateInfo?>(null) }
     val profileProgress by graph.profileOperations.progress.collectAsState()
     val canSwitch = profileState.profiles.isNotEmpty() && profileProgress == null &&
         !showProfilesDialog && !accountDialog.visible && !lifecycle.settingsVisible
     var profileDropdownOpen by remember(activeTab, canSwitch) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        val found = DesktopUpdateChecker.checkLatest(graph.cloudService.effectiveBaseUrl()).getOrNull()
+        if (found?.isNewer == true) {
+            availableUpdate = found
+        }
+    }
 
     WispDesktopTheme(darkOverride = settings.darkTheme, accentKey = settings.accentTheme) {
         val c = LocalDesktopColors.current
@@ -615,29 +629,29 @@ internal fun WindowScope.WispDesktopApp(
                             }
                         }
 
-                        // Dedicated Edit Pencil Button
-                        val editHover = remember { MutableInteractionSource() }
-                        val editHovered by editHover.collectIsHoveredAsState()
-                        val editPressed by editHover.collectIsPressedAsState()
-                        val editScale by animateFloatAsState(if (editPressed) 0.90f else 1f, spring(0.65f, 520f))
+                        // Quick Import (+) Button — Option A: '+' adds/imports profile, dropdown footer manages profiles.
+                        val addBtnHover = remember { MutableInteractionSource() }
+                        val addBtnHovered by addBtnHover.collectIsHoveredAsState()
+                        val addBtnPressed by addBtnHover.collectIsPressedAsState()
+                        val addBtnScale by animateFloatAsState(if (addBtnPressed) 0.90f else 1f, spring(0.65f, 520f))
                         Box(
                             modifier = Modifier
                                 .size(26.dp)
                                 .pointerHoverIcon(PointerIcon.Hand)
-                                .clickable(interactionSource = editHover, indication = null) {
+                                .clickable(interactionSource = addBtnHover, indication = null) {
                                     profileDropdownOpen = false
                                     showProfilesDialog = true
                                 }
-                                .scale(editScale)
+                                .scale(addBtnScale)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(if (editHovered) c.rowHover else Color.Transparent),
+                                .background(if (addBtnHovered) c.rowHover else Color.Transparent),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.Edit,
-                                contentDescription = "编辑配置",
-                                tint = if (editHovered) c.accent else c.mid,
-                                modifier = Modifier.size(14.5.dp),
+                                imageVector = Icons.Outlined.Add,
+                                contentDescription = "导入配置",
+                                tint = if (addBtnHovered) c.accent else c.mid,
+                                modifier = Modifier.size(16.dp),
                             )
                         }
                     }
@@ -727,24 +741,24 @@ internal fun WindowScope.WispDesktopApp(
 
                                 Box(Modifier.fillMaxWidth().padding(vertical = 3.dp, horizontal = 6.dp).height(1.dp).background(c.surfaceBorder))
 
-                                val addHover = remember { MutableInteractionSource() }
-                                val addHovered by addHover.collectIsHoveredAsState()
+                                val manageHover = remember { MutableInteractionSource() }
+                                val manageHovered by manageHover.collectIsHoveredAsState()
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(9.dp))
-                                        .background(if (addHovered) c.rowHover else Color.Transparent)
+                                        .background(if (manageHovered) c.rowHover else Color.Transparent)
                                         .pointerHoverIcon(PointerIcon.Hand)
-                                        .clickable(enabled = profileDropdownOpen, interactionSource = addHover, indication = null) {
+                                        .clickable(enabled = profileDropdownOpen, interactionSource = manageHover, indication = null) {
                                             profileDropdownOpen = false
                                             showProfilesDialog = true
                                         }
                                         .padding(horizontal = 9.dp, vertical = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    Icon(Icons.Outlined.Add, contentDescription = null, tint = c.accent, modifier = Modifier.size(15.dp))
-                                    Text("管理或导入配置", style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold), color = c.accent)
+                                    Text("管理配置", style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold), color = c.accent)
+                                    Text("›", style = WispDesktopType.bodyStrong, color = c.accent)
                                 }
                             }
                         }
@@ -769,7 +783,40 @@ internal fun WindowScope.WispDesktopApp(
                         )
                     }
 
-                    // Bottom-Left Footer: STRICTLY ONE outer rounded card + bare Settings gear icon.
+                    // Bottom-Left Footer: STRICTLY ONE outer rounded card + bare Settings gear icon + update badge & hover hint.
+                    val gearHover = remember { MutableInteractionSource() }
+                    val gearHovered by gearHover.collectIsHoveredAsState()
+                    val gearRot by animateFloatAsState(if (gearHovered) 30f else 0f, spring(0.7f, 380f))
+                    val updateReady = availableUpdate?.takeIf { it.isNewer }
+
+                    AnimatedVisibility(
+                        visible = gearHovered && updateReady != null,
+                        enter = fadeIn(tween(140)),
+                        exit = fadeOut(tween(110)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp),
+                            contentAlignment = Alignment.CenterEnd,
+                        ) {
+                            val tipShape = RoundedCornerShape(9.dp)
+                            Text(
+                                text = "Wisp 有新版本 v${updateReady?.versionName.orEmpty()} 可更新",
+                                style = WispDesktopType.small.copy(fontWeight = FontWeight.Medium),
+                                color = c.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .shadow(4.dp, tipShape, ambientColor = Color.Black.copy(alpha = 0.14f), spotColor = Color.Black.copy(alpha = 0.14f))
+                                    .clip(tipShape)
+                                    .background(c.surface)
+                                    .border(0.8.dp, c.surfaceBorder, tipShape)
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
+
                     val footerShape = RoundedCornerShape(14.dp)
                     Row(
                         modifier = Modifier
@@ -836,7 +883,7 @@ internal fun WindowScope.WispDesktopApp(
                                     modifier = Modifier
                                         .size(28.dp)
                                         .clip(CircleShape)
-                                        .background(c.surface),
+                                        .background(c.surfaceSubtle),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(
@@ -857,22 +904,35 @@ internal fun WindowScope.WispDesktopApp(
                             }
                         }
 
-                        val gearHover = remember { MutableInteractionSource() }
-                        val gearHovered by gearHover.collectIsHoveredAsState()
-                        val gearRot by animateFloatAsState(if (gearHovered) 30f else 0f, spring(0.7f, 380f))
-                        Icon(
-                            imageVector = Icons.Outlined.Settings,
-                            contentDescription = "设置",
-                            tint = if (gearHovered) c.ink else c.mid,
+                        Box(
                             modifier = Modifier
-                                .size(17.dp)
+                                .size(22.dp)
                                 .pointerHoverIcon(PointerIcon.Hand)
                                 .clickable(interactionSource = gearHover, indication = null) {
                                     profileDropdownOpen = false
                                     lifecycle.settingsVisible = true
-                                }
-                                .rotate(gearRot),
-                        )
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Settings,
+                                contentDescription = "设置",
+                                tint = if (gearHovered) c.ink else c.mid,
+                                modifier = Modifier
+                                    .size(17.dp)
+                                    .rotate(gearRot),
+                            )
+                            if (updateReady != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(c.accent)
+                                        .border(1.2.dp, c.accountBg, CircleShape),
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -1030,7 +1090,14 @@ internal fun WindowScope.WispDesktopApp(
                 enter = fadeIn(tween(180, easing = FastOutSlowInEasing)),
                 exit = fadeOut(tween(140)),
             ) {
-                SettingsDialog(graph, settings, runtime, visibilityScope = this) { lifecycle.settingsVisible = false }
+                SettingsDialog(
+                    graph = graph,
+                    settings = settings,
+                    runtime = runtime,
+                    availableUpdate = availableUpdate,
+                    onUpdateResult = { info -> if (info.isNewer) availableUpdate = info else availableUpdate = null },
+                    visibilityScope = this,
+                ) { lifecycle.settingsVisible = false }
             }
 
             DesktopToastHost(

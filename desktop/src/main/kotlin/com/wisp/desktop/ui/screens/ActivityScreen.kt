@@ -104,9 +104,20 @@ fun ActivityScreen(
         val result = graph.controller.addQuickDomainRule(host, target)
         scope.launch {
             if (result.await()) {
-                toast.success("已添加${label}规则：$host")
+                toast.success("已将 $host 设为$label")
             } else {
-                toast.error("保存规则失败")
+                toast.error("未能保存分流规则")
+            }
+        }
+    }
+
+    fun addProcessRule(process: String, target: String, label: String) {
+        val result = graph.controller.addQuickProcessRule(process, target)
+        scope.launch {
+            if (result.await()) {
+                toast.success("已将 $process 设为$label")
+            } else {
+                toast.error("未能保存进程分流规则")
             }
         }
     }
@@ -316,24 +327,40 @@ fun ActivityScreen(
 
                     Spacer(Modifier.weight(1f))
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        DesktopButton(
-                            text = "始终直连",
-                            enabled = LocalNetworkOptions.host(selectedConn.host) != null,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                addRule(selectedConn.host, Targets.DIRECT, "直连")
-                            },
-                        )
-                        DesktopButton(
-                            text = "指定代理",
-                            enabled = LocalNetworkOptions.host(selectedConn.host) != null,
-                            primary = true,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                addRule(selectedConn.host, PolicyTargets.PROXY, "代理")
-                            },
-                        )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        val validHost = LocalNetworkOptions.host(selectedConn.host) != null
+                        val cleanProc = selectedConn.process.trim()
+                        val validProc = cleanProc.isNotEmpty() && cleanProc != "未知进程" && !cleanProc.contains('/') && !cleanProc.contains('\\')
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            DesktopButton(
+                                text = "域名直连",
+                                enabled = validHost,
+                                modifier = Modifier.weight(1f),
+                                onClick = { addRule(selectedConn.host, Targets.DIRECT, "直连") },
+                            )
+                            DesktopButton(
+                                text = "域名代理",
+                                enabled = validHost,
+                                primary = true,
+                                modifier = Modifier.weight(1f),
+                                onClick = { addRule(selectedConn.host, PolicyTargets.PROXY, "代理") },
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            DesktopButton(
+                                text = "进程直连",
+                                enabled = validProc,
+                                modifier = Modifier.weight(1f),
+                                onClick = { addProcessRule(selectedConn.process, Targets.DIRECT, "直连") },
+                            )
+                            DesktopButton(
+                                text = "进程代理",
+                                enabled = validProc,
+                                accentSoft = true,
+                                modifier = Modifier.weight(1f),
+                                onClick = { addProcessRule(selectedConn.process, PolicyTargets.PROXY, "代理") },
+                            )
+                        }
                     }
                 }
             }

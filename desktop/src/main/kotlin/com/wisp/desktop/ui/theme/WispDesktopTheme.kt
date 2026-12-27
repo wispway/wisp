@@ -557,4 +557,15 @@ object DesktopFormat {
         }
         return name
     }
+
+    /** Generates ready-to-paste terminal proxy environment commands for PowerShell, CMD, or Bash/Zsh. */
+    fun terminalProxyCommand(shell: String, port: Int): String {
+        val safePort = port.coerceIn(1024, 65535)
+        val url = "http://127.0.0.1:$safePort"
+        return when (shell.lowercase(Locale.US)) {
+            "cmd" -> "set HTTP_PROXY=$url && set HTTPS_PROXY=$url"
+            "bash" -> "export http_proxy=$url https_proxy=$url all_proxy=socks5://127.0.0.1:$safePort"
+            else -> "\$env:HTTP_PROXY=\"$url\"; \$env:HTTPS_PROXY=\"$url\""
+        }
+    }
 }

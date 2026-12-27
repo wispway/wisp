@@ -683,7 +683,7 @@ fun RulesScreen(
                                         val frontNode = availableNodes.firstOrNull { it.id == selectedFrontNodeId } ?: return@DesktopButton
                                         val exitNode = availableNodes.firstOrNull { it.id == selectedExitNodeId } ?: return@DesktopButton
                                         if (frontNode.id == exitNode.id) {
-                                            toast.error("前置节点与落地节点不能相同")
+                                            toast.warning("前置节点与落地节点不能相同")
                                             return@DesktopButton
                                         }
                                         val chainNameInput = newChainName

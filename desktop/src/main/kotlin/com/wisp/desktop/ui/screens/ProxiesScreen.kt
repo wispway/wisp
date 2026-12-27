@@ -335,7 +335,7 @@ fun ProxiesScreen(
                                     clipboard.setText(AnnotatedString(link))
                                     toast.success("已复制分享链接")
                                 } else {
-                                    toast.error("当前节点协议暂不支持分享链接")
+                                    toast.warning("当前节点协议暂不支持分享链接")
                                 }
                             },
                         )

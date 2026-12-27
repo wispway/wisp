@@ -67,6 +67,7 @@ compose.desktop {
             windows {
                 iconFile.set(project.file("src/main/resources/icons/wisp.ico"))
                 menuGroup = "Wisp"
+                shortcut = true
                 perUserInstall = true
                 dirChooser = true
                 upgradeUuid = "3c6d2c19-7a91-4d8e-8f55-7a36e2f8c230"

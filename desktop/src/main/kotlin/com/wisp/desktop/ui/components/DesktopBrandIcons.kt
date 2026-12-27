@@ -1,6 +1,6 @@
 package com.wisp.desktop.ui.components
 
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -20,16 +20,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.unit.Dp
@@ -39,7 +31,8 @@ import com.wisp.core.model.GroupType
 import com.wisp.desktop.ui.theme.LocalDesktopColors
 import java.util.Locale
 
-private val GitHubOctocatVector: ImageVector by lazy {
+/** Official 24x24 GitHub Octocat vector silhouette. */
+val GitHubBrandVector: ImageVector by lazy {
     ImageVector.Builder(
         name = "GitHubOctocat",
         defaultWidth = 24.dp,
@@ -56,9 +49,75 @@ private val GitHubOctocatVector: ImageVector by lazy {
     }.build()
 }
 
+/** Official 24x24 OpenAI Blossom SVG path (exact Simple Icons geometry). */
+internal val OpenAIBrandVector: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "OpenAIBrand",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        addPath(
+            pathData = addPathNodes(
+                "M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z",
+            ),
+            fill = SolidColor(Color.Black),
+        )
+    }.build()
+}
+
+/** Official 24x24 4-color Google "G" SVG vector. */
+internal val GoogleBrandVector: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "GoogleBrand",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        addPath(
+            pathData = addPathNodes("M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"),
+            fill = SolidColor(Color(0xFF4285F4)),
+        )
+        addPath(
+            pathData = addPathNodes("M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"),
+            fill = SolidColor(Color(0xFF34A853)),
+        )
+        addPath(
+            pathData = addPathNodes("M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"),
+            fill = SolidColor(Color(0xFFFBBC05)),
+        )
+        addPath(
+            pathData = addPathNodes("M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"),
+            fill = SolidColor(Color(0xFFEA4335)),
+        )
+    }.build()
+}
+
+/** Official 24x24 YouTube SVG vector (red rounded plate + crisp white play arrow). */
+internal val YouTubeBrandVector: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "YouTubeBrand",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        addPath(
+            pathData = addPathNodes("M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814z"),
+            fill = SolidColor(Color(0xFFFF0033)),
+        )
+        addPath(
+            pathData = addPathNodes("M9.545 15.568V8.432L15.818 12l-6.273 3.568z"),
+            fill = SolidColor(Color.White),
+        )
+    }.build()
+}
+
 /**
- * Crisp vector brand marks for the 2x2 Connectivity Probe grid (Google, GitHub, OpenAI, YouTube).
- * Never falls back to crude uppercase alphabet tiles.
+ * Authentic vector brand marks for the 2x2 Connectivity Probe grid (Google, GitHub, OpenAI, YouTube).
+ * Always uses verified official SVG geometry — never approximate hand-coded shapes.
  */
 @Composable
 fun ConnectivityBrandIcon(
@@ -73,15 +132,28 @@ fun ConnectivityBrandIcon(
         contentAlignment = Alignment.Center,
     ) {
         when {
-            key.contains("google") -> GoogleBrandMark(size)
+            key.contains("google") -> Image(
+                imageVector = GoogleBrandVector,
+                contentDescription = "Google",
+                modifier = Modifier.size(size),
+            )
             key.contains("github") -> Icon(
-                imageVector = GitHubOctocatVector,
+                imageVector = GitHubBrandVector,
                 contentDescription = "GitHub",
                 tint = c.ink,
                 modifier = Modifier.size(size),
             )
-            key.contains("openai") || key.contains("gpt") -> OpenAIBrandMark(size, tint = c.ink)
-            key.contains("youtube") -> YouTubeBrandMark(size)
+            key.contains("openai") || key.contains("gpt") -> Icon(
+                imageVector = OpenAIBrandVector,
+                contentDescription = "OpenAI",
+                tint = c.ink,
+                modifier = Modifier.size(size),
+            )
+            key.contains("youtube") -> Image(
+                imageVector = YouTubeBrandVector,
+                contentDescription = "YouTube",
+                modifier = Modifier.size(size),
+            )
             else -> Icon(
                 imageVector = Icons.Rounded.Public,
                 contentDescription = probeName,
@@ -89,83 +161,6 @@ fun ConnectivityBrandIcon(
                 modifier = Modifier.size(size),
             )
         }
-    }
-}
-
-@Composable
-private fun GoogleBrandMark(size: Dp) {
-    Canvas(Modifier.size(size)) {
-        val strokeW = this.size.minDimension * 0.21f
-        val inset = strokeW / 2f + 0.5.dp.toPx()
-        val arcSize = Size(this.size.width - inset * 2, this.size.height - inset * 2)
-        val topLeft = Offset(inset, inset)
-        val stroke = Stroke(width = strokeW, cap = StrokeCap.Butt)
-
-        // Red top-left to top-right
-        drawArc(Color(0xFFEA4335), startAngle = 212f, sweepAngle = 104f, useCenter = false, topLeft = topLeft, size = arcSize, style = stroke)
-        // Yellow left
-        drawArc(Color(0xFFFBBC05), startAngle = 148f, sweepAngle = 66f, useCenter = false, topLeft = topLeft, size = arcSize, style = stroke)
-        // Green bottom
-        drawArc(Color(0xFF34A853), startAngle = 44f, sweepAngle = 106f, useCenter = false, topLeft = topLeft, size = arcSize, style = stroke)
-        // Blue right-bottom arc + horizontal crossbar
-        drawArc(Color(0xFF4285F4), startAngle = -6f, sweepAngle = 52f, useCenter = false, topLeft = topLeft, size = arcSize, style = stroke)
-        val midY = this.size.height * 0.5f
-        drawLine(
-            color = Color(0xFF4285F4),
-            start = Offset(this.size.width * 0.50f, midY),
-            end = Offset(this.size.width - inset * 0.35f, midY),
-            strokeWidth = strokeW * 0.94f,
-            cap = StrokeCap.Butt,
-        )
-    }
-}
-
-@Composable
-private fun OpenAIBrandMark(size: Dp, tint: Color) {
-    Canvas(Modifier.size(size)) {
-        val cx = this.size.width / 2f
-        val cy = this.size.height / 2f
-        val strokeW = (this.size.minDimension * 0.088f).coerceAtLeast(1.15f)
-        val loopW = this.size.minDimension * 0.42f
-        val loopH = this.size.minDimension * 0.30f
-        val offsetY = -this.size.minDimension * 0.16f
-
-        for (i in 0 until 6) {
-            rotate(degrees = i * 60f, pivot = Offset(cx, cy)) {
-                drawRoundRect(
-                    color = tint,
-                    topLeft = Offset(cx - loopW * 0.36f, cy + offsetY - loopH / 2f),
-                    size = Size(loopW, loopH),
-                    cornerRadius = CornerRadius(loopH * 0.5f, loopH * 0.5f),
-                    style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun YouTubeBrandMark(size: Dp) {
-    Canvas(Modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height * 0.72f
-        val top = (this.size.height - h) / 2f
-        drawRoundRect(
-            color = Color(0xFFFF0033),
-            topLeft = Offset(0f, top),
-            size = Size(w, h),
-            cornerRadius = CornerRadius(h * 0.28f, h * 0.28f),
-        )
-        val cx = w * 0.52f
-        val cy = this.size.height * 0.5f
-        val triR = h * 0.26f
-        val play = Path().apply {
-            moveTo(cx - triR * 0.65f, cy - triR * 0.85f)
-            lineTo(cx + triR * 0.95f, cy)
-            lineTo(cx - triR * 0.65f, cy + triR * 0.85f)
-            close()
-        }
-        drawPath(play, color = Color.White)
     }
 }
 

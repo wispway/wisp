@@ -17,18 +17,21 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Cancel
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -51,6 +54,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.wisp.desktop.ui.theme.LocalDesktopColors
@@ -62,7 +66,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.concurrent.atomic.AtomicLong
 
-enum class ToastKind { INFO, SUCCESS, ERROR }
+enum class ToastKind { INFO, SUCCESS, WARNING, ERROR }
 
 data class DesktopToastItem(
     val id: Long,
@@ -85,12 +89,12 @@ class DesktopToastController {
         if (clean.isEmpty()) return
         val item = DesktopToastItem(nextId.getAndIncrement(), clean, kind, durationMs.coerceAtLeast(1200L))
         _items.update { cur ->
-            // Deduplicate identical consecutive message and cap visible stack at 3.
             (cur.filterNot { it.message == clean && it.kind == kind } + item).takeLast(3)
         }
     }
 
     fun success(message: String) = show(message, ToastKind.SUCCESS)
+    fun warning(message: String) = show(message, ToastKind.WARNING)
     fun error(message: String) = show(message, ToastKind.ERROR)
     fun info(message: String) = show(message, ToastKind.INFO)
 
@@ -98,8 +102,6 @@ class DesktopToastController {
         _items.update { cur -> cur.filterNot { it.id == id } }
     }
 
-    // The application owns expiry, not the disposable main window. Account for
-    // delayed EDT wakeups and never dismiss a replacement with the same text.
     internal suspend fun expire(item: DesktopToastItem, now: () -> Long = System::nanoTime) {
         var last = now()
         while (item.remainingMs > 0) {
@@ -115,9 +117,10 @@ class DesktopToastController {
     }
 
     private fun defaultDuration(kind: ToastKind): Long = when (kind) {
-        ToastKind.ERROR -> 4200L
-        ToastKind.SUCCESS -> 3000L
-        ToastKind.INFO -> 3200L
+        ToastKind.ERROR -> 4000L
+        ToastKind.WARNING -> 3500L
+        ToastKind.SUCCESS -> 2600L
+        ToastKind.INFO -> 2800L
     }
 }
 
@@ -134,8 +137,8 @@ internal fun DesktopToastTimers(controller: DesktopToastController) {
 }
 
 /**
- * Global bottom-right floating Toast stack with smooth countdown progress bar
- * and pause-on-hover behavior (floating above all screens and modals).
+ * Compact, restrained bottom-right floating Toast stack with 4 semantic tiers
+ * (`SUCCESS`, `INFO`, `WARNING`, `ERROR`), subtle 2dp countdown bar, and pause-on-hover.
  */
 @Composable
 fun DesktopToastHost(
@@ -144,8 +147,8 @@ fun DesktopToastHost(
 ) {
     val items by controller.items.collectAsState()
     Column(
-        modifier = modifier.padding(end = 20.dp, bottom = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = modifier.padding(end = 18.dp, bottom = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalAlignment = Alignment.End,
     ) {
         items.forEach { item ->
@@ -183,64 +186,67 @@ private fun DesktopToastCard(
 
     val accent = when (item.kind) {
         ToastKind.SUCCESS -> c.success
+        ToastKind.WARNING -> c.amber
         ToastKind.ERROR -> c.red
         ToastKind.INFO -> c.accent
     }
     val icon = when (item.kind) {
         ToastKind.SUCCESS -> Icons.Outlined.CheckCircle
+        ToastKind.WARNING -> Icons.Outlined.WarningAmber
         ToastKind.ERROR -> Icons.Outlined.Cancel
         ToastKind.INFO -> Icons.Outlined.Info
     }
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(11.dp)
     val cardBg = if (c.dark) Color(0xFF1E2535) else Color(0xFFFFFFFF)
-    val cardBorder = if (c.dark) Color(0x1EFFFFFF) else Color(0x140F172A)
+    val cardBorder = if (c.dark) Color(0x22FFFFFF) else Color(0x140F172A)
 
     AnimatedVisibility(
         visible = visible && item.remainingMs > 0,
-        enter = slideInHorizontally(tween(210)) { it / 3 } + fadeIn(tween(180)),
-        exit = slideOutHorizontally(tween(180)) { it / 3 } + fadeOut(tween(160)),
+        enter = slideInHorizontally(tween(200)) { it / 3 } + fadeIn(tween(170)),
+        exit = slideOutHorizontally(tween(170)) { it / 3 } + fadeOut(tween(150)),
     ) {
         Column(
             modifier = Modifier
-                .widthIn(min = 276.dp, max = 380.dp)
+                .width(IntrinsicSize.Max)
+                .widthIn(min = 160.dp, max = 284.dp)
                 .shadow(
-                    elevation = if (c.dark) 12.dp else 10.dp,
+                    elevation = if (c.dark) 10.dp else 8.dp,
                     shape = shape,
-                    ambientColor = Color.Black.copy(alpha = if (c.dark) 0.48f else 0.14f),
-                    spotColor = Color.Black.copy(alpha = if (c.dark) 0.48f else 0.14f),
+                    ambientColor = Color.Black.copy(alpha = if (c.dark) 0.45f else 0.12f),
+                    spotColor = Color.Black.copy(alpha = if (c.dark) 0.45f else 0.12f),
                 )
                 .clip(shape)
                 .background(cardBg)
-                .border(1.dp, cardBorder, shape)
+                .border(0.85.dp, cardBorder, shape)
                 .hoverable(interaction),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 14.dp, end = 10.dp, top = 13.dp, bottom = 12.dp),
+                    .padding(start = 11.dp, end = 8.dp, top = 9.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
                     tint = accent,
-                    modifier = Modifier.size(19.dp),
+                    modifier = Modifier.size(16.dp),
                 )
                 Text(
                     text = item.message,
-                    style = WispDesktopType.bodyMedium,
+                    style = WispDesktopType.caption.copy(fontWeight = FontWeight.Medium),
                     color = c.ink,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f, fill = false),
                 )
                 val closeHover = remember { MutableInteractionSource() }
                 val closeHovered by closeHover.collectIsHoveredAsState()
                 Box(
                     modifier = Modifier
-                        .size(24.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .size(20.dp)
+                        .clip(RoundedCornerShape(5.dp))
                         .background(if (closeHovered) c.rowHover else Color.Transparent)
                         .pointerHoverIcon(PointerIcon.Hand)
                         .hoverable(closeHover)
@@ -252,19 +258,19 @@ private fun DesktopToastCard(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
-                        contentDescription = "关闭提示",
+                        contentDescription = "关闭",
                         tint = c.quiet,
-                        modifier = Modifier.size(14.dp),
+                        modifier = Modifier.size(12.dp),
                     )
                 }
             }
 
-            // Smooth bottom countdown bar
+            // Sleek 2dp bottom countdown hairline
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(3.dp)
-                    .background(accent.copy(alpha = if (c.dark) 0.16f else 0.10f)),
+                    .height(2.dp)
+                    .background(accent.copy(alpha = if (c.dark) 0.14f else 0.09f)),
             ) {
                 Box(
                     modifier = Modifier

@@ -498,4 +498,23 @@ class DesktopShellTest {
         assertEquals(4, lightAccents.size)
         assertEquals(4, darkAccents.size)
     }
+
+    @Test fun terminalProxyCommandFormatsPowerShellCmdBashAndClampsPort() {
+        val ps = com.wisp.desktop.ui.theme.DesktopFormat.terminalProxyCommand("powershell", 7890)
+        assertTrue(ps.contains("\$env:HTTP_PROXY=\"http://127.0.0.1:7890\""))
+        assertTrue(ps.contains("\$env:HTTPS_PROXY=\"http://127.0.0.1:7890\""))
+        val cmd = com.wisp.desktop.ui.theme.DesktopFormat.terminalProxyCommand("cmd", 10808)
+        assertTrue(cmd.contains("set HTTP_PROXY=http://127.0.0.1:10808"))
+        assertTrue(cmd.contains("set HTTPS_PROXY=http://127.0.0.1:10808"))
+        val bash = com.wisp.desktop.ui.theme.DesktopFormat.terminalProxyCommand("bash", 99999)
+        assertTrue(bash.contains("all_proxy=socks5://127.0.0.1:65535"))
+    }
+
+    @Test fun toastControllerSupportsWarningTierAndDuration() {
+        val tc = com.wisp.desktop.ui.components.DesktopToastController()
+        tc.warning("请先连接代理")
+        val item = tc.items.value.single()
+        assertEquals(com.wisp.desktop.ui.components.ToastKind.WARNING, item.kind)
+        assertEquals(3500L, item.durationMs)
+    }
 }

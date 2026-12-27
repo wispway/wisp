@@ -362,6 +362,17 @@ class DesktopEngineController(
         }
     }
 
+    fun addQuickProcessRule(processName: String, target: String): Deferred<Boolean> = saveAndReload {
+        val clean = processName.trim()
+        if (clean.isEmpty() || clean == "未知进程" || clean.contains('/') || clean.contains('\\')) {
+            return@saveAndReload false
+        }
+        policyStore.update { cur ->
+            val filtered = cur.global.appPolicies.filterKeys { !it.equals(clean, ignoreCase = true) }
+            cur.copy(global = cur.global.copy(appPolicies = filtered + (clean to target)))
+        }
+    }
+
     fun testSingleNode(nodeId: String) {
         scope.launch {
             val sess = processManager.current() ?: return@launch
@@ -375,7 +386,7 @@ class DesktopEngineController(
         scope.launch {
             val sess = processManager.current()
             if (sess == null) {
-                _state.update { it.copy(errorSequence = it.errorSequence + 1, lastError = "请先启动代理后再测速") }
+                _state.update { it.copy(errorSequence = it.errorSequence + 1, lastError = "连接代理后可进行测速") }
                 return@launch
             }
             if (!batchMutex.tryLock()) return@launch
