@@ -1,0 +1,1173 @@
+package com.wisp.desktop
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.window.WindowDraggableArea
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ShowChart
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.PersonOutline
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CropSquare
+import androidx.compose.material.icons.rounded.FilterNone
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPainter
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowDecoration
+import androidx.compose.ui.window.WindowPlacement
+import androidx.compose.ui.window.WindowScope
+import androidx.compose.ui.window.application
+import androidx.compose.ui.window.rememberWindowState
+import com.wisp.desktop.data.TrayStyle
+import com.wisp.desktop.runtime.DesktopAppGraph
+import com.wisp.desktop.ui.TrayAnchor
+import com.wisp.desktop.ui.TrayPopoverWindow
+import com.wisp.desktop.ui.WindowsDwmStyler
+import com.wisp.desktop.ui.WindowsTrayController
+import com.wisp.desktop.ui.WispTrayMenuContent
+import com.wisp.desktop.ui.WispTrayPanelContent
+import com.wisp.desktop.ui.components.DesktopToastController
+import com.wisp.desktop.ui.components.DesktopToastHost
+import com.wisp.desktop.ui.components.DesktopToastTimers
+import com.wisp.desktop.ui.components.LocalDesktopToast
+import com.wisp.desktop.ui.components.WispBrandMark
+import com.wisp.desktop.ui.dialogs.AccountCloudDialog
+import com.wisp.desktop.ui.dialogs.ProfilesDialog
+import com.wisp.desktop.ui.dialogs.SettingsDialog
+import com.wisp.desktop.ui.screens.ActivityScreen
+import com.wisp.desktop.ui.screens.OverviewScreen
+import com.wisp.desktop.ui.screens.ProxiesScreen
+import com.wisp.desktop.ui.screens.RulesScreen
+import com.wisp.desktop.ui.theme.DesktopFormat
+import com.wisp.desktop.ui.theme.LocalDesktopColors
+import com.wisp.desktop.ui.theme.WispDesktopTheme
+import com.wisp.desktop.ui.theme.WispDesktopType
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import java.awt.Dimension
+import java.awt.GraphicsEnvironment
+import java.awt.Insets
+import java.awt.Rectangle
+import java.awt.Toolkit
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
+import java.awt.event.HierarchyEvent
+import java.awt.event.HierarchyListener
+import java.awt.image.BufferedImage
+import java.nio.channels.FileChannel
+import java.nio.channels.OverlappingFileLockException
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardOpenOption
+import javax.imageio.ImageIO
+
+private enum class DesktopTab(val title: String, val icon: ImageVector) {
+    OVERVIEW("概览", Icons.Outlined.Home),
+    PROXIES("代理", Icons.Outlined.Language),
+    RULES("分流", Icons.Outlined.Tune),
+    ACTIVITY("活动", Icons.AutoMirrored.Outlined.ShowChart),
+}
+
+// Recovery, the proxy backup and the running config belong to a single desktop instance.
+internal fun acquireInstance(root: Path): FileChannel? {
+    Files.createDirectories(root)
+    val channel = FileChannel.open(root.resolve("desktop.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
+    try {
+        if (channel.tryLock() != null) return channel
+    } catch (_: OverlappingFileLockException) {
+        // The same JVM already owns it.
+    } catch (ex: Exception) {
+        channel.close()
+        throw ex
+    }
+    channel.close()
+    return null
+}
+
+internal class DesktopWindowLifecycle {
+    var visible by mutableStateOf(true)
+        private set
+    var quitting by mutableStateOf(false)
+        private set
+    var restoreRequest by mutableStateOf(0)
+        private set
+
+    var settingsVisible by mutableStateOf(false)
+
+    fun show() {
+        if (quitting) return
+        visible = true
+        restoreRequest++
+    }
+
+    fun close(minimizeToTray: Boolean, trayInstalled: Boolean) {
+        settingsVisible = false
+        if (minimizeToTray && trayInstalled) visible = false else quit()
+    }
+
+    fun quit() {
+        visible = false
+        quitting = true
+    }
+}
+
+internal fun workArea(bounds: Rectangle, insets: Insets) = Rectangle(
+    bounds.x + insets.left,
+    bounds.y + insets.top,
+    (bounds.width - insets.left - insets.right).coerceAtLeast(1),
+    (bounds.height - insets.top - insets.bottom).coerceAtLeast(1),
+)
+
+internal fun initialWindowSize(area: Rectangle) = DpSize(minOf(1280, area.width).dp, minOf(810, area.height).dp)
+
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+fun main() {
+    val graph = DesktopAppGraph()
+    val instance = acquireInstance(graph.paths.rootDir.toPath()) ?: return
+    try {
+        runBlocking { graph.initialize() }
+    } catch (ex: java.io.IOException) {
+        instance.close()
+        javax.swing.JOptionPane.showMessageDialog(null, ex.message, "Wisp", javax.swing.JOptionPane.ERROR_MESSAGE)
+        return
+    }
+    Runtime.getRuntime().addShutdownHook(Thread {
+        instance.use { graph.shutdownBlocking() }
+    })
+
+    application {
+        val lifecycle = remember { DesktopWindowLifecycle() }
+        if (lifecycle.quitting) {
+            LaunchedEffect(Unit) {
+                try {
+                    graph.shutdown()
+                } finally {
+                    exitApplication()
+                }
+            }
+            return@application
+        }
+
+        val settings by graph.settingsStore.state.collectAsState()
+        val profileState by graph.profileStore.state.collectAsState()
+        val runtime by graph.controller.state.collectAsState()
+        val toastController = remember { DesktopToastController() }
+
+        var trayPopoverAnchor by remember { mutableStateOf<TrayAnchor?>(null) }
+        var trayPopoverClosedAt by remember { mutableStateOf<Long?>(null) }
+
+        val initialArea = remember {
+            val gc = GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice.defaultConfiguration
+            workArea(gc.bounds, Toolkit.getDefaultToolkit().getScreenInsets(gc))
+        }
+        val windowState = rememberWindowState(size = initialWindowSize(initialArea))
+        val windowIconImage = remember { loadWispIcon("icons/wisp-256.png") }
+        val trayIconImage = remember { loadWispIcon("icons/wisp-64.png") }
+        val windowIconPainter = remember(windowIconImage) { windowIconImage.toPainter() }
+
+        val showMain = {
+            trayPopoverAnchor = null
+            windowState.isMinimized = false
+            lifecycle.show()
+        }
+
+        val trayController = remember {
+            WindowsTrayController(
+                iconImage = trayIconImage,
+                trayStyleProvider = { graph.settingsStore.current().trayStyle },
+                onShowMainWindow = showMain,
+                onToggleTrayUi = { anchor ->
+                    val now = System.nanoTime()
+                    val closed = trayPopoverClosedAt
+                    if (trayPopoverAnchor != null) {
+                        trayPopoverAnchor = null
+                        trayPopoverClosedAt = now
+                    } else if (closed == null || now - closed > 180_000_000L) {
+                        trayPopoverAnchor = anchor
+                    }
+                },
+            )
+        }
+        DisposableEffect(trayController) {
+            trayController.install()
+            onDispose { trayController.dispose() }
+        }
+        LaunchedEffect(runtime.isRunning) {
+            trayController.updateTooltip(runtime.isRunning)
+        }
+
+        DesktopToastTimers(toastController)
+        LaunchedEffect(runtime.errorSequence) {
+            runtime.lastError?.let(toastController::error)
+        }
+
+        val requestClose = {
+            trayPopoverAnchor = null
+            lifecycle.close(graph.settingsStore.current().minimizeToTray, trayController.isInstalled)
+        }
+
+        // Main Window — opaque HWND + native Windows 11 DWM rounded corners (DWMWCP_ROUND):
+        // ZERO Skiko transparent=true black corner triangles + native Win11 soft drop shadow + full GPU FPS.
+        if (lifecycle.visible) {
+            val isMaximized = windowState.placement == WindowPlacement.Maximized
+            Window(
+                onCloseRequest = requestClose,
+                state = windowState,
+                title = "Wisp",
+                icon = windowIconPainter,
+                decoration = WindowDecoration.Undecorated(resizerThickness = if (isMaximized) 0.dp else 6.dp),
+                transparent = false,
+                resizable = true,
+            ) {
+                LaunchedEffect(window) {
+                    window.minimumSize = Dimension(minOf(980, initialArea.width), minOf(640, initialArea.height))
+                    updateTaskbarSafeMaximizedBounds(window)
+                }
+                LaunchedEffect(lifecycle.restoreRequest) {
+                    if (lifecycle.restoreRequest > 0) {
+                        window.toFront()
+                        window.requestFocus()
+                    }
+                }
+
+                val toggleMaximize = {
+                    updateTaskbarSafeMaximizedBounds(window)
+                    windowState.placement = if (isMaximized) WindowPlacement.Floating else WindowPlacement.Maximized
+                }
+
+                CompositionLocalProvider(LocalDesktopToast provides toastController) {
+                    WispDesktopApp(
+                        graph = graph,
+                        toastController = toastController,
+                        lifecycle = lifecycle,
+                        isMaximized = isMaximized,
+                        onMinimize = { windowState.isMinimized = true },
+                        onToggleMaximize = toggleMaximize,
+                        onClose = requestClose,
+                    )
+                }
+            }
+        }
+
+        // Compose-rendered Floating Tray Popover (Panel or Crisp Menu) with native Win11 DWM rounded corners
+        val anchor = trayPopoverAnchor
+        if (anchor != null) {
+            val trayStyle = settings.trayStyle
+            key(anchor, trayStyle) {
+                val dismiss = {
+                    if (trayPopoverAnchor === anchor) {
+                        trayPopoverAnchor = null
+                        trayPopoverClosedAt = System.nanoTime()
+                    }
+                }
+                val popover = remember { TrayPopoverWindow(dismiss) }
+                Window(
+                    create = { popover.create(anchor, trayStyle) },
+                    dispose = popover::dispose,
+                    update = {},
+                    onPreviewKeyEvent = { ev ->
+                        if (ev.key == Key.Escape) {
+                            dismiss()
+                            true
+                        } else false
+                    },
+                ) {
+                    WispDesktopTheme(darkOverride = settings.darkTheme) {
+                        WindowStyle(window, LocalDesktopColors.current.dark, rounded = true, smallRadius = true)
+                        when (trayStyle) {
+                            TrayStyle.PANEL -> WispTrayPanelContent(
+                                graph = graph,
+                                settings = settings,
+                                profileState = profileState,
+                                runtime = runtime,
+                                onOpenMain = showMain,
+                                onOpenSettings = {
+                                    lifecycle.settingsVisible = true
+                                    showMain()
+                                },
+                                onQuit = {
+                                    trayPopoverAnchor = null
+                                    lifecycle.quit()
+                                },
+                            )
+                            TrayStyle.MENU -> WispTrayMenuContent(
+                                graph = graph,
+                                settings = settings,
+                                runtime = runtime,
+                                onOpenMain = showMain,
+                                onDismiss = dismiss,
+                                onQuit = {
+                                    trayPopoverAnchor = null
+                                    lifecycle.quit()
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Composition can start before AWT creates a peer. Reapply on peer creation and resize
+// (keeps Windows 10 RoundRectangle2D region clipping synchronized with window dimensions).
+@Composable
+private fun WindowStyle(window: java.awt.Window, dark: Boolean, rounded: Boolean = true, smallRadius: Boolean = false) {
+    DisposableEffect(window, dark, rounded, smallRadius) {
+        fun applyStyle() {
+            WindowsDwmStyler.apply(window, dark, rounded, smallRadius)
+        }
+        val hierarchyListener = HierarchyListener { event ->
+            if (event.changeFlags and HierarchyEvent.DISPLAYABILITY_CHANGED.toLong() != 0L) applyStyle()
+        }
+        val resizeListener = object : ComponentAdapter() {
+            override fun componentResized(e: ComponentEvent) = applyStyle()
+            override fun componentShown(e: ComponentEvent) = applyStyle()
+        }
+        window.addHierarchyListener(hierarchyListener)
+        window.addComponentListener(resizeListener)
+        applyStyle()
+        onDispose {
+            window.removeHierarchyListener(hierarchyListener)
+            window.removeComponentListener(resizeListener)
+        }
+    }
+}
+
+private fun updateTaskbarSafeMaximizedBounds(window: java.awt.Frame) {
+    runCatching {
+        val gc = window.graphicsConfiguration ?: return
+        window.maximizedBounds = workArea(gc.bounds, Toolkit.getDefaultToolkit().getScreenInsets(gc))
+    }
+}
+
+@Composable
+internal fun WindowScope.WispDesktopApp(
+    graph: DesktopAppGraph,
+    toastController: DesktopToastController,
+    lifecycle: DesktopWindowLifecycle,
+    isMaximized: Boolean,
+    onMinimize: () -> Unit,
+    onToggleMaximize: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val settings by graph.settingsStore.state.collectAsState()
+    val profileState by graph.profileStore.state.collectAsState()
+    val policyState by graph.policyStore.state.collectAsState()
+    val accountState by graph.accountStore.state.collectAsState()
+    val runtime by graph.controller.state.collectAsState()
+
+    var activeTab by remember { mutableStateOf(DesktopTab.OVERVIEW) }
+    var showProfilesDialog by remember { mutableStateOf(false) }
+    var showAccountDialog by remember { mutableStateOf(false) }
+    val profileProgress by graph.profileOperations.progress.collectAsState()
+    val canSwitch = profileState.profiles.isNotEmpty() && profileProgress == null &&
+        !showProfilesDialog && !showAccountDialog && !lifecycle.settingsVisible
+    var profileDropdownOpen by remember(activeTab, canSwitch) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    WispDesktopTheme(darkOverride = settings.darkTheme) {
+        val c = LocalDesktopColors.current
+        WindowStyle(window, c.dark, rounded = !isMaximized)
+        val canvasShape = RoundedCornerShape(if (isMaximized) 10.dp else 14.dp)
+
+        // Opaque edge-to-edge shell; Windows 11 DWM natively antialiases outer corners & shadow.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(c.shell)
+                .onPreviewKeyEvent { event ->
+                    if (profileDropdownOpen && event.key == Key.Escape) {
+                        profileDropdownOpen = false
+                        true
+                    } else false
+                },
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = 10.dp, end = 10.dp, bottom = 10.dp),
+            ) {
+                // Left Sidebar — Liquid Glass Shell
+                Column(
+                    modifier = Modifier
+                        .width(230.dp)
+                        .fillMaxHeight()
+                        .padding(start = 14.dp, end = 12.dp, top = 4.dp, bottom = 2.dp),
+                ) {
+                    WindowDraggableArea {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 6.dp, end = 6.dp, top = 2.dp, bottom = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            WispBrandMark(size = 28.dp)
+                            Text(
+                                "Wisp",
+                                style = WispDesktopType.heading.copy(fontWeight = FontWeight.Bold),
+                                color = c.ink,
+                            )
+                        }
+                    }
+
+                    // Top-Left Liquid-Glass Profile Switcher + Edit Pencil
+                    val profHover = remember { MutableInteractionSource() }
+                    val profHovered by profHover.collectIsHoveredAsState()
+                    val profPressed by profHover.collectIsPressedAsState()
+                    val profScale by animateFloatAsState(
+                        if (profPressed) 0.985f else 1f,
+                        spring(dampingRatio = 0.65f, stiffness = 500f),
+                    )
+                    val chevRot by animateFloatAsState(
+                        targetValue = if (profileDropdownOpen) 180f else 0f,
+                        animationSpec = tween(220, easing = FastOutSlowInEasing),
+                    )
+                    val profShape = RoundedCornerShape(12.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(profShape)
+                            .background(if (profileDropdownOpen || profHovered) c.navActive else c.profilePickBg)
+                            .border(
+                                width = 0.9.dp,
+                                brush = Brush.verticalGradient(listOf(c.glassSpecularTop, c.glassSpecularBot)),
+                                shape = profShape,
+                            )
+                            .padding(start = 11.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable(interactionSource = profHover, indication = null) {
+                                    if (!canSwitch) {
+                                        showProfilesDialog = true
+                                    } else {
+                                        profileDropdownOpen = !profileDropdownOpen
+                                    }
+                                }
+                                .scale(profScale)
+                                .padding(vertical = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = profileState.activeProfile?.meta?.name ?: "导入订阅配置",
+                                    style = WispDesktopType.bodyStrong,
+                                    color = c.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = profileState.activeProfile?.let { "${it.meta.nodeCount} 节点" } ?: "点击添加",
+                                    style = WispDesktopType.small,
+                                    color = c.quiet,
+                                )
+                            }
+                            if (profileState.profiles.isNotEmpty()) {
+                                Icon(
+                                    Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = "切换配置",
+                                    tint = c.mid,
+                                    modifier = Modifier.size(16.dp).rotate(chevRot),
+                                )
+                            }
+                        }
+
+                        // Dedicated Edit Pencil Button
+                        val editHover = remember { MutableInteractionSource() }
+                        val editHovered by editHover.collectIsHoveredAsState()
+                        val editPressed by editHover.collectIsPressedAsState()
+                        val editScale by animateFloatAsState(if (editPressed) 0.90f else 1f, spring(0.65f, 520f))
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable(interactionSource = editHover, indication = null) {
+                                    profileDropdownOpen = false
+                                    showProfilesDialog = true
+                                }
+                                .scale(editScale)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (editHovered) c.rowHover else Color.Transparent),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Edit,
+                                contentDescription = "编辑配置",
+                                tint = if (editHovered) c.accent else c.mid,
+                                modifier = Modifier.size(14.5.dp),
+                            )
+                        }
+                    }
+
+                    // Keep the footer reachable on short work areas, even with a full profile list.
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                        // Animated In-Place Liquid-Glass Profile Switcher Dropdown
+                        AnimatedVisibility(
+                            visible = profileDropdownOpen,
+                            enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
+                            exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(140)),
+                        ) {
+                            val dropShape = RoundedCornerShape(13.dp)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 8.dp)
+                                    .shadow(
+                                        elevation = if (c.dark) 8.dp else 5.dp,
+                                        shape = dropShape,
+                                        ambientColor = Color.Black.copy(alpha = if (c.dark) 0.45f else 0.10f),
+                                        spotColor = Color.Black.copy(alpha = if (c.dark) 0.45f else 0.10f),
+                                    )
+                                    .clip(dropShape)
+                                    .background(c.navActive)
+                                    .border(
+                                        width = 1.dp,
+                                        brush = Brush.verticalGradient(listOf(c.glassSpecularTop, c.glassSpecularBot)),
+                                        shape = dropShape,
+                                    )
+                                    .padding(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 220.dp)
+                                        .verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    profileState.profiles.forEach { p ->
+                                        val isSel = p.id == profileState.activeProfileId
+                                        val rowHover = remember(p.id) { MutableInteractionSource() }
+                                        val hovered by rowHover.collectIsHoveredAsState()
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(9.dp))
+                                                .background(if (isSel) c.rowActive else if (hovered) c.rowHover else Color.Transparent)
+                                                .pointerHoverIcon(PointerIcon.Hand)
+                                                .clickable(
+                                                    enabled = profileDropdownOpen && canSwitch,
+                                                    interactionSource = rowHover,
+                                                    indication = null,
+                                                ) {
+                                                    profileDropdownOpen = false
+                                                    if (!isSel) {
+                                                        val res = graph.submitProfileEdit {
+                                                            graph.profileStore.selectProfile(p.id)
+                                                        } ?: return@clickable
+                                                        scope.launch {
+                                                            if (res.await()) toastController.info("已切换至「${p.name}」")
+                                                            else toastController.error("切换配置失败")
+                                                        }
+                                                    }
+                                                }
+                                                .padding(horizontal = 9.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text(
+                                                    text = p.name,
+                                                    style = if (isSel) WispDesktopType.bodyStrong else WispDesktopType.caption,
+                                                    color = if (isSel) c.accent else c.ink,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text("${p.nodeCount} 节点", style = WispDesktopType.small, color = c.quiet)
+                                            }
+                                            if (isSel) {
+                                                Icon(Icons.Rounded.Check, contentDescription = null, tint = c.accent, modifier = Modifier.size(14.dp))
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Box(Modifier.fillMaxWidth().padding(vertical = 3.dp, horizontal = 6.dp).height(1.dp).background(c.surfaceBorder))
+
+                                val addHover = remember { MutableInteractionSource() }
+                                val addHovered by addHover.collectIsHoveredAsState()
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(if (addHovered) c.rowHover else Color.Transparent)
+                                        .pointerHoverIcon(PointerIcon.Hand)
+                                        .clickable(enabled = profileDropdownOpen, interactionSource = addHover, indication = null) {
+                                            profileDropdownOpen = false
+                                            showProfilesDialog = true
+                                        }
+                                        .padding(horizontal = 9.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(Icons.Outlined.Add, contentDescription = null, tint = c.accent, modifier = Modifier.size(15.dp))
+                                    Text("管理或导入配置", style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold), color = c.accent)
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+
+                        // Liquid-Glass Navigation Rail:
+                        // Gently recedes into background while Profile Dropdown is open!
+                        val navAlpha by animateFloatAsState(
+                            targetValue = if (profileDropdownOpen) 0.24f else 1f,
+                            animationSpec = tween(220, easing = FastOutSlowInEasing),
+                        )
+                        LiquidGlassSidebarNav(
+                            activeTab = activeTab,
+                            nodeCount = profileState.activeProfile?.meta?.nodeCount?.takeIf { it > 0 }?.toString(),
+                            connCount = runtime.connections.size.takeIf { it > 0 }?.toString(),
+                            modifier = Modifier.alpha(navAlpha),
+                            onSelectTab = { tab ->
+                                profileDropdownOpen = false
+                                activeTab = tab
+                            },
+                        )
+                    }
+
+                    // Bottom-Left Footer: STRICTLY ONE outer rounded card + bare Settings gear icon.
+                    val footerShape = RoundedCornerShape(14.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .shadow(
+                                elevation = if (c.dark) 3.dp else 2.5.dp,
+                                shape = footerShape,
+                                ambientColor = Color.Black.copy(alpha = if (c.dark) 0.35f else 0.08f),
+                                spotColor = Color.Black.copy(alpha = if (c.dark) 0.35f else 0.08f),
+                            )
+                            .clip(footerShape)
+                            .background(c.accountBg)
+                            .border(
+                                width = 0.85.dp,
+                                brush = Brush.verticalGradient(listOf(c.glassSpecularTop, c.glassSpecularBot)),
+                                shape = footerShape,
+                            )
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        val accHover = remember { MutableInteractionSource() }
+                        val sess = accountState.session
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .hoverable(accHover)
+                                .clickable(interactionSource = accHover, indication = null) {
+                                    profileDropdownOpen = false
+                                    showAccountDialog = true
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (sess != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            Brush.linearGradient(
+                                                listOf(Color(0xFF56B2FF), Color(0xFF0A7AFF), Color(0xFF004EC4)),
+                                            ),
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = sess.username.firstOrNull()?.uppercaseChar()?.toString() ?: "W",
+                                        style = WispDesktopType.caption.copy(fontWeight = FontWeight.Bold),
+                                        color = Color.White,
+                                    )
+                                }
+                                Text(
+                                    text = sess.username,
+                                    style = WispDesktopType.bodyStrong,
+                                    color = c.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(c.surface),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.PersonOutline,
+                                        contentDescription = null,
+                                        tint = c.mid,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                                Text(
+                                    text = "未登录",
+                                    style = WispDesktopType.bodyMedium,
+                                    color = c.mid,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+
+                        val gearHover = remember { MutableInteractionSource() }
+                        val gearHovered by gearHover.collectIsHoveredAsState()
+                        val gearRot by animateFloatAsState(if (gearHovered) 30f else 0f, spring(0.7f, 380f))
+                        Icon(
+                            imageVector = Icons.Outlined.Settings,
+                            contentDescription = "设置",
+                            tint = if (gearHovered) c.ink else c.mid,
+                            modifier = Modifier
+                                .size(17.dp)
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable(interactionSource = gearHover, indication = null) {
+                                    profileDropdownOpen = false
+                                    lifecycle.settingsVisible = true
+                                }
+                                .rotate(gearRot),
+                        )
+                    }
+                }
+
+                // Right Inset Floating Rounded Workspace Canvas with top specular rim
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .shadow(
+                            elevation = if (c.dark) 6.dp else 4.dp,
+                            shape = canvasShape,
+                            ambientColor = Color.Black.copy(alpha = if (c.dark) 0.36f else 0.07f),
+                            spotColor = Color.Black.copy(alpha = if (c.dark) 0.36f else 0.07f),
+                        )
+                        .clip(canvasShape)
+                        .background(c.canvas)
+                        .border(
+                            width = 1.dp,
+                            brush = Brush.verticalGradient(listOf(c.glassSpecularTop, c.canvasBorder)),
+                            shape = canvasShape,
+                        ),
+                ) {
+                    WindowDraggableArea {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .padding(start = 26.dp, end = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(activeTab.title, style = WispDesktopType.topbar, color = c.ink)
+                            Spacer(Modifier.weight(1f))
+
+                            if (activeTab != DesktopTab.OVERVIEW) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier
+                                        .pointerHoverIcon(if (runtime.isBusy) PointerIcon.Default else PointerIcon.Hand)
+                                        .clickable(
+                                            enabled = !runtime.isBusy,
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                        ) { graph.controller.setRunning(!runtime.isRunning) }
+                                        .padding(end = 12.dp),
+                                ) {
+                                    Box(
+                                        Modifier.size(6.dp).clip(CircleShape)
+                                            .background(if (runtime.isRunning) c.success else c.quiet),
+                                    )
+                                    val topText = when {
+                                        !runtime.isRunning -> "未连接"
+                                        activeTab == DesktopTab.ACTIVITY ->
+                                            "↓ ${DesktopFormat.rateCompact(runtime.downBps)}  ↑ ${DesktopFormat.rateCompact(runtime.upBps)}"
+                                        else -> "运行中"
+                                    }
+                                    Text(topText, style = WispDesktopType.caption.copy(fontWeight = FontWeight.Medium), color = c.mid)
+                                }
+                            }
+
+                            val themeIconRot by animateFloatAsState(
+                                targetValue = if (c.dark) 180f else 0f,
+                                animationSpec = spring(dampingRatio = 0.72f, stiffness = 320f),
+                            )
+                            TopbarIconButton(
+                                icon = if (c.dark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                                contentDescription = "切换主题",
+                                iconRotation = themeIconRot,
+                                onClick = {
+                                    scope.launch {
+                                        graph.settingsStore.update { it.copy(darkTheme = !c.dark) }
+                                    }
+                                },
+                            )
+
+                            Spacer(Modifier.width(10.dp))
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                TopbarIconButton(
+                                    icon = Icons.Rounded.Remove,
+                                    contentDescription = "最小化",
+                                    iconSize = 15.dp,
+                                    onClick = onMinimize,
+                                )
+                                TopbarIconButton(
+                                    icon = if (isMaximized) Icons.Rounded.FilterNone else Icons.Rounded.CropSquare,
+                                    contentDescription = if (isMaximized) "还原" else "最大化",
+                                    iconSize = 13.dp,
+                                    onClick = onToggleMaximize,
+                                )
+                                TopbarIconButton(
+                                    icon = Icons.Rounded.Close,
+                                    contentDescription = "关闭",
+                                    iconSize = 15.dp,
+                                    dangerHover = true,
+                                    onClick = onClose,
+                                )
+                            }
+                        }
+                    }
+
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        when (activeTab) {
+                            DesktopTab.OVERVIEW -> OverviewScreen(
+                                graph = graph,
+                                settings = settings,
+                                profileState = profileState,
+                                runtime = runtime,
+                                onOpenProxies = { activeTab = DesktopTab.PROXIES },
+                                onOpenActivity = { activeTab = DesktopTab.ACTIVITY },
+                                onOpenImportProfile = { showProfilesDialog = true },
+                            )
+                            DesktopTab.PROXIES -> ProxiesScreen(
+                                graph = graph,
+                                profileState = profileState,
+                                runtime = runtime,
+                                onOpenImportProfile = { showProfilesDialog = true },
+                            )
+                            DesktopTab.RULES -> RulesScreen(
+                                graph = graph,
+                                policy = policyState,
+                            )
+                            DesktopTab.ACTIVITY -> ActivityScreen(
+                                graph = graph,
+                                runtime = runtime,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (showProfilesDialog) {
+                ProfilesDialog(graph, profileState) { showProfilesDialog = false }
+            }
+            if (showAccountDialog) {
+                key(accountState.sessionEpoch) {
+                    AccountCloudDialog(graph, accountState, scope) { showAccountDialog = false }
+                }
+            }
+            if (lifecycle.settingsVisible) {
+                SettingsDialog(graph, settings, runtime) { lifecycle.settingsVisible = false }
+            }
+
+            DesktopToastHost(
+                controller = toastController,
+                modifier = Modifier.align(Alignment.BottomEnd),
+            )
+        }
+    }
+}
+
+/**
+ * Liquid-Glass Sidebar Navigation with:
+ * - One continuous spring-animated Active Glass Pill gliding between tabs (zero telegraphic jump).
+ * - One pointer-tracking Frosted Hover Lens smoothly gliding under the cursor as you sweep across items.
+ * - Tactile press-down micro-scale (0.975f) on every click.
+ */
+@Composable
+private fun LiquidGlassSidebarNav(
+    activeTab: DesktopTab,
+    nodeCount: String?,
+    connCount: String?,
+    modifier: Modifier = Modifier,
+    onSelectTab: (DesktopTab) -> Unit,
+) {
+    val c = LocalDesktopColors.current
+    val itemHeight = 42.dp
+    val itemGap = 4.dp
+    val stride = itemHeight + itemGap
+    val pillShape = RoundedCornerShape(12.dp)
+
+    val selectedIndex = DesktopTab.entries.indexOf(activeTab).coerceAtLeast(0)
+    var hoveredIndex by remember { mutableStateOf<Int?>(null) }
+    var lastHoveredIndex by remember { mutableStateOf(selectedIndex) }
+
+    val activeY by animateDpAsState(
+        targetValue = stride * selectedIndex,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 380f),
+    )
+    val hoverY by animateDpAsState(
+        targetValue = stride * (hoveredIndex ?: lastHoveredIndex),
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 460f),
+    )
+    val hoverAlpha by animateFloatAsState(
+        targetValue = if (hoveredIndex != null && hoveredIndex != selectedIndex) 1f else 0f,
+        animationSpec = tween(160, easing = FastOutSlowInEasing),
+    )
+
+    Box(modifier = modifier.fillMaxWidth()) {
+        // 1. Pointer-tracking Liquid-Glass Hover Lens (glides smoothly under mouse sweep)
+        if (hoverAlpha > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .offset(y = hoverY)
+                    .fillMaxWidth()
+                    .height(itemHeight)
+                    .alpha(hoverAlpha)
+                    .clip(pillShape)
+                    .background(c.glassLens)
+                    .border(
+                        width = 0.8.dp,
+                        brush = Brush.verticalGradient(listOf(c.glassSpecularTop, c.glassSpecularBot)),
+                        shape = pillShape,
+                    ),
+            )
+        }
+
+        // 2. Shared Floating Liquid-Glass Active Indicator
+        Box(
+            modifier = Modifier
+                .offset(y = activeY)
+                .fillMaxWidth()
+                .height(itemHeight)
+                .shadow(
+                    elevation = if (c.dark) 4.dp else 3.dp,
+                    shape = pillShape,
+                    ambientColor = Color.Black.copy(alpha = if (c.dark) 0.38f else 0.09f),
+                    spotColor = Color.Black.copy(alpha = if (c.dark) 0.38f else 0.09f),
+                )
+                .clip(pillShape)
+                .background(c.navActive)
+                .border(
+                    width = 0.9.dp,
+                    brush = Brush.verticalGradient(listOf(c.glassSpecularTop, c.glassSpecularBot)),
+                    shape = pillShape,
+                ),
+        )
+
+        // 3. Foreground Nav Labels with Tactile Press Physics
+        Column(verticalArrangement = Arrangement.spacedBy(itemGap)) {
+            DesktopTab.entries.forEachIndexed { idx, tab ->
+                val selected = idx == selectedIndex
+                val count = when (tab) {
+                    DesktopTab.PROXIES -> nodeCount
+                    DesktopTab.ACTIVITY -> connCount
+                    else -> null
+                }
+                val interaction = remember { MutableInteractionSource() }
+                val isHovered by interaction.collectIsHoveredAsState()
+                val isPressed by interaction.collectIsPressedAsState()
+
+                LaunchedEffect(isHovered) {
+                    if (isHovered) {
+                        hoveredIndex = idx
+                        lastHoveredIndex = idx
+                    } else if (hoveredIndex == idx) {
+                        hoveredIndex = null
+                    }
+                }
+
+                val pressScale by animateFloatAsState(
+                    targetValue = if (isPressed) 0.972f else 1f,
+                    animationSpec = spring(dampingRatio = 0.65f, stiffness = 520f),
+                )
+                val iconTint by animateColorAsState(if (selected) c.accent else if (isHovered) c.ink else c.mid, tween(150))
+                val labelColor by animateColorAsState(if (selected || isHovered) c.ink else c.mid, tween(150))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(itemHeight)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable(interactionSource = interaction, indication = null) { onSelectTab(tab) }
+                        .scale(pressScale)
+                        .clip(pillShape)
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = tab.icon,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(16.5.dp),
+                    )
+                    Text(
+                        text = tab.title,
+                        style = if (selected) WispDesktopType.bodyStrong else WispDesktopType.bodyMedium,
+                        color = labelColor,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (!count.isNullOrBlank()) {
+                        Text(
+                            text = count,
+                            style = WispDesktopType.small,
+                            color = if (selected) c.accent else c.quiet,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TopbarIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    iconSize: androidx.compose.ui.unit.Dp = 16.dp,
+    iconRotation: Float = 0f,
+    dangerHover: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val c = LocalDesktopColors.current
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.90f else 1f, spring(0.65f, 520f))
+    val bg by animateColorAsState(
+        when {
+            hovered && dangerHover -> c.red.copy(alpha = 0.14f)
+            hovered -> c.rowHover
+            else -> Color.Transparent
+        },
+        tween(110),
+    )
+    val tint by animateColorAsState(
+        when {
+            hovered && dangerHover -> c.red
+            hovered -> c.ink
+            else -> c.mid
+        },
+        tween(110),
+    )
+    Box(
+        modifier = Modifier
+            .size(28.dp)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .scale(scale)
+            .clip(RoundedCornerShape(8.dp))
+            .background(bg),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(iconSize).rotate(iconRotation),
+        )
+    }
+}
+
+/** Loads the official multi-DPI Wisp icon PNG from classpath resources (with safe fallback). */
+internal fun loadWispIcon(resourcePath: String): BufferedImage {
+    val loaded = runCatching {
+        object {}.javaClass.classLoader.getResourceAsStream(resourcePath)?.use { ImageIO.read(it) }
+    }.getOrNull()
+    if (loaded != null) return loaded
+
+    val size = 64
+    val img = BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB)
+    val g = img.createGraphics()
+    g.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
+    g.paint = java.awt.GradientPaint(0f, 0f, java.awt.Color(0x4D, 0xA8, 0xFF), size.toFloat(), size.toFloat(), java.awt.Color(0x0A, 0x48, 0xB8))
+    g.fillRoundRect(3, 3, size - 6, size - 6, 16, 16)
+    g.dispose()
+    return img
+}

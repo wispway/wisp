@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "Wisp"
-include(":app", ":core")
+include(":app", ":core", ":desktop")

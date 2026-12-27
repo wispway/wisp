@@ -51,6 +51,15 @@ data class EffectiveSettings(
     val tunMtu: Int = 1500,
     val ipv6Enabled: Boolean = true,
     val fakeIpV6: Boolean = false,
+    /** v2.3.0: Desktop/Windows runtime options (defaults preserve 100% Android golden behavior). */
+    // Android uses libbox probe slots and a selector cache. Desktop uses Clash and persisted profile selections.
+    val enableProbeSlots: Boolean = true,
+    val enableSelectorCache: Boolean = true,
+    val enableTun: Boolean = true,
+    val enableMixedInbound: Boolean = false,
+    val clashApiAddress: String? = null,
+    val clashApiSecret: String? = null,
+    val useProcessNameForApps: Boolean = false,
 ) {
     companion object {
         const val TUN_STACK_GVISOR = "gvisor"

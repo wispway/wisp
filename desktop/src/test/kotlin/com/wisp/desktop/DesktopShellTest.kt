@@ -1,0 +1,285 @@
+package com.wisp.desktop
+
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
+import com.sun.jna.Native
+import com.sun.jna.Platform
+import com.sun.jna.Pointer
+import com.sun.jna.ptr.IntByReference
+import com.sun.jna.win32.StdCallLibrary
+import com.wisp.core.model.Group
+import com.wisp.core.model.Node
+import com.wisp.core.model.WispConfig
+import com.wisp.desktop.data.TrayStyle
+import com.wisp.desktop.runtime.ProfileOperations
+import com.wisp.desktop.ui.TrayAnchor
+import com.wisp.desktop.ui.TrayPopoverWindow
+import com.wisp.desktop.ui.WindowsDwmStyler
+import com.wisp.desktop.ui.components.DesktopToastController
+import com.wisp.desktop.ui.dialogs.ImportDraft
+import com.wisp.desktop.ui.dialogs.parseBatchSubscriptions
+import com.wisp.desktop.ui.trayPopoverBounds
+import com.wisp.desktop.ui.trayTargets
+import com.wisp.desktop.ui.screens.proxyGroupTabs
+import com.wisp.desktop.ui.screens.recentProxyPercent
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.awt.GraphicsEnvironment
+import java.awt.Point
+import java.awt.Window
+import java.awt.event.WindowEvent
+import java.awt.Insets
+import java.awt.Rectangle
+import javax.swing.SwingUtilities
+
+class DesktopShellTest {
+    @Test fun closeCannotStrandTheAppWithoutATray() = SwingUtilities.invokeAndWait {
+        for ((minimize, installed) in listOf(true to false, false to true, false to false)) {
+            val state = DesktopWindowLifecycle()
+            state.close(minimize, installed)
+            assertTrue(state.quitting)
+            state.show()
+            assertFalse(state.visible)
+        }
+    }
+
+    @Test fun trayRestoresHiddenAndAlreadyVisibleWindowsButNotAfterQuit() = SwingUtilities.invokeAndWait {
+        val state = DesktopWindowLifecycle()
+        state.close(minimizeToTray = true, trayInstalled = true)
+        assertFalse(state.visible)
+        assertFalse(state.quitting)
+        state.show()
+        assertTrue(state.visible)
+        val first = state.restoreRequest
+        state.show()
+        assertTrue(state.restoreRequest > first)
+        state.quit()
+        state.show()
+        assertTrue(state.quitting)
+        assertFalse(state.visible)
+    }
+
+    @Test fun taskbarAndNegativeMonitorOriginsAreRespectedOnSmallScreens() {
+        val area = workArea(Rectangle(-1024, -40, 1024, 768), Insets(32, 20, 48, 0))
+        assertEquals(Rectangle(-1004, -8, 1004, 688), area)
+        assertEquals(DpSize(1004.dp, 688.dp), initialWindowSize(area))
+        assertEquals(DpSize(1280.dp, 810.dp), initialWindowSize(Rectangle(1920, 1080)))
+    }
+
+    @Test fun scrollableTabsReachGroupsBeyondSixAndCountOnlyNodes() {
+        val groups = (1..8).map { Group("g$it", "Group $it", members = listOf("n", "nested")) }
+        val tabs = proxyGroupTabs(groups, setOf("n"))
+        assertEquals(groups.map { it.id }, tabs.map { it.first })
+        assertEquals("Group 8 · 1", tabs.last().second)
+        assertEquals("全部节点 · 1", proxyGroupTabs(emptyList(), setOf("n")).single().second)
+    }
+
+    @Test fun directOnlyTrafficIsNotAnEmptySampleAndLargeCountersDoNotOverflow() {
+        assertNull(recentProxyPercent(0, 0))
+        assertEquals(0, recentProxyPercent(0, 123))
+        assertEquals(100, recentProxyPercent(123, 0))
+        assertEquals(50, recentProxyPercent(Long.MAX_VALUE, Long.MAX_VALUE))
+    }
+
+    @Test fun batchSubscriptionParserHandlesNamesCommentsAndBareUrls() {
+        val raw = """
+            # comment line
+
+            主线路 | https://sub.example.com/a
+            https://sub.example.com/b
+             | https://sub.example.com/c
+        """.trimIndent()
+        val parsed = com.wisp.desktop.ui.dialogs.parseBatchSubscriptions(raw)
+        assertEquals(3, parsed.size)
+        assertEquals("主线路", parsed[0].name)
+        assertEquals("https://sub.example.com/a", parsed[0].url)
+        assertNull(parsed[1].name)
+        assertEquals("https://sub.example.com/b", parsed[1].url)
+        assertEquals("https://sub.example.com/c", parsed[2].url)
+    }
+
+    @Test fun trayPopoverPositionClampsInsideMonitorWorkArea() {
+        val area = Rectangle(0, 0, 1920, 1040)
+        val pos = com.wisp.desktop.ui.computeTrayPopoverLocation(java.awt.Point(1890, 1060), 332, 464, area)
+        assertTrue(pos.x >= 10 && pos.x + 332 <= 1910)
+        assertTrue(pos.y >= 10 && pos.y + 464 <= 1030)
+    }
+
+    @Test fun toastControllerDeduplicatesCapsAtThreeAndDismisses() {
+        val tc = com.wisp.desktop.ui.components.DesktopToastController()
+        tc.error("云服务暂未开放")
+        tc.error("云服务暂未开放")
+        assertEquals(1, tc.items.value.size)
+        tc.success("导入成功 1")
+        tc.info("提示 2")
+        tc.success("导入成功 3")
+        assertEquals(3, tc.items.value.size)
+        val firstId = tc.items.value.first().id
+        tc.dismiss(firstId)
+        assertEquals(2, tc.items.value.size)
+    }
+
+    @Test fun trayDoesNotDropNestedSelectorChoicesOrTestThemAsNodes() {
+        val root = Group("root", "Root", members = listOf("auto", "n"))
+        val group = Group("auto", "Automatic", members = listOf("n"))
+        val config = WispConfig(nodes = listOf(Node("n", "Node")), groups = listOf(root, group))
+        val choices = trayTargets(config, root)
+        assertEquals(listOf("Automatic", "Node"), choices.map { it.name })
+        assertEquals(listOf("n"), choices.filter { it.isNode }.map { it.id })
+    }
+
+    @Test fun traySettingsAreNotReplayedOnNormalRestore() = SwingUtilities.invokeAndWait {
+        val lifecycle = DesktopWindowLifecycle()
+        lifecycle.settingsVisible = true
+        lifecycle.show()
+        assertTrue(lifecycle.settingsVisible)
+        lifecycle.close(true, true)
+        lifecycle.show()
+        assertFalse(lifecycle.settingsVisible)
+    }
+
+    @Test fun trayUsesTopTaskbarAndFitsSmallNegativeOriginWorkAreas() {
+        val upper = Rectangle(-1024, -680, 1024, 680)
+        val below = trayPopoverBounds(Point(-50, -700), TrayStyle.MENU, upper)
+        assertEquals(-670, below.y)
+        assertTrue(upper.contains(below))
+        val small = Rectangle(-280, 80, 280, 400)
+        val panel = trayPopoverBounds(Point(-14, 500), TrayStyle.PANEL, small)
+        assertEquals(Rectangle(-270, 90, 260, 380), panel)
+    }
+
+    private interface DwmQuery : StdCallLibrary {
+        fun DwmGetWindowAttribute(hwnd: Pointer, attribute: Int, result: IntByReference, size: Int): Int
+    }
+
+    @Test fun nativeDecorationRoundTripsOnSupportedWindowsPeers() {
+        org.junit.Assume.assumeTrue(Platform.isWindows() && !GraphicsEnvironment.isHeadless())
+        val api = Native.load("dwmapi", DwmQuery::class.java)
+        SwingUtilities.invokeAndWait {
+            val window = java.awt.Frame().apply { isUndecorated = true }
+            try {
+                window.addNotify()
+                val hwnd = checkNotNull(Native.getComponentPointer(window))
+                val result = IntByReference()
+                for (dark in listOf(true, false)) {
+                    WindowsDwmStyler.apply(window, dark, rounded = dark)
+                    // Older builds may not implement one or both attributes.
+                    if (api.DwmGetWindowAttribute(hwnd, 20, result, 4) == 0) assertEquals(if (dark) 1 else 0, result.value)
+                    if (api.DwmGetWindowAttribute(hwnd, 33, result, 4) == 0) assertEquals(if (dark) 2 else 1, result.value)
+                }
+            } finally {
+                window.dispose()
+            }
+        }
+    }
+
+    @Test fun trayWindowIsUtilityBeforePeerCreationAndIgnoresLateEvents() {
+        org.junit.Assume.assumeFalse(GraphicsEnvironment.isHeadless())
+        SwingUtilities.invokeAndWait {
+            val gc = GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice.defaultConfiguration
+            var dismissed = 0
+            val popover = TrayPopoverWindow { dismissed++ }
+            val window = popover.create(TrayAnchor(Point(150, 200), gc), TrayStyle.MENU)
+            val lost = WindowEvent(window, WindowEvent.WINDOW_LOST_FOCUS)
+            try {
+                assertEquals(Window.Type.UTILITY, window.type)
+                assertTrue(window.isUndecorated && !window.isTransparent && !window.isResizable)
+                assertFalse(window.isDisplayable)
+                window.addNotify()
+                assertTrue(window.isDisplayable)
+                popover.windowLostFocus(lost)
+                assertEquals(1, dismissed)
+            } finally {
+                popover.dispose(window)
+            }
+            assertFalse(window.isDisplayable)
+            popover.windowLostFocus(lost)
+            assertEquals(1, dismissed)
+        }
+    }
+
+    @Test fun importCompletionPreservesLaterEditsAndOtherTabs() {
+        val batch = ImportDraft(tab = 1, batch = "a\nb")
+        val edited = batch.copy(batch = "a\nb\nc")
+        assertEquals(edited, edited.afterImport(batch, listOf("b")))
+        assertFalse(edited.afterImport(batch).canDismiss(batch))
+        assertEquals("b", batch.afterImport(batch, listOf("b")).batch)
+        assertTrue(batch.afterImport(batch).canDismiss(batch))
+        val single = ImportDraft(url = "https://example.com", name = "one")
+        val renamed = single.copy(name = "two")
+        assertEquals(renamed, renamed.afterImport(single))
+        val switched = single.copy(tab = 2, raw = "other draft").afterImport(single)
+        assertEquals("other draft", switched.raw)
+        assertFalse(switched.canDismiss(single))
+        assertTrue(single.afterImport(single).canDismiss(single))
+    }
+
+    @Test fun malformedNamedLinesAreNotSilentlyLostAndBareUrlsKeepPipes() {
+        val url = "https://example.com/?filter=a|b"
+        val entries = parseBatchSubscriptions("incomplete |\r\n$url")
+        assertEquals("incomplete |", entries.first().rawLine)
+        assertEquals("", entries.first().url)
+        assertEquals(url, entries.last().url)
+        assertNull(entries.last().name)
+    }
+
+    @Test fun reopenedDialogCannotRacePendingProfileOperation() = runTest {
+        val operations = ProfileOperations(this)
+        val resume = CompletableDeferred<Unit>()
+        val pending = checkNotNull(operations.submit { report -> report("1/2"); resume.await() })
+        val dialog = launch { pending.await() }
+        testScheduler.runCurrent()
+        dialog.cancel()
+        assertEquals("1/2", operations.progress.value)
+        assertNull(operations.submit { error("must not run") })
+        resume.complete(Unit)
+        pending.await()
+        assertNull(operations.progress.value)
+        assertTrue(checkNotNull(operations.submit { true }).await())
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun toastExpiresWithoutAWindowButHoverPausesAndReplacementSurvives() = runTest {
+        val controller = DesktopToastController()
+        controller.info("notice")
+        val item = controller.items.value.single()
+        item.paused = true
+        val timer = launch { controller.expire(item) { testScheduler.currentTime * 1_000_000 } }
+        testScheduler.advanceTimeBy(5000)
+        assertEquals(item.durationMs, item.remainingMs)
+        item.paused = false
+        testScheduler.advanceTimeBy(3250)
+        assertEquals(0L, item.remainingMs)
+        controller.info("notice")
+        timer.join()
+        val replacement = controller.items.value.single()
+        assertTrue(replacement.id != item.id)
+        controller.expire(replacement) { testScheduler.currentTime * 1_000_000 }
+        assertTrue(controller.items.value.isEmpty())
+    }
+
+    @Test fun outboundTagAndRuleFormattingHideInternalIds() {
+        val nodes = mapOf("n_7e0891cfd56611e8" to "🇺🇸 US DMIT-US")
+        val groups = mapOf("g_default" to "节点选择")
+        assertEquals("DMIT-US", com.wisp.desktop.ui.theme.DesktopFormat.resolveOutboundTag("n_7e0891cfd56611e8", nodes, groups))
+        assertEquals("节点选择", com.wisp.desktop.ui.theme.DesktopFormat.resolveOutboundTag("g_default", nodes, groups))
+        assertEquals("直连", com.wisp.desktop.ui.theme.DesktopFormat.resolveOutboundTag("direct", nodes, groups))
+        assertEquals("拦截", com.wisp.desktop.ui.theme.DesktopFormat.resolveOutboundTag("reject", nodes, groups))
+        assertEquals("默认路由", com.wisp.desktop.ui.theme.DesktopFormat.formatRuleLabel("final"))
+        assertEquals("广告拦截", com.wisp.desktop.ui.theme.DesktopFormat.formatRuleLabel("rule_set", "wisp_ad_reject"))
+        assertEquals("应用分流", com.wisp.desktop.ui.theme.DesktopFormat.formatRuleLabel("process_name"))
+    }
+
+    @Test fun officialWispIconsLoadFromResources() {
+        val icon256 = loadWispIcon("icons/wisp-256.png")
+        val icon64 = loadWispIcon("icons/wisp-64.png")
+        assertEquals(256, icon256.width)
+        assertEquals(64, icon64.width)
+    }
+}

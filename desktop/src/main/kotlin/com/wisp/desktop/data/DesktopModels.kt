@@ -1,0 +1,185 @@
+package com.wisp.desktop.data
+
+import com.wisp.core.compile.EffectiveSettings
+import com.wisp.core.compile.ProxyMode
+import com.wisp.core.model.WispConfig
+import com.wisp.core.policy.AdSettings
+import com.wisp.core.policy.CustomGroupDef
+import com.wisp.core.policy.ProfilePolicy
+import com.wisp.core.policy.ProxyChainDef
+import com.wisp.core.policy.ServicePolicy
+import com.wisp.core.sync.SyncPayload
+import kotlinx.serialization.Serializable
+
+@Serializable
+enum class TrayStyle { PANEL, MENU }
+
+@Serializable
+data class DesktopSettings(
+    val darkTheme: Boolean? = null,
+    val mode: ProxyMode = ProxyMode.RULE,
+    val systemProxy: Boolean = true,
+    val tunEnabled: Boolean = false,
+    val mixedPort: Int = 7890,
+    val allowLan: Boolean = false,
+    val fakeIp: Boolean = true,
+    val directDns: String = "223.5.5.5",
+    val remoteDoh: String = "https://1.1.1.1/dns-query",
+    val tunStack: String = EffectiveSettings.TUN_STACK_MIXED,
+    val tunMtu: Int = 1500,
+    val ipv6Enabled: Boolean = false,
+    val logLevel: String = "info",
+    val minimizeToTray: Boolean = true,
+    val trayStyle: TrayStyle = TrayStyle.PANEL,
+    val startOnBoot: Boolean = false,
+    val singBoxPath: String? = null,
+)
+
+@Serializable
+data class DesktopProfileMeta(
+    val id: String,
+    val name: String,
+    val sourceUrl: String? = null,
+    val updatedAtMs: Long = 0L,
+    val nodeCount: Int = 0,
+    val selections: Map<String, String> = emptyMap(),
+    val configVersion: String? = null,
+)
+
+data class LoadedDesktopProfile(
+    val meta: DesktopProfileMeta,
+    val config: WispConfig,
+)
+
+data class DesktopProfileState(
+    val profiles: List<DesktopProfileMeta> = emptyList(),
+    val activeProfileId: String? = null,
+    val activeProfile: LoadedDesktopProfile? = null,
+)
+
+@Serializable
+data class DesktopPolicyState(
+    val global: ProfilePolicy = ProfilePolicy(),
+    val adSettings: AdSettings = AdSettings(),
+    val customGroups: List<CustomGroupDef> = emptyList(),
+    val servicePolicies: Map<String, ServicePolicy> = emptyMap(),
+    val proxyChains: List<ProxyChainDef> = emptyList(),
+)
+
+@Serializable
+data class DesktopDeviceSession(
+    val deviceId: String = "",
+    val name: String = "",
+    val platform: String = "windows",
+    val lastSeenAtMs: Long = 0L,
+    val current: Boolean = false,
+)
+
+@Serializable
+data class DesktopAccountSession(
+    val accountId: String = "",
+    val username: String = "",
+    val email: String? = null,
+    val role: String = "user",
+    val createdAtMs: Long = 0L,
+    val syncEnabled: Boolean = true,
+    val vaultEnabled: Boolean = false,
+    val lastSyncedAtMs: Long = 0L,
+    val lastSyncRevision: Long = 0L,
+    val devices: List<DesktopDeviceSession> = emptyList(),
+    val serverUrl: String? = null,
+)
+
+enum class DesktopSyncStatus { IDLE, SYNCING, SYNCED, ERROR }
+
+data class DesktopAccountState(
+    val deviceId: String = "",
+    val customServerUrl: String? = null,
+    val session: DesktopAccountSession? = null,
+    val lastSyncPayload: SyncPayload? = null,
+    val syncStatus: DesktopSyncStatus = DesktopSyncStatus.IDLE,
+    val lastError: String? = null,
+    internal val sessionEpoch: Long = 0L,
+) {
+    val isSignedIn: Boolean get() = session != null && session.accountId.isNotBlank()
+}
+
+enum class EnginePhase { STOPPED, STARTING, RUNNING, STOPPING, ERROR }
+
+data class TrafficSample(
+    val downBps: Long,
+    val upBps: Long,
+)
+
+data class LiveConnection(
+    val id: String,
+    val process: String,
+    val host: String,
+    val port: String,
+    val network: String,
+    val rule: String,
+    val rulePayload: String,
+    val chains: List<String>,
+    val downloadBytes: Long,
+    val uploadBytes: Long,
+    val startEpochMs: Long,
+    val destinationIp: String = "",
+    val displayChains: List<String> = chains,
+) {
+    val outbound: String get() = chains.firstOrNull().orEmpty().ifBlank { "direct" }
+    val displayOutbound: String get() = displayChains.firstOrNull().orEmpty().ifBlank { outbound }
+    val isDirect: Boolean get() = outbound.equals("direct", ignoreCase = true)
+    val isReject: Boolean get() = outbound.equals("reject", ignoreCase = true) || outbound.equals("block", ignoreCase = true)
+}
+
+data class ConnectivityProbe(
+    val name: String,
+    val url: String,
+    val latencyMs: Int? = null,
+    val testing: Boolean = false,
+    val failed: Boolean = false,
+)
+
+data class EgressInfo(
+    val ip: String = "",
+    val countryCode: String = "",
+    val org: String = "",
+)
+
+data class DesktopRuntimeState(
+    val phase: EnginePhase = EnginePhase.STOPPED,
+    val startedAtMs: Long = 0L,
+    val lastError: String? = null,
+    val errorSequence: Long = 0L,
+    val downBps: Long = 0L,
+    val upBps: Long = 0L,
+    val trafficHistory: List<TrafficSample> = emptyList(),
+    val totalDownloadBytes: Long = 0L,
+    val totalUploadBytes: Long = 0L,
+    val proxyBytes: Long = 0L,
+    val directBytes: Long = 0L,
+    val blockedCount: Int = 0,
+    val coreMemoryBytes: Long = 0L,
+    val connections: List<LiveConnection> = emptyList(),
+    val recentHistory: List<LiveConnection> = emptyList(),
+    val nodeDelays: Map<String, Int> = emptyMap(), // -1 = timeout/error
+    val testingNodes: Boolean = false,
+    val testProgress: Float = 0f,
+    val probes: List<ConnectivityProbe> = defaultProbes(),
+    val egress: EgressInfo = EgressInfo(),
+    val singBoxVersion: String = "1.14.10",
+    val singBoxFound: Boolean = false,
+    val logs: List<String> = emptyList(),
+) {
+    val isRunning: Boolean get() = phase == EnginePhase.RUNNING
+    val isBusy: Boolean get() = phase == EnginePhase.STARTING || phase == EnginePhase.STOPPING
+
+    companion object {
+        fun defaultProbes(): List<ConnectivityProbe> = listOf(
+            ConnectivityProbe("Google", "https://www.gstatic.com/generate_204"),
+            ConnectivityProbe("GitHub", "https://github.com/favicon.ico"),
+            ConnectivityProbe("OpenAI", "https://api.openai.com"),
+            ConnectivityProbe("YouTube", "https://www.youtube.com/generate_204"),
+        )
+    }
+}

@@ -1,0 +1,467 @@
+package com.wisp.desktop.ui.screens
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.wisp.core.model.Group
+import com.wisp.core.model.Node
+import com.wisp.core.parse.ShareLinkEncoder
+import com.wisp.desktop.data.DesktopProfileState
+import com.wisp.desktop.data.DesktopRuntimeState
+import com.wisp.desktop.runtime.DesktopAppGraph
+import com.wisp.desktop.ui.components.DesktopButton
+import com.wisp.desktop.ui.components.DesktopTextField
+import com.wisp.desktop.ui.components.LocalDesktopToast
+import com.wisp.desktop.ui.components.SlidingSegmentedControl
+import com.wisp.desktop.ui.components.SoftSurface
+import com.wisp.desktop.ui.components.TextActionLink
+import com.wisp.desktop.ui.theme.DesktopFormat
+import com.wisp.desktop.ui.theme.LocalDesktopColors
+import com.wisp.desktop.ui.theme.WispDesktopType
+
+internal fun proxyGroupTabs(groups: List<Group>, nodes: Set<String>): List<Pair<String, String>> =
+    if (groups.isEmpty()) {
+        listOf("__all__" to "全部节点 · ${nodes.size}")
+    } else {
+        groups.map { group ->
+            val count = group.members.count { it in nodes }
+            group.id to if (count > 0) "${group.name} · $count" else group.name
+        }
+    }
+
+@Composable
+fun ProxiesScreen(
+    graph: DesktopAppGraph,
+    profileState: DesktopProfileState,
+    runtime: DesktopRuntimeState,
+    onOpenImportProfile: () -> Unit,
+) {
+    val c = LocalDesktopColors.current
+    val toast = LocalDesktopToast.current
+    val clipboard = LocalClipboardManager.current
+    val activeProfile = profileState.activeProfile
+
+    if (activeProfile == null) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text("尚未导入节点配置", style = WispDesktopType.heading, color = c.ink)
+                DesktopButton("导入订阅或链接", primary = true, onClick = onOpenImportProfile)
+            }
+        }
+        return
+    }
+
+    val config = activeProfile.config
+    val groups = config.groups
+    var activeGroupId by remember(activeProfile.meta.id, groups, config.defaultProxy) {
+        mutableStateOf(groups.firstOrNull { it.id == config.defaultProxy }?.id ?: groups.firstOrNull()?.id ?: "__all__")
+    }
+    var search by remember { mutableStateOf("") }
+    var sortByLatency by remember { mutableStateOf(false) }
+    var inspectedNodeId by remember(activeProfile.meta.id, activeGroupId, activeProfile.meta.configVersion) { mutableStateOf<String?>(null) }
+
+    val currentGroup = groups.firstOrNull { it.id == activeGroupId }
+    val nodesById = remember(config.nodes) { config.nodes.associateBy { it.id } }
+    val groupNodes: List<Node> = remember(currentGroup, config.nodes, search, sortByLatency, runtime.nodeDelays) {
+        val base = if (currentGroup != null) {
+            currentGroup.members.mapNotNull { nodesById[it] }
+        } else {
+            config.nodes
+        }
+        val filtered = if (search.isBlank()) base else {
+            val q = search.trim()
+            base.filter {
+                it.name.contains(q, ignoreCase = true) ||
+                    it.type.contains(q, ignoreCase = true) ||
+                    it.server.contains(q, ignoreCase = true)
+            }
+        }
+        if (sortByLatency) {
+            filtered.sortedBy { n ->
+                val d = runtime.nodeDelays[n.id]
+                if (d != null && d > 0) d else Int.MAX_VALUE
+            }
+        } else {
+            filtered
+        }
+    }
+
+    val selectedTarget = currentGroup?.let {
+        activeProfile.meta.selections[it.id] ?: it.members.firstOrNull()
+    } ?: config.defaultProxy
+    val inspectedNode = groupNodes.firstOrNull { it.id == inspectedNodeId }
+        ?: groupNodes.firstOrNull { it.id == selectedTarget }
+        ?: groupNodes.firstOrNull()
+    val tabItems = remember(groups, nodesById) { proxyGroupTabs(groups, nodesById.keys) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(start = 24.dp, end = 24.dp, top = 2.dp, bottom = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        // Toolbar: macOS Sliding Group Tabs + Soft Search + Sort + Batch Speed Test
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+                SlidingSegmentedControl(
+                    items = tabItems,
+                    selected = activeGroupId,
+                    onSelect = { activeGroupId = it },
+                )
+            }
+
+            DesktopTextField(
+                value = search,
+                onValueChange = { search = it },
+                placeholder = "搜索节点或协议",
+                modifier = Modifier.width(206.dp),
+                leading = { Icon(Icons.Rounded.Search, contentDescription = null, tint = c.quiet, modifier = Modifier.size(15.dp)) },
+            )
+
+            DesktopButton(
+                text = if (sortByLatency) "延迟排序" else "默认排序",
+                accentSoft = sortByLatency,
+                leading = {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.Sort,
+                        contentDescription = null,
+                        tint = if (sortByLatency) c.accent else c.mid,
+                        modifier = Modifier.size(15.dp),
+                    )
+                },
+                onClick = { sortByLatency = !sortByLatency },
+            )
+
+            DesktopButton(
+                text = if (runtime.testingNodes) "测速中…" else "批量测速",
+                accentSoft = true,
+                enabled = !runtime.testingNodes,
+                leading = {
+                    Icon(Icons.Rounded.Bolt, contentDescription = null, tint = c.accent, modifier = Modifier.size(15.dp))
+                },
+                onClick = { graph.controller.batchTestNodes(groupNodes.map { it.id }) },
+            )
+        }
+
+        if (runtime.testingNodes) {
+            LinearProgressIndicator(
+                progress = { runtime.testProgress.coerceIn(0.05f, 1f) },
+                modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
+                color = c.accent,
+                trackColor = c.track,
+            )
+        }
+
+        // Split: Left 1-Layer Node Grid + Right Floating Rounded Inspector (ZERO vertical black line!)
+        Row(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 224.dp),
+                horizontalArrangement = Arrangement.spacedBy(11.dp),
+                verticalArrangement = Arrangement.spacedBy(11.dp),
+                contentPadding = PaddingValues(bottom = 8.dp),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            ) {
+                items(groupNodes, key = { it.id }) { node ->
+                    val isSelected = node.id == selectedTarget
+                    val isInspected = node.id == inspectedNode?.id
+                    val delayMs = runtime.nodeDelays[node.id]
+                    val cc = DesktopFormat.regionCode(node.name)
+                    NodeTileClean(
+                        regionCode = cc,
+                        name = DesktopFormat.cleanNodeName(node.name, cc),
+                        protocol = node.type.uppercase(),
+                        delayMs = delayMs,
+                        selected = isSelected,
+                        inspected = isInspected,
+                        onClick = {
+                            inspectedNodeId = node.id
+                            if (currentGroup != null) {
+                                graph.controller.selectNode(activeProfile.meta, currentGroup.id, node.id)
+                            }
+                        },
+                    )
+                }
+            }
+
+            // Right Floating Rounded Soft Inspector
+            SoftSurface(
+                modifier = Modifier.width(286.dp).fillMaxHeight(),
+                padding = PaddingValues(20.dp),
+            ) {
+                if (inspectedNode != null) {
+                    val cc = DesktopFormat.regionCode(inspectedNode.name)
+                    val isSelected = inspectedNode.id == selectedTarget
+                    val delayMs = runtime.nodeDelays[inspectedNode.id]
+
+                    Column {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(bottom = 6.dp),
+                        ) {
+                            Box(
+                                Modifier.size(6.dp).clip(CircleShape)
+                                    .background(if (isSelected) c.success else c.quiet),
+                            )
+                            Text(
+                                text = listOfNotNull(
+                                    if (isSelected) "当前出站" else "备选节点",
+                                    cc,
+                                ).joinToString(" · "),
+                                style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (isSelected) c.success else c.mid,
+                            )
+                        }
+                        Text(
+                            text = DesktopFormat.cleanNodeName(inspectedNode.name, cc),
+                            style = WispDesktopType.heading,
+                            color = c.ink,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(activeProfile.meta.name, style = WispDesktopType.caption, color = c.quiet)
+                    }
+
+                    Spacer(Modifier.height(20.dp))
+
+                    Column(verticalArrangement = Arrangement.spacedBy(13.dp)) {
+                        InspectorKv("协议", inspectedNode.type.uppercase())
+                        InspectorKv("服务器", "${inspectedNode.server}:${inspectedNode.port}", mono = true)
+                        val delayLabel = when {
+                            delayMs == null -> "未测速"
+                            delayMs < 0 -> "超时"
+                            else -> "$delayMs ms"
+                        }
+                        val delayColor = when {
+                            delayMs == null || delayMs < 0 -> c.quiet
+                            delayMs < 120 -> c.success
+                            delayMs < 260 -> c.amber
+                            else -> c.red
+                        }
+                        InspectorKv("当前延迟", delayLabel, valueColor = delayColor)
+                        InspectorKv("传输加密", if (inspectedNode.tls?.enabled == true) "TLS 已启用" else "无")
+                    }
+
+                    Spacer(Modifier.weight(1f))
+
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        DesktopButton(
+                            text = "独立测速",
+                            primary = true,
+                            enabled = runtime.isRunning,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { graph.controller.testSingleNode(inspectedNode.id) },
+                        )
+                        TextActionLink(
+                            text = "复制分享链接",
+                            color = c.mid,
+                            onClick = {
+                                val link = ShareLinkEncoder.encode(inspectedNode)
+                                if (link != null) {
+                                    clipboard.setText(AnnotatedString(link))
+                                    toast.success("已复制分享链接")
+                                } else {
+                                    toast.error("当前节点协议暂不支持分享链接")
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Strictly 1-layer sculpted node card (zero nested boxes or pill soup). */
+@Composable
+private fun NodeTileClean(
+    regionCode: String?,
+    name: String,
+    protocol: String,
+    delayMs: Int?,
+    selected: Boolean,
+    inspected: Boolean,
+    onClick: () -> Unit,
+) {
+    val c = LocalDesktopColors.current
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.975f else 1f, spring(dampingRatio = 0.65f, stiffness = 520f))
+    val shape = RoundedCornerShape(14.dp)
+
+    val borderCol by animateColorAsState(
+        when {
+            selected -> c.nodeSelRing
+            inspected || hovered -> c.accent.copy(alpha = 0.28f)
+            else -> c.surfaceBorder
+        },
+        tween(140),
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .scale(scale)
+            .then(
+                if (selected) {
+                    Modifier.shadow(
+                        elevation = if (c.dark) 6.dp else 5.dp,
+                        shape = shape,
+                        ambientColor = c.accent.copy(alpha = 0.16f),
+                        spotColor = c.accent.copy(alpha = 0.16f),
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .clip(shape)
+            .then(
+                if (selected) {
+                    Modifier.background(Brush.linearGradient(listOf(c.nodeSelStart, c.nodeSelEnd)))
+                } else {
+                    Modifier.background(if (hovered) c.surfaceHover else c.nodeBg)
+                },
+            )
+            .border(if (selected) 1.5.dp else 1.dp, borderCol, shape)
+            .padding(horizontal = 15.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            if (!regionCode.isNullOrBlank()) {
+                Text(
+                    text = regionCode,
+                    style = WispDesktopType.monoStrong,
+                    color = if (selected) c.accent else c.quiet,
+                )
+            }
+            Text(
+                text = name,
+                style = WispDesktopType.bodyStrong,
+                color = c.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(protocol, style = WispDesktopType.caption, color = c.quiet)
+            val (latText, latColor) = when {
+                delayMs == null -> "—" to c.quiet
+                delayMs < 0 -> "超时" to c.quiet
+                else -> "$delayMs ms" to when {
+                    delayMs < 120 -> c.success
+                    delayMs < 260 -> c.amber
+                    else -> c.red
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                if (delayMs != null && delayMs > 0) {
+                    Box(Modifier.size(5.5.dp).clip(CircleShape).background(latColor))
+                }
+                Text(latText, style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold), color = latColor)
+            }
+        }
+    }
+}
+
+@Composable
+private fun InspectorKv(
+    label: String,
+    value: String,
+    mono: Boolean = false,
+    valueColor: Color? = null,
+) {
+    val c = LocalDesktopColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = WispDesktopType.caption, color = c.mid)
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = value,
+            style = if (mono) WispDesktopType.monoStrong else WispDesktopType.bodyStrong,
+            color = valueColor ?: c.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}

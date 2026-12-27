@@ -1,0 +1,329 @@
+package com.wisp.desktop
+
+import com.wisp.core.model.RuleTypes
+import com.wisp.core.model.Targets
+import com.wisp.core.policy.PersonalRule
+import com.wisp.desktop.data.DesktopPaths
+import com.wisp.desktop.data.DesktopPolicyStore
+import com.wisp.desktop.data.DesktopProfileStore
+import com.wisp.desktop.data.DesktopSettingsStore
+import com.wisp.desktop.data.EnginePhase
+import com.wisp.desktop.runtime.DesktopEngineController
+import com.wisp.desktop.runtime.SingBoxProcessManager
+import com.wisp.desktop.runtime.SystemProxySnapshot
+import com.wisp.desktop.runtime.WindowsSystemProxy
+import com.wisp.desktop.runtime.runPowerShell
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
+import kotlinx.serialization.json.Json
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.net.ServerSocket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+class DesktopRuntimeTest {
+    @get:Rule val tmp = TemporaryFolder()
+    private val paths get() = DesktopPaths(tmp.root)
+    private val original = SystemProxySnapshot(0, "旧代理:8080", null)
+    private val encoded = Json.encodeToString(SystemProxySnapshot.serializer(), original)
+
+    // transition dispatches to real IO; its continuation may be queued after the
+    // first runCurrent returns. Keep pumping without advancing virtual time.
+    private suspend fun TestCoroutineScheduler.drainUntilComplete(job: Job) = withTimeout(5000) {
+        while (!job.isCompleted) {
+            runCurrent()
+            delay(10)
+        }
+    }
+
+    @Test fun onlyOneInstanceCanRecoverTheSameProxy() {
+        val root = tmp.root.toPath()
+        checkNotNull(acquireInstance(root)).use { assertNull(acquireInstance(root)) }
+        checkNotNull(acquireInstance(root)).close()
+    }
+
+    @Test fun failedReadOrBackupNeverAppliesAndCorruptBackupSurvives() = runBlocking {
+        var reads = 0
+        val proxy = WindowsSystemProxy(paths, true) { _, env ->
+            assertTrue(env.isEmpty())
+            if (++reads == 1) 1 to "" else 0 to encoded
+        }
+        assertFalse(proxy.enable(7890))
+        assertFalse(paths.proxyBackupFile.exists())
+        paths.proxyBackupFile.writeText("{}")
+        assertFalse(proxy.recoverIfNeeded())
+        assertFalse(proxy.enable(7890))
+        assertEquals("{}", paths.proxyBackupFile.readText())
+        val invalidRoot = DesktopPaths(tmp.newFile())
+        assertFalse(WindowsSystemProxy(invalidRoot, true) { _, env ->
+            assertTrue(env.isEmpty())
+            0 to encoded
+        }.enable(7890))
+    }
+
+    @Test fun partialApplyRollsBackAndFailedRestoreIsRetriedOnRecovery() = runBlocking {
+        val writes = mutableListOf<SystemProxySnapshot>()
+        var success = false
+        val proxy = WindowsSystemProxy(paths, true) { _, env ->
+            if (env.isEmpty()) 0 to encoded else {
+                writes += Json.decodeFromString(SystemProxySnapshot.serializer(), env.getValue("WISP_PROXY_SNAPSHOT"))
+                (if (success) 0 else 1) to ""
+            }
+        }
+        assertFalse(proxy.enable(7890))
+        assertEquals("127.0.0.1:7890", writes.first().proxyServer)
+        assertEquals(original, writes.last())
+        assertTrue(paths.proxyBackupFile.isFile)
+        success = true
+        assertTrue(proxy.recoverIfNeeded())
+        assertEquals(3, writes.size)
+        assertEquals(original, writes.last())
+        assertFalse(paths.proxyBackupFile.exists())
+    }
+
+    @Test fun windowsScriptsParseAndTransportUnicodeWithoutChangingSystemProxy() = runBlocking {
+        assumeTrue(WindowsSystemProxy.isWindows())
+        val scripts = mutableListOf<String>()
+        val proxy = WindowsSystemProxy(paths, true) { script, _ -> scripts += script; 0 to encoded }
+        assertTrue(proxy.enable(7890))
+        for (script in scripts) {
+            // Parse, verify command parameter binding (e.g. New-ItemProperty -PropertyType), never change system proxy.
+            assertFalse(script.contains("Set-ItemProperty -Path \$reg -Name \$name -Type"))
+            val result = runPowerShell(
+                "[void][scriptblock]::Create(\$env:SCRIPT); if (-not ((Get-Command New-ItemProperty).Parameters.Keys -contains 'PropertyType')) { throw 'missing PropertyType' }; Write-Output \$env:TEXT",
+                mapOf("SCRIPT" to script, "TEXT" to encoded),
+            )
+            assertEquals(0, result.first)
+            assertEquals(encoded, result.second.trim())
+        }
+        assertNotEquals(0, runPowerShell("Write-Error 'failure'; exit 0", emptyMap()).first)
+    }
+
+    @Test fun powershellBindsUnicodeDwordAndMissingValuesWithoutTouchingRegistry() = runBlocking {
+        assumeTrue(WindowsSystemProxy.isWindows())
+        val scripts = mutableListOf<String>()
+        val proxy = WindowsSystemProxy(paths, true) { script, _ -> scripts += script; 0 to encoded }
+        assertTrue(proxy.enable(7890))
+        // Run just the conversion loop against fake cmdlets and a non-registry path.
+        val loop = scripts.last().substringAfter("Internet Settings'").substringBefore("Add-Type")
+        assertTrue(loop.contains("ConvertFrom-Json") && !loop.contains("HKCU"))
+        val script = """
+            if ([Console]::In.Read() -ne -1) { throw 'expected closed stdin' }
+            ${'$'}reg = 'mock:'
+            function New-ItemProperty(${'$'}Path, ${'$'}Name, ${'$'}PropertyType, ${'$'}Value, [switch]${'$'}Force) {
+                if (!${'$'}Force) { throw 'missing Force' }
+                [Console]::WriteLine("${'$'}Name ${'$'}PropertyType ${'$'}Value")
+            }
+            function Get-Item {
+                ${'$'}key = [PSCustomObject]@{}
+                Add-Member -InputObject ${'$'}key -MemberType ScriptMethod -Name GetValueNames -Value { 'ProxyOverride' }
+                return ${'$'}key
+            }
+            function Remove-ItemProperty(${'$'}Path, ${'$'}Name) { [Console]::WriteLine("remove ${'$'}Name") }
+            $loop
+        """.trimIndent()
+        val (code, output) = runPowerShell(script, mapOf("WISP_PROXY_SNAPSHOT" to encoded))
+        assertEquals(0, code)
+        assertEquals(listOf("ProxyServer String 旧代理:8080", "remove ProxyOverride", "ProxyEnable DWord 0"), output.trim().lines())
+    }
+
+    @Test fun failedReloadRestoresProxyAndShutdownPreventsFurtherStarts() = runBlocking {
+        val manager = SingBoxProcessManager(paths)
+        assumeTrue(File("bin/sing-box.exe").isFile || File("desktop/bin/sing-box.exe").isFile)
+        val settings = DesktopSettingsStore(paths)
+        val port = ServerSocket(0).use { it.localPort }
+        assertTrue(settings.update { it.copy(mixedPort = port) })
+        val profiles = DesktopProfileStore(paths)
+        profiles.importFromText("socks://dXNlcjpwYXNz@198.51.100.10:1080#Test", "Test").getOrThrow()
+        val writes = mutableListOf<String>()
+        val proxy = WindowsSystemProxy(paths, true) { _, env ->
+            env["WISP_PROXY_SNAPSHOT"]?.let { writes += it }
+            0 to encoded
+        }
+        // Keep background observers and external connectivity probes parked.
+        val scope = CoroutineScope(StandardTestDispatcher())
+        val controller = DesktopEngineController(scope, settings, profiles, DesktopPolicyStore(paths), proxy, manager)
+        try {
+            assertTrue(controller.start())
+            val session = checkNotNull(manager.current())
+            assertTrue(checkNotNull(session.apiClient.fetchConnections()).memory > 0)
+            assertTrue(settings.update { it.copy(directDns = "not a DNS server") })
+            controller.reloadIfRunning()
+            assertFalse(session.process.isAlive)
+            assertNull(manager.current())
+            assertEquals(EnginePhase.ERROR, controller.state.value.phase)
+            assertEquals(encoded, writes.last())
+            assertFalse(paths.proxyBackupFile.exists())
+            controller.shutdown()
+            assertFalse(controller.start())
+            assertEquals(EnginePhase.STOPPED, controller.state.value.phase)
+        } finally {
+            scope.cancel()
+            controller.shutdown()
+        }
+    }
+
+    @Test fun oldExitCallbackCannotDisableReplacementOrLeaveDeletedProfileRunning() = runBlocking {
+        assumeTrue(File("bin/sing-box.exe").isFile || File("desktop/bin/sing-box.exe").isFile)
+        val manager = SingBoxProcessManager(paths)
+        val settings = DesktopSettingsStore(paths)
+        assertTrue(settings.update { it.copy(mixedPort = ServerSocket(0).use { socket -> socket.localPort }) })
+        val profiles = DesktopProfileStore(paths)
+        val profile = profiles.importFromText("socks://dXNlcjpwYXNz@198.51.100.10:1080#Test", "Test").getOrThrow()
+        val proxy = WindowsSystemProxy(paths, true) { _, _ -> 0 to encoded }
+        val dispatcher = StandardTestDispatcher()
+        val scope = CoroutineScope(dispatcher)
+        val controller = DesktopEngineController(scope, settings, profiles, DesktopPolicyStore(paths), proxy, manager)
+        try {
+            assertTrue(controller.start())
+            val job = scope.coroutineContext[Job]!!
+            val observers = job.children.toSet()
+            checkNotNull(manager.current()).process.destroyForcibly()
+            val exitHandler = withTimeout(5000) {
+                while (job.children.none { it !in observers }) delay(10)
+                job.children.first { it !in observers }
+            }
+            // The old process is gone, but its notification is still queued.
+            assertTrue(controller.start())
+            dispatcher.scheduler.drainUntilComplete(exitHandler)
+            assertTrue(controller.state.value.isRunning)
+            assertTrue(paths.proxyBackupFile.isFile)
+            val replacement = checkNotNull(manager.current())
+            assertTrue(profiles.deleteProfile(profile.meta.id))
+            controller.reloadIfRunning()
+            assertFalse(replacement.process.isAlive)
+            assertFalse(paths.proxyBackupFile.exists())
+            assertEquals(EnginePhase.STOPPED, controller.state.value.phase)
+        } finally {
+            scope.cancel()
+            controller.shutdown()
+        }
+    }
+
+    @Test fun cancelledStartupAndConcurrentShutdownCannotLeaveAProcessOrProxy() = runBlocking {
+        assumeTrue(File("bin/sing-box.exe").isFile || File("desktop/bin/sing-box.exe").isFile)
+        val manager = SingBoxProcessManager(paths)
+        val settings = DesktopSettingsStore(paths)
+        assertTrue(settings.update { it.copy(mixedPort = ServerSocket(0).use { socket -> socket.localPort }) })
+        val profiles = DesktopProfileStore(paths)
+        profiles.importFromText("socks://dXNlcjpwYXNz@198.51.100.10:1080#Test", "Test").getOrThrow()
+        val applying = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val proxy = WindowsSystemProxy(paths, true) { _, env ->
+            if (env.isNotEmpty() && env.values.single() != encoded) {
+                applying.countDown()
+                check(resume.await(10, TimeUnit.SECONDS))
+            }
+            0 to encoded
+        }
+        val scope = CoroutineScope(StandardTestDispatcher())
+        val controller = DesktopEngineController(scope, settings, profiles, DesktopPolicyStore(paths), proxy, manager)
+        try {
+            val startup = launch(Dispatchers.Default) { controller.start() }
+            assertTrue(applying.await(10, TimeUnit.SECONDS))
+            val proc = checkNotNull(manager.current()).process
+            startup.cancel()
+            val closing = launch(Dispatchers.Default) { controller.shutdown() }
+            resume.countDown()
+            withTimeout(5000) { startup.join(); closing.join() }
+            assertFalse(proc.isAlive)
+            assertFalse(paths.proxyBackupFile.exists())
+            assertEquals(EnginePhase.STOPPED, controller.state.value.phase)
+        } finally {
+            resume.countDown()
+            scope.cancel()
+            controller.shutdown()
+        }
+    }
+
+    @Test fun repeatedTrayStartFailuresAreDistinctNotifications() = runBlocking {
+        val controller = DesktopEngineController(this, DesktopSettingsStore(paths), DesktopProfileStore(paths),
+            DesktopPolicyStore(paths), WindowsSystemProxy(paths, false), SingBoxProcessManager(paths))
+        controller.setRunning(true).join()
+        val first = controller.state.value
+        controller.setRunning(true).join()
+        val second = controller.state.value
+        assertNotNull(first.lastError)
+        assertEquals(first.lastError, second.lastError)
+        assertTrue(second.errorSequence > first.errorSequence)
+    }
+
+    @Test fun staleTrayStopDoesNotAttemptToStartTheEngine() = runBlocking {
+        val controller = DesktopEngineController(this, DesktopSettingsStore(paths), DesktopProfileStore(paths),
+            DesktopPolicyStore(paths), WindowsSystemProxy(paths, false), SingBoxProcessManager(paths))
+        // Without a profile an accidental Start would transition to ERROR.
+        controller.setRunning(false).join()
+        assertEquals(EnginePhase.STOPPED, controller.state.value.phase)
+        assertNull(controller.state.value.lastError)
+    }
+
+    @Test fun failedRuleWriteIsReportedAndDoesNotPublishTheEdit() = runBlocking {
+        val policies = DesktopPolicyStore(paths)
+        val controller = DesktopEngineController(this, DesktopSettingsStore(paths), DesktopProfileStore(paths),
+            policies, WindowsSystemProxy(paths, false), SingBoxProcessManager(paths))
+        check(paths.policyFile.mkdirs())
+        paths.policyFile.resolve("block").writeText("nonempty")
+        assertFalse(controller.addQuickDomainRule("example.org", Targets.DIRECT).await())
+        assertTrue(policies.current().global.personalRules.isEmpty())
+    }
+
+    @Test fun cancellingTheDialogDoesNotCancelAnAcceptedEditOrItsReload() = runBlocking {
+        assumeTrue(File("bin/sing-box.exe").isFile || File("desktop/bin/sing-box.exe").isFile)
+        val settings = DesktopSettingsStore(paths)
+        assertTrue(settings.update { it.copy(mixedPort = ServerSocket(0).use { socket -> socket.localPort }) })
+        val profiles = DesktopProfileStore(paths)
+        val profile = profiles.importFromText("socks://dXNlcjpwYXNz@198.51.100.10:1080#Test", "Test").getOrThrow()
+        val dispatcher = StandardTestDispatcher()
+        val scope = CoroutineScope(dispatcher)
+        val proxy = WindowsSystemProxy(paths, true) { _, _ -> 0 to encoded }
+        val controller = DesktopEngineController(scope, settings, profiles, DesktopPolicyStore(paths), proxy, SingBoxProcessManager(paths))
+        val resume = CompletableDeferred<Unit>()
+        try {
+            assertTrue(controller.start())
+            val edit = controller.saveAndReload {
+                resume.await()
+                profiles.deleteProfile(profile.meta.id)
+            }
+            dispatcher.scheduler.runCurrent()
+            val dialog = launch(start = CoroutineStart.UNDISPATCHED) { edit.await() }
+            dialog.cancel()
+            dialog.join()
+            resume.complete(Unit)
+            dispatcher.scheduler.drainUntilComplete(edit)
+            assertTrue(edit.await())
+            assertEquals(EnginePhase.STOPPED, controller.state.value.phase)
+            assertFalse(paths.proxyBackupFile.exists())
+        } finally {
+            scope.cancel()
+            controller.shutdown()
+        }
+    }
+
+    @Test fun quickRuleDoesNotDeleteOtherTypesOrTruncateIpv6() = runBlocking {
+        val policies = DesktopPolicyStore(paths)
+        val exact = PersonalRule("one", RuleTypes.DOMAIN, "example.org", Targets.DIRECT)
+        policies.update { it.copy(global = it.global.copy(personalRules = listOf(exact))) }
+        val controller = DesktopEngineController(this, DesktopSettingsStore(paths), DesktopProfileStore(paths),
+            policies, WindowsSystemProxy(paths, false), SingBoxProcessManager(paths))
+        controller.addQuickDomainRule("example.org", Targets.REJECT)
+        controller.addQuickDomainRule("2001:db8::1", Targets.REJECT)
+        coroutineContext[Job]!!.children.toList().forEach { it.join() }
+        assertEquals(listOf(RuleTypes.DOMAIN_SUFFIX, RuleTypes.DOMAIN), policies.current().global.personalRules.map { it.type })
+        assertEquals(exact, policies.current().global.personalRules.last())
+    }
+}
