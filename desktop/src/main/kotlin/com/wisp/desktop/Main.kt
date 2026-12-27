@@ -124,6 +124,8 @@ import java.awt.GraphicsEnvironment
 import java.awt.Insets
 import java.awt.Rectangle
 import java.awt.Toolkit
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
 import java.awt.event.HierarchyEvent
 import java.awt.event.HierarchyListener
 import java.awt.image.BufferedImage
@@ -346,7 +348,7 @@ fun main() {
                     },
                 ) {
                     WispDesktopTheme(darkOverride = settings.darkTheme) {
-                        WindowStyle(window, LocalDesktopColors.current.dark)
+                        WindowStyle(window, LocalDesktopColors.current.dark, rounded = true, smallRadius = true)
                         when (trayStyle) {
                             TrayStyle.PANEL -> WispTrayPanelContent(
                                 graph = graph,
@@ -382,18 +384,28 @@ fun main() {
     }
 }
 
-// Composition can start before AWT creates a peer. Reapply on peer creation, not every
-// traffic update or color animation frame, and always use the window's actual theme.
+// Composition can start before AWT creates a peer. Reapply on peer creation and resize
+// (keeps Windows 10 RoundRectangle2D region clipping synchronized with window dimensions).
 @Composable
-private fun WindowStyle(window: java.awt.Window, dark: Boolean, rounded: Boolean = true) {
-    DisposableEffect(window, dark, rounded) {
-        fun applyStyle() = WindowsDwmStyler.apply(window, dark, rounded)
-        val listener = HierarchyListener { event ->
+private fun WindowStyle(window: java.awt.Window, dark: Boolean, rounded: Boolean = true, smallRadius: Boolean = false) {
+    DisposableEffect(window, dark, rounded, smallRadius) {
+        fun applyStyle() {
+            WindowsDwmStyler.apply(window, dark, rounded, smallRadius)
+        }
+        val hierarchyListener = HierarchyListener { event ->
             if (event.changeFlags and HierarchyEvent.DISPLAYABILITY_CHANGED.toLong() != 0L) applyStyle()
         }
-        window.addHierarchyListener(listener)
+        val resizeListener = object : ComponentAdapter() {
+            override fun componentResized(e: ComponentEvent) = applyStyle()
+            override fun componentShown(e: ComponentEvent) = applyStyle()
+        }
+        window.addHierarchyListener(hierarchyListener)
+        window.addComponentListener(resizeListener)
         applyStyle()
-        onDispose { window.removeHierarchyListener(listener) }
+        onDispose {
+            window.removeHierarchyListener(hierarchyListener)
+            window.removeComponentListener(resizeListener)
+        }
     }
 }
 
