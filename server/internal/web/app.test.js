@@ -1,0 +1,282 @@
+// Run with: node --test server/internal/web/app.test.js
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const { setImmediate: tick } = require('node:timers/promises');
+
+const source = fs.readFileSync(`${__dirname}/static/app.js`, 'utf8');
+const html = fs.readFileSync(`${__dirname}/static/index.html`, 'utf8');
+const admin = { accountId: 'a', username: 'alice', email: '', role: 'admin', token: 'old', refreshToken: 'first' };
+const rotated = { ...admin, token: 'new', refreshToken: 'second' };
+
+// Drive the real event listeners with only the DOM operations used by the console.
+class Element {
+  children = [];
+  events = {};
+  value = '';
+  textContent = '';
+  elements = [ { disabled: false } ];
+  classList = {
+    toggle: (name, on) => { this[name] = on; },
+    contains: (name) => !!this[name],
+    add: (name) => { this[name] = true; },
+    remove: (name) => { this[name] = false; },
+  };
+  get firstChild() { return this.children[0]; }
+  append(...children) { this.children.push(...children); }
+  removeChild(child) { this.children.splice(this.children.indexOf(child), 1); }
+  querySelector() { return this.elements[0]; }
+  addEventListener(type, handler) { this.events[type] = handler; }
+  emit(type) { return this.events[type]({ currentTarget: this, preventDefault() {} }); }
+  cloneNode() { return new Element(); }
+  reset() { this.wasReset = true; }
+}
+
+function consoleApp(session = admin, blocked = false) {
+  const nodes = new Map();
+  const $ = id => {
+    assert.ok(nodes.has(id), `unknown HTML id: ${id}`);
+    return nodes.get(id);
+  };
+  function mount(fragment) {
+    for (const [, id] of fragment.matchAll(/ id="([^"]+)"/g)) nodes.set(id, new Element());
+    $('shell-view').replaceWith = () => mount(html.slice(html.indexOf('<div id="shell-view"'), html.indexOf('<div id="toast-host"')));
+  }
+  mount(html);
+  const groups = new Map();
+  for (const [selector, key] of [['#sidebar-nav .nav-item', 'tab'], ['#invite-filter .seg-btn', 'filter'], ['#release-platform-filter .seg-btn', 'platform']]) {
+    const buttons = Array.from(html.matchAll(new RegExp(`data-${key}="([^"]*)"`, 'g')), ([, value]) => {
+      const btn = new Element();
+      btn.dataset = { [key]: value };
+      return btn;
+    });
+    groups.set(selector, buttons);
+  }
+  const click = value => [...groups.values()].flat().find(btn => Object.values(btn.dataset).includes(value)).emit('click');
+  const sessionStorage = {
+    value: JSON.stringify(session),
+    getItem() { return this.value; },
+    setItem(key, value) { this.value = value; },
+    removeItem() { this.value = null; },
+  };
+  const localStorage = { ...sessionStorage, value: null };
+  const requests = [];
+  const window = {
+    matchMedia: () => ({ matches: false }),
+    get localStorage() { if (blocked) throw Error('blocked'); return localStorage; },
+    get sessionStorage() { if (blocked) throw Error('blocked'); return sessionStorage; },
+  };
+  vm.runInNewContext(source, {
+    window, TextEncoder, AbortSignal, crypto: require('node:crypto').webcrypto,
+    document: { body: new Element(), getElementById: $, createElement: () => new Element(), querySelectorAll: selector => groups.get(selector) || [] },
+    fetch: (path, options) => new Promise(resolve => {
+      const req = { path, ...options, reply(status, data = {}) { resolve(Response.json(data, { status })); } };
+      if (path === '/readyz') req.reply(200);
+      else requests.push(req);
+    }),
+  });
+  return { $, requests, click, stored: () => JSON.parse(sessionStorage.value) };
+}
+
+async function ready() {
+  const app = consoleApp();
+  app.requests.splice(0).forEach(req => req.reply(200));
+  await tick();
+  return app;
+}
+
+test('parallel and late 401s share one rotation and retry with the new access token', async () => {
+  const { requests, stored } = consoleApp();
+  const [stats, logs, releases] = requests.splice(0);
+  stats.reply(401);
+  logs.reply(401);
+  await tick();
+  assert.deepEqual(requests.map(r => r.path), ['/v1/auth/refresh']);
+  const refresh = requests.shift();
+  assert.deepEqual(JSON.parse(refresh.body), { refreshToken: 'first' });
+  refresh.reply(200, rotated);
+  await tick();
+  releases.reply(401);
+  await tick();
+  assert.deepEqual(stored(), rotated);
+  assert.deepEqual(requests.map(r => r.path).sort(), [stats.path, logs.path, releases.path].sort());
+  for (const req of requests) {
+    assert.equal(req.headers.Authorization, 'Bearer new');
+    req.reply(200);
+  }
+});
+
+test('logout detaches pending rotation, clears drafts and retries remote logout only', async () => {
+  const { $, requests, stored } = consoleApp();
+  const [stats, logs, releases] = requests.splice(0);
+  stats.reply(401);
+  await tick();
+  const refresh = requests.shift();
+  $('ud-new-password').value = 'draft';
+  $('inv-created-codes').textContent = 'old code';
+  const logout = $('btn-logout').emit('click');
+  assert.equal(stored(), null);
+  assert.equal($('login-view').hidden, false);
+  assert.equal($('ud-new-password').value, '');
+  assert.equal($('inv-created-codes').textContent, '');
+  requests.shift().reply(401);
+  await tick();
+  refresh.reply(200, rotated);
+  await tick();
+  assert.deepEqual(requests.map(r => r.path), ['/v1/auth/logout']);
+  assert.equal(requests[0].headers.Authorization, 'Bearer new');
+  requests.shift().reply(200);
+  await logout;
+  assert.equal(stored(), null);
+  const login = $('login-form').emit('submit');
+  const next = { ...admin, accountId: 'b', username: 'bob' };
+  requests.shift().reply(200, next);
+  await login;
+  logs.reply(401);
+  releases.reply(403);
+  await tick();
+  assert.equal(requests.length, 3);
+  assert.deepEqual(stored(), next);
+});
+
+test('transient refresh errors retain the session; admin denial or missing rotation ends it', async () => {
+  for (const status of [503, 429, 401, 403, 200]) {
+    const { $, requests, stored } = consoleApp();
+    requests[0].reply(401);
+    await tick();
+    requests[3].reply(status, status === 200 ? { ...rotated, refreshToken: undefined } : {});
+    await tick();
+    const transient = status === 503 || status === 429;
+    assert.deepEqual(stored(), transient ? admin : null);
+    assert.equal($('login-view').hidden, transient);
+  }
+  const { requests, stored } = consoleApp();
+  requests[0].reply(403);
+  await tick();
+  assert.equal(stored(), null);
+});
+
+test('blocked storage and malformed saved sessions still allow a console login', async () => {
+  for (const blocked of [true, false]) {
+    const { $, requests } = consoleApp({ token: 'orphan' }, blocked);
+    assert.equal($('login-view').hidden, false);
+    const login = $('login-form').emit('submit');
+    const req = requests.shift();
+    assert.equal(JSON.parse(req.body).adminOnly, true);
+    req.reply(200, admin);
+    await login;
+    assert.equal($('login-view').hidden, true);
+  }
+});
+
+test('late searches, device loads and revocations cannot change the selected account', async () => {
+  const { $, requests } = await ready();
+  const users = [admin, { accountId: 'b', username: 'bob' }];
+  $('user-search-form').emit('submit');
+  $('user-search-input').value = 'b';
+  $('user-search-form').emit('submit');
+  const [oldSearch, search] = requests.splice(0);
+  search.reply(200, { users });
+  await tick();
+  oldSearch.reply(200, { users: [] });
+  await tick();
+  const choose = i => $('users-tbody').children[i].emit('click');
+  const list = () => $('ud-devices-list');
+  choose(0);
+  $('ud-new-password').value = 'draft';
+  choose(1);
+  assert.equal($('ud-new-password').value, '');
+  const [old, current] = requests.splice(0);
+  current.reply(200, { devices: [{ name: 'bob phone', deviceId: 'phone' }] });
+  await tick();
+  old.reply(200, { devices: [] });
+  await tick();
+  assert.equal($('ud-device-count').textContent, '1');
+  const revoke = list().firstChild.children[1].emit('click');
+  assert.equal(requests[0].path, '/admin/users/b/devices/phone');
+  choose(0);
+  assert.equal(list().children.length, 0);
+  requests.shift().reply(200);
+  await revoke;
+  assert.equal($('ud-id').textContent, 'a');
+  assert.equal(requests.length, 1);
+  requests.shift().reply(200, { devices: [] });
+});
+
+test('password bounds are UTF-8 bytes and resetting self signs out', async () => {
+  const { $, requests, stored } = await ready();
+  $('user-search-form').emit('submit');
+  requests.shift().reply(200, { users: [admin] });
+  await tick();
+  $('users-tbody').firstChild.emit('click');
+  requests.shift().reply(200, { devices: [] });
+  $('ud-new-password').value = '密'.repeat(43);
+  await $('ud-reset-pw-form').emit('submit');
+  assert.equal(requests.length, 0);
+  $('ud-new-password').value = '新密码';
+  const submit = $('ud-reset-pw-form').emit('submit');
+  assert.equal(requests[0].method, 'PATCH');
+  requests.shift().reply(200, admin);
+  await submit;
+  assert.equal(stored(), null);
+});
+
+test('numeric form values use the entire exponent and invalid JSON does not clear a draft', async () => {
+  const { $, requests } = await ready();
+  $('inv-count').value = '1e1';
+  $('inv-max-uses').value = '2e2';
+  $('inv-expires').value = '1e3';
+  const create = $('invite-create-form').emit('submit');
+  const req = requests.shift();
+  assert.deepEqual(JSON.parse(req.body), { count: 10, maxUses: 200, expiresInHours: 1000, note: '' });
+  req.reply(400);
+  await create;
+  $('rel-code').value = '2e4';
+  $('rel-asset-size').value = '3e6';
+  const form = $('release-form');
+  const save = form.emit('submit');
+  await form.emit('submit');
+  assert.equal(requests.length, 1);
+  const release = JSON.parse(requests[0].body);
+  assert.equal(release.versionCode, 20000);
+  assert.equal(release.assets[0].sizeBytes, 3000000);
+  requests.shift().reply(200, null);
+  await save;
+  assert.ok(!form.wasReset);
+  assert.equal(form.elements[0].disabled, false);
+});
+
+
+test('latest release platform wins even when the independent policy feed fails', async () => {
+  const { $, requests, click } = await ready();
+  click('android');
+  click('windows');
+  const [old, firstPolicy, latest, policy] = requests.splice(0);
+  assert.match(latest.path, /platform=windows/);
+  policy.reply(503);
+  latest.reply(200, { releases: [{ platform: 'windows', versionName: '2.3', versionCode: 23 }] });
+  await tick();
+  firstPolicy.reply(404);
+  old.reply(200, { releases: [] });
+  await tick();
+  assert.match($('releases-list').firstChild.firstChild.firstChild.textContent, /WINDOWS/);
+  assert.equal($('toast-host').children.length, 1);
+});
+
+test('expired invites are not labelled revoked and notes render as literal text', async () => {
+  const { $, requests, click } = await ready();
+  click('invites');
+  requests.shift().reply(200, { invites: [
+    { code: 'A', expiresAt: '2000-01-01T00:00:00Z', note: '<b>note</b>' },
+    { code: 'B', revoked: true },
+  ] });
+  await tick();
+  click('expired');
+  const rows = $('invites-tbody').children;
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].children[3].textContent, '<b>note</b>');
+  click('revoked');
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].firstChild.textContent, 'B');
+});

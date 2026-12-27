@@ -23,6 +23,7 @@ type registerRequest struct {
 }
 
 type loginRequest struct {
+	AdminOnly  bool   `json:"adminOnly"`
 	Email      string `json:"email"`
 	Username   string `json:"username"`
 	Password   string `json:"password"`
@@ -235,6 +236,12 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		uid := user.ID
 		s.recordAudit(r, &uid, user.Role, "auth.login_failed", "user", user.ID, map[string]any{"reason": "disabled"})
 		writeError(w, http.StatusForbidden, "账号已被停用")
+		return
+	}
+
+	// The console must not issue a device and session it cannot use.
+	if req.AdminOnly && user.Role != model.RoleAdmin {
+		writeError(w, http.StatusForbidden, "该账号没有管理员权限")
 		return
 	}
 

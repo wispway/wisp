@@ -16,7 +16,10 @@
   const ACTION_LABELS = {
     "auth.login": "账号登录",
     "auth.register": "账号注册",
-    "auth.password.change": "修改密码",
+    "auth.login_failed": "登录失败",
+    "auth.logout": "退出登录",
+    "auth.refresh_reuse_detected": "刷新凭证复用",
+    "auth.change_password": "修改密码",
     "admin.invite.create": "生成邀请码",
     "admin.invite.revoke": "撤销邀请码",
     "admin.user.update": "更新用户",
@@ -25,57 +28,92 @@
     "admin.policy_data.create": "发布策略数据包",
   };
 
-  const state = {
-    session: loadSession(),
-    tab: "overview",
-    invites: [],
-    inviteFilter: "all",
-    users: [],
-    selectedUserId: null,
-    selectedUserDevices: [],
-    releases: [],
-    releasePlatform: "",
-    policyBundle: null,
-    auditLogs: [],
-    refreshPromise: null,
-  };
-
   const $ = (id) => document.getElementById(id);
+  const emptyShell = $("shell-view").cloneNode(true);
+  const pendingLoads = new Map();
+  const stale = new Error("请求已过期");
 
-  function loadSession() {
+  function initialState(session) {
+    return {
+      session,
+      tab: "overview",
+      invites: [],
+      inviteFilter: "all",
+      users: [],
+      selectedUserId: null,
+      releases: [],
+      releasePlatform: "",
+      policyBundle: null,
+      auditLogs: [],
+    };
+  }
+
+  // Storage may be disabled or full. Keep the live session usable in memory.
+  function readStorage(store, key) {
     try {
-      const raw = sessionStorage.getItem(STORAGE_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      return parsed && parsed.token ? parsed : null;
+      return window[store].getItem(key);
     } catch {
       return null;
     }
   }
 
-  function saveSession(sess) {
-    state.session = sess;
-    if (sess) {
-      sessionStorage.setItem(STORAGE_KEY, JSON.stringify(sess));
-    } else {
-      sessionStorage.removeItem(STORAGE_KEY);
+  function writeStorage(store, key, value) {
+    try {
+      if (value === null) window[store].removeItem(key);
+      else window[store].setItem(key, value);
+    } catch {
+      // Do not leave an old, already rotated credential on a failed write.
+      if (value !== null) writeStorage(store, key, null);
     }
   }
 
+  function adminCredentials(data) {
+    if (!data || data.role !== "admin" || ![data.accountId, data.username, data.token, data.refreshToken]
+      .every((s) => typeof s === "string" && s.trim())) return null;
+    const { accountId, username, role, token, refreshToken } = data;
+    return { accountId, username, email: data.email || "", role, token, refreshToken };
+  }
+
+  function loadSession() {
+    try {
+      return adminCredentials(JSON.parse(readStorage("sessionStorage", STORAGE_KEY)));
+    } catch {
+      return null;
+    }
+  }
+
+  let state = initialState(loadSession());
+
+  function saveSession(credentials) {
+    state.session = credentials;
+    writeStorage("sessionStorage", STORAGE_KEY, JSON.stringify(credentials));
+  }
+
+  function endSession() {
+    state = initialState(null);
+    pendingLoads.clear();
+    writeStorage("sessionStorage", STORAGE_KEY, null);
+    // Discard account-specific rows, handlers, generated invites and form drafts.
+    $("shell-view").replaceWith(emptyShell.cloneNode(true));
+    clearEl($("toast-host"));
+    bindShellEvents();
+    renderAuthState();
+  }
+
   function getDeviceId() {
-    let id = localStorage.getItem(DEVICE_KEY);
+    let id = readStorage("localStorage", DEVICE_KEY);
     if (!id) {
       const bytes = new Uint8Array(8);
       crypto.getRandomValues(bytes);
       id = "web_" + Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-      localStorage.setItem(DEVICE_KEY, id);
+      writeStorage("localStorage", DEVICE_KEY, id);
     }
     return id;
   }
 
   // ---- Theme ----
   function initTheme() {
-    const saved = localStorage.getItem(THEME_KEY);
+    const saved = readStorage("localStorage", THEME_KEY);
     const dark = saved === "dark" || (saved === null && window.matchMedia("(prefers-color-scheme: dark)").matches);
     document.body.classList.toggle("dark", dark);
   }
@@ -83,7 +121,7 @@
   function toggleTheme() {
     const next = !document.body.classList.contains("dark");
     document.body.classList.toggle("dark", next);
-    localStorage.setItem(THEME_KEY, next ? "dark" : "light");
+    writeStorage("localStorage", THEME_KEY, next ? "dark" : "light");
   }
 
   // ---- Global Bottom-Right Toast ----
@@ -119,73 +157,88 @@
   }
 
   // ---- Safe API Client with Automatic Refresh Rotation ----
-  async function apiFetch(path, options = {}, allowRefresh = true) {
-    const headers = Object.assign({ Accept: "application/json" }, options.headers || {});
-    if (options.body && !headers["Content-Type"]) {
-      headers["Content-Type"] = "application/json";
-    }
-    if (state.session && state.session.token) {
-      headers["Authorization"] = "Bearer " + state.session.token;
-    }
-    const resp = await fetch(path, Object.assign({}, options, { headers }));
-    if (resp.status === 401 && allowRefresh && state.session && state.session.refreshToken) {
-      const ok = await refreshAccessToken();
-      if (ok) return apiFetch(path, options, false);
-    }
-    const text = await resp.text();
-    let data = null;
-    if (text) {
-      try {
-        data = JSON.parse(text);
-      } catch {
-        data = null;
-      }
-    }
+  async function requestJSON(path, options = {}, token) {
+    const headers = { Accept: "application/json" };
+    if (options.body) headers["Content-Type"] = "application/json";
+    if (token) headers.Authorization = "Bearer " + token;
+    const resp = await fetch(path, { ...options, headers, signal: AbortSignal.timeout(30000) });
+    const data = await resp.json().catch(() => null);
     if (!resp.ok) {
       const msg = (data && (data.message || data.error)) || ("请求失败（HTTP " + resp.status + "）");
-      const err = new Error(msg);
-      err.status = resp.status;
-      if (resp.status === 401 || resp.status === 403) {
-        if (resp.status === 401 && state.session) {
-          saveSession(null);
-          renderAuthState();
-        }
-      }
-      throw err;
+      throw Object.assign(new Error(msg), { status: resp.status });
+    }
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      throw new Error("服务器返回的数据格式无效");
     }
     return data;
   }
 
-  async function refreshAccessToken() {
-    if (state.refreshPromise) return state.refreshPromise;
-    const rt = state.session && state.session.refreshToken;
-    if (!rt) return false;
-    state.refreshPromise = (async () => {
-      try {
-        const resp = await fetch("/v1/auth/refresh", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Accept: "application/json" },
-          body: JSON.stringify({ refreshToken: rt }),
-        });
-        if (!resp.ok) return false;
-        const data = await resp.json();
-        if (!data || !data.token || data.role !== "admin") return false;
-        saveSession({
-          accountId: data.accountId,
-          username: data.username,
-          email: data.email || "",
-          role: data.role,
-          token: data.token,
-          refreshToken: data.refreshToken || rt,
-        });
-        return true;
-      } catch {
-        return false;
-      } finally {
-        state.refreshPromise = null;
+  // One identity per login, one flight per identity. Never serialize a promise.
+  const refreshes = new WeakMap();
+  function refreshAccessToken(session) {
+    if (refreshes.has(session)) return refreshes.get(session);
+    const pending = requestJSON("/v1/auth/refresh", {
+      method: "POST",
+      body: JSON.stringify({ refreshToken: session.refreshToken }),
+    }).then((data) => {
+      const next = adminCredentials(data);
+      if (!next || next.accountId !== session.accountId || next.refreshToken === session.refreshToken) {
+        throw Object.assign(new Error("登录会话已失效，请重新登录"), { status: 401 });
       }
-    })();
-    return state.refreshPromise;
+      // A detached session may still finish its remote logout, never sign back in.
+      Object.assign(session, next);
+      if (session === state.session) saveSession(session);
+    }).finally(() => refreshes.delete(session));
+    refreshes.set(session, pending);
+    return pending;
+  }
+
+  async function apiFetch(path, options = {}, session = state.session) {
+    const loggingOut = path === "/v1/auth/logout";
+    const current = () => session && (session === state.session || loggingOut);
+    if (!current()) throw stale;
+    const { token, refreshToken } = session;
+    try {
+      let data;
+      try {
+        data = await requestJSON(path, options, token);
+      } catch (err) {
+        if (err.status !== 401 || !current()) throw err;
+        // A late 401 may belong to a request sent before another call rotated.
+        if (session.refreshToken === refreshToken) await refreshAccessToken(session);
+        if (!current()) throw stale;
+        data = await requestJSON(path, options, session.token);
+      }
+      if (!current()) throw stale;
+      return data;
+    } catch (err) {
+      if (!current()) throw stale;
+      if (!loggingOut && (err.status === 401 || err.status === 403)) {
+        endSession();
+        reportError(err);
+        throw stale;
+      }
+      throw err;
+    }
+  }
+
+  function reportError(err) {
+    if (err !== stale) showToast(err.message || "请求失败", "error");
+  }
+
+  // Ignore both results and errors superseded by a newer query or selection.
+  async function latest(key, request, render) {
+    if (!state.session) return;
+    const marker = Symbol(key);
+    pendingLoads.set(key, marker);
+    try {
+      const data = await request();
+      if (pendingLoads.get(key) === marker) await render(data);
+    } catch (err) {
+      if (pendingLoads.get(key) === marker) reportError(err);
+    } finally {
+      if (pendingLoads.get(key) === marker) pendingLoads.delete(key);
+    }
   }
 
   // ---- Utilities ----
@@ -215,10 +268,13 @@
   }
 
   async function copyText(text, successMsg) {
+    const session = state.session;
     try {
       await navigator.clipboard.writeText(text);
+      if (state.session !== session) return;
       showToast(successMsg || "已复制到剪贴板", "success");
     } catch {
+      if (state.session !== session) return;
       showToast("复制失败，请手动选中复制", "error");
     }
   }
@@ -226,7 +282,7 @@
   function inviteStatus(inv) {
     if (inv.revoked) return { key: "revoked", label: "已撤销", cls: "danger" };
     if (inv.expiresAt && new Date(inv.expiresAt).getTime() <= Date.now()) {
-      return { key: "revoked", label: "已过期", cls: "warn" };
+      return { key: "expired", label: "已过期", cls: "warn" };
     }
     if (inv.usedCount >= inv.maxUses) return { key: "used", label: "已用尽", cls: "" };
     return { key: "active", label: "可用", cls: "ok" };
@@ -259,44 +315,35 @@
     loadCurrentTab();
   }
 
-  async function checkHealth() {
-    const badge = $("health-indicator");
-    const txt = $("health-text");
-    try {
-      const resp = await fetch("/readyz");
-      if (resp.ok) {
-        badge.className = "health-badge ok";
-        txt.textContent = "服务正常";
-      } else {
-        badge.className = "health-badge err";
-        txt.textContent = "数据库异常";
-      }
-    } catch {
-      badge.className = "health-badge err";
-      txt.textContent = "连接中断";
-    }
+  function checkHealth() {
+    return latest("health", () => fetch("/readyz", { signal: AbortSignal.timeout(5000) }).catch(() => null), (resp) => {
+      const ok = resp && resp.ok;
+      $("health-indicator").className = "health-badge " + (ok ? "ok" : "err");
+      $("health-text").textContent = ok ? "服务正常" : resp ? "数据库异常" : "连接中断";
+    });
   }
 
-  async function loadCurrentTab() {
+  function loadCurrentTab() {
     if (!state.session) return;
-    try {
-      if (state.tab === "overview") await loadOverview();
-      else if (state.tab === "invites") await loadInvites();
-      else if (state.tab === "users") await loadUsers();
-      else if (state.tab === "releases") await loadReleases();
-      else if (state.tab === "audit") await loadAuditLogs();
-    } catch (err) {
-      showToast(err.message || "加载数据失败", "error");
+    switch (state.tab) {
+      case "overview": return loadOverview();
+      case "invites": return loadInvites();
+      case "users": return loadUsers();
+      case "releases": return loadReleases();
+      case "audit": return loadAuditLogs();
     }
   }
 
   // ---- Overview ----
-  async function loadOverview() {
-    const [stats, logsResp, relResp] = await Promise.all([
+  function loadOverview() {
+    return latest("overview", () => Promise.all([
       apiFetch("/admin/stats"),
       apiFetch("/admin/audit-logs?limit=8"),
       apiFetch("/admin/releases?limit=6"),
-    ]);
+    ]), renderOverview);
+  }
+
+  function renderOverview([stats, logsResp, relResp]) {
     $("stat-total-users").textContent = String(stats.totalUsers ?? 0);
     $("stat-active-users").textContent = "正常 " + (stats.activeUsers ?? 0);
     $("stat-devices").textContent = String(stats.activeDevices ?? 0);
@@ -360,10 +407,11 @@
   }
 
   // ---- Invites ----
-  async function loadInvites() {
-    const resp = await apiFetch("/admin/invites?limit=200");
-    state.invites = (resp && resp.invites) || [];
-    renderInvites();
+  function loadInvites() {
+    return latest("invites", () => apiFetch("/admin/invites?limit=200"), (resp) => {
+      state.invites = resp.invites || [];
+      renderInvites();
+    });
   }
 
   function renderInvites() {
@@ -429,7 +477,7 @@
             showToast("已撤销邀请码 " + inv.code, "success");
             await loadInvites();
           } catch (err) {
-            showToast(err.message, "error");
+            reportError(err);
           }
         });
         tdAct.append(revBtn);
@@ -441,18 +489,17 @@
   }
 
   // ---- Users & Devices ----
-  async function loadUsers() {
+  function loadUsers() {
     const q = ($("user-search-input").value || "").trim();
     const qs = q ? "?q=" + encodeURIComponent(q) + "&limit=200" : "?limit=200";
-    const resp = await apiFetch("/admin/users" + qs);
-    state.users = (resp && resp.users) || [];
-    $("users-count").textContent = "共 " + state.users.length + " 位用户";
-    renderUsers();
-    if (state.selectedUserId) {
-      const stillExists = state.users.find((u) => u.accountId === state.selectedUserId);
-      if (stillExists) await selectUser(stillExists);
-      else clearUserDetail();
-    }
+    return latest("users", () => apiFetch("/admin/users" + qs), (resp) => {
+      state.users = resp.users || [];
+      $("users-count").textContent = "显示 " + state.users.length + " 位用户（最多 200 位）";
+      const selected = state.users.find((u) => u.accountId === state.selectedUserId);
+      if (selected) return selectUser(selected);
+      clearUserDetail();
+      renderUsers();
+    });
   }
 
   function renderUsers() {
@@ -509,11 +556,17 @@
 
   function clearUserDetail() {
     state.selectedUserId = null;
+    pendingLoads.delete("devices");
+    $("ud-new-password").value = "";
+    clearEl($("ud-devices-list"));
     $("user-detail-empty").classList.remove("hidden");
     $("user-detail-content").classList.add("hidden");
   }
 
-  async function selectUser(user) {
+  function selectUser(user) {
+    if (state.selectedUserId !== user.accountId) $("ud-new-password").value = "";
+    clearEl($("ud-devices-list"));
+    $("ud-device-count").textContent = "—";
     state.selectedUserId = user.accountId;
     renderUsers();
     $("user-detail-empty").classList.add("hidden");
@@ -539,13 +592,10 @@
     btnDisable.disabled = isSelf;
     btnRole.disabled = isSelf;
 
-    try {
-      const resp = await apiFetch("/admin/users/" + encodeURIComponent(user.accountId) + "/devices");
-      const devices = (resp && resp.devices) || [];
-      renderUserDevices(user.accountId, devices);
-    } catch (err) {
-      showToast(err.message, "error");
-    }
+    return latest("devices",
+      () => apiFetch("/admin/users/" + encodeURIComponent(user.accountId) + "/devices"),
+      (resp) => renderUserDevices(user.accountId, resp.devices || []),
+    );
   }
 
   function renderUserDevices(userId, devices) {
@@ -583,9 +633,9 @@
           });
           showToast("已强制下线设备", "success");
           const current = state.users.find((u) => u.accountId === userId);
-          if (current) await selectUser(current);
+          if (current && state.selectedUserId === userId) await selectUser(current);
         } catch (err) {
-          showToast(err.message, "error");
+          reportError(err);
         }
       });
 
@@ -595,16 +645,22 @@
   }
 
   // ---- Releases & Policy Data ----
-  async function loadReleases() {
+  function loadReleases() {
     const qs = state.releasePlatform ? "?platform=" + encodeURIComponent(state.releasePlatform) + "&limit=50" : "?limit=50";
-    const [relResp, polResp] = await Promise.all([
-      apiFetch("/admin/releases" + qs),
-      apiFetch("/v1/policy-data/latest").catch((err) => (err.status === 404 ? null : Promise.reject(err))),
+    // The public policy feed may be unavailable independently of the release list.
+    return Promise.all([
+      latest("releases", () => apiFetch("/admin/releases" + qs), (resp) => {
+        state.releases = resp.releases || [];
+        renderReleases();
+      }),
+      latest("policy", () => requestJSON("/v1/policy-data/latest").catch((err) => {
+        if (err.status === 404) return null;
+        throw err;
+      }), (bundle) => {
+        state.policyBundle = bundle;
+        renderPolicyBundle();
+      }),
     ]);
-    state.releases = (relResp && relResp.releases) || [];
-    state.policyBundle = polResp;
-    renderReleases();
-    renderPolicyBundle();
   }
 
   function renderReleases() {
@@ -679,13 +735,14 @@
   }
 
   // ---- Audit Logs ----
-  async function loadAuditLogs() {
+  function loadAuditLogs() {
     const act = ($("audit-action-input").value || "").trim();
     const qs = act ? "?action=" + encodeURIComponent(act) + "&limit=100" : "?limit=100";
-    const resp = await apiFetch("/admin/audit-logs" + qs);
-    state.auditLogs = (resp && resp.logs) || [];
-    $("audit-count").textContent = "显示最近 " + state.auditLogs.length + " 条";
-    renderAuditLogs();
+    return latest("audit", () => apiFetch("/admin/audit-logs" + qs), (resp) => {
+      state.auditLogs = resp.logs || [];
+      $("audit-count").textContent = "显示最近 " + state.auditLogs.length + " 条";
+      renderAuditLogs();
+    });
   }
 
   function renderAuditLogs() {
@@ -736,17 +793,19 @@
   }
 
   // ---- Wire Events ----
-  function bindEvents() {
+  function bindLogin() {
     $("login-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const idVal = $("login-identifier").value.trim();
       const pwVal = $("login-password").value;
       const btn = $("login-submit");
+      if (btn.disabled || state.session) return;
       btn.disabled = true;
       btn.textContent = "登录中…";
       try {
         const body = {
           password: pwVal,
+          adminOnly: true,
           deviceId: getDeviceId(),
           deviceName: "Wisp Admin Web",
           platform: "web",
@@ -754,18 +813,10 @@
         };
         if (idVal.includes("@")) body.email = idVal;
         else body.username = idVal;
-        const data = await apiFetch("/v1/auth/login", { method: "POST", body: JSON.stringify(body) }, false);
-        if (!data || data.role !== "admin") {
-          throw new Error("该账号没有管理员权限");
-        }
-        saveSession({
-          accountId: data.accountId,
-          username: data.username,
-          email: data.email || "",
-          role: data.role,
-          token: data.token,
-          refreshToken: data.refreshToken || "",
-        });
+        const data = await requestJSON("/v1/auth/login", { method: "POST", body: JSON.stringify(body) });
+        const credentials = adminCredentials(data);
+        if (!credentials) throw new Error("管理员登录响应无效");
+        saveSession(credentials);
         $("login-password").value = "";
         showToast("已登录管理后台", "success");
         renderAuthState();
@@ -776,17 +827,42 @@
         btn.textContent = "登录控制台";
       }
     });
+  }
 
-    $("btn-logout").addEventListener("click", async () => {
+  function bindPublishForm(id, publish) {
+    const form = $(id);
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const controls = Array.from(form.elements);
+      if (controls.some((control) => control.disabled)) return;
+      controls.forEach((control) => { control.disabled = true; });
       try {
-        await apiFetch("/v1/auth/logout", { method: "POST", body: "{}" }, false);
-      } catch {
-        // Best-effort remote revoke.
+        await publish();
+        form.reset();
+        loadReleases();
+      } catch (err) {
+        reportError(err);
+      } finally {
+        controls.forEach((control) => { control.disabled = false; });
       }
-      saveSession(null);
-      clearUserDetail();
-      renderAuthState();
-      showToast("已退出登录", "info");
+    });
+  }
+
+  function bindShellEvents() {
+    $("btn-logout").addEventListener("click", async () => {
+      const session = state.session;
+      endSession();
+      // Logout revokes the whole device. Do not race a new login on that device.
+      const btn = $("login-submit");
+      btn.disabled = true;
+      try {
+        await apiFetch("/v1/auth/logout", { method: "POST", body: "{}" }, session);
+        showToast("已退出登录", "info");
+      } catch {
+        showToast("已退出本地登录，无法确认远程会话已注销", "error");
+      } finally {
+        btn.disabled = false;
+      }
     });
 
     $("btn-theme").addEventListener("click", toggleTheme);
@@ -822,24 +898,26 @@
 
     $("invite-create-form").addEventListener("submit", async (e) => {
       e.preventDefault();
-      const count = parseInt($("inv-count").value, 10) || 1;
-      const maxUses = parseInt($("inv-max-uses").value, 10) || 1;
+      const count = Number($("inv-count").value);
+      const maxUses = Number($("inv-max-uses").value);
       const expRaw = $("inv-expires").value.trim();
       const note = $("inv-note").value.trim();
       const payload = { count, maxUses, note };
-      if (expRaw) payload.expiresInHours = parseInt(expRaw, 10);
+      if (expRaw) payload.expiresInHours = Number(expRaw);
       const btn = $("inv-submit");
+      if (btn.disabled) return;
       btn.disabled = true;
       try {
         const resp = await apiFetch("/admin/invites", { method: "POST", body: JSON.stringify(payload) });
-        const created = (resp && resp.invites) || [];
+        const created = resp.invites;
+        if (!Array.isArray(created) || created.length !== count) throw new Error("返回的邀请码数量不符，请刷新列表确认");
         const codes = created.map((i) => i.code).join("\n");
         $("inv-created-codes").textContent = codes;
         $("inv-created-box").classList.toggle("hidden", !codes);
         showToast("已生成 " + created.length + " 个邀请码", "success");
         await loadInvites();
       } catch (err) {
-        showToast(err.message, "error");
+        reportError(err);
       } finally {
         btn.disabled = false;
       }
@@ -853,7 +931,7 @@
     // Users search & patch
     $("user-search-form").addEventListener("submit", (e) => {
       e.preventDefault();
-      loadUsers().catch((err) => showToast(err.message, "error"));
+      loadUsers();
     });
 
     $("btn-ud-toggle-disable").addEventListener("click", async () => {
@@ -867,7 +945,7 @@
         showToast(user.disabled ? "已启用账号" : "已停用账号", "success");
         await loadUsers();
       } catch (err) {
-        showToast(err.message, "error");
+        reportError(err);
       }
     });
 
@@ -883,7 +961,7 @@
         showToast(nextRole === "admin" ? "已设为管理员" : "已降为普通用户", "success");
         await loadUsers();
       } catch (err) {
-        showToast(err.message, "error");
+        reportError(err);
       }
     });
 
@@ -891,34 +969,54 @@
       e.preventDefault();
       const user = state.users.find((u) => u.accountId === state.selectedUserId);
       if (!user) return;
-      const newPassword = $("ud-new-password").value;
+      const input = $("ud-new-password");
+      const newPassword = input.value;
+      const bytes = new TextEncoder().encode(newPassword).length;
+      if (bytes < 8 || bytes > 128) {
+        showToast("新密码长度需为 8 至 128 字节", "error");
+        return;
+      }
+      const btn = e.currentTarget.querySelector("button");
+      if (btn.disabled) return;
+      btn.disabled = true;
       try {
         await apiFetch("/admin/users/" + encodeURIComponent(user.accountId), {
           method: "PATCH",
           body: JSON.stringify({ newPassword }),
         });
-        $("ud-new-password").value = "";
-        showToast("已重置密码，该用户其余设备已下线", "success");
+        if (user.accountId === state.session.accountId) {
+          endSession();
+          showToast("密码已重置，请重新登录", "success");
+          return;
+        }
+        if (state.selectedUserId === user.accountId) {
+          if (input.value === newPassword) input.value = "";
+          const current = state.users.find((u) => u.accountId === user.accountId);
+          if (current) await selectUser(current);
+        }
+        showToast("已重置密码，该用户所有设备已下线", "success");
       } catch (err) {
-        showToast(err.message, "error");
+        reportError(err);
+      } finally {
+        btn.disabled = false;
       }
     });
 
     // Releases & Policy
     document.querySelectorAll("#release-platform-filter .seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
+        if (state.releasePlatform !== btn.dataset.platform) clearEl($("releases-list"));
         state.releasePlatform = btn.dataset.platform;
         document.querySelectorAll("#release-platform-filter .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
-        loadReleases().catch((err) => showToast(err.message, "error"));
+        loadReleases();
       });
     });
 
-    $("release-form").addEventListener("submit", async (e) => {
-      e.preventDefault();
+    bindPublishForm("release-form", async () => {
       const payload = {
         platform: $("rel-platform").value,
         versionName: $("rel-name").value.trim(),
-        versionCode: parseInt($("rel-code").value, 10) || 0,
+        versionCode: Number($("rel-code").value),
         releaseNotes: $("rel-notes").value.trim(),
         published: $("rel-published").checked,
         assets: [
@@ -927,23 +1025,15 @@
             abi: $("rel-asset-abi").value.trim(),
             downloadUrl: $("rel-asset-url").value.trim(),
             sha256: $("rel-asset-sha").value.trim().toLowerCase(),
-            sizeBytes: parseInt($("rel-asset-size").value, 10) || 0,
+            sizeBytes: Number($("rel-asset-size").value),
           },
         ],
       };
-      try {
-        await apiFetch("/admin/releases", { method: "POST", body: JSON.stringify(payload) });
-        showToast("已保存版本 " + payload.versionName, "success");
-        $("release-form").reset();
-        $("rel-published").checked = true;
-        await loadReleases();
-      } catch (err) {
-        showToast(err.message, "error");
-      }
+      await apiFetch("/admin/releases", { method: "POST", body: JSON.stringify(payload) });
+      showToast("已保存版本 " + payload.versionName, "success");
     });
 
-    $("policy-form").addEventListener("submit", async (e) => {
-      e.preventDefault();
+    bindPublishForm("policy-form", async () => {
       const payload = {
         version: $("pol-ver").value.trim(),
         downloadUrl: $("pol-url").value.trim(),
@@ -951,24 +1041,19 @@
         notes: $("pol-notes").value.trim(),
         published: true,
       };
-      try {
-        await apiFetch("/admin/policy-data", { method: "POST", body: JSON.stringify(payload) });
-        showToast("已发布策略数据包 v" + payload.version, "success");
-        $("policy-form").reset();
-        await loadReleases();
-      } catch (err) {
-        showToast(err.message, "error");
-      }
+      await apiFetch("/admin/policy-data", { method: "POST", body: JSON.stringify(payload) });
+      showToast("已发布策略数据包 v" + payload.version, "success");
     });
 
     // Audit filter
     $("audit-filter-form").addEventListener("submit", (e) => {
       e.preventDefault();
-      loadAuditLogs().catch((err) => showToast(err.message, "error"));
+      loadAuditLogs();
     });
   }
 
   initTheme();
-  bindEvents();
+  bindLogin();
+  bindShellEvents();
   renderAuthState();
 })();

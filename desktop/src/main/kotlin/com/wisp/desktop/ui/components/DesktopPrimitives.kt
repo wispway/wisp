@@ -452,7 +452,7 @@ fun DesktopSmoothSparkline(
     }
     val rawPeak = remember(values) { values.maxOrNull()?.coerceAtLeast(0f) ?: 0f }
     val smoothPeak by animateFloatAsState(
-        targetValue = if (rawPeak > 0f) maxOf(rawPeak, 16f * 1024f) * 1.15f else 0f,
+        targetValue = maxOf(rawPeak, 16f * 1024f) * 1.15f,
         animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
     )
 
@@ -468,7 +468,7 @@ fun DesktopSmoothSparkline(
         val usableH = (h - topPad - bottomPad).coerceAtLeast(2f)
         val baselineY = h - bottomPad
 
-        if (rawPeak <= 0f || smoothPeak <= 0f) {
+        if (rawPeak <= 0f) {
             drawLine(
                 color = color.copy(alpha = 0.24f),
                 start = Offset(0f, baselineY - 1.dp.toPx()),
@@ -487,8 +487,11 @@ fun DesktopSmoothSparkline(
         }
 
         val stepX = w / (count - 1).coerceAtLeast(1).toFloat()
+        // An upward jump can outrun the tween. Keep distinct high samples
+        // distinct instead of clipping them all to the top of the chart.
+        val ceiling = maxOf(rawPeak, smoothPeak)
         val pts = Array(count) { i ->
-            val norm = (smoothed[i] / smoothPeak).coerceIn(0f, 1f)
+            val norm = (smoothed[i] / ceiling).coerceIn(0f, 1f)
             Offset(i * stepX, baselineY - norm * usableH)
         }
 

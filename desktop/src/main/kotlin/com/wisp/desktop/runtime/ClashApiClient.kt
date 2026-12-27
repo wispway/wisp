@@ -125,6 +125,11 @@ class ClashApiClient(
                     onSample(TrafficSample(downBps = sample.down.coerceAtLeast(0L), upBps = sample.up.coerceAtLeast(0L)))
                 }
 
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    // Complete the peer-initiated handshake so onClosed can restart sampling.
+                    webSocket.close(1000, null)
+                }
+
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     onClosed()
                 }

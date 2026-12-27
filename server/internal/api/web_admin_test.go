@@ -80,3 +80,66 @@ func TestWebAdminConsoleServedWithStrictHeadersAndNoAPICollision(t *testing.T) {
 		t.Fatalf("expected 401 on /admin/stats without token, got %d", rec.Code)
 	}
 }
+
+func TestWebAdminMethodAndHeaderContract(t *testing.T) {
+	h := newHarness(t, true)
+	for _, path := range []string{"/admin/", "/admin/assets/styles.css", "/admin/assets/app.js", "/admin/assets/logo.svg"} {
+		rec := httptest.NewRecorder()
+		h.srv.Config.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodHead, path, nil))
+		if rec.Code != http.StatusOK || rec.Body.Len() != 0 || rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Errorf("HEAD %s: status=%d, body=%d, headers=%v", path, rec.Code, rec.Body.Len(), rec.Header())
+		}
+		for _, directive := range []string{"script-src 'self'", "style-src 'self'", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'self'"} {
+			if !strings.Contains(rec.Header().Get("Content-Security-Policy"), directive) {
+				t.Errorf("HEAD %s: missing %s", path, directive)
+			}
+		}
+		rec = httptest.NewRecorder()
+		h.srv.Config.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, nil))
+		if rec.Code != http.StatusMethodNotAllowed {
+			t.Errorf("POST %s: got %d", path, rec.Code)
+		}
+	}
+}
+
+func TestConsoleLoginDoesNotCreateUnusedDeviceForNormalUser(t *testing.T) {
+	h := newHarness(t, false)
+	body := map[string]any{"email": "member@example.com", "password": "example-password", "deviceId": "phone"}
+	code, user := h.doJSON("POST", "/v1/auth/register", "", body)
+	if code != http.StatusCreated {
+		t.Fatal(code, user["message"])
+	}
+	body["deviceId"], body["platform"], body["adminOnly"] = "console", "web", true
+	code, resp := h.doJSON("POST", "/v1/auth/login", "", body)
+	if code != http.StatusForbidden || resp["token"] != nil {
+		t.Fatalf("console login: %d", code)
+	}
+	devices, err := h.st.ListDevices(t.Context(), user["accountId"].(string))
+	if err != nil || len(devices) != 1 || devices[0].DeviceID != "phone" {
+		t.Fatalf("devices after console login: %v, %v", devices, err)
+	}
+	delete(body, "adminOnly")
+	if code, _ := h.doJSON("POST", "/v1/auth/login", "", body); code != http.StatusOK {
+		t.Fatalf("regular login: %d", code)
+	}
+	body["adminOnly"], body["email"], body["password"] = true, "admin@wisp.local", "AdminPass123!"
+	if code, _ := h.doJSON("POST", "/v1/auth/login", "", body); code != http.StatusOK {
+		t.Fatalf("admin login: %d", code)
+	}
+}
+
+func TestWebAdminInputBounds(t *testing.T) {
+	h := newHarness(t, true)
+	token := h.loginAdmin()
+	note := strings.Repeat("测", 200)
+	code, resp := h.doJSON("POST", "/admin/invites", token, map[string]any{"note": note + "试"})
+	if code != http.StatusCreated || resp["invites"].([]any)[0].(map[string]any)["note"] != note {
+		t.Fatalf("incorrect UTF-8 invite note: %d %v", code, resp)
+	}
+	code, _ = h.doJSON("POST", "/admin/releases", token, map[string]any{
+		"platform": "windows", "versionName": "2.3.0", "versionCode": int64(1) << 31,
+	})
+	if code != http.StatusBadRequest {
+		t.Fatalf("version code outside PostgreSQL INTEGER range: %d", code)
+	}
+}

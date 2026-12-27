@@ -6,13 +6,16 @@ import com.wisp.core.policy.PersonalRule
 import com.wisp.desktop.data.DesktopPaths
 import com.wisp.desktop.data.DesktopPolicyStore
 import com.wisp.desktop.data.DesktopProfileStore
+import com.wisp.desktop.data.DesktopRuntimeState
 import com.wisp.desktop.data.DesktopSettingsStore
 import com.wisp.desktop.data.EnginePhase
+import com.wisp.desktop.data.TrafficSample
 import com.wisp.desktop.runtime.DesktopEngineController
 import com.wisp.desktop.runtime.SingBoxProcessManager
 import com.wisp.desktop.runtime.SystemProxySnapshot
 import com.wisp.desktop.runtime.WindowsSystemProxy
 import com.wisp.desktop.runtime.runPowerShell
+import com.wisp.desktop.runtime.withTrafficSample
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -49,6 +52,21 @@ class DesktopRuntimeTest {
             runCurrent()
             delay(10)
         }
+    }
+
+    @Test fun speedTilesDistinguishWarmupFromMeasuredIdleAndDropDisconnectedRates() {
+        val idle = TrafficSample(0L, 0L)
+        var state = DesktopRuntimeState(phase = EnginePhase.RUNNING).withTrafficSample(idle)
+        assertEquals(listOf(idle), state.trafficHistory)
+        for (i in 1L..50L) state = state.withTrafficSample(TrafficSample(i, i * 2))
+        assertEquals(42, state.trafficHistory.size)
+        assertEquals(TrafficSample(9L, 18L), state.trafficHistory.first())
+        assertEquals(50L, state.downBps)
+        assertEquals(100L, state.upBps)
+        state = state.withTrafficSample(null)
+        assertTrue(state.trafficHistory.isEmpty())
+        assertEquals(0L, state.downBps)
+        assertEquals(0L, state.upBps)
     }
 
     @Test fun onlyOneInstanceCanRecoverTheSameProxy() {
@@ -160,6 +178,7 @@ class DesktopRuntimeTest {
         val controller = DesktopEngineController(scope, settings, profiles, DesktopPolicyStore(paths), proxy, manager)
         try {
             assertTrue(controller.start())
+            assertTrue(controller.state.value.trafficHistory.isEmpty())
             val session = checkNotNull(manager.current())
             assertTrue(checkNotNull(session.apiClient.fetchConnections()).memory > 0)
             assertTrue(settings.update { it.copy(directDns = "not a DNS server") })

@@ -5,16 +5,20 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerButton
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.window.WindowScope
 import com.wisp.desktop.data.DesktopPaths
 import com.wisp.desktop.runtime.DesktopAppGraph
+import com.wisp.desktop.ui.components.DesktopSmoothSparkline
+import com.wisp.desktop.ui.components.DesktopSpeedSparkTile
 import com.wisp.desktop.ui.components.DesktopToastController
 import com.wisp.desktop.ui.components.LocalDesktopToast
 import com.wisp.desktop.ui.components.WispBloomSealButton
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
+import org.jetbrains.skia.Bitmap
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -54,6 +58,41 @@ class DesktopInteractionTest {
             assertEquals(1, clicks)
             repeat(8) { scene.render((it + 1) * 500_000_000L).close() }
             assertFalse(scene.hasInvalidations())
+        } finally {
+            scene.close()
+        }
+    }
+
+    @Test fun speedTileShimmerStopsAfterFirstSampleEvenWhenIdle() {
+        val history = mutableStateOf(emptyList<Long>())
+        val scene = ImageComposeScene(166, 128) {
+            DesktopSpeedSparkTile("↑ 上传", "0", "B/s", "累计 0 B", history.value, Color.Blue, history.value.isEmpty())
+        }
+        try {
+            repeat(3) { scene.render(it * 100_000_000L).close() }
+            assertTrue(scene.hasInvalidations())
+            history.value = listOf(0L)
+            repeat(8) { scene.render((it + 1) * 500_000_000L).close() }
+            assertFalse(scene.hasInvalidations())
+        } finally {
+            scene.close()
+        }
+    }
+
+    @Test fun sparklineDoesNotClipBothPlateausDuringAnUpwardScaleTransition() {
+        val history = mutableStateOf(listOf(1L))
+        val scene = ImageComposeScene(230, 32) { DesktopSmoothSparkline(history.value, Color.Blue) }
+        try {
+            scene.render(0L).close()
+            history.value = List(12) { 500_000L } + List(12) { 1_000_000L }
+            scene.render(100_000_000L).use { image ->
+                Bitmap.makeFromImage(image).use { pixels ->
+                    // The half-height plateau must not touch the 4px top padding.
+                    assertEquals(0, pixels.getColor(50, 4) ushr 24)
+                    assertTrue(pixels.getColor(50, 17) ushr 24 > 100)
+                    assertTrue(pixels.getColor(180, 4) ushr 24 > 100)
+                }
+            }
         } finally {
             scene.close()
         }

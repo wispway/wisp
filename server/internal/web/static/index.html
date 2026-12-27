@@ -149,10 +149,12 @@
                     <button type="button" class="seg-btn active" data-filter="all">全部</button>
                     <button type="button" class="seg-btn" data-filter="active">可用</button>
                     <button type="button" class="seg-btn" data-filter="used">已用尽</button>
+                    <button type="button" class="seg-btn" data-filter="expired">已过期</button>
                     <button type="button" class="seg-btn" data-filter="revoked">已撤销</button>
                   </div>
-                  <button id="btn-copy-active-invites" type="button" class="btn btn-soft">复制全部可用码</button>
+                  <button id="btn-copy-active-invites" type="button" class="btn btn-soft">复制本页可用码</button>
                 </div>
+                <p class="small muted">仅显示最近 200 条邀请码</p>
                 <div class="table-wrap">
                   <table class="data-table">
                     <thead>
@@ -254,7 +256,7 @@
                   <form id="ud-reset-pw-form" class="form-stack">
                     <label class="field">
                       <span>重置密码（8–128 字节，重置后旧会话自动失效）</span>
-                      <input id="ud-new-password" type="password" minlength="8" maxlength="128" placeholder="输入新密码" required />
+                      <input id="ud-new-password" type="password" autocomplete="new-password" placeholder="输入新密码" required />
                     </label>
                     <button type="submit" class="btn btn-soft btn-full">确认重置密码</button>
                   </form>
@@ -300,6 +302,7 @@
               <div class="stack-col side-panel-col">
                 <article class="surface side-panel">
                   <h3>发布客户端版本</h3>
+                  <p class="small muted">保存同平台同版本号的记录将替换原有说明和全部安装包。</p>
                   <form id="release-form" class="form-stack">
                     <div class="row-2">
                       <label class="field">
@@ -313,7 +316,7 @@
                       </label>
                       <label class="field">
                         <span>版本代码</span>
-                        <input id="rel-code" type="number" min="1" placeholder="20300" required />
+                        <input id="rel-code" type="number" min="1" max="2147483647" placeholder="20300" required />
                       </label>
                     </div>
                     <label class="field">
@@ -331,7 +334,7 @@
                       </label>
                       <label class="field">
                         <span>体积（字节）</span>
-                        <input id="rel-asset-size" type="number" min="0" value="0" />
+                        <input id="rel-asset-size" type="number" min="0" max="9007199254740991" value="0" />
                       </label>
                     </div>
                     <label class="field">
@@ -340,7 +343,7 @@
                     </label>
                     <label class="field">
                       <span>SHA-256（64 位十六进制）</span>
-                      <input id="rel-asset-sha" type="text" minlength="64" maxlength="64" class="mono" placeholder="64 位小写 hex" required />
+                      <input id="rel-asset-sha" type="text" pattern="[0-9a-fA-F]{64}" maxlength="64" class="mono" placeholder="64 位小写 hex" required />
                     </label>
                     <label class="field">
                       <span>更新说明</span>
@@ -367,7 +370,7 @@
                     </label>
                     <label class="field">
                       <span>SHA-256（64 位十六进制）</span>
-                      <input id="pol-sha" type="text" minlength="64" maxlength="64" class="mono" placeholder="64 位小写 hex" required />
+                      <input id="pol-sha" type="text" pattern="[0-9a-fA-F]{64}" maxlength="64" class="mono" placeholder="64 位小写 hex" required />
                     </label>
                     <label class="field">
                       <span>说明（选填）</span>

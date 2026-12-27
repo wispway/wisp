@@ -3,10 +3,12 @@ package api
 import (
 	"encoding/hex"
 	"errors"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wispway/wisp/server/internal/crypto"
 	"github.com/wispway/wisp/server/internal/middleware"
@@ -100,8 +102,8 @@ func (s *Server) handleAdminCreateInvites(w http.ResponseWriter, r *http.Request
 		expiresAt = &t
 	}
 	note := strings.TrimSpace(req.Note)
-	if len(note) > 200 {
-		note = note[:200]
+	if utf8.RuneCountInString(note) > 200 {
+		note = string([]rune(note)[:200])
 	}
 
 	created := make([]model.InviteCode, 0, count)
@@ -304,7 +306,7 @@ func (s *Server) handleAdminUpsertRelease(w http.ResponseWriter, r *http.Request
 		return
 	}
 	versionName := strings.TrimSpace(req.VersionName)
-	if versionName == "" || req.VersionCode <= 0 {
+	if versionName == "" || req.VersionCode <= 0 || req.VersionCode > math.MaxInt32 {
 		writeError(w, http.StatusBadRequest, "请填写有效的版本号与版本代码")
 		return
 	}
