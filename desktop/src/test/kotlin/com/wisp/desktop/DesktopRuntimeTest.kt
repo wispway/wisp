@@ -1,5 +1,14 @@
 package com.wisp.desktop
 
+import com.wisp.core.sync.PolicyAutoSync
+import com.wisp.core.sync.VaultPayload
+import com.wisp.core.sync.VaultProfileEntry
+import com.wisp.core.sync.WispOfflineBackupCrypto
+import com.wisp.core.sync.WispOfflineSnapshot
+import com.wisp.core.parse.SubscriptionQuota
+import com.wisp.desktop.data.TrafficRankEntry
+import com.wisp.desktop.runtime.WindowsPrivilege
+import com.wisp.desktop.runtime.withoutConnectionHistory
 import com.wisp.core.model.RuleTypes
 import com.wisp.core.model.Targets
 import com.wisp.core.policy.PersonalRule
@@ -73,6 +82,67 @@ class DesktopRuntimeTest {
         val root = tmp.root.toPath()
         checkNotNull(acquireInstance(root)).use { assertNull(acquireInstance(root)) }
         checkNotNull(acquireInstance(root)).close()
+    }
+
+    @Test fun elevatedChildWaitsForShutdownToReleaseTheInstance() = runBlocking {
+        val root = tmp.root.toPath()
+        val lock = checkNotNull(acquireInstance(root))
+        val child = launch(Dispatchers.IO) {
+            checkNotNull(acquireInstance(root, waitForHandoff = true)).close()
+        }
+        try {
+            delay(200)
+            assertTrue(child.isActive)
+        } finally {
+            lock.close()
+        }
+        withTimeout(3000) { child.join() }
+        assertFalse(WindowsPrivilege.canSetTun(true, elevated = false))
+        assertTrue(WindowsPrivilege.canSetTun(false, elevated = false))
+        assertTrue(WindowsPrivilege.canSetTun(true, elevated = true))
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun autoSyncKeepsInFlightEditsAndDiscardsStaleSessions() = kotlinx.coroutines.test.runTest {
+        var epoch: Long? = 1L
+        val sync = PolicyAutoSync({ epoch }) { it }
+        val calls = mutableListOf<Long?>()
+        val release = CompletableDeferred<Unit>()
+        backgroundScope.launch { sync.collect(500) { calls += it; release.await() } }
+        sync.onLocalEdit()
+        testScheduler.advanceTimeBy(300)
+        sync.onLocalEdit()
+        testScheduler.advanceTimeBy(300)
+        assertTrue(calls.isEmpty())
+        testScheduler.advanceTimeBy(300)
+        sync.onLocalEdit()
+        testScheduler.advanceTimeBy(600)
+        assertEquals(listOf(1L), calls)
+        release.complete(Unit)
+        testScheduler.advanceTimeBy(600)
+        assertEquals(listOf(1L, 1L), calls)
+        sync.onLocalEdit()
+        epoch = 2L
+        testScheduler.advanceTimeBy(600)
+        sync.onLocalEdit()
+        epoch = null
+        testScheduler.advanceTimeBy(600)
+        assertEquals(2, calls.size)
+    }
+
+    @Test fun staleQuotaAndRankingsDoNotSurviveRefreshAndClear() = runBlocking {
+        val profiles = DesktopProfileStore(paths)
+        val raw = "socks://node.example.org:1080#NodeA"
+        val url = "https://example.org/feed"
+        val first = profiles.importFromText(raw, "Test", url, quota = SubscriptionQuota(expireEpochSec = 123)).getOrThrow()
+        assertNotNull(first.meta.quota)
+        val refreshed = profiles.importFromText(raw, "Test", url, existingId = first.meta.id).getOrThrow()
+        assertNull(refreshed.meta.quota)
+        val rank = listOf(TrafficRankEntry("item", 55L, 1))
+        val cleared = DesktopRuntimeState(processRanking = rank, hostRanking = rank).withoutConnectionHistory()
+        assertTrue(cleared.processRanking.isEmpty() && cleared.hostRanking.isEmpty())
+        val cname = com.wisp.desktop.runtime.parseDnsLogLine("dns: exchanged test.org. 300 IN CNAME face.example.org.", 1, 2)
+        assertEquals("face.example.org.", cname?.answer)
     }
 
     @Test fun failedReadOrBackupNeverAppliesAndCorruptBackupSurvives() = runBlocking {
@@ -344,5 +414,76 @@ class DesktopRuntimeTest {
         coroutineContext[Job]!!.children.toList().forEach { it.join() }
         assertEquals(listOf(RuleTypes.DOMAIN_SUFFIX, RuleTypes.DOMAIN), policies.current().global.personalRules.map { it.type })
         assertEquals(exact, policies.current().global.personalRules.last())
+    }
+
+    @Test fun quickProcessRuleValidatesAndReplacesExistingProcessRule() = runBlocking {
+        val policies = DesktopPolicyStore(paths)
+        val controller = DesktopEngineController(this, DesktopSettingsStore(paths), DesktopProfileStore(paths),
+            policies, WindowsSystemProxy(paths, false), SingBoxProcessManager(paths))
+        assertFalse(controller.addQuickProcessRule("", Targets.DIRECT).await())
+        assertFalse(controller.addQuickProcessRule("未知进程", Targets.DIRECT).await())
+        assertFalse(controller.addQuickProcessRule("C:\\Windows\\notepad.exe", Targets.DIRECT).await())
+        assertTrue(controller.addQuickProcessRule("Code.exe", Targets.DIRECT).await())
+        for (invalid in listOf("..", "*.exe", "a:b", "foo\nbar.exe", "x".repeat(256))) {
+            assertFalse(controller.addQuickProcessRule(invalid, Targets.REJECT).await())
+        }
+        assertFalse(controller.addQuickProcessRule("Code.exe", "NODE:profile-only").await())
+        assertEquals(mapOf("Code.exe" to Targets.DIRECT), policies.current().global.appPolicies)
+        assertTrue(controller.addQuickProcessRule("code.exe", com.wisp.core.policy.PolicyTargets.PROXY).await())
+        val appPolicies = policies.current().global.appPolicies
+        assertEquals(1, appPolicies.size)
+        assertEquals(com.wisp.core.policy.PolicyTargets.PROXY, appPolicies["code.exe"])
+    }
+
+    @Test fun appendingBackupExtensionRequiresConsentForTheActualDestination() {
+        val chosen = File(tmp.root, "saved")
+        val existing = tmp.newFile("saved.wisp")
+        assertNull(com.wisp.desktop.ui.dialogs.backupDestination(chosen) { false })
+        assertEquals(existing, com.wisp.desktop.ui.dialogs.backupDestination(chosen) { it == existing })
+        assertEquals(existing, com.wisp.desktop.ui.dialogs.backupDestination(existing) { error("Already confirmed") })
+    }
+
+    @Test fun incompleteExportPreservesPreviousFileAndFailedProfileRestoreIsReported() = runBlocking {
+        val graph = com.wisp.desktop.runtime.DesktopAppGraph(paths)
+        graph.initialize()
+        try {
+            val backup = File(tmp.root, "copy.wisp").apply { writeText("previous") }
+            val profile = graph.profileStore.importFromText("socks://198.51.100.10:1080#NodeA", "Test").getOrThrow()
+            val file = File(paths.profilesDir, "${profile.meta.configVersion}.wisp.json")
+            file.appendText(" ".repeat(VaultPayload.MAX_MANUAL_RAW_BYTES))
+            assertTrue(graph.exportOfflineBackup(backup, "backup-pass").isFailure)
+            assertEquals("previous", backup.readText())
+            val broken = VaultProfileEntry("new", "Broken", rawContent = "not a profile")
+            val snapshot = WispOfflineSnapshot(vault = VaultPayload(profiles = listOf(broken)))
+            backup.writeText(WispOfflineBackupCrypto.seal(snapshot, "backup-pass"))
+            val error = graph.importOfflineBackup(backup, "backup-pass").exceptionOrNull()
+            assertTrue(error?.message.orEmpty().contains("1 个配置导入失败"))
+        } finally {
+            graph.shutdown()
+        }
+    }
+
+    @Test fun offlineEncryptedBackupExportsAndRestoresPoliciesAndProfiles() = runBlocking {
+        val dirA = tmp.newFolder("backup_src")
+        val dirB = tmp.newFolder("backup_dst")
+        val backupFile = File(tmp.root, "snapshot.wisp")
+        val graphA = com.wisp.desktop.runtime.DesktopAppGraph(DesktopPaths(dirA))
+        val graphB = com.wisp.desktop.runtime.DesktopAppGraph(DesktopPaths(dirB))
+        try {
+            graphA.initialize()
+            graphB.initialize()
+            graphA.profileStore.importFromText("socks://198.51.100.10:1080#NodeA", "Profile A").getOrThrow()
+            assertTrue(graphA.controller.addQuickDomainRule("openai.com", com.wisp.core.policy.PolicyTargets.PROXY).await())
+            assertTrue(graphA.exportOfflineBackup(backupFile, "secret-pass-99").isSuccess)
+            assertTrue(backupFile.isFile)
+            assertTrue(graphB.importOfflineBackup(backupFile, "wrong-pass").isFailure)
+            val imported = graphB.importOfflineBackup(backupFile, "secret-pass-99").getOrThrow()
+            assertEquals(1, imported)
+            assertTrue(graphB.policyStore.current().global.personalRules.any { it.value == "openai.com" })
+            assertEquals(1, graphB.profileStore.state.value.profiles.size)
+        } finally {
+            graphA.shutdown()
+            graphB.shutdown()
+        }
     }
 }

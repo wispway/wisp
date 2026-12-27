@@ -3,8 +3,12 @@ package com.wisp.desktop.data
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.ProxyMode
 import com.wisp.core.model.WispConfig
+import com.wisp.core.parse.SubscriptionQuota
 import com.wisp.core.policy.AdSettings
+import com.wisp.core.policy.ChainHopKind
 import com.wisp.core.policy.CustomGroupDef
+import com.wisp.core.policy.PolicyTargets
+import com.wisp.core.policy.SERVICE_FOLLOW
 import com.wisp.core.policy.ProfilePolicy
 import com.wisp.core.policy.ProxyChainDef
 import com.wisp.core.policy.ServicePolicy
@@ -17,6 +21,8 @@ enum class TrayStyle { PANEL, MENU }
 @Serializable
 data class DesktopSettings(
     val darkTheme: Boolean? = null,
+    val accentTheme: String = ACCENT_BLUE,
+    val language: String = LANG_SYSTEM,
     val mode: ProxyMode = ProxyMode.RULE,
     val systemProxy: Boolean = true,
     val tunEnabled: Boolean = false,
@@ -32,8 +38,28 @@ data class DesktopSettings(
     val minimizeToTray: Boolean = true,
     val trayStyle: TrayStyle = TrayStyle.PANEL,
     val startOnBoot: Boolean = false,
+    val autoRefreshHours: Int = 0,
     val singBoxPath: String? = null,
-)
+    val lastSeenWelcomeVersion: String? = null,
+) {
+    companion object {
+        const val ACCENT_BLUE = "blue"
+        const val ACCENT_CYAN = "cyan"
+        const val ACCENT_SLATE = "slate"
+        const val ACCENT_AMBER = "amber"
+
+        const val LANG_SYSTEM = "system"
+        const val LANG_ZH = "zh"
+        const val LANG_EN = "en"
+
+        val ACCENT_THEMES = listOf(
+            ACCENT_BLUE to "钴蓝",
+            ACCENT_CYAN to "清青",
+            ACCENT_SLATE to "石墨",
+            ACCENT_AMBER to "暖琥珀",
+        )
+    }
+}
 
 @Serializable
 data class DesktopProfileMeta(
@@ -44,6 +70,8 @@ data class DesktopProfileMeta(
     val nodeCount: Int = 0,
     val selections: Map<String, String> = emptyMap(),
     val configVersion: String? = null,
+    val vaultId: String? = null,
+    val quota: SubscriptionQuota? = null,
 )
 
 data class LoadedDesktopProfile(
@@ -57,6 +85,12 @@ data class DesktopProfileState(
     val activeProfile: LoadedDesktopProfile? = null,
 )
 
+// Both the activity inspector and manual editor create Windows basename rules.
+internal fun windowsProcessName(value: String): String? = value.trim().takeIf { name ->
+    name.length in 1..255 && name != "未知进程" && !name.endsWith('.') &&
+        name.none { it < ' ' || it in "<>:\"/\\|?*" }
+}
+
 @Serializable
 data class DesktopPolicyState(
     val global: ProfilePolicy = ProfilePolicy(),
@@ -64,7 +98,45 @@ data class DesktopPolicyState(
     val customGroups: List<CustomGroupDef> = emptyList(),
     val servicePolicies: Map<String, ServicePolicy> = emptyMap(),
     val proxyChains: List<ProxyChainDef> = emptyList(),
-)
+) {
+    internal fun withServiceTarget(id: String, target: String): DesktopPolicyState {
+        val policy = (servicePolicies[id] ?: ServicePolicy(id)).copy(target = target)
+        val services = if (policy == ServicePolicy(id)) servicePolicies - id else servicePolicies + (id to policy)
+        return copy(servicePolicies = services)
+    }
+
+    // Mirror Android's deletion semantics for references that can arrive via cloud sync.
+    internal fun withoutGroup(id: String): DesktopPolicyState {
+        if (customGroups.none { it.id == id }) return this
+        return copy(
+            customGroups = customGroups.filterNot { it.id == id }.mapIndexed { index, group ->
+                group.copy(order = index, nestedGroupIds = group.nestedGroupIds.filterNot { it == id },
+                    selectedMemberTag = group.selectedMemberTag?.takeUnless { it == id })
+            },
+            proxyChains = proxyChains.map { chain ->
+                val depends = listOf(chain.front, chain.exit).any { it.kind == ChainHopKind.CUSTOM_GROUP && it.groupId == id }
+                if (depends) chain.copy(enabled = false) else chain
+            },
+            servicePolicies = clearTarget(id, PolicyTargets.group(id)),
+        )
+    }
+
+    internal fun withoutChain(id: String): DesktopPolicyState {
+        if (proxyChains.none { it.id == id }) return this
+        return copy(
+            proxyChains = proxyChains.filterNot { it.id == id }.mapIndexed { index, chain -> chain.copy(order = index) },
+            customGroups = customGroups.map { group ->
+                group.copy(chainIds = group.chainIds.filterNot { it == id },
+                    selectedMemberTag = group.selectedMemberTag?.takeUnless { it == id })
+            },
+            servicePolicies = clearTarget(id, PolicyTargets.chain(id)),
+        )
+    }
+
+    private fun clearTarget(id: String, target: String) = servicePolicies.mapValues { (_, policy) ->
+        if (policy.target == target || policy.target == id) policy.copy(target = SERVICE_FOLLOW) else policy
+    }
+}
 
 @Serializable
 data class DesktopDeviceSession(
@@ -147,6 +219,22 @@ data class EgressInfo(
     val org: String = "",
 )
 
+data class DnsLogEntry(
+    val id: Long,
+    val timeMs: Long,
+    val domain: String,
+    val recordType: String = "A",
+    val answer: String = "",
+    val upstream: String = "",
+)
+
+data class TrafficRankEntry(
+    val name: String,
+    val bytes: Long,
+    val connections: Int,
+    val processPath: String = "",
+)
+
 data class DesktopRuntimeState(
     val phase: EnginePhase = EnginePhase.STOPPED,
     val startedAtMs: Long = 0L,
@@ -163,6 +251,9 @@ data class DesktopRuntimeState(
     val coreMemoryBytes: Long = 0L,
     val connections: List<LiveConnection> = emptyList(),
     val recentHistory: List<LiveConnection> = emptyList(),
+    val dnsLogs: List<DnsLogEntry> = emptyList(),
+    val processRanking: List<TrafficRankEntry> = emptyList(),
+    val hostRanking: List<TrafficRankEntry> = emptyList(),
     val nodeDelays: Map<String, Int> = emptyMap(), // -1 = timeout/error
     val testingNodes: Boolean = false,
     val testProgress: Float = 0f,

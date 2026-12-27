@@ -60,6 +60,7 @@ import com.wisp.core.compile.LocalNetworkOptions
 import com.wisp.app.ui.WispSegment
 import com.wisp.app.ui.IconTool
 import com.wisp.app.ui.InsetDivider
+import com.wisp.app.ui.LocalAppStrings
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.Panel
 import com.wisp.app.ui.PrimaryButton
@@ -171,7 +172,8 @@ fun SettingsScreen(
         return
     }
     val c = LocalWispColors.current
-    WispPage(title = "设置", onBack = onBack) {
+    val s = LocalAppStrings.current
+    WispPage(title = s.settingsTitle, onBack = onBack) {
         if (accountAvailable) {
             com.wisp.app.feature.account.AccountSettingsCard(
                 accountState = accountState,
@@ -182,13 +184,13 @@ fun SettingsScreen(
 
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
             WispRow(
-                title = "网络与控制",
+                title = s.networkControl,
                 leading = { RowSymbol(WispIcons.Shield, tint = c.mid) },
                 onClick = { showNetworkControl = true },
             )
             InsetDivider(start = 52.dp)
             WispRow(
-                title = "网络与运行",
+                title = s.networkRuntime,
                 leading = { RowSymbol(WispIcons.Layers, tint = c.mid) },
                 onClick = { showRuntime = true },
             )
@@ -200,7 +202,7 @@ fun SettingsScreen(
                 else -> "${sceneState.scenes.count { it.enabled }} 个场景"
             }
             WispRow(
-                title = "网络场景",
+                title = s.networkScenes,
                 value = sceneValue,
                 leading = { RowSymbol(WispIcons.Wifi, tint = c.mid) },
                 onClick = { showNetworkScenes = true },
@@ -209,7 +211,7 @@ fun SettingsScreen(
 
         Panel(padding = PaddingValues(0.dp)) {
             WispRow(
-                title = "外观与布局",
+                title = s.appearanceAndLayout,
                 leading = { RowSymbol(if (c.dark) WispIcons.Moon else WispIcons.Sun, tint = c.mid) },
                 onClick = {
                     sheets.open(SheetSpec("settings-appearance") { ctl ->
@@ -218,14 +220,64 @@ fun SettingsScreen(
                 },
             )
             InsetDivider(start = 52.dp)
+            WispRow(
+                title = s.languageLabel,
+                value = s.languageValueLabel(settings.language),
+                leading = { RowSymbol(WispIcons.Globe, tint = c.mid) },
+                onClick = {
+                    sheets.open(SheetSpec("settings-language") { ctl ->
+                        LanguageSheet(graph = graph, settings = settings, controller = ctl)
+                    })
+                },
+            )
+            InsetDivider(start = 52.dp)
             val updateState by graph.updateCoordinator.state.collectAsStateWithLifecycle()
             val availVer = updateState.availableRelease?.versionName
             WispRow(
-                title = "关于",
-                value = if (availVer != null) "有新版本 v$availVer" else BuildConfig.VERSION_NAME,
+                title = s.aboutTitle,
+                value = if (availVer != null) "${s.newVersionPrefix}$availVer" else BuildConfig.VERSION_NAME,
                 valueColor = if (availVer != null) c.accent else c.mid,
                 leading = { RowSymbol(WispIcons.Info, tint = c.mid) },
                 onClick = { showAbout = true },
+            )
+        }
+    }
+}
+
+@Composable
+private fun LanguageSheet(
+    graph: com.wisp.app.AppGraph,
+    settings: AppSettings,
+    controller: SheetController,
+) {
+    val s = LocalAppStrings.current
+    val liveSettings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = settings)
+    val options = listOf(
+        AppSettings.LANG_SYSTEM to s.languageSystem,
+        AppSettings.LANG_ZH to s.languageZh,
+        AppSettings.LANG_EN to s.languageEn,
+    )
+    SheetHeader(title = s.languageLabel, controller = controller)
+    SheetPanel {
+        options.forEachIndexed { idx, (code, label) ->
+            if (idx > 0) InsetDivider(16.dp)
+            SheetRow(
+                title = label,
+                checked = liveSettings.language == code,
+                onClick = {
+                    if (liveSettings.language != code) {
+                        // Closing the sheet disposes its scope immediately when animations are off.
+                        graph.scope.launch {
+                            try {
+                                graph.settingsStore.setLanguage(code)
+                            } catch (_: java.io.IOException) {
+                                val message = if (s.isEnglish) "Could not save language" else "未能保存语言设置"
+                                Toast.makeText(graph.app, message, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                    controller.close()
+                },
             )
         }
     }

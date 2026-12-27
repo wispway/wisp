@@ -1,0 +1,652 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light" data-motion="off">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Wisp — 轻盈克制的多端网络引擎</title>
+  <meta name="description" content="Wisp：轻盈克制的多端网络引擎，以原生手感跨越 Windows 与 Android。" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Ultra-Clean Minimal Header (Zero Nested Pills!) -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand-link" href="#hero" aria-label="Wisp">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 64 64" fill="none">
+            <rect x="4" y="4" width="56" height="56" rx="16" fill="url(#wispMarkGrad)"/>
+            <path d="M16 21L23.5 43L32 26.5L40.5 43L48 21" stroke="#fff" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>
+            <defs>
+              <linearGradient id="wispMarkGrad" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+                <stop stop-color="var(--accent-top)"/>
+                <stop offset="1" stop-color="var(--accent-bot)"/>
+              </linearGradient>
+            </defs>
+          </svg>
+        </span>
+        <strong>Wisp</strong>
+      </a>
+
+      <div class="top-actions">
+        <!-- Crisp Languages (文A) Checkmark Popover Dropdown -->
+        <div class="lang-menu-wrap" id="langMenuWrap">
+          <button type="button" class="nav-icon-btn" id="langMenuBtn" aria-controls="langDropdown" aria-haspopup="menu" aria-expanded="false" aria-label="Language" title="语言 / Language">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="m5 8 6 6"/>
+              <path d="m4 14 6-6 2-3"/>
+              <path d="M2 5h12"/>
+              <path d="M7 2h1"/>
+              <path d="m22 22-5-10-5 10"/>
+              <path d="M14 18h6"/>
+            </svg>
+          </button>
+          <div class="lang-dropdown" id="langDropdown" role="menu">
+            <button type="button" class="lang-opt" data-lang="system" role="menuitem">
+              <span data-i18n="lang.system">跟随系统</span>
+              <svg class="opt-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+            </button>
+            <button type="button" class="lang-opt" data-lang="zh" role="menuitem">
+              <span>简体中文</span>
+              <svg class="opt-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+            </button>
+            <button type="button" class="lang-opt" data-lang="en" role="menuitem">
+              <span>English</span>
+              <svg class="opt-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <span class="top-sep" aria-hidden="true"></span>
+
+        <!-- Smooth Rotating Sun/Moon + View-Transition Ripple Theme Toggle -->
+        <button type="button" class="nav-icon-btn theme-btn" id="themeToggle" aria-label="Toggle theme" title="深色 / 浅色">
+          <svg class="theme-glyph sun-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4"/>
+            <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/>
+          </svg>
+          <svg class="theme-glyph moon-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="pageContent">
+    <!-- 1. HERO: Left Editorial Copy + Right Laptop Display & Overlapping Dark Phone Stage -->
+    <section class="band band-hero" id="hero">
+      <div class="hero-ambient" aria-hidden="true"></div>
+      <div class="container hero-split">
+        <div class="hero-left">
+          <h1 class="hero-title reveal" style="--d:30ms">
+            <span data-i18n="hero.titleLine1">轻盈克制的多端</span>
+            <span class="title-accent" data-i18n="hero.titleLine2">网络引擎</span>
+          </h1>
+          <div class="hero-actions reveal" style="--d:140ms">
+            <a class="cta-main" id="heroPrimaryCta" href="#download">
+              <span id="heroCtaLabel" data-i18n="hero.ctaWindows">下载 Windows 版</span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M5 12h14m-6-6 6 6-6 6"/>
+              </svg>
+            </a>
+          </div>
+        </div>
+
+        <!-- Right Hardware Composition: Thin-Bezel Studio Display (No Base, Real OS Status Bar) + Overlapping Dark Phone -->
+        <div class="hero-right reveal" style="--d:160ms">
+          <div class="hardware-stage">
+            <div class="laptop-unit">
+              <div class="laptop-bezel">
+                <div class="laptop-notch" aria-hidden="true"></div>
+                <div class="laptop-wallpaper">
+                  <div class="os-menubar" aria-hidden="true">
+                    <div class="os-menu-left">
+                      <strong>Wisp</strong>
+                      <span data-i18n="os.file">文件</span>
+                      <span data-i18n="os.edit">编辑</span>
+                      <span data-i18n="os.view">视图</span>
+                      <span data-i18n="os.window">窗口</span>
+                    </div>
+                    <div class="os-menu-right">
+                      <svg class="os-ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M2.5 7.5a11 11 0 0 1 15 0"/>
+                        <path d="M5.5 10.7a6.8 6.8 0 0 1 9 0"/>
+                        <circle cx="10" cy="14.6" r="1.2" fill="currentColor" stroke="none"/>
+                      </svg>
+                      <svg class="os-ic os-bat" viewBox="0 0 26 14" fill="none">
+                        <rect x="1" y="2" width="20" height="10" rx="2.6" stroke="currentColor" stroke-width="1.5"/>
+                        <rect x="3.2" y="4.2" width="14.5" height="5.6" rx="1.2" fill="currentColor"/>
+                        <path d="M23 5v4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                      </svg>
+                      <span class="os-time">9:41</span>
+                    </div>
+                  </div>
+                  <div class="desktop-shell">
+                    <aside class="d-sidebar">
+                      <div class="d-brand">
+                        <span class="d-logo">W</span>
+                        <strong>Wisp</strong>
+                      </div>
+                      <div class="d-profile">
+                        <div>
+                          <strong>Main Profile</strong>
+                          <small data-i18n="mock.nodes">28 节点</small>
+                        </div>
+                        <span class="d-plus">+</span>
+                      </div>
+                      <nav class="d-nav" aria-label="Interactive desktop preview nav">
+                        <button type="button" class="d-nav-item active" data-dtab="overview" data-i18n="mock.overview">概览</button>
+                        <button type="button" class="d-nav-item" data-dtab="proxies" data-i18n="mock.proxies">代理</button>
+                        <button type="button" class="d-nav-item" data-dtab="rules" data-i18n="mock.rules">分流</button>
+                        <button type="button" class="d-nav-item" data-dtab="activity" data-i18n="mock.activity">活动</button>
+                      </nav>
+                      <div class="d-account">
+                        <span class="d-avatar">W</span>
+                        <span>Wisp User</span>
+                        <span class="d-gear">⚙</span>
+                      </div>
+                    </aside>
+
+                    <div class="d-canvas">
+                      <div class="d-topbar">
+                        <strong id="desktopPageTitle" data-i18n="mock.overview">概览</strong>
+                        <div class="d-win-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+                      </div>
+
+                      <!-- 1:1 Authentic Wisp Desktop Hero: Left Bloom + Node, Right Stacked 2-Row Speed + Dual Sparkline (NO Cumulative!) -->
+                      <div class="d-hero-card">
+                        <div class="d-hero-left">
+                          <button type="button" class="mini-bloom is-running" id="syncBloomDesktop" aria-pressed="true" title="点击切换运行状态">
+                            <svg class="mini-bloom-svg" viewBox="0 0 100 100" fill="none">
+                              <path class="bloom-shape" fill="url(#deskBloomGrad)"/>
+                              <defs>
+                                <linearGradient id="deskBloomGrad" x1="12" y1="8" x2="88" y2="92" gradientUnits="userSpaceOnUse">
+                                  <stop stop-color="#3da0ff"/><stop offset="1" stop-color="#0047cc"/>
+                                </linearGradient>
+                              </defs>
+                            </svg>
+                            <span class="mini-glyph">
+                              <svg class="g-pause" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4.4" height="14" rx="1.6"/><rect x="13.6" y="5" width="4.4" height="14" rx="1.6"/></svg>
+                              <svg class="g-play" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5-11-6.5z"/></svg>
+                            </span>
+                          </button>
+                          <div>
+                            <span class="d-status"><i class="d-dot" id="deskStatusDot"></i><em id="deskStatusLabel" data-i18n="stage.running">运行中</em></span>
+                            <h3>Tokyo Edge 01</h3>
+                            <div class="d-node-meta"><span>JP</span><span>32 ms</span><span>198.51.100.42</span></div>
+                          </div>
+                        </div>
+
+                        <div class="d-hero-speeds" id="deskRates">
+                          <div class="d-speed-rows">
+                            <div class="d-speed-line">
+                              <span class="dir-lbl down">↓ <em data-i18n="mock.down">下载</em></span>
+                              <span class="val-lbl"><b id="deskDown">2.4</b><small>MB/s</small></span>
+                            </div>
+                            <div class="d-speed-line">
+                              <span class="dir-lbl up">↑ <em data-i18n="mock.up">上传</em></span>
+                              <span class="val-lbl"><b id="deskUp">186</b><small>KB/s</small></span>
+                            </div>
+                          </div>
+                          <svg class="d-dual-wave" viewBox="0 0 180 28" preserveAspectRatio="none" aria-hidden="true">
+                            <path d="M2 24 Q28 22 52 12 T108 15 T146 6 T178 10" fill="none" stroke="#0062ff" stroke-width="2" stroke-linecap="round"/>
+                            <path d="M2 25 Q36 24 68 19 T124 21 T156 14 T178 17" fill="none" stroke="#d97706" stroke-width="1.7" stroke-linecap="round" opacity="0.88"/>
+                          </svg>
+                        </div>
+                      </div>
+
+                      <!-- Controls Row -->
+                      <div class="d-control-row">
+                        <div class="d-mode-seg" id="deskModeSeg">
+                          <span class="d-mode-thumb" id="deskModeThumb"></span>
+                          <button type="button" class="d-mode-btn active" data-mode="0" data-i18n="mock.rule">智能</button>
+                          <button type="button" class="d-mode-btn" data-mode="1" data-i18n="mock.global">全局</button>
+                          <button type="button" class="d-mode-btn" data-mode="2" data-i18n="mock.direct">直连</button>
+                        </div>
+                        <button type="button" class="d-switch-tile is-on" id="deskSysProxy" aria-pressed="true">
+                          <span data-i18n="mock.sysProxy">系统代理</span>
+                          <i class="sw-pill"><b></b></i>
+                        </button>
+                        <button type="button" class="d-switch-tile" id="deskTun" aria-pressed="false">
+                          <span>TUN</span>
+                          <i class="sw-pill"><b></b></i>
+                        </button>
+                      </div>
+
+                      <!-- 3-Column Bento -->
+                      <div class="d-bento">
+                        <div class="d-card">
+                          <small data-i18n="mock.connectivity">连通性测试</small>
+                          <div class="d-probes">
+                            <span>Google <b>42ms</b></span>
+                            <span>GitHub <b>58ms</b></span>
+                            <span>OpenAI <b>64ms</b></span>
+                            <span>YouTube <b>49ms</b></span>
+                          </div>
+                        </div>
+                        <div class="d-card">
+                          <small data-i18n="mock.session">会话用量</small>
+                          <strong>1.42 GB</strong>
+                          <div class="d-rail"><i style="width:68%"></i></div>
+                          <span class="d-quiet" data-i18n="mock.proxyShare">近期代理 68%</span>
+                        </div>
+                        <div class="d-card">
+                          <small data-i18n="mock.quota">当前配置</small>
+                          <strong>34.2 / 100 GB</strong>
+                          <div class="d-rail"><i style="width:34%"></i></div>
+                          <span class="d-quiet" data-i18n="mock.quotaSub">剩余 24 天</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Dark-Mode Android Phone Overlapping Display Bezel Bottom-Right -->
+            <div class="android-frame">
+              <div class="a-screen">
+                <div class="a-statusbar" aria-hidden="true">
+                  <span>9:41</span>
+                  <div class="a-status-icons">
+                    <svg viewBox="0 0 18 14" fill="currentColor">
+                      <rect x="1" y="9" width="2.4" height="4" rx="0.8"/>
+                      <rect x="5" y="6.5" width="2.4" height="6.5" rx="0.8"/>
+                      <rect x="9" y="4" width="2.4" height="9" rx="0.8"/>
+                      <rect x="13" y="1.5" width="2.4" height="11.5" rx="0.8"/>
+                    </svg>
+                    <svg viewBox="0 0 18 14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+                      <path d="M2 5.2a10 10 0 0 1 14 0"/>
+                      <path d="M5 8.2a5.8 5.8 0 0 1 8 0"/>
+                      <circle cx="9" cy="11.5" r="1.1" fill="currentColor" stroke="none"/>
+                    </svg>
+                    <svg class="a-bat" viewBox="0 0 24 12" fill="none">
+                      <rect x="1" y="1.5" width="18.5" height="9" rx="2.4" stroke="currentColor" stroke-width="1.4"/>
+                      <rect x="3" y="3.5" width="13.5" height="5" rx="1" fill="currentColor"/>
+                      <path d="M21.5 4.2v3.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+                    </svg>
+                  </div>
+                </div>
+                <div class="a-top">
+                  <strong>Wisp</strong>
+                  <span class="a-gear">⚙</span>
+                </div>
+
+                <div class="a-hero-card">
+                  <div class="a-hero-meta">
+                    <span class="a-status"><i class="a-dot" id="phoneStatusDot"></i><em id="phoneStatusLabel" data-i18n="stage.running">运行中</em></span>
+                    <h4>Tokyo Edge 01</h4>
+                    <small>JP   32 ms</small>
+                  </div>
+                  <button type="button" class="mini-bloom is-running a-bloom" id="syncBloomPhone" aria-pressed="true" title="点击切换运行状态">
+                    <svg class="mini-bloom-svg" viewBox="0 0 100 100" fill="none">
+                      <path class="bloom-shape" fill="url(#phoneBloomGrad)"/>
+                      <defs>
+                        <linearGradient id="phoneBloomGrad" x1="12" y1="8" x2="88" y2="92" gradientUnits="userSpaceOnUse">
+                          <stop stop-color="#fbbf24"/><stop offset="1" stop-color="#d97706"/>
+                        </linearGradient>
+                      </defs>
+                    </svg>
+                    <span class="mini-glyph">
+                      <svg class="g-pause" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4.4" height="14" rx="1.6"/><rect x="13.6" y="5" width="4.4" height="14" rx="1.6"/></svg>
+                      <svg class="g-play" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5-11-6.5z"/></svg>
+                    </span>
+                  </button>
+                </div>
+
+                <div class="a-speeds" id="phoneRates">
+                  <div class="a-rate-box">
+                    <small data-i18n="mock.down">下载</small>
+                    <strong><b id="phoneDown">2.4</b> MB/s</strong>
+                  </div>
+                  <div class="a-rate-box">
+                    <small data-i18n="mock.up">上传</small>
+                    <strong><b id="phoneUp">186</b> KB/s</strong>
+                  </div>
+                </div>
+
+                <div class="a-mode-seg" id="phoneModeSeg">
+                  <span class="a-mode-thumb" id="phoneModeThumb"></span>
+                  <button type="button" class="a-mode-btn active" data-mode="0" data-i18n="mock.rule">智能</button>
+                  <button type="button" class="a-mode-btn" data-mode="1" data-i18n="mock.global">全局</button>
+                  <button type="button" class="a-mode-btn" data-mode="2" data-i18n="mock.direct">直连</button>
+                </div>
+
+                <div class="a-bento">
+                  <div class="a-tile">
+                    <small data-i18n="mock.connectivity">连通性</small>
+                    <strong>42 ms</strong>
+                  </div>
+                  <div class="a-tile">
+                    <small data-i18n="mock.today">今日用量</small>
+                    <strong>1.28 GB</strong>
+                  </div>
+                </div>
+
+                <div class="a-dock">
+                  <span class="active" data-i18n="mock.overview">概览</span>
+                  <span data-i18n="mock.proxies">代理</span>
+                  <span data-i18n="mock.rules">分流</span>
+                  <span data-i18n="mock.activity">活动</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Edge-to-Edge Monumental Wordmark -->
+      <div class="giant-wordmark" id="giantWordmark" aria-hidden="true">Wisp</div>
+
+      <div class="fluid-divider to-accent" aria-hidden="true">
+        <svg viewBox="0 0 1440 88" preserveAspectRatio="none">
+          <path d="M0,38 C320,96 920,-10 1440,52 L1440,88 L0,88 Z"/>
+        </svg>
+      </div>
+    </section>
+
+    <!-- 2. CORE BAND: Pure Architectural Typography Breathing Pause (Option A — ZERO Boxes/Diagrams!) -->
+    <section class="band band-accent" id="engine">
+      <div class="container">
+        <div class="accent-header reveal">
+          <h2 class="mega-heading">Core</h2>
+          <p class="accent-lead" data-i18n="engine.lead">
+            规则编译与流量调度统一于同一内核，桌面与移动行为始终如一。
+          </p>
+        </div>
+
+        <div class="core-rule-line reveal" style="--d:80ms" aria-hidden="true"></div>
+
+        <div class="arch-pillars">
+          <article class="arch-item reveal" style="--d:100ms">
+            <span class="arch-num" aria-hidden="true">01</span>
+            <h3 data-i18n="engine.p1.t">确定性编译</h3>
+            <p data-i18n="engine.p1.d">同一份规则在双端编译出完全一致的路由路径，彻底告别跨平台行为偏差。</p>
+          </article>
+          <article class="arch-item reveal" style="--d:180ms">
+            <span class="arch-num" aria-hidden="true">02</span>
+            <h3 data-i18n="engine.p2.t">本地端到端加密</h3>
+            <p data-i18n="engine.p2.d">敏感配置仅在设备本地加密处理，密钥始终由你掌控，从不离开终端。</p>
+          </article>
+          <article class="arch-item reveal" style="--d:260ms">
+            <span class="arch-num" aria-hidden="true">03</span>
+            <h3 data-i18n="engine.p3.t">全链路可观测</h3>
+            <p data-i18n="engine.p3.d">从实时 DNS 解析到应用级流量分布，每一条连接状态皆清晰可见。</p>
+          </article>
+        </div>
+      </div>
+
+      <div class="fluid-divider to-surface" aria-hidden="true">
+        <svg viewBox="0 0 1440 84" preserveAspectRatio="none">
+          <path d="M0,54 C460,-8 1020,94 1440,26 L1440,84 L0,84 Z"/>
+        </svg>
+      </div>
+    </section>
+
+    <!-- 3. SEAMLESS DUAL-TRACK PROTOCOL MARQUEE -->
+    <section class="band band-marquee" id="protocols">
+      <div class="container marquee-head reveal">
+        <h2 class="section-title" data-i18n="proto.title">主流现代协议，原生全覆盖</h2>
+        <p class="section-desc" data-i18n="proto.desc">无需插件拼接，直接导入常见订阅与节点链接，开箱即稳。</p>
+      </div>
+
+      <div class="marquee-wrap reveal" style="--d:100ms" aria-label="Supported protocols">
+        <div class="marquee-track track-left">
+          <div class="marquee-group">
+            <span class="proto-tag is-hi">VLESS REALITY</span>
+            <span class="proto-tag">Hysteria2</span>
+            <span class="proto-tag is-hi">WireGuard</span>
+            <span class="proto-tag">Trojan</span>
+            <span class="proto-tag is-hi">AnyTLS</span>
+            <span class="proto-tag">TUIC</span>
+          </div>
+          <div class="marquee-group" aria-hidden="true">
+            <span class="proto-tag is-hi">VLESS REALITY</span>
+            <span class="proto-tag">Hysteria2</span>
+            <span class="proto-tag is-hi">WireGuard</span>
+            <span class="proto-tag">Trojan</span>
+            <span class="proto-tag is-hi">AnyTLS</span>
+            <span class="proto-tag">TUIC</span>
+          </div>
+        </div>
+
+        <div class="marquee-track track-right">
+          <div class="marquee-group">
+            <span class="proto-tag">VMess</span>
+            <span class="proto-tag is-hi">Clash YAML</span>
+            <span class="proto-tag">Shadowsocks</span>
+            <span class="proto-tag is-hi">sing-box JSON</span>
+            <span class="proto-tag">SOCKS5</span>
+            <span class="proto-tag">HTTP</span>
+          </div>
+          <div class="marquee-group" aria-hidden="true">
+            <span class="proto-tag">VMess</span>
+            <span class="proto-tag is-hi">Clash YAML</span>
+            <span class="proto-tag">Shadowsocks</span>
+            <span class="proto-tag is-hi">sing-box JSON</span>
+            <span class="proto-tag">SOCKS5</span>
+            <span class="proto-tag">HTTP</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. INTERACTIVE 3D GLASS CAPABILITY DECK -->
+    <section class="band band-deck" id="capabilities">
+      <div class="container">
+        <div class="deck-head reveal">
+          <h2 class="section-title" data-i18n="deck.title">用它能做什么</h2>
+        </div>
+
+        <div class="deck-grid">
+          <div class="deck-list reveal" style="--d:90ms" role="tablist">
+            <button type="button" class="deck-item active" data-card="0">
+              <span class="deck-num">01</span>
+              <div>
+                <strong data-i18n="deck.i1.t">按进程与域名一键精准分流</strong>
+                <p data-i18n="deck.i1.d">在活动视图中直观识别真实应用，点击即可为单个进程或域名指定直连或代理出口。</p>
+              </div>
+            </button>
+            <button type="button" class="deck-item" data-card="1">
+              <span class="deck-num">02</span>
+              <div>
+                <strong data-i18n="deck.i2.t">零知识端到端加密配置库</strong>
+                <p data-i18n="deck.i2.d">订阅与节点信息在本地完成加密后再同步，口令不落盘，确保隐私只属于你。</p>
+              </div>
+            </button>
+            <button type="button" class="deck-item" data-card="2">
+              <span class="deck-num">03</span>
+              <div>
+                <strong data-i18n="deck.i3.t">DNS 实时观测与应用流量排行</strong>
+                <p data-i18n="deck.i3.d">内置实时解析记录与按应用汇总的流量分布，异常连接与高占用进程一眼定位。</p>
+              </div>
+            </button>
+            <button type="button" class="deck-item" data-card="3">
+              <span class="deck-num">04</span>
+              <div>
+                <strong data-i18n="deck.i4.t">为桌面效率准备的顺手工具</strong>
+                <p data-i18n="deck.i4.d">一键复制终端代理命令、查看订阅剩余额度、一键提权开启 TUN 虚拟网卡。</p>
+              </div>
+            </button>
+            <button type="button" class="deck-item" data-card="4">
+              <span class="deck-num">05</span>
+              <div>
+                <strong data-i18n="deck.i5.t">多语言原生自适应</strong>
+                <p data-i18n="deck.i5.d">自动匹配系统语言，亦可在设置内随时切换简体中文与 English，无需重启。</p>
+              </div>
+            </button>
+          </div>
+
+          <div class="deck-stage reveal" style="--d:170ms">
+            <div class="stack-card active" data-stack="0">
+              <div class="stack-inner">
+                <div class="stack-bar"><span data-i18n="deck.c1.head">实时进程分流</span><em>Rule Engine</em></div>
+                <div class="conn-demo">
+                  <div class="conn-row"><strong>Code.exe</strong><span>api.github.com</span><b class="tag-proxy">Tokyo 01</b></div>
+                  <div class="conn-row"><strong>chrome.exe</strong><span>openai.com</span><b class="tag-proxy">Tokyo 01</b></div>
+                  <div class="conn-row"><strong>WeChat.exe</strong><span>weixin.qq.com</span><b class="tag-direct">Direct</b></div>
+                </div>
+                <div class="stack-actions">
+                  <span class="pill-act" data-i18n="deck.actProcDirect">进程直连</span>
+                  <span class="pill-act primary" data-i18n="deck.actProcProxy">进程代理</span>
+                  <span class="pill-act" data-i18n="deck.actHostProxy">域名代理</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="stack-card" data-stack="1">
+              <div class="stack-inner">
+                <div class="stack-bar"><span data-i18n="deck.c2.head">零知识加密配置库</span><em>AES-256-GCM</em></div>
+                <div class="vault-demo">
+                  <div class="vault-pill">PBKDF2 120,000 rounds</div>
+                  <pre>{
+  "cipher": "AES-256-GCM",
+  "salt": "k9Q2…==",
+  "iv": "xM4p…==",
+  "payload": "encrypted locally"
+}</pre>
+                </div>
+              </div>
+            </div>
+
+            <div class="stack-card" data-stack="2">
+              <div class="stack-inner">
+                <div class="stack-bar"><span data-i18n="deck.c3.head">应用流量排行</span><em>Live</em></div>
+                <div class="rank-demo">
+                  <div class="rank-row"><span>chrome.exe</span><div class="rank-bar"><i style="width:82%"></i></div><b>612 MB</b></div>
+                  <div class="rank-row"><span>Code.exe</span><div class="rank-bar"><i style="width:46%"></i></div><b>284 MB</b></div>
+                  <div class="rank-row"><span>Telegram.exe</span><div class="rank-bar"><i style="width:28%"></i></div><b>138 MB</b></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="stack-card" data-stack="3">
+              <div class="stack-inner">
+                <div class="stack-bar"><span data-i18n="deck.c4.head">终端代理命令</span><em>PowerShell / CMD / Bash</em></div>
+                <div class="vault-demo">
+                  <pre>$env:HTTP_PROXY="http://127.0.0.1:7890"
+$env:HTTPS_PROXY="http://127.0.0.1:7890"
+
+set "HTTP_PROXY=http://127.0.0.1:7890" &amp;&amp; set "HTTPS_PROXY=http://127.0.0.1:7890"</pre>
+                </div>
+              </div>
+            </div>
+
+            <div class="stack-card" data-stack="4">
+              <div class="stack-inner">
+                <div class="stack-bar"><span data-i18n="deck.c5.head">语言偏好</span><em>Auto / 中文 / EN</em></div>
+                <div class="lang-demo">
+                  <div class="lang-row active"><span data-i18n="lang.system">跟随系统</span><b>Auto</b></div>
+                  <div class="lang-row"><span>简体中文</span><b>zh-CN</b></div>
+                  <div class="lang-row"><span>English</span><b>en-US</b></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="fluid-divider to-dark" aria-hidden="true">
+        <svg viewBox="0 0 1440 88" preserveAspectRatio="none">
+          <path d="M0,44 C380,-12 1040,98 1440,36 L1440,88 L0,88 Z"/>
+        </svg>
+      </div>
+    </section>
+
+    <!-- 5. DOWNLOAD BAND & ULTRA-CLEAN FOOTER (GitHub Logo Moved Here, Zero Left Wisp Duplication) -->
+    <section class="band band-download" id="download">
+      <div class="container dl-grid">
+        <div class="dl-left reveal">
+          <h2 class="dl-mega" data-i18n="dl.heading">开始使用 Wisp</h2>
+          <p class="dl-desc" data-i18n="dl.meta">
+            选择适合你设备的版本，即刻开启清晰、稳定的网络体验。
+          </p>
+          <div class="dl-links">
+            <a href="https://github.com/wispway/wisp/releases" target="_blank" rel="noopener" data-i18n="dl.historyReleases">查看历史版本 ›</a>
+          </div>
+        </div>
+
+        <div class="dl-card reveal" style="--d:110ms">
+          <div class="dl-tabs" id="dlTabs" role="tablist">
+            <span class="dl-tab-thumb" id="dlTabThumb"></span>
+            <button type="button" class="dl-tab active" data-os="windows">Windows</button>
+            <button type="button" class="dl-tab" data-os="android">Android</button>
+            <button type="button" class="dl-tab" data-os="server" data-i18n="dl.serverTab">自建部署</button>
+          </div>
+
+          <div class="dl-panels">
+            <div class="dl-panel active" id="panelWindows">
+              <a class="dl-row" id="winMsiLink" href="https://github.com/wispway/wisp/releases/latest" target="_blank" rel="noopener">
+                <div>
+                  <strong data-i18n="dl.winMsiTitle">标准安装版</strong>
+                  <small data-i18n="dl.winMsiSub">Windows 10 / 11 64 位安装程序，推荐日常使用</small>
+                </div>
+                <span class="dl-pill">MSI</span>
+              </a>
+              <a class="dl-row" id="winZipLink" href="https://github.com/wispway/wisp/releases/latest" target="_blank" rel="noopener">
+                <div>
+                  <strong data-i18n="dl.winZipTitle">绿色便携版</strong>
+                  <small data-i18n="dl.winZipSub">Windows 64 位压缩包，解压即可运行</small>
+                </div>
+                <span class="dl-pill ghost">ZIP</span>
+              </a>
+            </div>
+
+            <div class="dl-panel" id="panelAndroid">
+              <a class="dl-row" id="androidApkLink" href="https://github.com/wispway/wisp/releases/latest" target="_blank" rel="noopener">
+                <div>
+                  <strong data-i18n="dl.androidTitle">Android 安装包</strong>
+                  <small data-i18n="dl.androidSub">适用于 Android 8.0 及以上 arm64 设备</small>
+                </div>
+                <span class="dl-pill">APK</span>
+              </a>
+            </div>
+
+            <div class="dl-panel" id="panelServer">
+              <div class="code-box">
+                <div class="code-head">
+                  <span>Docker Compose</span>
+                  <button type="button" class="copy-btn" id="copyDockerBtn" data-i18n="dl.copy">复制</button>
+                </div>
+                <pre id="dockerCmd">git clone https://github.com/wispway/wisp.git
+cd wisp/server &amp;&amp; cp .env.example .env
+# POSTGRES_PASSWORD, WISP_JWT_SECRET (32+), WISP_BOOTSTRAP_ADMIN_*
+${EDITOR:-vi} .env &amp;&amp; docker compose up -d --build</pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <footer class="footer">
+        <div class="container footer-inner">
+          <div class="footer-links">
+            <a class="footer-gh" href="https://github.com/wispway/wisp" target="_blank" rel="noopener">
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M12 2C6.48 2 2 6.58 2 12.26C2 16.8 4.87 20.64 8.84 21.99C9.34 22.08 9.52 21.77 9.52 21.5C9.52 21.26 9.51 20.47 9.51 19.62C6.73 20.24 6.14 18.41 6.14 18.41C5.68 17.22 5.03 16.91 5.03 16.91C4.12 16.28 5.1 16.29 5.1 16.29C6.1 16.36 6.63 17.34 6.63 17.34C7.52 18.9 8.97 18.45 9.54 18.19C9.63 17.53 9.89 17.08 10.17 16.82C7.95 16.56 5.62 15.69 5.62 11.77C5.62 10.65 6.01 9.74 6.65 9.03C6.55 8.77 6.2 7.72 6.75 6.31C6.75 6.31 7.59 6.04 9.5 7.36C10.3 7.13 11.15 7.02 12 7.02C12.85 7.02 13.7 7.13 14.5 7.36C16.41 6.04 17.25 6.31 17.25 6.31C17.8 7.72 17.45 8.77 17.35 9.03C17.99 9.74 18.38 10.65 18.38 11.77C18.38 15.7 16.04 16.56 13.82 16.81C14.18 17.13 14.5 17.75 14.5 18.71C14.5 20.08 14.49 21.18 14.49 21.5C14.49 21.77 14.67 22.09 15.18 21.99C19.14 20.64 22 16.8 22 12.26C22 6.58 17.52 2 12 2Z"/>
+              </svg>
+              <span>GitHub</span>
+            </a>
+            <a href="https://github.com/wispway/wisp/issues" target="_blank" rel="noopener" data-i18n="footer.issues">反馈问题</a>
+          </div>
+        </div>
+        <div class="footer-wordmark" aria-hidden="true">Wisp</div>
+      </footer>
+    </section>
+  </main>
+
+  <!-- Floating Bottom Scroll Ruler -->
+  <nav class="scroll-ruler" aria-label="Section progress">
+    <div class="ruler-track">
+      <a href="#hero" class="ruler-item active" data-target="hero"><span class="tick"></span><em data-i18n="nav.hero">概览</em></a>
+      <a href="#engine" class="ruler-item" data-target="engine"><span class="tick"></span><em data-i18n="nav.engine">核心</em></a>
+      <a href="#protocols" class="ruler-item" data-target="protocols"><span class="tick"></span><em data-i18n="nav.protocols">协议</em></a>
+      <a href="#capabilities" class="ruler-item" data-target="capabilities"><span class="tick"></span><em data-i18n="nav.capabilities">能力</em></a>
+      <a href="#download" class="ruler-item" data-target="download"><span class="tick"></span><em data-i18n="nav.download">下载</em></a>
+    </div>
+  </nav>
+
+  <script src="app.js"></script>
+</body>
+</html>

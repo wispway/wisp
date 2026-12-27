@@ -70,12 +70,18 @@ data class AppSettings(
     val hiddenServiceIds: Set<String> = emptySet(),
     /** v2.2.1: customizable routing service category display order. */
     val serviceCategoryOrder: List<String> = emptyList(),
+    /** v2.5.0: interface language preference (system / zh / en) & once-per-version welcome watermark. */
+    val language: String = LANG_SYSTEM,
+    val lastSeenWelcomeVersion: String? = null,
 ) {
     companion object {
         const val MODE_RULE = "rule"
         const val MODE_GLOBAL = "global"
         const val MODE_DIRECT = "direct"
         const val DEFAULT_MIXED_PORT = 7890
+        const val LANG_SYSTEM = "system"
+        const val LANG_ZH = "zh"
+        const val LANG_EN = "en"
         const val ACCENT_BLUE = "blue"
         const val ACCENT_CYAN = "cyan"
         const val ACCENT_SLATE = "slate"
@@ -187,6 +193,8 @@ class SettingsStore(context: Context) : SettingsPort {
         val hiddenServiceCategories = stringSetPreferencesKey("hidden_service_categories")
         val hiddenServiceIds = stringSetPreferencesKey("hidden_service_ids")
         val serviceCategoryOrder = stringPreferencesKey("service_category_order")
+        val language = stringPreferencesKey("app_language")
+        val lastSeenWelcomeVersion = stringPreferencesKey("last_seen_welcome_version")
     }
 
     private fun validSchemeOrNull(value: String?): String? =
@@ -253,6 +261,12 @@ class SettingsStore(context: Context) : SettingsPort {
             serviceCategoryOrder = runCatching {
                 json.decodeFromString<List<String>>(p[Keys.serviceCategoryOrder] ?: "[]")
             }.getOrDefault(emptyList()).filter { it.isNotBlank() }.distinct(),
+            language = when (p[Keys.language]?.lowercase()) {
+                AppSettings.LANG_ZH -> AppSettings.LANG_ZH
+                AppSettings.LANG_EN -> AppSettings.LANG_EN
+                else -> AppSettings.LANG_SYSTEM
+            },
+            lastSeenWelcomeVersion = p[Keys.lastSeenWelcomeVersion]?.takeIf { it.isNotBlank() },
         )
     }
 
@@ -405,6 +419,21 @@ class SettingsStore(context: Context) : SettingsPort {
 
     suspend fun setDarkTheme(dark: Boolean?) = appContext.wispDataStore.edit {
         if (dark == null) it.remove(Keys.darkTheme) else it[Keys.darkTheme] = if (dark) 1 else 0
+    }
+
+    suspend fun setLanguage(language: String) = appContext.wispDataStore.edit {
+        val clean = when (language.lowercase()) {
+            AppSettings.LANG_ZH -> AppSettings.LANG_ZH
+            AppSettings.LANG_EN -> AppSettings.LANG_EN
+            else -> AppSettings.LANG_SYSTEM
+        }
+        it[Keys.language] = clean
+    }
+
+    suspend fun setLastSeenWelcomeVersion(version: String) = appContext.wispDataStore.edit {
+        val clean = version.trim()
+        if (clean.isEmpty()) it.remove(Keys.lastSeenWelcomeVersion)
+        else it[Keys.lastSeenWelcomeVersion] = clean
     }
 
     suspend fun setStartNotice(text: String?) = appContext.wispDataStore.edit {

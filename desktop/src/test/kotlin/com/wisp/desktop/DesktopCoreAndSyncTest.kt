@@ -7,6 +7,12 @@ import com.wisp.core.model.Targets
 import com.wisp.core.model.WispConfig
 import com.wisp.core.model.WispJson
 import com.wisp.core.policy.AdSettings
+import com.wisp.core.policy.ChainHop
+import com.wisp.core.policy.ChainHopKind
+import com.wisp.core.policy.CustomGroupDef
+import com.wisp.core.policy.ProxyChainDef
+import com.wisp.core.policy.ProxyChainResolver
+import com.wisp.core.policy.ServicePolicy
 import com.wisp.core.policy.CustomGroupResolution
 import com.wisp.core.policy.PersonalRule
 import com.wisp.core.policy.ProxyChainResolution
@@ -20,14 +26,18 @@ import com.wisp.desktop.cloud.DesktopCloudService
 import com.wisp.desktop.data.DesktopAccountSession
 import com.wisp.desktop.data.DesktopAccountStore
 import com.wisp.desktop.data.DesktopPaths
+import com.wisp.desktop.data.DesktopPolicyState
+import com.wisp.desktop.data.DesktopProfileMeta
 import com.wisp.desktop.data.DesktopPolicyStore
 import com.wisp.desktop.data.DesktopProfileStore
 import com.wisp.desktop.runtime.ClashApiClient
 import com.wisp.desktop.runtime.sessionOutboundResolver
 import com.wisp.desktop.ui.dialogs.importBatch
 import com.wisp.desktop.ui.dialogs.parseBatchSubscriptions
+import com.wisp.desktop.ui.screens.chainHop
 import com.wisp.desktop.ui.screens.matchesQuery
 import com.wisp.desktop.ui.theme.DesktopFormat
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.Serializable
 import org.junit.Assert.assertEquals
@@ -426,6 +436,152 @@ class DesktopCoreAndSyncTest {
             assertNull(svc.fetchAuthConfig())
             val invalid = svc.register("test@example.com", "汉".repeat(43))
             assertEquals("密码长度需为 8 至 128 字节", (invalid as DesktopCloudResult.Error).message)
+        } finally {
+            server.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun desktopChainFollowsUniqueRenameButNotReusedNodeId() {
+        val profile = DesktopProfileMeta("p_1", "source")
+        val original = Node("node", "name", server = "example.org")
+        val ref = checkNotNull(chainHop(profile, original).node)
+        val renamed = original.copy(id = "different", name = "renamed")
+        val replacement = original.copy(server = "other.example.org")
+        fun resolve(vararg nodes: Node) = ProxyChainResolver.resolveNodeRef(ref, mapOf(profile.id to WispConfig(nodes = nodes.toList())))
+        assertEquals(renamed, resolve(replacement, renamed))
+        assertNull(resolve(replacement))
+        assertNull(resolve(renamed, renamed.copy(id = "ambiguous")))
+    }
+
+    @Test fun desktopRuleEditsPreserveSyncedServiceOptionsAndCleanDependentTargets() {
+        val group = CustomGroupDef("cg_g", "g")
+        val chain = ProxyChainDef("pc_c", "c", ChainHop(ChainHopKind.CUSTOM_GROUP, groupId = group.id), ChainHop())
+        val other = CustomGroupDef("cg_other", "other", order = 1, nestedGroupIds = listOf(group.id),
+            chainIds = listOf(chain.id), selectedMemberTag = chain.id)
+        val service = ServicePolicy("s", group.policyTarget, customAddDomains = listOf("example.org"), pinnedOnHome = true)
+        val state = DesktopPolicyState(customGroups = listOf(group, other), proxyChains = listOf(chain), servicePolicies = mapOf("s" to service))
+        val deleted = state.withoutGroup(group.id)
+        assertFalse(deleted.proxyChains.single().enabled)
+        assertTrue(deleted.customGroups.single().nestedGroupIds.isEmpty())
+        assertEquals(0, deleted.customGroups.single().order)
+        assertFalse(deleted.servicePolicies.getValue("s").isActive)
+        val updated = deleted.withServiceTarget("s", chain.policyTarget)
+        assertEquals(service.copy(target = chain.policyTarget), updated.servicePolicies["s"])
+        val cleared = updated.withoutChain(chain.id)
+        assertNull(cleared.customGroups.single().selectedMemberTag)
+        assertTrue(cleared.customGroups.single().chainIds.isEmpty())
+        assertEquals(deleted.servicePolicies, cleared.servicePolicies)
+    }
+
+    @Test fun concurrentVaultRestoreKeepsIdsAcrossRestartAndDoesNotMergeSameNamedManuals() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-restore").toFile()
+        try {
+            val paths = DesktopPaths(dir)
+            val store = DesktopProfileStore(paths).apply { initialize() }
+            val entry = com.wisp.core.sync.VaultProfileEntry(
+                id = "p_123456abcdef", name = "same", updatedAtMs = 500,
+                rawContent = "socks://dXNlcjpwYXNz@198.51.100.22:1080#RemoteBox",
+            )
+            val entries = listOf(entry, entry.copy(id = "legacy"))
+            val jobs = List(3) { async { store.importVaultEntries(entries) } }
+            assertEquals(2, jobs.sumOf { it.await() })
+            val reopened = DesktopProfileStore(paths).apply { initialize() }
+            assertEquals(entry.id, reopened.current().activeProfileId)
+            val exported = reopened.exportVaultPayload()
+            assertEquals(entries.map { it.id }, exported.profiles.map { it.id })
+            assertEquals(500L, exported.updatedAtMs)
+            assertEquals(0, reopened.importVaultEntries(exported.profiles))
+            assertEquals(2, reopened.current().profiles.size)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun syncNowWithVaultPassphraseDecryptsMergesImportsAndRejectsWrongPassphrase() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-vault-sync").toFile()
+        val accountId = "usr_vault"
+        val pass = "WispMasterKey#2026"
+        val remoteVaultPayload = com.wisp.core.sync.VaultPayload(
+            updatedAtMs = 2000L,
+            profiles = listOf(
+                com.wisp.core.sync.VaultProfileEntry(
+                    id = "and_manual_1",
+                    name = "手机导入自建节点",
+                    rawContent = "socks://dXNlcjpwYXNz@198.51.100.22:1080#RemoteBox",
+                    updatedAtMs = 2000L,
+                ),
+            ),
+        )
+        val remoteVaultBlob = com.wisp.core.sync.CloudVaultCrypto.encrypt(
+            plaintext = WispJson.compact.encodeToString(com.wisp.core.sync.VaultPayload.serializer(), remoteVaultPayload),
+            passphrase = pass,
+            accountId = accountId,
+            iterations = 20_000,
+        )
+        val uploadedVaults = CopyOnWriteArrayList<com.wisp.core.sync.EncryptedVaultBlob>()
+        val server = LoopbackServer { method, path, _, body ->
+            when {
+                method == "GET" && path == "/v1/sync/state" -> {
+                    val vJson = WispJson.compact.encodeToString(com.wisp.core.sync.EncryptedVaultBlob.serializer(), remoteVaultBlob)
+                    200 to """{"payload":{"schemaVersion":2,"revision":2,"updatedAtMs":2000},"vault":$vJson}"""
+                }
+                method == "PUT" && path == "/v1/sync/state" -> {
+                    val root = kotlinx.serialization.json.Json.parseToJsonElement(body) as kotlinx.serialization.json.JsonObject
+                    root["vault"]?.let { vEl ->
+                        uploadedVaults += WispJson.json.decodeFromJsonElement(com.wisp.core.sync.EncryptedVaultBlob.serializer(), vEl)
+                    }
+                    200 to """{"revision":3,"updatedAtMs":3000}"""
+                }
+                else -> 404 to "{}"
+            }
+        }
+        try {
+            val paths = DesktopPaths(dir)
+            val acc = DesktopAccountStore(paths).apply { initialize() }
+            val pol = DesktopPolicyStore(paths).apply { initialize() }
+            val prof = DesktopProfileStore(paths).apply { initialize() }
+            assertTrue(acc.setCustomServerUrl(server.baseUrl))
+            assertTrue(acc.saveSession(DesktopAccountSession(accountId = accountId, serverUrl = server.baseUrl, username = "alice", vaultEnabled = true), "tok_ok", "ref_ok"))
+            prof.importFromText("socks://dXNlcjpwYXNz@198.51.100.10:1080#WinNode", "桌面节点").getOrThrow()
+
+            val svc = DesktopCloudService(
+                accountStore = acc,
+                policyStore = pol,
+                vaultExportProvider = { prof.exportVaultPayload() },
+                vaultImportHandler = { entries -> prof.importVaultEntries(entries) },
+            )
+            val stale = acc.current().copy(sessionEpoch = -1)
+            assertTrue(svc.syncNow(pass, stale) is DesktopCloudResult.Error)
+            assertTrue(acc.updateVaultEnabled(false))
+            assertTrue(svc.syncNow(pass) is DesktopCloudResult.Error)
+            assertTrue(acc.updateVaultEnabled(true))
+            val broken = DesktopCloudService(acc, pol, vaultExportProvider = { error("read failure") })
+            assertTrue(broken.syncNow(pass) is DesktopCloudResult.Error)
+            // Wrong passphrase must abort without pushing/clobbering the server vault!
+            val bad = svc.syncNow(vaultPassphrase = "wrong-pass")
+            assertTrue(bad is DesktopCloudResult.Error)
+            assertEquals(0, uploadedVaults.size)
+
+            // Correct passphrase decrypts, merges, uploads fresh ciphertext, and imports remote profile locally
+            val ok = svc.syncNow(vaultPassphrase = pass)
+            assertTrue("Expected success, got $ok", ok is DesktopCloudResult.Success)
+            val outcome = (ok as DesktopCloudResult.Success).data
+            assertTrue(outcome.vaultSynced)
+            assertEquals(1, outcome.vaultProfilesImported)
+            assertEquals(1, uploadedVaults.size)
+            assertTrue(prof.current().profiles.any { it.name == "手机导入自建节点" })
+            assertTrue(prof.current().profiles.any { it.name == "桌面节点" })
+            val interrupted = DesktopCloudService(acc, pol, vaultImportHandler = {
+                assertEquals(com.wisp.desktop.data.DesktopSyncStatus.SYNCING, acc.current().syncStatus)
+                acc.signOut()
+                kotlinx.coroutines.awaitCancellation()
+            })
+            kotlinx.coroutines.withTimeout(5000) {
+                assertTrue(interrupted.syncNow(pass) is DesktopCloudResult.Error)
+            }
+            assertFalse(acc.current().isSignedIn)
         } finally {
             server.close()
             dir.deleteRecursively()

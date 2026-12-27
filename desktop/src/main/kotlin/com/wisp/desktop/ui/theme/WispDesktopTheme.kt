@@ -20,6 +20,7 @@ import androidx.compose.ui.text.platform.Font
 import androidx.compose.ui.unit.sp
 import com.wisp.core.compile.Compiler
 import com.wisp.core.policy.BundledServiceCatalog
+import com.wisp.desktop.data.DesktopSettings
 import java.io.File
 import java.util.Locale
 
@@ -78,101 +79,204 @@ data class WispDesktopColors(
     val modalScrim: Color,
 )
 
-val LightDesktopColors = WispDesktopColors(
-    dark = false,
-    shell = Color(0xFFE8EDF5),
-    shellBorder = Color(0xCCFFFFFF),
-    canvas = Color(0xFFF2F4F8),
-    canvasBorder = Color(0x120F172A),
-    surface = Color(0xFFFFFFFF),
-    surfaceHover = Color(0xFFF8FAFE),
-    surfaceSubtle = Color(0xFFF4F6FA),
-    surfaceBorder = Color(0x100F172A),
-    glassSpecularTop = Color(0xD9FFFFFF),
-    glassSpecularBot = Color(0x0E0F172A),
-    glassLens = Color(0x99FFFFFF),
-    glassTileBg = Color(0xE8FFFFFF),
-    heroRunningStart = Color(0xFFE4EFFE),
-    heroRunningMid = Color(0xFFECF4FF),
-    heroRunningEnd = Color(0xFFF4F8FF),
-    heroIdleStart = Color(0xFFEBEFF7),
-    heroIdleEnd = Color(0xFFF2F5FA),
-    heroRightBg = Color(0xFFFFFFFF),
-    heroWaveSeam = Color(0x280066FF),
-    heroBorder = Color(0x220066FF),
-    segTrack = Color(0xFFE9EEF5),
-    segThumb = Color(0xFFFFFFFF),
-    navActive = Color(0xFFFFFFFF),
-    accountBg = Color(0xFFFFFFFF),
-    profilePickBg = Color(0xD4FFFFFF),
-    nodeBg = Color(0xFFFFFFFF),
-    nodeSelStart = Color(0xFFECF4FF),
-    nodeSelEnd = Color(0xFFF7FAFF),
-    nodeSelRing = Color(0x940066FF),
-    rowHover = Color(0x0A0F172A),
-    rowActive = Color(0x130066FF),
-    ink = Color(0xFF111827),
-    mid = Color(0xFF5A6578),
-    quiet = Color(0xFF8B95A7),
-    accent = Color(0xFF0066FF),
-    accentTop = Color(0xFF2B84FF),
-    accentBot = Color(0xFF005EEB),
-    accentSoft = Color(0x180066FF),
-    success = Color(0xFF16A34A),
-    successSoft = Color(0x1E16A34A),
-    amber = Color(0xFFD97706),
-    red = Color(0xFFE11D48),
-    track = Color(0xFFE2E8F0),
-    modalScrim = Color(0x4A0B111E),
+private data class DesktopAccentSpec(
+    val lightAccent: Color,
+    val lightAccentTop: Color,
+    val lightAccentBot: Color,
+    val lightHeroStart: Color,
+    val lightHeroMid: Color,
+    val lightHeroEnd: Color,
+    val lightNodeSelStart: Color,
+    val lightNodeSelEnd: Color,
+    val darkAccent: Color,
+    val darkAccentTop: Color,
+    val darkAccentBot: Color,
+    val darkHeroStart: Color,
+    val darkHeroMid: Color,
+    val darkHeroEnd: Color,
+    val darkNodeSelStart: Color,
+    val darkNodeSelEnd: Color,
 )
 
-val DarkDesktopColors = WispDesktopColors(
-    dark = true,
-    shell = Color(0xFF0A0D14),
-    shellBorder = Color(0x18FFFFFF),
-    canvas = Color(0xFF0E121B),
-    canvasBorder = Color(0x14FFFFFF),
-    surface = Color(0xFF161B27),
-    surfaceHover = Color(0xFF1D2434),
-    surfaceSubtle = Color(0xFF1D2433),
-    surfaceBorder = Color(0x12FFFFFF),
-    glassSpecularTop = Color(0x22FFFFFF),
-    glassSpecularBot = Color(0x06FFFFFF),
-    glassLens = Color(0x14FFFFFF),
-    glassTileBg = Color(0x16FFFFFF),
-    heroRunningStart = Color(0xFF1A2845),
-    heroRunningMid = Color(0xFF152037),
-    heroRunningEnd = Color(0xFF131B2D),
-    heroIdleStart = Color(0xFF1B2231),
-    heroIdleEnd = Color(0xFF171D2B),
-    heroRightBg = Color(0xFF161B27),
-    heroWaveSeam = Color(0x383892FF),
-    heroBorder = Color(0x303892FF),
-    segTrack = Color(0xFF10141E),
-    segThumb = Color(0xFF232C40),
-    navActive = Color(0xFF1C2334),
-    accountBg = Color(0xFF161B27),
-    profilePickBg = Color(0x16FFFFFF),
-    nodeBg = Color(0xFF161B27),
-    nodeSelStart = Color(0xFF182A49),
-    nodeSelEnd = Color(0xFF162136),
-    nodeSelRing = Color(0xA63892FF),
-    rowHover = Color(0x0DFFFFFF),
-    rowActive = Color(0x223892FF),
-    ink = Color(0xFFF3F6FB),
-    mid = Color(0xFF94A0B8),
-    quiet = Color(0xFF647088),
-    accent = Color(0xFF3892FF),
-    accentTop = Color(0xFF4FA2FF),
-    accentBot = Color(0xFF227AF0),
-    accentSoft = Color(0x2E3892FF),
-    success = Color(0xFF34D399),
-    successSoft = Color(0x2834D399),
-    amber = Color(0xFFFBBF24),
-    red = Color(0xFFFB7185),
-    track = Color(0xFF262F42),
-    modalScrim = Color(0x88000000),
-)
+private fun desktopAccentFor(key: String?): DesktopAccentSpec = when (key) {
+    DesktopSettings.ACCENT_CYAN -> DesktopAccentSpec(
+        lightAccent = Color(0xFF0284C7),
+        lightAccentTop = Color(0xFF1EA1E6),
+        lightAccentBot = Color(0xFF0369A1),
+        lightHeroStart = Color(0xFFE0F4FD),
+        lightHeroMid = Color(0xFFEBF7FE),
+        lightHeroEnd = Color(0xFFF3FBFF),
+        lightNodeSelStart = Color(0xFFE5F6FE),
+        lightNodeSelEnd = Color(0xFFF4FBFF),
+        darkAccent = Color(0xFF22D3EE),
+        darkAccentTop = Color(0xFF38E1F9),
+        darkAccentBot = Color(0xFF0891B2),
+        darkHeroStart = Color(0xFF122C3A),
+        darkHeroMid = Color(0xFF112330),
+        darkHeroEnd = Color(0xFF111D28),
+        darkNodeSelStart = Color(0xFF122E3D),
+        darkNodeSelEnd = Color(0xFF132431),
+    )
+    DesktopSettings.ACCENT_SLATE -> DesktopAccentSpec(
+        lightAccent = Color(0xFF1E293B),
+        lightAccentTop = Color(0xFF334155),
+        lightAccentBot = Color(0xFF0F172A),
+        lightHeroStart = Color(0xFFE7ECF3),
+        lightHeroMid = Color(0xFFEEF2F7),
+        lightHeroEnd = Color(0xFFF5F7FA),
+        lightNodeSelStart = Color(0xFFECEFF4),
+        lightNodeSelEnd = Color(0xFFF6F8FB),
+        darkAccent = Color(0xFFCBD5E1),
+        darkAccentTop = Color(0xFFE2E8F0),
+        darkAccentBot = Color(0xFF94A3B8),
+        darkHeroStart = Color(0xFF212836),
+        darkHeroMid = Color(0xFF1B212E),
+        darkHeroEnd = Color(0xFF161C27),
+        darkNodeSelStart = Color(0xFF222A39),
+        darkNodeSelEnd = Color(0xFF1B2230),
+    )
+    DesktopSettings.ACCENT_AMBER -> DesktopAccentSpec(
+        lightAccent = Color(0xFFB45309),
+        lightAccentTop = Color(0xFFD97706),
+        lightAccentBot = Color(0xFF92400E),
+        lightHeroStart = Color(0xFFFDF1DE),
+        lightHeroMid = Color(0xFFFEF6E9),
+        lightHeroEnd = Color(0xFFFFFAF2),
+        lightNodeSelStart = Color(0xFFFEF3E1),
+        lightNodeSelEnd = Color(0xFFFFFBF4),
+        darkAccent = Color(0xFFF59E0B),
+        darkAccentTop = Color(0xFFFBBF24),
+        darkAccentBot = Color(0xFFD97706),
+        darkHeroStart = Color(0xFF2E2213),
+        darkHeroMid = Color(0xFF241C14),
+        darkHeroEnd = Color(0xFF1C1815),
+        darkNodeSelStart = Color(0xFF312414),
+        darkNodeSelEnd = Color(0xFF241D15),
+    )
+    else -> DesktopAccentSpec(
+        lightAccent = Color(0xFF0066FF),
+        lightAccentTop = Color(0xFF2B84FF),
+        lightAccentBot = Color(0xFF005EEB),
+        lightHeroStart = Color(0xFFE4EFFE),
+        lightHeroMid = Color(0xFFECF4FF),
+        lightHeroEnd = Color(0xFFF4F8FF),
+        lightNodeSelStart = Color(0xFFECF4FF),
+        lightNodeSelEnd = Color(0xFFF7FAFF),
+        darkAccent = Color(0xFF3892FF),
+        darkAccentTop = Color(0xFF4FA2FF),
+        darkAccentBot = Color(0xFF227AF0),
+        darkHeroStart = Color(0xFF1A2845),
+        darkHeroMid = Color(0xFF152037),
+        darkHeroEnd = Color(0xFF131B2D),
+        darkNodeSelStart = Color(0xFF182A49),
+        darkNodeSelEnd = Color(0xFF162136),
+    )
+}
+
+fun buildLightDesktopColors(accentKey: String? = DesktopSettings.ACCENT_BLUE): WispDesktopColors {
+    val a = desktopAccentFor(accentKey)
+    return WispDesktopColors(
+        dark = false,
+        shell = Color(0xFFE8EDF5),
+        shellBorder = Color(0xCCFFFFFF),
+        canvas = Color(0xFFF2F4F8),
+        canvasBorder = Color(0x120F172A),
+        surface = Color(0xFFFFFFFF),
+        surfaceHover = Color(0xFFF8FAFE),
+        surfaceSubtle = Color(0xFFF4F6FA),
+        surfaceBorder = Color(0x100F172A),
+        glassSpecularTop = Color(0xD9FFFFFF),
+        glassSpecularBot = Color(0x0E0F172A),
+        glassLens = Color(0x99FFFFFF),
+        glassTileBg = Color(0xE8FFFFFF),
+        heroRunningStart = a.lightHeroStart,
+        heroRunningMid = a.lightHeroMid,
+        heroRunningEnd = a.lightHeroEnd,
+        heroIdleStart = Color(0xFFEBEFF7),
+        heroIdleEnd = Color(0xFFF2F5FA),
+        heroRightBg = Color(0xFFFFFFFF),
+        heroWaveSeam = a.lightAccent.copy(alpha = 0.16f),
+        heroBorder = a.lightAccent.copy(alpha = 0.14f),
+        segTrack = Color(0xFFE9EEF5),
+        segThumb = Color(0xFFFFFFFF),
+        navActive = Color(0xFFFFFFFF),
+        accountBg = Color(0xFFFFFFFF),
+        profilePickBg = Color(0xD4FFFFFF),
+        nodeBg = Color(0xFFFFFFFF),
+        nodeSelStart = a.lightNodeSelStart,
+        nodeSelEnd = a.lightNodeSelEnd,
+        nodeSelRing = a.lightAccent.copy(alpha = 0.58f),
+        rowHover = Color(0x0A0F172A),
+        rowActive = a.lightAccent.copy(alpha = 0.08f),
+        ink = Color(0xFF111827),
+        mid = Color(0xFF5A6578),
+        quiet = Color(0xFF8B95A7),
+        accent = a.lightAccent,
+        accentTop = a.lightAccentTop,
+        accentBot = a.lightAccentBot,
+        accentSoft = a.lightAccent.copy(alpha = 0.10f),
+        success = Color(0xFF16A34A),
+        successSoft = Color(0x1E16A34A),
+        amber = Color(0xFFD97706),
+        red = Color(0xFFE11D48),
+        track = Color(0xFFE2E8F0),
+        modalScrim = Color(0x4A0B111E),
+    )
+}
+
+fun buildDarkDesktopColors(accentKey: String? = DesktopSettings.ACCENT_BLUE): WispDesktopColors {
+    val a = desktopAccentFor(accentKey)
+    return WispDesktopColors(
+        dark = true,
+        shell = Color(0xFF0A0D14),
+        shellBorder = Color(0x18FFFFFF),
+        canvas = Color(0xFF0E121B),
+        canvasBorder = Color(0x14FFFFFF),
+        surface = Color(0xFF161B27),
+        surfaceHover = Color(0xFF1D2434),
+        surfaceSubtle = Color(0xFF1D2433),
+        surfaceBorder = Color(0x12FFFFFF),
+        glassSpecularTop = Color(0x22FFFFFF),
+        glassSpecularBot = Color(0x06FFFFFF),
+        glassLens = Color(0x14FFFFFF),
+        glassTileBg = Color(0x16FFFFFF),
+        heroRunningStart = a.darkHeroStart,
+        heroRunningMid = a.darkHeroMid,
+        heroRunningEnd = a.darkHeroEnd,
+        heroIdleStart = Color(0xFF1B2231),
+        heroIdleEnd = Color(0xFF171D2B),
+        heroRightBg = Color(0xFF161B27),
+        heroWaveSeam = a.darkAccent.copy(alpha = 0.22f),
+        heroBorder = a.darkAccent.copy(alpha = 0.20f),
+        segTrack = Color(0xFF10141E),
+        segThumb = Color(0xFF232C40),
+        navActive = Color(0xFF1C2334),
+        accountBg = Color(0xFF161B27),
+        profilePickBg = Color(0x16FFFFFF),
+        nodeBg = Color(0xFF161B27),
+        nodeSelStart = a.darkNodeSelStart,
+        nodeSelEnd = a.darkNodeSelEnd,
+        nodeSelRing = a.darkAccent.copy(alpha = 0.64f),
+        rowHover = Color(0x0DFFFFFF),
+        rowActive = a.darkAccent.copy(alpha = 0.14f),
+        ink = Color(0xFFF3F6FB),
+        mid = Color(0xFF94A0B8),
+        quiet = Color(0xFF647088),
+        accent = a.darkAccent,
+        accentTop = a.darkAccentTop,
+        accentBot = a.darkAccentBot,
+        accentSoft = a.darkAccent.copy(alpha = 0.18f),
+        success = Color(0xFF34D399),
+        successSoft = Color(0x2834D399),
+        amber = Color(0xFFFBBF24),
+        red = Color(0xFFFB7185),
+        track = Color(0xFF262F42),
+        modalScrim = Color(0x88000000),
+    )
+}
+
+val LightDesktopColors = buildLightDesktopColors()
+val DarkDesktopColors = buildDarkDesktopColors()
 
 val LocalDesktopColors = staticCompositionLocalOf { LightDesktopColors }
 
@@ -254,10 +358,11 @@ private fun animColor(target: Color): Color {
 @Composable
 fun WispDesktopTheme(
     darkOverride: Boolean? = null,
+    accentKey: String? = DesktopSettings.ACCENT_BLUE,
     content: @Composable () -> Unit,
 ) {
     val isDark = darkOverride ?: isSystemInDarkTheme()
-    val t = if (isDark) DarkDesktopColors else LightDesktopColors
+    val t = if (isDark) buildDarkDesktopColors(accentKey) else buildLightDesktopColors(accentKey)
     val colors = WispDesktopColors(
         dark = isDark,
         shell = animColor(t.shell),
@@ -451,5 +556,17 @@ object DesktopFormat {
             if (stripped.isNotEmpty()) name = stripped
         }
         return name
+    }
+
+    /** Generates ready-to-paste terminal proxy environment commands for PowerShell, CMD, or Bash/Zsh. */
+    fun terminalProxyCommand(shell: String, port: Int): String {
+        val safePort = port.coerceIn(1024, 65535)
+        val url = "http://127.0.0.1:$safePort"
+        return when (shell.lowercase(Locale.US)) {
+            // CMD includes whitespace before && in an unquoted SET value.
+            "cmd" -> """set "HTTP_PROXY=$url" && set "HTTPS_PROXY=$url""""
+            "bash" -> "export http_proxy=$url https_proxy=$url all_proxy=socks5://127.0.0.1:$safePort"
+            else -> "\$env:HTTP_PROXY=\"$url\"; \$env:HTTPS_PROXY=\"$url\""
+        }
     }
 }

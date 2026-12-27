@@ -1,5 +1,6 @@
 package com.wisp.desktop
 
+import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import com.sun.jna.Native
@@ -14,6 +15,8 @@ import com.wisp.core.model.WispConfig
 import com.wisp.desktop.data.DesktopRuntimeState
 import com.wisp.desktop.data.TrayStyle
 import com.wisp.desktop.runtime.ProfileOperations
+import com.wisp.desktop.runtime.WindowsStartupManager
+import com.wisp.desktop.runtime.DesktopUpdateChecker
 import com.wisp.desktop.ui.TrayAnchor
 import com.wisp.desktop.ui.TrayPopoverWindow
 import com.wisp.desktop.ui.WindowsDwmStyler
@@ -41,6 +44,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.awt.GraphicsEnvironment
 import java.awt.Point
+import java.awt.Toolkit
 import java.awt.Window
 import java.awt.event.WindowEvent
 import java.awt.Insets
@@ -233,24 +237,106 @@ class DesktopShellTest {
         org.junit.Assume.assumeFalse(GraphicsEnvironment.isHeadless())
         SwingUtilities.invokeAndWait {
             val gc = GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice.defaultConfiguration
-            var dismissed = 0
-            val popover = TrayPopoverWindow { dismissed++ }
-            val window = popover.create(TrayAnchor(Point(150, 200), gc), TrayStyle.MENU)
+            val anchor1 = TrayAnchor(Point(150, 200), gc)
+            val anchor2 = TrayAnchor(Point(220, 240), gc)
+            val dismissed = mutableListOf<TrayAnchor>()
+            val popover = TrayPopoverWindow { dismissed += it }
+            val window = popover.create(TrayStyle.MENU)
+            val gained = WindowEvent(window, WindowEvent.WINDOW_GAINED_FOCUS)
             val lost = WindowEvent(window, WindowEvent.WINDOW_LOST_FOCUS)
             try {
                 assertEquals(Window.Type.UTILITY, window.type)
                 assertTrue(window.isUndecorated && !window.isTransparent && !window.isResizable)
                 assertFalse(window.isDisplayable)
-                window.addNotify()
+                // Hidden window ignores focus-loss events before first show.
+                popover.windowLostFocus(lost)
+                assertEquals(0, dismissed.size)
+                window.focusableWindowState = false
+                popover.sync(window, anchor1, TrayStyle.MENU)
+                window.isVisible = true
+                popover.windowGainedFocus(gained)
+                popover.windowLostFocus(lost)
+                assertEquals(listOf(anchor1), dismissed)
+                popover.sync(window, null, TrayStyle.MENU)
+                window.isVisible = false
                 assertTrue(window.isDisplayable)
                 popover.windowLostFocus(lost)
-                assertEquals(1, dismissed)
+                assertEquals(1, dismissed.size)
+
+                // A loss queued by hide cannot dismiss the next opening before it gains focus.
+                popover.sync(window, anchor2, TrayStyle.PANEL)
+                window.isVisible = true
+                popover.windowLostFocus(lost)
+                assertEquals(listOf(anchor1), dismissed)
+                val area = workArea(gc.bounds, Toolkit.getDefaultToolkit().getScreenInsets(gc))
+                assertEquals(trayPopoverBounds(anchor2.point, TrayStyle.PANEL, area), window.bounds)
+                popover.windowGainedFocus(gained)
+                popover.sync(window, anchor2, TrayStyle.MENU)
+                assertEquals(trayPopoverBounds(anchor2.point, TrayStyle.MENU, area), window.bounds)
+                popover.windowLostFocus(lost)
+                popover.windowClosing(WindowEvent(window, WindowEvent.WINDOW_CLOSING))
+                assertEquals(listOf(anchor1, anchor2), dismissed)
             } finally {
                 popover.dispose(window)
             }
             assertFalse(window.isDisplayable)
             popover.windowLostFocus(lost)
-            assertEquals(1, dismissed)
+            assertEquals(2, dismissed.size)
+        }
+    }
+
+    @Test fun trayReappliesLogicalBoundsAfterPeerScaleAdjustment() {
+        org.junit.Assume.assumeFalse(GraphicsEnvironment.isHeadless())
+        val gc = GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice.defaultConfiguration
+        val anchor = TrayAnchor(Point(150, 200), gc)
+        val popover = TrayPopoverWindow {}
+        lateinit var window: ComposeWindow
+        SwingUtilities.invokeAndWait { window = popover.create(TrayStyle.PANEL) }
+        try {
+            SwingUtilities.invokeAndWait {
+                window.addNotify()
+                popover.sync(window, anchor, TrayStyle.PANEL)
+                // Simulate a peer resize and the subsequent AWT monitor notification on a single screen.
+                window.setSize(498, 696)
+                val change = java.beans.PropertyChangeEvent(window, "graphicsConfiguration", null, gc)
+                window.getPropertyChangeListeners(change.propertyName).forEach { it.propertyChange(change) }
+            }
+            SwingUtilities.invokeAndWait {
+                val area = workArea(gc.bounds, Toolkit.getDefaultToolkit().getScreenInsets(gc))
+                assertEquals(trayPopoverBounds(anchor.point, TrayStyle.PANEL, area), window.bounds)
+            }
+        } finally {
+            SwingUtilities.invokeAndWait { popover.dispose(window) }
+        }
+    }
+
+    @Test fun reusedTrayTimesOutEvenWhenComposeShowsItAfterTheUpdateTurn() {
+        org.junit.Assume.assumeFalse(GraphicsEnvironment.isHeadless())
+        val gc = GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice.defaultConfiguration
+        val first = TrayAnchor(Point(150, 200), gc)
+        val next = TrayAnchor(Point(180, 210), gc)
+        val dismissed = java.util.concurrent.LinkedBlockingQueue<TrayAnchor>()
+        val popover = TrayPopoverWindow { dismissed.add(it) }
+        lateinit var window: ComposeWindow
+        SwingUtilities.invokeAndWait {
+            window = popover.create(TrayStyle.MENU)
+            window.focusableWindowState = false // Simulate denied foreground activation.
+        }
+        try {
+            SwingUtilities.invokeAndWait {
+                popover.sync(window, first, TrayStyle.MENU)
+                window.isVisible = true
+            }
+            SwingUtilities.invokeAndWait {
+                window.isVisible = false
+                popover.sync(window, null, TrayStyle.MENU)
+                popover.sync(window, next, TrayStyle.MENU)
+            }
+            // Drain queued update callbacks before the second show. No second WINDOW_OPENED fires.
+            SwingUtilities.invokeAndWait { window.isVisible = true }
+            assertEquals(next, dismissed.poll(5, TimeUnit.SECONDS))
+        } finally {
+            SwingUtilities.invokeAndWait { popover.dispose(window) }
         }
     }
 
@@ -386,5 +472,185 @@ class DesktopShellTest {
         assertEquals("🚀", WindowsAppIconCache.monogramFor("🚀.exe"))
         assertEquals("C", WindowsAppIconCache.monogramFor("chrome.exe"))
         assertEquals("王", WindowsAppIconCache.monogramFor("王者万象棋.exe"))
+    }
+
+    @Test fun proxyGroupSemanticIconsClassifyByTypeAndPurpose() {
+        assertEquals(
+            com.wisp.desktop.ui.components.ProxyGroupIconKind.AUTO_TEST,
+            com.wisp.desktop.ui.components.classifyProxyGroupIcon(Group("g_auto", "自动选择", GroupType.URL_TEST)),
+        )
+        assertEquals(
+            com.wisp.desktop.ui.components.ProxyGroupIconKind.AI,
+            com.wisp.desktop.ui.components.classifyProxyGroupIcon(Group("g_ai", "AI 专用", GroupType.SELECT)),
+        )
+        assertEquals(
+            com.wisp.desktop.ui.components.ProxyGroupIconKind.MEDIA,
+            com.wisp.desktop.ui.components.classifyProxyGroupIcon(Group("g_media", "流媒体影音", GroupType.SELECT)),
+        )
+        assertEquals(
+            com.wisp.desktop.ui.components.ProxyGroupIconKind.SELECTOR,
+            com.wisp.desktop.ui.components.classifyProxyGroupIcon(Group("g_def", "节点选择", GroupType.SELECT)),
+        )
+    }
+
+    @Test fun startupChangeRollsBackExactPreviousValueAndSurvivesDialogCancellation() = runBlocking {
+        var value: String? = "previous command"
+        val write: (String?) -> Unit = { value = it }
+        assertTrue(WindowsStartupManager.applyChange(null, { value }, write) { false }.isFailure)
+        assertEquals("previous command", value)
+        assertTrue(WindowsStartupManager.applyChange("new", { value }, write) { error("disk") }.isFailure)
+        assertEquals("previous command", value)
+        val started = CompletableDeferred<Unit>()
+        val complete = CompletableDeferred<Unit>()
+        var saved = false
+        val dialog = launch {
+            WindowsStartupManager.applyChange(null, { value }, write) {
+                started.complete(Unit)
+                complete.await()
+                saved = true
+                true
+            }
+        }
+        started.await()
+        dialog.cancel()
+        complete.complete(Unit)
+        dialog.join()
+        assertTrue(saved)
+        assertNull(value)
+        assertNull(WindowsStartupManager.buildStartupCommand("Wisp.exe"))
+        assertNull(WindowsStartupManager.buildStartupCommand("C:\\Other.exe"))
+    }
+
+    @Test fun scheduledRefreshAndRestoreWaitForEditsAndReleaseOnCancellation() = runTest {
+        val operations = ProfileOperations(this)
+        val resume = CompletableDeferred<Unit>()
+        val edit = operations.submit { resume.await() }!!
+        val scheduled = async { operations.submitWhenIdle { 42 }.await() }
+        testScheduler.runCurrent()
+        assertFalse(scheduled.isCompleted)
+        resume.complete(Unit)
+        edit.await()
+        assertEquals(42, scheduled.await())
+        val restore = launch { operations.whenIdle { kotlinx.coroutines.awaitCancellation() } }
+        testScheduler.runCurrent()
+        assertNull(operations.submit { error("overlap") })
+        restore.cancel()
+        restore.join()
+        assertNull(operations.progress.value)
+    }
+
+    @Test fun updateMetadataHandlesPrereleasesBuildsAndMissingNotes() {
+        val checker = DesktopUpdateChecker
+        assertEquals("2.5.0", checker.CURRENT_VERSION)
+        assertEquals(0, checker.compareSemver("v2.5.1+build.9", "2.5.1"))
+        assertTrue(checker.compareSemver("2.5.0-rc.9", "2.5.0-rc.12") < 0)
+        assertTrue(checker.compareSemver("2.5.0", "2.5.0-rc.1") > 0)
+        assertTrue(runCatching { checker.compareSemver("invalid", "2.5.0") }.isFailure)
+        val release = checker.parseGitHubRelease("""{"tag_name":"v2.5.1+build.2","body":null,"assets":[
+            {"name":"Wisp.msi.sha256","browser_download_url":"https://example.org/hash"},
+            {"name":"Wisp.msi","browser_download_url":"https://example.org/setup"}]}""", checker.CURRENT_VERSION)
+        assertTrue(release.isNewer)
+        assertEquals("", release.releaseNotes)
+        assertEquals("https://example.org/setup", release.downloadUrl)
+        assertEquals("https://example.org/hash", release.sha256AssetUrl)
+        assertEquals("Wisp.msi", release.assetName)
+        assertTrue(checker.isDirectInstallerUrl("https://example.org/setup", "Wisp.msi"))
+        assertFalse(checker.isDirectInstallerUrl("http://example.org/Wisp.msi", "Wisp.msi"))
+    }
+
+    @Test fun startupCommandRejectsJavaAndQuotesPackagedWispExe() {
+        assertNull(com.wisp.desktop.runtime.WindowsStartupManager.buildStartupCommand("C:\\Program Files\\JDK\\bin\\java.exe"))
+        assertNull(com.wisp.desktop.runtime.WindowsStartupManager.buildStartupCommand("C:\\temp\\script.bat"))
+        assertEquals(
+            "\"C:\\Program Files\\Wisp\\Wisp.exe\" --minimized",
+            com.wisp.desktop.runtime.WindowsStartupManager.buildStartupCommand("C:\\Program Files\\Wisp\\Wisp.exe"),
+        )
+    }
+
+    @Test fun updateCheckerComparesSemverAndRejectsInsecureUrls() {
+        assertTrue(com.wisp.desktop.runtime.DesktopUpdateChecker.compareSemver("2.5.0", "2.4.0") > 0)
+        assertEquals(0, com.wisp.desktop.runtime.DesktopUpdateChecker.compareSemver("v2.4.0", "2.4.0"))
+        assertTrue(com.wisp.desktop.runtime.DesktopUpdateChecker.compareSemver("2.3.9", "2.4.0") < 0)
+        assertTrue(com.wisp.desktop.runtime.DesktopUpdateChecker.isSafeHttpsUrl("https://github.com/wispway/wisp/releases"))
+        assertFalse(com.wisp.desktop.runtime.DesktopUpdateChecker.isSafeHttpsUrl("http://example.com/Wisp.exe"))
+        assertFalse(com.wisp.desktop.runtime.DesktopUpdateChecker.isSafeHttpsUrl("https://user:pass@example.com/Wisp.exe"))
+    }
+
+    @Test fun desktopThemeSupportsAllFourAccentPalettesInLightAndDark() {
+        val lightAccents = com.wisp.desktop.data.DesktopSettings.ACCENT_THEMES.map { (k, _) ->
+            com.wisp.desktop.ui.theme.buildLightDesktopColors(k).accent
+        }.toSet()
+        val darkAccents = com.wisp.desktop.data.DesktopSettings.ACCENT_THEMES.map { (k, _) ->
+            com.wisp.desktop.ui.theme.buildDarkDesktopColors(k).accent
+        }.toSet()
+        assertEquals(4, lightAccents.size)
+        assertEquals(4, darkAccents.size)
+    }
+
+    @Test fun terminalProxyCommandFormatsPowerShellCmdBashAndClampsPort() {
+        val ps = com.wisp.desktop.ui.theme.DesktopFormat.terminalProxyCommand("powershell", 7890)
+        assertTrue(ps.contains("\$env:HTTP_PROXY=\"http://127.0.0.1:7890\""))
+        assertTrue(ps.contains("\$env:HTTPS_PROXY=\"http://127.0.0.1:7890\""))
+        val cmd = com.wisp.desktop.ui.theme.DesktopFormat.terminalProxyCommand("cmd", 10808)
+        assertEquals("set \"HTTP_PROXY=http://127.0.0.1:10808\" && set \"HTTPS_PROXY=http://127.0.0.1:10808\"", cmd)
+        val bash = com.wisp.desktop.ui.theme.DesktopFormat.terminalProxyCommand("bash", 99999)
+        assertTrue(bash.contains("all_proxy=socks5://127.0.0.1:65535"))
+    }
+
+    @Test fun cmdProxyValuesHaveNoTrailingWhitespace() {
+        org.junit.Assume.assumeTrue(Platform.isWindows())
+        val cmd = com.wisp.desktop.ui.theme.DesktopFormat.terminalProxyCommand("cmd", 10808)
+        val process = ProcessBuilder("cmd.exe", "/d", "/q").redirectErrorStream(true).start()
+        try {
+            process.outputStream.bufferedWriter().use {
+                it.write("$cmd\r\necho [%HTTP_PROXY%][%HTTPS_PROXY%]\r\nexit\r\n")
+            }
+            assertTrue(process.waitFor(5, TimeUnit.SECONDS))
+            val output = process.inputStream.bufferedReader().use { it.readText() }
+            assertTrue(output.contains("[http://127.0.0.1:10808][http://127.0.0.1:10808]"))
+        } finally {
+            process.destroyForcibly()
+        }
+    }
+
+    @Test fun toastControllerSupportsWarningTierAndDuration() {
+        val tc = com.wisp.desktop.ui.components.DesktopToastController()
+        tc.warning("请先连接代理")
+        val item = tc.items.value.single()
+        assertEquals(com.wisp.desktop.ui.components.ToastKind.WARNING, item.kind)
+        assertEquals(3500L, item.durationMs)
+    }
+
+    @Test fun desktopStringsResolveSystemZhAndEnWithAlignedTagline() {
+        val zh = com.wisp.desktop.ui.theme.desktopStringsFor(com.wisp.desktop.data.DesktopSettings.LANG_ZH)
+        val en = com.wisp.desktop.ui.theme.desktopStringsFor(com.wisp.desktop.data.DesktopSettings.LANG_EN)
+        assertEquals("轻盈、克制的多端网络引擎", zh.brandTagline)
+        assertEquals("A light, restrained multi-platform network engine", en.brandTagline)
+        assertFalse(zh.isEnglish)
+        assertTrue(en.isEnglish)
+        assertEquals(
+            com.wisp.desktop.data.DesktopSettings.LANG_EN,
+            com.wisp.desktop.ui.theme.resolveDesktopLanguage(com.wisp.desktop.data.DesktopSettings.LANG_SYSTEM, java.util.Locale.US),
+        )
+        assertEquals(
+            com.wisp.desktop.data.DesktopSettings.LANG_ZH,
+            com.wisp.desktop.ui.theme.resolveDesktopLanguage(com.wisp.desktop.data.DesktopSettings.LANG_SYSTEM, java.util.Locale.SIMPLIFIED_CHINESE),
+        )
+    }
+
+    @Test fun dnsLogParserAndSha256SumsParserWorkCleanly() {
+        val entry = com.wisp.desktop.runtime.parseDnsLogLine(
+            "INFO[0012] dns: exchanged api.github.com. IN A 140.82.121.6",
+            id = 1L,
+            nowMs = 1000L,
+        )
+        org.junit.Assert.assertNotNull(entry)
+        assertEquals("api.github.com", entry!!.domain)
+        assertEquals("A", entry.recordType)
+        assertEquals("140.82.121.6", entry.answer)
+
+        val hash = "a".repeat(64)
+        val parsed = DesktopUpdateChecker.parseSha256ForFile("$hash  Wisp-2.5.0.msi\n", "Wisp-2.5.0.msi")
+        assertEquals(hash, parsed)
     }
 }

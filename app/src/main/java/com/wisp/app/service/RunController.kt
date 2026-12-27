@@ -2110,8 +2110,9 @@ class RunController(
         headerAnnounce: String? = null,
         headerWebUrl: String? = null,
         suggestedIntervalHours: Int? = null,
+        vaultEntry: com.wisp.core.sync.VaultProfileEntry? = null,
     ): ImportReport = profileMaintenance.importProfile(
-        text, name, sourceUrl, userinfo, refreshUserinfo, contentType, headerAnnounce, headerWebUrl, suggestedIntervalHours,
+        text, name, sourceUrl, userinfo, refreshUserinfo, contentType, headerAnnounce, headerWebUrl, suggestedIntervalHours, vaultEntry,
     )
 
     suspend fun updateProfileOptions(

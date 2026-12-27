@@ -197,6 +197,25 @@ class ProfileRepositoryMaintenanceTest {
         return dirs
     }
 
+    @Test fun vaultRestorePreservesProfileReferencesAndDoesNotDuplicateOnReexport() = runBlocking {
+        val env = Env(dir.root).init()
+        val entry = com.wisp.core.sync.VaultProfileEntry("p_123456abcdef", "同名", rawContent = yaml(), updatedAtMs = 1234L)
+        val entries = listOf(entry, entry.copy(id = "other-device-id"))
+        for (item in entries) {
+            val result = env.repo.prepareNew(yaml(), item.name, null, vaultEntry = item) as PrepareOutcome.Ready
+            env.repo.promote(result.prepared, noSelection(result.prepared.config))
+        }
+        val restored = Env(dir.root).init().repo
+        assertEquals(entry.id, restored.index.value.currentId)
+        val exported = restored.exportVaultPayload()
+        assertEquals(entries.map { it.id }.toSet(), exported.profiles.map { it.id }.toSet())
+        assertEquals(1234L, exported.updatedAtMs)
+        for (item in entries) {
+            assertTrue(restored.prepareNew(yaml(), item.name, null, vaultEntry = item) is PrepareOutcome.Failed)
+        }
+        assertEquals(2, restored.index.value.profiles.size)
+    }
+
     @Test fun unchangedRulesOnlyPendingRestartAndApply() = runBlocking {
         val sub = SubServer()
         try {

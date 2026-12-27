@@ -229,6 +229,104 @@ data class EncryptedVaultBlob(
 }
 
 /**
+ * Plaintext schema stored inside [EncryptedVaultBlob] for zero-knowledge cross-device
+ * subscription & manual-profile sync (encrypted client-side before upload).
+ */
+@Serializable
+data class VaultProfileEntry(
+    val id: String,
+    val name: String,
+    val sourceUrl: String? = null,
+    val rawContent: String? = null,
+    val updatedAtMs: Long = 0L,
+    val deleted: Boolean = false,
+) {
+    // Only locally generated IDs can be reused as filesystem keys. Keep other wire IDs as metadata.
+    fun localIdOrNull(): String? = id.takeIf { LOCAL_ID.matches(it) }
+
+    fun matches(profileId: String, url: String?): Boolean =
+        if (sourceUrl.isNullOrBlank()) url.isNullOrBlank() && id == profileId
+        else !url.isNullOrBlank() && subscriptionKey(sourceUrl) == subscriptionKey(url)
+
+    companion object {
+        private val LOCAL_ID = Regex("p_[0-9a-f]{12}")
+
+        // Scheme and host are case-insensitive; paths, user info and query tokens are not.
+        internal fun subscriptionKey(raw: String): String {
+            val value = raw.trim()
+            val uri = runCatching { java.net.URI(value) }.getOrNull() ?: return value
+            if (uri.host == null || uri.scheme == null) return value
+            val authority = uri.rawAuthority
+            val hostPort = authority.substringAfterLast('@')
+            return uri.scheme.lowercase() + "://" + authority.dropLast(hostPort.length) +
+                hostPort.lowercase() + value.substring(uri.scheme.length + 3 + authority.length)
+        }
+    }
+}
+
+@Serializable
+data class VaultPayload(
+    @OptIn(ExperimentalSerializationApi::class) @EncodeDefault val schemaVersion: Int = SCHEMA_VERSION,
+    val updatedAtMs: Long = 0L,
+    val profiles: List<VaultProfileEntry> = emptyList(),
+) {
+    fun isSupported(): Boolean = schemaVersion in 1..SCHEMA_VERSION && profiles.all {
+        it.id.isNotBlank() && (it.rawContent == null || it.rawContent.toByteArray(Charsets.UTF_8).size <= MAX_MANUAL_RAW_BYTES)
+    }
+
+    companion object {
+        const val SCHEMA_VERSION = 1
+        const val MAX_MANUAL_RAW_BYTES = 256 * 1024
+
+        /**
+         * Parses [raw] strictly as a [VaultPayload] only when it carries an explicit `profiles` array,
+         * preventing arbitrary legacy JSON blobs from silently decoding into an empty vault.
+         */
+        fun decodeOrNull(raw: String): VaultPayload? = runCatching {
+            val obj = WispJson.json.parseToJsonElement(raw) as? kotlinx.serialization.json.JsonObject ?: return null
+            if (obj["profiles"] !is kotlinx.serialization.json.JsonArray) return null
+            WispJson.json.decodeFromString(serializer(), raw).takeIf { it.isSupported() }
+        }.getOrNull()
+    }
+}
+
+object VaultMergeEngine {
+    private fun keyOf(entry: VaultProfileEntry): String {
+        val url = entry.sourceUrl?.trim()?.takeIf { it.isNotEmpty() }
+        return if (url != null) "url:${VaultProfileEntry.subscriptionKey(url)}" else "id:${entry.id}"
+    }
+
+    // A metadata-only manual export (e.g. an oversized file) must not erase a usable backup.
+    private val precedence = compareBy<VaultProfileEntry>(
+        { it.deleted || !it.sourceUrl.isNullOrBlank() || !it.rawContent.isNullOrBlank() },
+        { it.updatedAtMs }, { it.deleted }, { it.id }, { it.name }, { it.sourceUrl }, { it.rawContent },
+    )
+
+    fun merge(local: VaultPayload, remote: VaultPayload): VaultPayload {
+        require(local.isSupported() && remote.isSupported()) { "Unsupported vault schema" }
+        val byKey = linkedMapOf<String, VaultProfileEntry>()
+        for (entry in remote.profiles.asSequence() + local.profiles) {
+            val key = keyOf(entry)
+            val previous = byKey[key]
+            if (previous == null || precedence.compare(entry, previous) > 0) byKey[key] = entry
+        }
+        val mergedList = byKey.entries.sortedWith(
+            compareByDescending<Map.Entry<String, VaultProfileEntry>> { it.value.updatedAtMs }.thenBy { it.key },
+        ).map { it.value }
+        val maxTs = maxOf(
+            local.updatedAtMs,
+            remote.updatedAtMs,
+            mergedList.maxOfOrNull { it.updatedAtMs } ?: 0L,
+        )
+        return VaultPayload(
+            schemaVersion = VaultPayload.SCHEMA_VERSION,
+            updatedAtMs = maxTs,
+            profiles = mergedList,
+        )
+    }
+}
+
+/**
  * Pure JVM zero-knowledge AES-256-GCM + PBKDF2 vault encryption for [SyncDataTier.E2EE_VAULT].
  * Bound to [accountId] via GCM AAD so ciphertexts cannot be replayed across different accounts.
  */
@@ -269,6 +367,7 @@ object CloudVaultCrypto {
         passphrase: String,
         accountId: String,
     ): String? {
+        if (blob.algorithm != "AES-256-GCM" || blob.kdf != "PBKDF2WithHmacSHA256") return null
         if (blob.version != 1 || passphrase.isEmpty() || accountId.isBlank()) return null
         if (blob.iterations !in 10_000..1_000_000) return null
         return runCatching {

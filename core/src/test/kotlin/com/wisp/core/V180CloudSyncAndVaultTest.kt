@@ -5,6 +5,9 @@ import com.wisp.core.model.Targets
 import com.wisp.core.policy.AdSettings
 import com.wisp.core.policy.PersonalRule
 import com.wisp.core.policy.PolicyTargets
+import com.wisp.core.sync.VaultMergeEngine
+import com.wisp.core.sync.VaultProfileEntry
+import com.wisp.core.sync.VaultPayload
 import com.wisp.core.sync.CloudVaultCrypto
 import com.wisp.core.sync.SyncMergeEngine
 import com.wisp.core.sync.SyncPayload
@@ -120,5 +123,75 @@ class V180CloudSyncAndVaultTest {
         val blob2 = CloudVaultCrypto.encrypt(secretJson, "my-strong-wisp-passphrase", "uid_10042", iterations = 20_000)
         assertNotEquals(blob.ivB64, blob2.ivB64)
         assertNotEquals(blob.ciphertextB64, blob2.ciphertextB64)
+    }
+
+    @Test
+    fun vaultMergeEngine_deduplicatesBySubscriptionUrlAndPreservesManualProfiles() {
+        val local = com.wisp.core.sync.VaultPayload(
+            updatedAtMs = 2000L,
+            profiles = listOf(
+                com.wisp.core.sync.VaultProfileEntry(
+                    id = "win_p1",
+                    name = "机场主线路（桌面重命名）",
+                    sourceUrl = "https://sub.example.com/main",
+                    updatedAtMs = 2000L,
+                ),
+                com.wisp.core.sync.VaultProfileEntry(
+                    id = "win_manual",
+                    name = "自建节点",
+                    rawContent = "{\"nodes\":[]}",
+                    updatedAtMs = 1500L,
+                ),
+            ),
+        )
+        val remote = com.wisp.core.sync.VaultPayload(
+            updatedAtMs = 1800L,
+            profiles = listOf(
+                com.wisp.core.sync.VaultProfileEntry(
+                    id = "and_p1",
+                    name = "机场主线路",
+                    sourceUrl = "HTTPS://SUB.EXAMPLE.COM/main",
+                    updatedAtMs = 1200L,
+                ),
+                com.wisp.core.sync.VaultProfileEntry(
+                    id = "and_p2",
+                    name = "备用机场",
+                    sourceUrl = "https://backup.example.com/sub",
+                    updatedAtMs = 1800L,
+                ),
+            ),
+        )
+        val merged = com.wisp.core.sync.VaultMergeEngine.merge(local, remote)
+        assertEquals(3, merged.profiles.size)
+        assertEquals("机场主线路（桌面重命名）", merged.profiles.first { it.sourceUrl?.equals("https://sub.example.com/main", true) == true }.name)
+        assertTrue(merged.profiles.any { it.sourceUrl == "https://backup.example.com/sub" })
+        assertTrue(merged.profiles.any { it.id == "win_manual" && it.rawContent != null })
+    }
+
+    @Test fun vaultIdentityRespectsCaseSensitiveUrlPartsAndStableTies() {
+        val a = VaultProfileEntry("one", "A", "https://EXAMPLE.org/Sub?t=Key")
+        assertTrue(a.matches("two", " HTTPS://example.org/Sub?t=Key "))
+        assertFalse(a.matches("two", "https://example.org/sub?t=Key"))
+        assertFalse(a.matches("two", "https://example.org/Sub?t=key"))
+        val x = VaultPayload(profiles = listOf(a, a.copy(id = "two", sourceUrl = "https://example.org/Sub?t=key")))
+        val y = VaultPayload(profiles = listOf(a.copy(name = "B")))
+        val merged = VaultMergeEngine.merge(x, y)
+        assertEquals(2, merged.profiles.size)
+        assertEquals(merged, VaultMergeEngine.merge(y, x))
+        assertEquals(merged, VaultMergeEngine.merge(merged, merged))
+    }
+
+    @Test fun vaultKeepsUsableManualDataAndValidatesWireContract() {
+        val manual = VaultProfileEntry("p_012345abcdef", "A", rawContent = "config")
+        val valid = VaultPayload(profiles = listOf(manual))
+        val missing = manual.copy(rawContent = null, updatedAtMs = 4)
+        assertEquals(manual, VaultMergeEngine.merge(valid, VaultPayload(profiles = listOf(missing))).profiles.single())
+        assertTrue(VaultMergeEngine.merge(valid, VaultPayload(profiles = listOf(missing.copy(deleted = true)))).profiles.single().deleted)
+        assertFalse(VaultPayload(profiles = listOf(manual.copy(rawContent = "大".repeat(90000)))).isSupported())
+        assertEquals(manual.id, manual.localIdOrNull())
+        assertNull(manual.copy(id = "../other").localIdOrNull())
+        val blob = CloudVaultCrypto.encrypt("test", "passphrase", "account", 20000)
+        assertNull(CloudVaultCrypto.decrypt(blob.copy(algorithm = "other"), "passphrase", "account"))
+        assertNull(CloudVaultCrypto.decrypt(blob.copy(kdf = "other"), "passphrase", "account"))
     }
 }

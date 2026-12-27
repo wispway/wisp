@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -44,7 +45,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,12 +65,18 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import com.wisp.desktop.data.TrafficSample
 import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.WispDesktopType
@@ -175,7 +184,7 @@ fun SoftSurface(
 }
 
 /**
- * macOS-style sliding rounded segmented control with Liquid-Glass elevated thumb & tactile press physics.
+ * macOS-style sliding rounded segmented control with a physics-driven gliding Liquid-Glass thumb pill.
  */
 @Composable
 fun <T> SlidingSegmentedControl(
@@ -186,73 +195,100 @@ fun <T> SlidingSegmentedControl(
     fillWidth: Boolean = false,
 ) {
     val c = LocalDesktopColors.current
+    val density = LocalDensity.current
     val trackShape = RoundedCornerShape(11.dp)
     val thumbShape = RoundedCornerShape(8.5.dp)
 
-    Row(
+    val selectedIndex = items.indexOfFirst { it.first == selected }
+    val bounds = remember(items.size) { mutableStateMapOf<Int, Pair<Float, IntSize>>() }
+    val target = bounds[selectedIndex]
+
+    Box(
         modifier = modifier
             .clip(trackShape)
             .background(c.segTrack)
             .border(0.75.dp, c.surfaceBorder, trackShape)
             .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        items.forEach { (value, label) ->
-            val isSel = value == selected
-            val interaction = remember { MutableInteractionSource() }
-            val hovered by interaction.collectIsHoveredAsState()
-            val pressed by interaction.collectIsPressedAsState()
-            val scale by animateFloatAsState(
-                targetValue = if (pressed) 0.96f else 1f,
-                animationSpec = spring(dampingRatio = 0.65f, stiffness = 520f),
+        // Start at the first measured selection, not at an invented zero-width preset.
+        if (target != null && target.second.width > 0) {
+            val thumbX by animateFloatAsState(
+                targetValue = target.first,
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = 430f),
             )
-            val textColor by animateColorAsState(
-                when {
-                    isSel -> c.ink
-                    hovered -> c.ink.copy(alpha = 0.88f)
-                    else -> c.mid
-                },
-                tween(140),
+            val thumbW by animateFloatAsState(
+                targetValue = target.second.width.toFloat(),
+                animationSpec = spring(dampingRatio = 0.80f, stiffness = 430f),
             )
+            val hDp = with(density) { target.second.height.toDp() }
+            val wDp = with(density) { thumbW.coerceAtLeast(0f).toDp() }
             Box(
                 modifier = Modifier
-                    .then(if (fillWidth) Modifier.weight(1f) else Modifier)
-                    .pointerHoverIcon(PointerIcon.Hand)
-                    .clickable(interactionSource = interaction, indication = null) { onSelect(value) }
-                    .scale(scale)
-                    .then(
-                        if (isSel) {
-                            Modifier
-                                .shadow(
-                                    elevation = if (c.dark) 3.5.dp else 2.5.dp,
-                                    shape = thumbShape,
-                                    ambientColor = Color.Black.copy(alpha = if (c.dark) 0.45f else 0.14f),
-                                    spotColor = Color.Black.copy(alpha = if (c.dark) 0.45f else 0.14f),
-                                )
-                                .clip(thumbShape)
-                                .background(c.segThumb)
-                                .border(
-                                    width = 0.85.dp,
-                                    brush = Brush.verticalGradient(listOf(c.glassSpecularTop, c.glassSpecularBot)),
-                                    shape = thumbShape,
-                                )
-                        } else {
-                            Modifier
-                                .clip(thumbShape)
-                                .background(if (hovered) c.rowHover else Color.Transparent)
-                        },
+                    // positionInParent already includes the Row's RTL placement.
+                    .align(AbsoluteAlignment.TopLeft)
+                    .absoluteOffset { IntOffset(thumbX.roundToInt(), 0) }
+                    .width(wDp)
+                    .height(hDp)
+                    .shadow(
+                        elevation = if (c.dark) 3.5.dp else 2.5.dp,
+                        shape = thumbShape,
+                        ambientColor = Color.Black.copy(alpha = if (c.dark) 0.45f else 0.14f),
+                        spotColor = Color.Black.copy(alpha = if (c.dark) 0.45f else 0.14f),
                     )
-                    .padding(horizontal = if (fillWidth) 6.dp else 14.dp, vertical = 6.5.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label,
-                    style = if (isSel) WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold) else WispDesktopType.caption.copy(fontWeight = FontWeight.Medium),
-                    color = textColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    .clip(thumbShape)
+                    .background(c.segThumb)
+                    .border(
+                        width = 0.85.dp,
+                        brush = Brush.verticalGradient(listOf(c.glassSpecularTop, c.glassSpecularBot)),
+                        shape = thumbShape,
+                    ),
+            )
+        }
+
+        Row(
+            modifier = if (fillWidth) Modifier.fillMaxWidth() else Modifier,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            items.forEachIndexed { idx, (value, label) ->
+                val isSel = idx == selectedIndex
+                val interaction = remember { MutableInteractionSource() }
+                val hovered by interaction.collectIsHoveredAsState()
+                val pressed by interaction.collectIsPressedAsState()
+                val scale by animateFloatAsState(
+                    targetValue = if (pressed) 0.96f else 1f,
+                    animationSpec = spring(dampingRatio = 0.65f, stiffness = 520f),
                 )
+                val textColor by animateColorAsState(
+                    when {
+                        isSel -> c.ink
+                        hovered -> c.ink.copy(alpha = 0.88f)
+                        else -> c.mid
+                    },
+                    tween(140),
+                )
+                Box(
+                    modifier = Modifier
+                        .then(if (fillWidth) Modifier.weight(1f) else Modifier)
+                        .onGloballyPositioned { coords ->
+                            bounds[idx] = coords.positionInParent().x to coords.size
+                        }
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable(interactionSource = interaction, indication = null) { onSelect(value) }
+                        .scale(scale)
+                        .clip(thumbShape)
+                        .background(if (!isSel && hovered) c.rowHover else Color.Transparent)
+                        .padding(horizontal = if (fillWidth) 6.dp else 14.dp, vertical = 6.5.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        style = if (isSel) WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold) else WispDesktopType.caption.copy(fontWeight = FontWeight.Medium),
+                        color = textColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
@@ -301,7 +337,7 @@ fun WispBloomSealButton(
 
     val topCol by animateColorAsState(
         targetValue = when {
-            running || busy -> Color(0xFF3394FF)
+            running || busy -> c.accentTop
             c.dark -> Color(0xFF2B3448)
             else -> Color(0xFFFFFFFF)
         },
@@ -309,7 +345,7 @@ fun WispBloomSealButton(
     )
     val botCol by animateColorAsState(
         targetValue = when {
-            running || busy -> Color(0xFF004AD1)
+            running || busy -> c.accentBot
             c.dark -> Color(0xFF1F2636)
             else -> Color(0xFFE6EDF7)
         },
@@ -317,7 +353,7 @@ fun WispBloomSealButton(
     )
     val iconColor by animateColorAsState(
         targetValue = when {
-            running || busy -> Color.White
+            running || busy -> if (c.dark && c.accentTop.red > 0.7f && c.accentTop.green > 0.7f && c.accentTop.blue > 0.7f) Color(0xFF0E121B) else Color.White
             c.dark -> Color(0xFFE5ECF8)
             else -> Color(0xFF1E293B)
         },
@@ -645,6 +681,250 @@ fun FluidSpeedStream(
                 color = accentColor,
                 height = 36.dp,
             )
+        }
+    }
+}
+
+/**
+ * Dual-series smooth cubic-Bezier sparkline overlaying Download (accent) and Upload (amber)
+ * cleanly along the bottom contour of the stacked speed panel.
+ */
+@Composable
+fun DesktopDualSparkline(
+    downSamples: List<Long>,
+    upSamples: List<Long>,
+    downColor: Color,
+    upColor: Color,
+    modifier: Modifier = Modifier,
+    height: Dp = 32.dp,
+) {
+    val count = 24
+    val downVals = remember(downSamples) {
+        FloatArray(count) { i ->
+            val idx = downSamples.size - count + i
+            if (idx in downSamples.indices) downSamples[idx].coerceAtLeast(0L).toFloat() else 0f
+        }
+    }
+    val upVals = remember(upSamples) {
+        FloatArray(count) { i ->
+            val idx = upSamples.size - count + i
+            if (idx in upSamples.indices) upSamples[idx].coerceAtLeast(0L).toFloat() else 0f
+        }
+    }
+    val rawPeak = remember(downVals, upVals) {
+        maxOf(downVals.maxOrNull() ?: 0f, upVals.maxOrNull() ?: 0f).coerceAtLeast(0f)
+    }
+    val smoothPeak by animateFloatAsState(
+        targetValue = maxOf(rawPeak, 16f * 1024f) * 1.15f,
+        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+    )
+
+    Canvas(modifier = modifier.fillMaxWidth().height(height)) {
+        val w = size.width
+        val h = size.height
+        val topPad = 4.dp.toPx()
+        val bottomPad = 2.dp.toPx()
+        val usableH = (h - topPad - bottomPad).coerceAtLeast(2f)
+        val baselineY = h - bottomPad
+
+        if (rawPeak <= 0f) {
+            drawLine(
+                color = downColor.copy(alpha = 0.22f),
+                start = Offset(0f, baselineY - 1.dp.toPx()),
+                end = Offset(w, baselineY - 1.dp.toPx()),
+                strokeWidth = 1.4.dp.toPx(),
+                cap = StrokeCap.Round,
+            )
+            return@Canvas
+        }
+
+        val stepX = w / (count - 1).coerceAtLeast(1).toFloat()
+        val ceiling = maxOf(rawPeak, smoothPeak)
+
+        fun buildSmoothPath(values: FloatArray): Path {
+            val smoothed = FloatArray(count) { i ->
+                val prev = values[(i - 1).coerceAtLeast(0)]
+                val cur = values[i]
+                val next = values[(i + 1).coerceAtMost(count - 1)]
+                0.22f * prev + 0.56f * cur + 0.22f * next
+            }
+            val pts = Array(count) { i ->
+                val norm = (smoothed[i] / ceiling).coerceIn(0f, 1f)
+                Offset(i * stepX, baselineY - norm * usableH)
+            }
+            return Path().apply {
+                moveTo(pts[0].x, pts[0].y)
+                for (i in 0 until count - 1) {
+                    val p0 = pts[i]
+                    val p1 = pts[i + 1]
+                    val midX = (p0.x + p1.x) / 2f
+                    cubicTo(midX, p0.y, midX, p1.y, p1.x, p1.y)
+                }
+            }
+        }
+
+        val downStroke = buildSmoothPath(downVals)
+        val downFill = Path().apply {
+            addPath(downStroke)
+            lineTo(w, h)
+            lineTo(0f, h)
+            close()
+        }
+        drawPath(
+            path = downFill,
+            brush = Brush.verticalGradient(
+                colors = listOf(downColor.copy(alpha = 0.20f), downColor.copy(alpha = 0.01f)),
+                startY = topPad,
+                endY = h,
+            ),
+        )
+        drawPath(
+            path = downStroke,
+            color = downColor,
+            style = Stroke(width = 1.85.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+
+        val upStroke = buildSmoothPath(upVals)
+        drawPath(
+            path = upStroke,
+            color = upColor.copy(alpha = 0.88f),
+            style = Stroke(width = 1.55.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+    }
+}
+
+/**
+ * Stacked 2-row Download / Upload speed display with dual-curve bottom sparkline (zero cumulative clutter).
+ */
+@Composable
+fun StackedDualSpeedStream(
+    downLabel: String,
+    downNumber: String,
+    downUnit: String,
+    upLabel: String,
+    upNumber: String,
+    upUnit: String,
+    downSamples: List<Long>,
+    upSamples: List<Long>,
+    downColor: Color,
+    upColor: Color,
+    warmingUp: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalDesktopColors.current
+    val shimmerAlpha = if (warmingUp) {
+        val inf = rememberInfiniteTransition()
+        val a by inf.animateFloat(
+            initialValue = 0.36f,
+            targetValue = 0.82f,
+            animationSpec = infiniteRepeatable(tween(820, easing = LinearEasing), RepeatMode.Reverse),
+        )
+        a
+    } else 0.6f
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(
+            modifier = Modifier.padding(start = 22.dp, end = 22.dp, top = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            StackedSpeedLine(
+                label = downLabel,
+                rateNumber = downNumber,
+                rateUnit = downUnit,
+                accentColor = downColor,
+                warmingUp = warmingUp,
+                shimmerAlpha = shimmerAlpha,
+            )
+            StackedSpeedLine(
+                label = upLabel,
+                rateNumber = upNumber,
+                rateUnit = upUnit,
+                accentColor = upColor,
+                warmingUp = warmingUp,
+                shimmerAlpha = shimmerAlpha,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        if (warmingUp) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(32.dp)
+                    .padding(horizontal = 22.dp, vertical = 14.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(CircleShape)
+                        .background(downColor.copy(alpha = 0.24f * shimmerAlpha)),
+                )
+            }
+        } else {
+            DesktopDualSparkline(
+                downSamples = downSamples,
+                upSamples = upSamples,
+                downColor = downColor,
+                upColor = upColor,
+                height = 32.dp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun StackedSpeedLine(
+    label: String,
+    rateNumber: String,
+    rateUnit: String,
+    accentColor: Color,
+    warmingUp: Boolean,
+    shimmerAlpha: Float,
+) {
+    val c = LocalDesktopColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold),
+            color = accentColor,
+        )
+        AnimatedContent(
+            targetState = warmingUp,
+            transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(140)) },
+        ) { isWarming ->
+            if (isWarming) {
+                Box(
+                    Modifier
+                        .width(68.dp)
+                        .height(16.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(c.track.copy(alpha = shimmerAlpha)),
+                )
+            } else {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        text = rateNumber,
+                        style = WispDesktopType.rate.copy(fontSize = 19.sp),
+                        color = c.ink,
+                        maxLines = 1,
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = rateUnit,
+                        style = WispDesktopType.small,
+                        color = c.mid,
+                        modifier = Modifier.padding(bottom = 2.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -981,9 +1261,10 @@ fun DesktopButton(
             )
     }
 
+    val isLightAccent = c.accent.red * 0.299f + c.accent.green * 0.587f + c.accent.blue * 0.114f > 0.68f
     val fg = when {
         !enabled -> c.quiet
-        primary -> Color.White
+        primary -> if (isLightAccent) Color(0xFF0E121B) else Color.White
         accentSoft -> c.accent
         danger -> c.red
         else -> c.ink

@@ -41,7 +41,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ShowChart
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DarkMode
-import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.LightMode
@@ -63,10 +62,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -79,8 +80,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPainter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontWeight
@@ -95,17 +98,23 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.wisp.desktop.data.TrayStyle
 import com.wisp.desktop.runtime.DesktopAppGraph
+import com.wisp.desktop.runtime.DesktopUpdateChecker
+import com.wisp.desktop.runtime.DesktopUpdateInfo
+import com.wisp.desktop.runtime.WindowsPrivilege
 import com.wisp.desktop.ui.TrayAnchor
 import com.wisp.desktop.ui.TrayPopoverWindow
 import com.wisp.desktop.ui.WindowsDwmStyler
 import com.wisp.desktop.ui.WindowsTrayController
 import com.wisp.desktop.ui.WispTrayMenuContent
 import com.wisp.desktop.ui.WispTrayPanelContent
+import com.wisp.desktop.ui.components.DesktopLaunchCurtain
 import com.wisp.desktop.ui.components.DesktopToastController
 import com.wisp.desktop.ui.components.DesktopToastHost
 import com.wisp.desktop.ui.components.DesktopToastTimers
+import com.wisp.desktop.ui.components.DesktopWelcomeOverlay
 import com.wisp.desktop.ui.components.LocalDesktopToast
 import com.wisp.desktop.ui.components.WispBrandMark
+import com.wisp.desktop.ui.components.resolveDesktopWelcomeKind
 import com.wisp.desktop.ui.dialogs.AccountCloudDialog
 import com.wisp.desktop.ui.dialogs.ProfilesDialog
 import com.wisp.desktop.ui.dialogs.SettingsDialog
@@ -115,10 +124,15 @@ import com.wisp.desktop.ui.screens.ProxiesScreen
 import com.wisp.desktop.ui.screens.RulesScreen
 import com.wisp.desktop.ui.theme.DesktopFormat
 import com.wisp.desktop.ui.theme.LocalDesktopColors
+import com.wisp.desktop.ui.theme.LocalDesktopStrings
 import com.wisp.desktop.ui.theme.WispDesktopTheme
 import com.wisp.desktop.ui.theme.WispDesktopType
+import com.wisp.desktop.ui.theme.desktopStringsFor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import java.awt.Dimension
 import java.awt.GraphicsEnvironment
 import java.awt.Insets
@@ -181,13 +195,20 @@ internal class AccountDialogState {
 }
 
 // Recovery, the proxy backup and the running config belong to a single desktop instance.
-internal fun acquireInstance(root: Path): FileChannel? {
+internal fun acquireInstance(root: Path, waitForHandoff: Boolean = false): FileChannel? {
     Files.createDirectories(root)
     val channel = FileChannel.open(root.resolve("desktop.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
     try {
-        if (channel.tryLock() != null) return channel
-    } catch (_: OverlappingFileLockException) {
-        // The same JVM already owns it.
+        // ShellExecute can start the elevated child before the old process has restored the proxy.
+        val retries = if (waitForHandoff) 150 else 0
+        for (attempt in 0..retries) {
+            try {
+                if (channel.tryLock() != null) return channel
+            } catch (_: OverlappingFileLockException) {
+                // The same JVM already owns it.
+            }
+            if (attempt < retries) Thread.sleep(100)
+        }
     } catch (ex: Exception) {
         channel.close()
         throw ex
@@ -196,8 +217,8 @@ internal fun acquireInstance(root: Path): FileChannel? {
     return null
 }
 
-internal class DesktopWindowLifecycle {
-    var visible by mutableStateOf(true)
+internal class DesktopWindowLifecycle(initialVisible: Boolean = true) {
+    var visible by mutableStateOf(initialVisible)
         private set
     var quitting by mutableStateOf(false)
         private set
@@ -205,6 +226,14 @@ internal class DesktopWindowLifecycle {
         private set
 
     var settingsVisible by mutableStateOf(false)
+    var welcomeDismissed by mutableStateOf(false)
+        private set
+
+    fun dismissWelcome(graph: DesktopAppGraph) {
+        if (welcomeDismissed || quitting) return
+        welcomeDismissed = true
+        graph.markWelcomeSeen()
+    }
 
     fun show() {
         if (quitting) return
@@ -223,6 +252,43 @@ internal class DesktopWindowLifecycle {
     }
 }
 
+internal class DesktopUpdates(
+    val available: DesktopUpdateInfo?,
+    val checking: Boolean,
+    val refresh: () -> Unit,
+)
+
+// The window is disposed when hidden to tray. Keep one check and result per
+// effective release source in the application, shared by the badge and About.
+@Composable
+internal fun rememberDesktopUpdates(
+    lifecycle: DesktopWindowLifecycle,
+    endpoint: String?,
+    toast: DesktopToastController,
+    fetch: suspend (String?) -> Result<DesktopUpdateInfo> = { DesktopUpdateChecker.checkLatest(it) },
+): DesktopUpdates {
+    var available by remember(endpoint) { mutableStateOf<DesktopUpdateInfo?>(null) }
+    var checking by remember(endpoint) { mutableStateOf(true) }
+    var request by remember(endpoint) { mutableIntStateOf(0) }
+    LaunchedEffect(endpoint, request) {
+        val manual = request != 0
+        if (!manual) snapshotFlow { lifecycle.visible }.first { it }
+        fetch(endpoint).onSuccess { info ->
+            available = info.takeIf { it.isNewer }
+            if (manual) toast.info(if (info.isNewer) "发现新版本 v${info.versionName}" else "当前已是最新版本")
+        }.onFailure {
+            if (manual) toast.warning("暂时无法连接更新服务")
+        }
+        checking = false
+    }
+    return DesktopUpdates(available, checking) {
+        if (!checking) {
+            checking = true
+            request++
+        }
+    }
+}
+
 internal fun workArea(bounds: Rectangle, insets: Insets) = Rectangle(
     bounds.x + insets.left,
     bounds.y + insets.top,
@@ -233,25 +299,54 @@ internal fun workArea(bounds: Rectangle, insets: Insets) = Rectangle(
 internal fun initialWindowSize(area: Rectangle) = DpSize(minOf(1280, area.width).dp, minOf(810, area.height).dp)
 
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-fun main() {
+fun main(args: Array<String>) {
+    val startMinimized = args.any { it.equals("--minimized", ignoreCase = true) }
+    val enableTunOnStart = args.any { it.equals("--enable-tun", ignoreCase = true) }
     val graph = DesktopAppGraph()
-    val instance = acquireInstance(graph.paths.rootDir.toPath()) ?: return
-    try {
-        runBlocking { graph.initialize() }
-    } catch (ex: java.io.IOException) {
-        instance.close()
-        javax.swing.JOptionPane.showMessageDialog(null, ex.message, "Wisp", javax.swing.JOptionPane.ERROR_MESSAGE)
-        return
-    }
+    val elevatedHandoff = enableTunOnStart && WindowsPrivilege.isElevated()
+    val instance = acquireInstance(graph.paths.rootDir.toPath(), waitForHandoff = elevatedHandoff) ?: return
     Runtime.getRuntime().addShutdownHook(Thread {
         instance.use { graph.shutdownBlocking() }
     })
 
     application {
-        val lifecycle = remember { DesktopWindowLifecycle() }
+        val lifecycle = remember { DesktopWindowLifecycle(initialVisible = !startMinimized) }
+        var graphReady by remember { mutableStateOf(false) }
+        var curtainVisible by remember { mutableStateOf(!startMinimized) }
+        var initError by remember { mutableStateOf<String?>(null) }
+
+        LaunchedEffect(Unit) {
+            val startedAt = System.nanoTime()
+            val error = withContext(Dispatchers.IO) {
+                try {
+                    graph.initialize(elevatedHandoff)
+                    null
+                } catch (ex: java.io.IOException) {
+                    ex.message ?: "初始化失败"
+                }
+            }
+            if (lifecycle.quitting) return@LaunchedEffect
+            if (error != null) {
+                initError = error
+                lifecycle.quit()
+                return@LaunchedEffect
+            }
+            graphReady = true
+            if (curtainVisible) {
+                val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
+                val remaining = (240L - elapsedMs).coerceAtLeast(0L)
+                if (remaining > 0L) delay(remaining)
+                curtainVisible = false
+            }
+        }
+
         if (lifecycle.quitting) {
             LaunchedEffect(Unit) {
                 try {
+                    val err = initError
+                    if (err != null) {
+                        javax.swing.JOptionPane.showMessageDialog(null, err, "Wisp", javax.swing.JOptionPane.ERROR_MESSAGE)
+                    }
                     graph.shutdown()
                 } finally {
                     exitApplication()
@@ -259,14 +354,6 @@ fun main() {
             }
             return@application
         }
-
-        val settings by graph.settingsStore.state.collectAsState()
-        val profileState by graph.profileStore.state.collectAsState()
-        val runtime by graph.controller.state.collectAsState()
-        val toastController = remember { DesktopToastController() }
-
-        var trayPopoverAnchor by remember { mutableStateOf<TrayAnchor?>(null) }
-        var trayPopoverClosedAt by remember { mutableStateOf<Long?>(null) }
 
         val initialArea = remember {
             val gc = GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice.defaultConfiguration
@@ -276,6 +363,10 @@ fun main() {
         val windowIconImage = remember { loadWispIcon("icons/wisp-256.png") }
         val trayIconImage = remember { loadWispIcon("icons/wisp-64.png") }
         val windowIconPainter = remember(windowIconImage) { windowIconImage.toPainter() }
+        val toastController = remember { DesktopToastController() }
+        var trayPopoverAnchor by remember { mutableStateOf<TrayAnchor?>(null) }
+        var trayPopoverClosedAt by remember { mutableStateOf<Long?>(null) }
+        var trayInstalled by remember { mutableStateOf(false) }
 
         val showMain = {
             trayPopoverAnchor = null
@@ -283,42 +374,101 @@ fun main() {
             lifecycle.show()
         }
 
-        val trayController = remember {
-            WindowsTrayController(
-                iconImage = trayIconImage,
-                onShowMainWindow = showMain,
-                onToggleTrayUi = { anchor ->
-                    val now = System.nanoTime()
-                    val closed = trayPopoverClosedAt
-                    if (trayPopoverAnchor != null) {
-                        trayPopoverAnchor = null
-                        trayPopoverClosedAt = now
-                    } else if (closed == null || now - closed > 180_000_000L) {
-                        trayPopoverAnchor = anchor
-                    }
-                },
-            )
-        }
-        DisposableEffect(trayController) {
-            trayController.install()
-            onDispose { trayController.dispose() }
-        }
-        LaunchedEffect(runtime.isRunning) {
-            trayController.updateTooltip(runtime.isRunning)
+        val requestClose = {
+            trayPopoverAnchor = null
+            if (!graphReady) {
+                lifecycle.quit()
+            } else {
+                lifecycle.close(graph.settingsStore.current().minimizeToTray, trayInstalled)
+            }
         }
 
         DesktopToastTimers(toastController)
-        LaunchedEffect(runtime.errorSequence) {
-            runtime.lastError?.let(toastController::error)
+
+        val updates = if (graphReady) {
+            val account by graph.accountStore.state.collectAsState()
+            rememberDesktopUpdates(lifecycle, graph.cloudService.effectiveBaseUrl(account), toastController)
+        } else {
+            DesktopUpdates(available = null, checking = false, refresh = {})
         }
 
-        val requestClose = {
-            trayPopoverAnchor = null
-            lifecycle.close(graph.settingsStore.current().minimizeToTray, trayController.isInstalled)
+        if (graphReady) {
+            val settings by graph.settingsStore.state.collectAsState()
+            val runtime by graph.controller.state.collectAsState()
+            val account by graph.accountStore.state.collectAsState()
+
+            // Silent startup cloud pull when signed in and sync is enabled.
+            LaunchedEffect(account.sessionEpoch) {
+                val st = graph.accountStore.current()
+                if (st.isSignedIn && st.session?.syncEnabled == true && graph.cloudService.effectiveBaseUrl(st) != null) {
+                    kotlinx.coroutines.delay(1800L)
+                    graph.cloudService.syncNow(expected = st, automatic = true)
+                }
+            }
+
+            val trayController = remember {
+                WindowsTrayController(
+                    iconImage = trayIconImage,
+                    onShowMainWindow = showMain,
+                    onToggleTrayUi = { anchor ->
+                        val now = System.nanoTime()
+                        val closed = trayPopoverClosedAt
+                        if (trayPopoverAnchor != null) {
+                            trayPopoverAnchor = null
+                            trayPopoverClosedAt = now
+                        } else if (closed == null || now - closed > 180_000_000L) {
+                            trayPopoverAnchor = anchor
+                        }
+                    },
+                )
+            }
+            DisposableEffect(trayController) {
+                trayController.install()
+                trayInstalled = trayController.isInstalled
+                if (startMinimized && !trayController.isInstalled) {
+                    lifecycle.show()
+                }
+                onDispose {
+                    trayInstalled = false
+                    trayController.dispose()
+                }
+            }
+            LaunchedEffect(runtime.isRunning) {
+                trayController.updateTooltip(runtime.isRunning)
+            }
+            LaunchedEffect(settings.autoRefreshHours) {
+                val hours = settings.autoRefreshHours
+                if (hours <= 0) return@LaunchedEffect
+                val intervalMs = hours.coerceIn(1, 168) * 3_600_000L
+                while (true) {
+                    kotlinx.coroutines.delay(intervalMs)
+                    graph.profileOperations.submitWhenIdle {
+                        var refreshed = false
+                        try {
+                            for (meta in graph.profileStore.current().profiles) {
+                                val src = meta.sourceUrl?.takeIf { it.isNotBlank() } ?: continue
+                                val res = graph.profileStore.importFromUrl(src, meta.name, existingId = meta.id, activate = false)
+                                if (res.isSuccess) refreshed = true
+                            }
+                        } finally {
+                            if (refreshed) graph.controller.reloadIfRunning()
+                        }
+                    }
+                }
+            }
+
+            LaunchedEffect(runtime.errorSequence) {
+                val msg = runtime.lastError ?: return@LaunchedEffect
+                if (msg.contains("连接代理后") || msg.startsWith("请先")) {
+                    toastController.warning(msg)
+                } else {
+                    toastController.error(msg)
+                }
+            }
         }
 
-        // Main Window — opaque HWND + native Windows 11 DWM rounded corners (DWMWCP_ROUND):
-        // ZERO Skiko transparent=true black corner triangles + native Win11 soft drop shadow + full GPU FPS.
+        // Single Persistent Main Window — opaque HWND + native Windows 11 DWM rounded corners (DWMWCP_ROUND):
+        // Opens immediately with DesktopLaunchCurtain, then reveals WispDesktopApp without ever recreating the HWND.
         if (lifecycle.visible) {
             val isMaximized = windowState.placement == WindowPlacement.Maximized
             Window(
@@ -346,73 +496,84 @@ fun main() {
                     windowState.placement = if (isMaximized) WindowPlacement.Floating else WindowPlacement.Maximized
                 }
 
-                CompositionLocalProvider(LocalDesktopToast provides toastController) {
-                    WispDesktopApp(
-                        graph = graph,
-                        toastController = toastController,
-                        lifecycle = lifecycle,
-                        isMaximized = isMaximized,
-                        onMinimize = { windowState.isMinimized = true },
-                        onToggleMaximize = toggleMaximize,
-                        onClose = requestClose,
-                    )
+                if (!graphReady) {
+                    WispDesktopTheme {
+                        WindowStyle(window, LocalDesktopColors.current.dark, rounded = !isMaximized)
+                        DesktopLaunchCurtain()
+                    }
+                } else {
+                    CompositionLocalProvider(LocalDesktopToast provides toastController) {
+                        WispDesktopApp(
+                            graph = graph,
+                            toastController = toastController,
+                            updates = updates,
+                            lifecycle = lifecycle,
+                            isMaximized = isMaximized,
+                            curtainVisible = curtainVisible,
+                            onMinimize = { windowState.isMinimized = true },
+                            onToggleMaximize = toggleMaximize,
+                            onClose = requestClose,
+                        )
+                    }
                 }
             }
         }
 
-        // Compose-rendered Floating Tray Popover (Panel or Crisp Menu) with native Win11 DWM rounded corners
-        val anchor = trayPopoverAnchor
-        if (anchor != null) {
+        // Keep the tray peer and Compose surface alive, not the hidden panel's animations and collectors.
+        if (graphReady && trayInstalled) {
+            val anchor = trayPopoverAnchor
+            val settings by graph.settingsStore.state.collectAsState()
             val trayStyle = settings.trayStyle
-            key(anchor, trayStyle) {
-                val dismiss = {
-                    if (trayPopoverAnchor === anchor) {
-                        trayPopoverAnchor = null
-                        trayPopoverClosedAt = System.nanoTime()
-                    }
+            val dismissAnchor: (TrayAnchor) -> Unit = { expected ->
+                if (trayPopoverAnchor === expected) {
+                    trayPopoverAnchor = null
+                    trayPopoverClosedAt = System.nanoTime()
                 }
-                val popover = remember { TrayPopoverWindow(dismiss) }
-                Window(
-                    create = { popover.create(anchor, trayStyle) },
-                    dispose = popover::dispose,
-                    update = {},
-                    onPreviewKeyEvent = { ev ->
-                        if (ev.key == Key.Escape) {
-                            dismiss()
-                            true
-                        } else false
-                    },
-                ) {
-                    WispDesktopTheme(darkOverride = settings.darkTheme) {
-                        WindowStyle(window, LocalDesktopColors.current.dark, rounded = true, smallRadius = true)
-                        when (trayStyle) {
-                            TrayStyle.PANEL -> WispTrayPanelContent(
-                                graph = graph,
-                                settings = settings,
-                                profileState = profileState,
-                                runtime = runtime,
-                                onOpenMain = showMain,
-                                onOpenSettings = {
-                                    lifecycle.settingsVisible = true
-                                    showMain()
-                                },
-                                onQuit = {
-                                    trayPopoverAnchor = null
-                                    lifecycle.quit()
-                                },
-                            )
-                            TrayStyle.MENU -> WispTrayMenuContent(
-                                graph = graph,
-                                settings = settings,
-                                runtime = runtime,
-                                onOpenMain = showMain,
-                                onDismiss = dismiss,
-                                onQuit = {
-                                    trayPopoverAnchor = null
-                                    lifecycle.quit()
-                                },
-                            )
-                        }
+            }
+            val popover = remember { TrayPopoverWindow(dismissAnchor) }
+            Window(
+                visible = anchor != null,
+                create = { popover.create(trayStyle) },
+                dispose = popover::dispose,
+                update = { popover.sync(it, anchor, trayStyle) },
+                onPreviewKeyEvent = { ev ->
+                    if (ev.key == Key.Escape) {
+                        if (ev.type == KeyEventType.KeyDown) popover.dismissActive()
+                        true
+                    } else false
+                },
+            ) {
+                WispDesktopTheme(darkOverride = settings.darkTheme, accentKey = settings.accentTheme) {
+                    WindowStyle(window, LocalDesktopColors.current.dark, rounded = true, smallRadius = true)
+                    if (anchor == null) return@WispDesktopTheme
+                    val runtime by graph.controller.state.collectAsState()
+                    when (trayStyle) {
+                        TrayStyle.PANEL -> WispTrayPanelContent(
+                            graph = graph,
+                            settings = settings,
+                            profileState = graph.profileStore.state.collectAsState().value,
+                            runtime = runtime,
+                            onOpenMain = showMain,
+                            onOpenSettings = {
+                                lifecycle.settingsVisible = true
+                                showMain()
+                            },
+                            onQuit = {
+                                trayPopoverAnchor = null
+                                lifecycle.quit()
+                            },
+                        )
+                        TrayStyle.MENU -> WispTrayMenuContent(
+                            graph = graph,
+                            settings = settings,
+                            runtime = runtime,
+                            onOpenMain = showMain,
+                            onDismiss = { dismissAnchor(anchor) },
+                            onQuit = {
+                                trayPopoverAnchor = null
+                                lifecycle.quit()
+                            },
+                        )
                     }
                 }
             }
@@ -461,6 +622,8 @@ internal fun WindowScope.WispDesktopApp(
     onMinimize: () -> Unit,
     onToggleMaximize: () -> Unit,
     onClose: () -> Unit,
+    updates: DesktopUpdates,
+    curtainVisible: Boolean = false,
 ) {
     val settings by graph.settingsStore.state.collectAsState()
     val profileState by graph.profileStore.state.collectAsState()
@@ -476,28 +639,35 @@ internal fun WindowScope.WispDesktopApp(
     val canSwitch = profileState.profiles.isNotEmpty() && profileProgress == null &&
         !showProfilesDialog && !accountDialog.visible && !lifecycle.settingsVisible
     var profileDropdownOpen by remember(activeTab, canSwitch) { mutableStateOf(false) }
+    val signedInAtLaunch = remember(graph) { accountState.isSignedIn }
+    val welcomeKind = if (lifecycle.welcomeDismissed || curtainVisible) null else resolveDesktopWelcomeKind(
+        settings.lastSeenWelcomeVersion, signedIn = signedInAtLaunch,
+    )
     val scope = rememberCoroutineScope()
 
-    WispDesktopTheme(darkOverride = settings.darkTheme) {
+    val mainContentAlpha by animateFloatAsState(
+        targetValue = if (curtainVisible) 0f else 1f,
+        animationSpec = tween(260, easing = FastOutSlowInEasing),
+    )
+    val mainContentScale by animateFloatAsState(
+        targetValue = if (curtainVisible) 0.988f else 1f,
+        animationSpec = tween(280, easing = FastOutSlowInEasing),
+    )
+
+    val strings = remember(settings.language) { desktopStringsFor(settings.language) }
+    WispDesktopTheme(darkOverride = settings.darkTheme, accentKey = settings.accentTheme) {
+        CompositionLocalProvider(LocalDesktopStrings provides strings) {
         val c = LocalDesktopColors.current
+        val s = LocalDesktopStrings.current
         WindowStyle(window, c.dark, rounded = !isMaximized)
         val canvasShape = RoundedCornerShape(if (isMaximized) 10.dp else 14.dp)
 
-        // Opaque edge-to-edge shell; Windows 11 DWM natively antialiases outer corners & shadow.
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(c.shell)
-                .onPreviewKeyEvent { event ->
-                    if (profileDropdownOpen && event.key == Key.Escape) {
-                        profileDropdownOpen = false
-                        true
-                    } else false
-                },
-        ) {
+        val shell: @Composable () -> Unit = {
             Row(
                 modifier = Modifier
                     .fillMaxSize()
+                    .alpha(mainContentAlpha)
+                    .scale(mainContentScale)
                     .padding(top = 10.dp, end = 10.dp, bottom = 10.dp),
             ) {
                 // Left Sidebar — Liquid Glass Shell
@@ -569,14 +739,14 @@ internal fun WindowScope.WispDesktopApp(
                         ) {
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    text = profileState.activeProfile?.meta?.name ?: "导入订阅配置",
+                                    text = profileState.activeProfile?.meta?.name ?: s.importConfig,
                                     style = WispDesktopType.bodyStrong,
                                     color = c.ink,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = profileState.activeProfile?.let { "${it.meta.nodeCount} 节点" } ?: "点击添加",
+                                    text = profileState.activeProfile?.let { s.formatNodeCount(it.meta.nodeCount) } ?: s.clickToAdd,
                                     style = WispDesktopType.small,
                                     color = c.quiet,
                                 )
@@ -591,29 +761,29 @@ internal fun WindowScope.WispDesktopApp(
                             }
                         }
 
-                        // Dedicated Edit Pencil Button
-                        val editHover = remember { MutableInteractionSource() }
-                        val editHovered by editHover.collectIsHoveredAsState()
-                        val editPressed by editHover.collectIsPressedAsState()
-                        val editScale by animateFloatAsState(if (editPressed) 0.90f else 1f, spring(0.65f, 520f))
+                        // Quick Import (+) Button — Option A: '+' adds/imports profile, dropdown footer manages profiles.
+                        val addBtnHover = remember { MutableInteractionSource() }
+                        val addBtnHovered by addBtnHover.collectIsHoveredAsState()
+                        val addBtnPressed by addBtnHover.collectIsPressedAsState()
+                        val addBtnScale by animateFloatAsState(if (addBtnPressed) 0.90f else 1f, spring(0.65f, 520f))
                         Box(
                             modifier = Modifier
                                 .size(26.dp)
                                 .pointerHoverIcon(PointerIcon.Hand)
-                                .clickable(interactionSource = editHover, indication = null) {
+                                .clickable(interactionSource = addBtnHover, indication = null) {
                                     profileDropdownOpen = false
                                     showProfilesDialog = true
                                 }
-                                .scale(editScale)
+                                .scale(addBtnScale)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(if (editHovered) c.rowHover else Color.Transparent),
+                                .background(if (addBtnHovered) c.rowHover else Color.Transparent),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.Edit,
-                                contentDescription = "编辑配置",
-                                tint = if (editHovered) c.accent else c.mid,
-                                modifier = Modifier.size(14.5.dp),
+                                imageVector = Icons.Outlined.Add,
+                                contentDescription = "导入配置",
+                                tint = if (addBtnHovered) c.accent else c.mid,
+                                modifier = Modifier.size(16.dp),
                             )
                         }
                     }
@@ -692,7 +862,17 @@ internal fun WindowScope.WispDesktopApp(
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
-                                                Text("${p.nodeCount} 节点", style = WispDesktopType.small, color = c.quiet)
+                                                Text(
+                                                    text = buildString {
+                                                        append(s.formatNodeCount(p.nodeCount))
+                                                        p.quota?.remainingDays()?.let { d ->
+                                                            append(" · ")
+                                                            append(s.formatDaysLeft(d))
+                                                        }
+                                                    },
+                                                    style = WispDesktopType.small,
+                                                    color = c.quiet,
+                                                )
                                             }
                                             if (isSel) {
                                                 Icon(Icons.Rounded.Check, contentDescription = null, tint = c.accent, modifier = Modifier.size(14.dp))
@@ -703,24 +883,24 @@ internal fun WindowScope.WispDesktopApp(
 
                                 Box(Modifier.fillMaxWidth().padding(vertical = 3.dp, horizontal = 6.dp).height(1.dp).background(c.surfaceBorder))
 
-                                val addHover = remember { MutableInteractionSource() }
-                                val addHovered by addHover.collectIsHoveredAsState()
+                                val manageHover = remember { MutableInteractionSource() }
+                                val manageHovered by manageHover.collectIsHoveredAsState()
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(9.dp))
-                                        .background(if (addHovered) c.rowHover else Color.Transparent)
+                                        .background(if (manageHovered) c.rowHover else Color.Transparent)
                                         .pointerHoverIcon(PointerIcon.Hand)
-                                        .clickable(enabled = profileDropdownOpen, interactionSource = addHover, indication = null) {
+                                        .clickable(enabled = profileDropdownOpen, interactionSource = manageHover, indication = null) {
                                             profileDropdownOpen = false
                                             showProfilesDialog = true
                                         }
                                         .padding(horizontal = 9.dp, vertical = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    Icon(Icons.Outlined.Add, contentDescription = null, tint = c.accent, modifier = Modifier.size(15.dp))
-                                    Text("管理或导入配置", style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold), color = c.accent)
+                                    Text(s.manageProfiles.removeSuffix(" ›"), style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold), color = c.accent)
+                                    Text("›", style = WispDesktopType.bodyStrong, color = c.accent)
                                 }
                             }
                         }
@@ -735,8 +915,6 @@ internal fun WindowScope.WispDesktopApp(
                         )
                         LiquidGlassSidebarNav(
                             activeTab = activeTab,
-                            nodeCount = profileState.activeProfile?.meta?.nodeCount?.takeIf { it > 0 }?.toString(),
-                            connCount = runtime.connections.size.takeIf { it > 0 }?.toString(),
                             modifier = Modifier.alpha(navAlpha),
                             onSelectTab = { tab ->
                                 profileDropdownOpen = false
@@ -745,7 +923,40 @@ internal fun WindowScope.WispDesktopApp(
                         )
                     }
 
-                    // Bottom-Left Footer: STRICTLY ONE outer rounded card + bare Settings gear icon.
+                    // Bottom-Left Footer: STRICTLY ONE outer rounded card + bare Settings gear icon + update badge & hover hint.
+                    val gearHover = remember { MutableInteractionSource() }
+                    val gearHovered by gearHover.collectIsHoveredAsState()
+                    val gearRot by animateFloatAsState(if (gearHovered) 30f else 0f, spring(0.7f, 380f))
+                    val updateReady = updates.available
+
+                    AnimatedVisibility(
+                        visible = gearHovered && updateReady != null,
+                        enter = fadeIn(tween(140)),
+                        exit = fadeOut(tween(110)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp),
+                            contentAlignment = Alignment.CenterEnd,
+                        ) {
+                            val tipShape = RoundedCornerShape(9.dp)
+                            Text(
+                                text = s.formatUpdateTooltip(updateReady?.versionName.orEmpty()),
+                                style = WispDesktopType.small.copy(fontWeight = FontWeight.Medium),
+                                color = c.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .shadow(4.dp, tipShape, ambientColor = Color.Black.copy(alpha = 0.14f), spotColor = Color.Black.copy(alpha = 0.14f))
+                                    .clip(tipShape)
+                                    .background(c.surface)
+                                    .border(0.8.dp, c.surfaceBorder, tipShape)
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
+
                     val footerShape = RoundedCornerShape(14.dp)
                     Row(
                         modifier = Modifier
@@ -812,7 +1023,7 @@ internal fun WindowScope.WispDesktopApp(
                                     modifier = Modifier
                                         .size(28.dp)
                                         .clip(CircleShape)
-                                        .background(c.surface),
+                                        .background(c.surfaceSubtle),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(
@@ -823,7 +1034,7 @@ internal fun WindowScope.WispDesktopApp(
                                     )
                                 }
                                 Text(
-                                    text = "未登录",
+                                    text = s.notSignedIn,
                                     style = WispDesktopType.bodyMedium,
                                     color = c.mid,
                                     maxLines = 1,
@@ -833,22 +1044,35 @@ internal fun WindowScope.WispDesktopApp(
                             }
                         }
 
-                        val gearHover = remember { MutableInteractionSource() }
-                        val gearHovered by gearHover.collectIsHoveredAsState()
-                        val gearRot by animateFloatAsState(if (gearHovered) 30f else 0f, spring(0.7f, 380f))
-                        Icon(
-                            imageVector = Icons.Outlined.Settings,
-                            contentDescription = "设置",
-                            tint = if (gearHovered) c.ink else c.mid,
+                        Box(
                             modifier = Modifier
-                                .size(17.dp)
+                                .size(22.dp)
                                 .pointerHoverIcon(PointerIcon.Hand)
                                 .clickable(interactionSource = gearHover, indication = null) {
                                     profileDropdownOpen = false
                                     lifecycle.settingsVisible = true
-                                }
-                                .rotate(gearRot),
-                        )
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Settings,
+                                contentDescription = "设置",
+                                tint = if (gearHovered) c.ink else c.mid,
+                                modifier = Modifier
+                                    .size(17.dp)
+                                    .rotate(gearRot),
+                            )
+                            if (updateReady != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(c.accent)
+                                        .border(1.2.dp, c.accountBg, CircleShape),
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -973,6 +1197,7 @@ internal fun WindowScope.WispDesktopApp(
                             DesktopTab.RULES -> RulesScreen(
                                 graph = graph,
                                 policy = policyState,
+                                profileState = profileState,
                             )
                             DesktopTab.ACTIVITY -> ActivityScreen(
                                 graph = graph,
@@ -1005,13 +1230,63 @@ internal fun WindowScope.WispDesktopApp(
                 enter = fadeIn(tween(180, easing = FastOutSlowInEasing)),
                 exit = fadeOut(tween(140)),
             ) {
-                SettingsDialog(graph, settings, runtime, visibilityScope = this) { lifecycle.settingsVisible = false }
+                SettingsDialog(
+                    graph = graph,
+                    settings = settings,
+                    runtime = runtime,
+                    availableUpdate = updates.available,
+                    checkingUpdate = updates.checking,
+                    onCheckUpdate = updates.refresh,
+                    visibilityScope = this,
+                ) { lifecycle.settingsVisible = false }
+            }
+        }
+
+        // Opaque edge-to-edge shell; Windows 11 DWM natively antialiases outer corners & shadow.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(c.shell)
+                .onPreviewKeyEvent { event ->
+                    if (profileDropdownOpen && event.key == Key.Escape) {
+                        profileDropdownOpen = false
+                        true
+                    } else false
+                },
+        ) {
+            // Do not leave a focusable, clickable shell behind the opaque launch screens.
+            if (!curtainVisible && welcomeKind == null) shell()
+
+            AnimatedVisibility(
+                visible = welcomeKind != null,
+                enter = fadeIn(tween(240, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(260, easing = FastOutSlowInEasing)),
+            ) {
+                val activeKind = remember { welcomeKind } ?: return@AnimatedVisibility
+                DesktopWelcomeOverlay(
+                    kind = activeKind,
+                    graph = graph,
+                    authScope = scope,
+                    onMinimize = onMinimize,
+                    onClose = onClose,
+                    exiting = welcomeKind == null,
+                    onFinish = { lifecycle.dismissWelcome(graph) },
+                )
+            }
+
+            AnimatedVisibility(
+                visible = curtainVisible,
+                enter = fadeIn(tween(1)),
+                exit = fadeOut(tween(240, easing = FastOutSlowInEasing)),
+            ) {
+                DesktopLaunchCurtain()
             }
 
             DesktopToastHost(
                 controller = toastController,
                 modifier = Modifier.align(Alignment.BottomEnd),
             )
+        }
         }
     }
 }
@@ -1025,12 +1300,11 @@ internal fun WindowScope.WispDesktopApp(
 @Composable
 private fun LiquidGlassSidebarNav(
     activeTab: DesktopTab,
-    nodeCount: String?,
-    connCount: String?,
     modifier: Modifier = Modifier,
     onSelectTab: (DesktopTab) -> Unit,
 ) {
     val c = LocalDesktopColors.current
+    val s = LocalDesktopStrings.current
     val itemHeight = 42.dp
     val itemGap = 4.dp
     val stride = itemHeight + itemGap
@@ -1093,15 +1367,10 @@ private fun LiquidGlassSidebarNav(
                 ),
         )
 
-        // 3. Foreground Nav Labels with Tactile Press Physics
+        // 3. Foreground Nav Labels with Tactile Press Physics (pure icon + label, zero clutter counts)
         Column(verticalArrangement = Arrangement.spacedBy(itemGap)) {
             DesktopTab.entries.forEachIndexed { idx, tab ->
                 val selected = idx == selectedIndex
-                val count = when (tab) {
-                    DesktopTab.PROXIES -> nodeCount
-                    DesktopTab.ACTIVITY -> connCount
-                    else -> null
-                }
                 val interaction = remember { MutableInteractionSource() }
                 val isHovered by interaction.collectIsHoveredAsState()
                 val isPressed by interaction.collectIsPressedAsState()
@@ -1140,19 +1409,18 @@ private fun LiquidGlassSidebarNav(
                         tint = iconTint,
                         modifier = Modifier.size(16.5.dp),
                     )
+                    val tabLabel = when (tab) {
+                        DesktopTab.OVERVIEW -> s.navOverview
+                        DesktopTab.PROXIES -> s.navProxies
+                        DesktopTab.RULES -> s.navRules
+                        DesktopTab.ACTIVITY -> s.navActivity
+                    }
                     Text(
-                        text = tab.title,
+                        text = tabLabel,
                         style = if (selected) WispDesktopType.bodyStrong else WispDesktopType.bodyMedium,
                         color = labelColor,
                         modifier = Modifier.weight(1f),
                     )
-                    if (!count.isNullOrBlank()) {
-                        Text(
-                            text = count,
-                            style = WispDesktopType.small,
-                            color = if (selected) c.accent else c.quiet,
-                        )
-                    }
                 }
             }
         }

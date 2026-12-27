@@ -24,12 +24,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,6 +54,7 @@ import com.wisp.core.model.Targets
 import com.wisp.core.policy.PolicyTargets
 import com.wisp.desktop.data.DesktopRuntimeState
 import com.wisp.desktop.data.LiveConnection
+import com.wisp.desktop.data.windowsProcessName
 import com.wisp.desktop.runtime.DesktopAppGraph
 import com.wisp.desktop.ui.components.DesktopButton
 import com.wisp.desktop.ui.components.DesktopTextField
@@ -62,6 +65,7 @@ import com.wisp.desktop.ui.components.TextActionLink
 import com.wisp.desktop.ui.components.WindowsAppBadge
 import com.wisp.desktop.ui.theme.DesktopFormat
 import com.wisp.desktop.ui.theme.LocalDesktopColors
+import com.wisp.desktop.ui.theme.LocalDesktopStrings
 import com.wisp.desktop.ui.theme.WispDesktopType
 import kotlinx.coroutines.launch
 
@@ -77,8 +81,10 @@ fun ActivityScreen(
     runtime: DesktopRuntimeState,
 ) {
     val c = LocalDesktopColors.current
+    val s = LocalDesktopStrings.current
     val toast = LocalDesktopToast.current
-    var tab by remember { mutableIntStateOf(0) } // 0=实时连接, 1=历史记录, 2=日志
+    var tab by remember { mutableIntStateOf(0) } // 0=实时连接, 1=历史记录, 2=DNS, 3=排行, 4=日志
+    var rankByHost by remember { mutableStateOf(false) }
     var filter by remember { mutableIntStateOf(0) } // 0=全部, 1=代理, 2=直连, 3=拦截
     var query by remember { mutableStateOf("") }
     var selectedConnId by remember { mutableStateOf<String?>(null) }
@@ -104,9 +110,20 @@ fun ActivityScreen(
         val result = graph.controller.addQuickDomainRule(host, target)
         scope.launch {
             if (result.await()) {
-                toast.success("已添加${label}规则：$host")
+                toast.success("已将 $host 设为$label")
             } else {
-                toast.error("保存规则失败")
+                toast.error("未能保存分流规则")
+            }
+        }
+    }
+
+    fun addProcessRule(process: String, target: String, label: String) {
+        val result = graph.controller.addQuickProcessRule(process, target)
+        scope.launch {
+            if (result.await()) {
+                toast.success("已将 $process 设为$label")
+            } else {
+                toast.error("未能保存进程分流规则")
             }
         }
     }
@@ -125,15 +142,17 @@ fun ActivityScreen(
         ) {
             SlidingSegmentedControl(
                 items = listOf(
-                    0 to "实时连接 ${runtime.connections.size}",
-                    1 to "历史记录 ${runtime.recentHistory.size}",
-                    2 to "内核日志",
+                    0 to "${s.tabLiveConnections} ${runtime.connections.size}",
+                    1 to (if (s.isEnglish) "History ${runtime.recentHistory.size}" else "历史 ${runtime.recentHistory.size}"),
+                    2 to "${s.tabDnsLogs} ${runtime.dnsLogs.size}",
+                    3 to s.tabTrafficRank,
+                    4 to (if (s.isEnglish) "Logs" else "日志"),
                 ),
                 selected = tab,
                 onSelect = { tab = it },
             )
 
-            if (tab != 2) {
+            if (tab == 0 || tab == 1) {
                 SlidingSegmentedControl(
                     items = listOf(0 to "全部", 1 to "代理", 2 to "直连", 3 to "拦截"),
                     selected = filter,
@@ -147,11 +166,111 @@ fun ActivityScreen(
                     modifier = Modifier.weight(1f),
                     leading = { Icon(Icons.Rounded.Search, contentDescription = null, tint = c.quiet, modifier = Modifier.size(14.dp)) },
                 )
-                DesktopButton("清空", onClick = { graph.controller.clearConnections() })
+                DesktopButton(s.clearStats, onClick = { graph.controller.clearConnections() })
+            } else if (tab == 2) {
+                DesktopTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = if (s.isEnglish) "Filter domains…" else "筛选域名或结果",
+                    modifier = Modifier.weight(1f),
+                    leading = { Icon(Icons.Rounded.Search, contentDescription = null, tint = c.quiet, modifier = Modifier.size(14.dp)) },
+                )
+                DesktopButton(s.clearStats, onClick = { graph.controller.clearActivityStats() })
+            } else if (tab == 3) {
+                SlidingSegmentedControl(
+                    items = listOf(false to s.rankByProcess, true to s.rankByHost),
+                    selected = rankByHost,
+                    onSelect = { rankByHost = it },
+                )
+                Spacer(Modifier.weight(1f))
+                DesktopButton(s.clearStats, onClick = { graph.controller.clearActivityStats() })
             }
         }
 
         if (tab == 2) {
+            val q = query.trim()
+            val dnsFiltered = remember(runtime.dnsLogs, q) {
+                if (q.isEmpty()) runtime.dnsLogs
+                else runtime.dnsLogs.filter { it.domain.contains(q, ignoreCase = true) || it.answer.contains(q, ignoreCase = true) }
+            }
+            SoftSurface(modifier = Modifier.weight(1f).fillMaxWidth(), padding = PaddingValues(16.dp)) {
+                if (dnsFiltered.isEmpty()) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(s.noDnsRecords, style = WispDesktopType.caption, color = c.quiet)
+                    }
+                } else {
+                    val timeFmt = remember { java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US) }
+                    LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        items(dnsFiltered, key = { it.id }) { entry ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Text(timeFmt.format(java.util.Date(entry.timeMs)), style = WispDesktopType.mono, color = c.quiet, modifier = Modifier.width(68.dp))
+                                Text(
+                                    text = entry.recordType,
+                                    style = WispDesktopType.small,
+                                    color = c.accent,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(c.accentSoft)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                                Text(entry.domain, style = WispDesktopType.monoStrong, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1.2f))
+                                Text(entry.answer.ifBlank { "—" }, style = WispDesktopType.mono, color = c.mid, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f), textAlign = TextAlign.End)
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        if (tab == 3) {
+            val rankItems = if (rankByHost) runtime.hostRanking else runtime.processRanking
+            val maxBytes = rankItems.maxOfOrNull { it.bytes }?.coerceAtLeast(1L) ?: 1L
+            SoftSurface(modifier = Modifier.weight(1f).fillMaxWidth(), padding = PaddingValues(16.dp)) {
+                if (rankItems.isEmpty()) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(s.noTrafficRecords, style = WispDesktopType.caption, color = c.quiet)
+                    }
+                } else {
+                    LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(rankItems, key = { it.name }) { item ->
+                            val frac = (item.bytes.toDouble() / maxBytes.toDouble()).toFloat().coerceIn(0.02f, 1f)
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    if (!rankByHost) {
+                                        WindowsAppBadge(processName = item.name, processPath = item.processPath, size = 20.dp)
+                                    }
+                                    Text(item.name, style = WispDesktopType.monoStrong, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    Text("${item.connections} 次", style = WispDesktopType.small, color = c.quiet)
+                                    Text(DesktopFormat.bytes(item.bytes), style = WispDesktopType.bodyStrong, color = c.ink, modifier = Modifier.width(82.dp), textAlign = TextAlign.End)
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(c.track),
+                                ) {
+                                    Box(Modifier.fillMaxHeight().weight(frac).clip(CircleShape).background(c.accent))
+                                    val rem = (1f - frac).coerceAtLeast(0.001f)
+                                    Box(Modifier.fillMaxHeight().weight(rem))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        if (tab == 4) {
             SoftSurface(modifier = Modifier.weight(1f).fillMaxWidth(), padding = PaddingValues(18.dp)) {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
@@ -227,8 +346,10 @@ fun ActivityScreen(
 
             // Right Floating Rounded Inspector
             SoftSurface(modifier = Modifier.width(316.dp).fillMaxHeight(), padding = PaddingValues(20.dp)) {
-                if (selectedConn != null) {
-                    Column {
+                // A live row can disappear between press and release. Do not retarget
+                // that gesture to the next connection or carry over its scroll state.
+                if (selectedConn != null) key(selectedConn.id) {
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                         Row(
                             Modifier.fillMaxWidth().padding(bottom = 6.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -268,72 +389,86 @@ fun ActivityScreen(
                                 color = c.quiet,
                             )
                         }
+
+                        Spacer(Modifier.height(18.dp))
+
+                        val lineCol = c.track
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .drawBehind {
+                                    val x = 4.dp.toPx()
+                                    drawLine(lineCol, Offset(x, 8.dp.toPx()), Offset(x, size.height - 8.dp.toPx()), strokeWidth = 1.5f)
+                                },
+                            verticalArrangement = Arrangement.spacedBy(13.dp),
+                        ) {
+                            ChainStepRow(c.quiet, selectedConn.process, "进程", mono = true)
+                            ChainStepRow(c.accent, DesktopFormat.formatRuleLabel(selectedConn.rule, selectedConn.rulePayload), "规则")
+                            val chainText = selectedConn.displayChains.reversed().joinToString(" → ").ifBlank { selectedConn.displayOutbound }
+                            ChainStepRow(if (selectedConn.isReject) c.red else c.success, chainText, "出站", accentText = !selectedConn.isDirect)
+                        }
+
+                        Spacer(Modifier.height(20.dp))
+
+                        Row(Modifier.fillMaxWidth()) {
+                            Column(Modifier.weight(1f)) {
+                                Text("↓ 下载", style = WispDesktopType.small, color = c.quiet)
+                                Spacer(Modifier.height(3.dp))
+                                Text(DesktopFormat.bytes(selectedConn.downloadBytes), style = WispDesktopType.heading, color = c.accent)
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text("↑ 上传", style = WispDesktopType.small, color = c.quiet)
+                                Spacer(Modifier.height(3.dp))
+                                Text(DesktopFormat.bytes(selectedConn.uploadBytes), style = WispDesktopType.heading, color = c.amber)
+                            }
+                        }
+
+                        Spacer(Modifier.height(16.dp))
+
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (selectedConn.destinationIp.isNotBlank()) {
+                                DetailRow("目标地址", selectedConn.destinationIp, mono = true)
+                            }
+                            if (selectedConn.rulePayload.isNotBlank()) {
+                                DetailRow("匹配条件", selectedConn.rulePayload, mono = true)
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
                     }
 
-                    Spacer(Modifier.height(18.dp))
-
-                    val lineCol = c.track
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .drawBehind {
-                                val x = 4.dp.toPx()
-                                drawLine(lineCol, Offset(x, 8.dp.toPx()), Offset(x, size.height - 8.dp.toPx()), strokeWidth = 1.5f)
-                            },
-                        verticalArrangement = Arrangement.spacedBy(13.dp),
-                    ) {
-                        ChainStepRow(c.quiet, selectedConn.process, "进程", mono = true)
-                        ChainStepRow(c.accent, DesktopFormat.formatRuleLabel(selectedConn.rule, selectedConn.rulePayload), "规则")
-                        val chainText = selectedConn.displayChains.reversed().joinToString(" → ").ifBlank { selectedConn.displayOutbound }
-                        ChainStepRow(if (selectedConn.isReject) c.red else c.success, chainText, "出站", accentText = !selectedConn.isDirect)
-                    }
-
-                    Spacer(Modifier.height(20.dp))
-
-                    Row(Modifier.fillMaxWidth()) {
-                        Column(Modifier.weight(1f)) {
-                            Text("↓ 下载", style = WispDesktopType.small, color = c.quiet)
-                            Spacer(Modifier.height(3.dp))
-                            Text(DesktopFormat.bytes(selectedConn.downloadBytes), style = WispDesktopType.heading, color = c.accent)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        val validHost = LocalNetworkOptions.host(selectedConn.host) != null
+                        val validProc = windowsProcessName(selectedConn.process) != null
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            DesktopButton(
+                                text = "域名直连",
+                                enabled = validHost,
+                                modifier = Modifier.weight(1f),
+                                onClick = { addRule(selectedConn.host, Targets.DIRECT, "直连") },
+                            )
+                            DesktopButton(
+                                text = "域名代理",
+                                enabled = validHost,
+                                primary = true,
+                                modifier = Modifier.weight(1f),
+                                onClick = { addRule(selectedConn.host, PolicyTargets.PROXY, "代理") },
+                            )
                         }
-                        Column(Modifier.weight(1f)) {
-                            Text("↑ 上传", style = WispDesktopType.small, color = c.quiet)
-                            Spacer(Modifier.height(3.dp))
-                            Text(DesktopFormat.bytes(selectedConn.uploadBytes), style = WispDesktopType.heading, color = c.amber)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            DesktopButton(
+                                text = "进程直连",
+                                enabled = validProc,
+                                modifier = Modifier.weight(1f),
+                                onClick = { addProcessRule(selectedConn.process, Targets.DIRECT, "直连") },
+                            )
+                            DesktopButton(
+                                text = "进程代理",
+                                enabled = validProc,
+                                accentSoft = true,
+                                modifier = Modifier.weight(1f),
+                                onClick = { addProcessRule(selectedConn.process, PolicyTargets.PROXY, "代理") },
+                            )
                         }
-                    }
-
-                    Spacer(Modifier.height(16.dp))
-
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (selectedConn.destinationIp.isNotBlank()) {
-                            DetailRow("目标地址", selectedConn.destinationIp, mono = true)
-                        }
-                        if (selectedConn.rulePayload.isNotBlank()) {
-                            DetailRow("匹配条件", selectedConn.rulePayload, mono = true)
-                        }
-                    }
-
-                    Spacer(Modifier.weight(1f))
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        DesktopButton(
-                            text = "始终直连",
-                            enabled = LocalNetworkOptions.host(selectedConn.host) != null,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                addRule(selectedConn.host, Targets.DIRECT, "直连")
-                            },
-                        )
-                        DesktopButton(
-                            text = "指定代理",
-                            enabled = LocalNetworkOptions.host(selectedConn.host) != null,
-                            primary = true,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                addRule(selectedConn.host, PolicyTargets.PROXY, "代理")
-                            },
-                        )
                     }
                 }
             }

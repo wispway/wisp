@@ -200,6 +200,77 @@ class V180AccountSyncAndDataTest {
         val vault: EncryptedVaultBlob? = null,
     )
 
+    @Test fun unsupportedRemoteVaultIsNeverReplacedAndImportCancellationPropagates() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-vault-schema").toFile()
+        val writes = CopyOnWriteArrayList<String>()
+        val pass = "passphrase"
+        val vault = java.util.concurrent.atomic.AtomicReference<EncryptedVaultBlob>()
+        val server = LoopbackHttpServer { method, _, _, body ->
+            if (method == "PUT") {
+                writes += body
+                200 to """{"revision":2}"""
+            } else {
+                200 to WispJson.compact.encodeToString(TestSyncEnvelope.serializer(), TestSyncEnvelope(vault = vault.get()))
+            }
+        }
+        try {
+            val acc = WispAccountStore(dir).apply { initialize() }
+            val stale = acc.current()
+            assertTrue(acc.saveSession(WispAccountSession(accountId = "a", vaultEnabled = true), "test"))
+            val local = """{"profiles":[]}"""
+            val svc = WispCloudService(acc, PolicyStore(dir), NetworkSceneStore(dir), WispCloudConfig(officialBaseUrl = server.baseUrl),
+                vaultExportProvider = { local },
+                vaultImportHandler = {
+                    assertEquals(SyncUiStatus.SYNCING, acc.current().syncStatus)
+                    throw CancellationException()
+                })
+            for (plain in listOf("[]", "{}", """{"schemaVersion":2,"profiles":[]}""")) {
+                vault.set(CloudVaultCrypto.encrypt(plain, pass, "a", 20000))
+                assertTrue(svc.syncNow(pass) is CloudResult.Error)
+            }
+            vault.set(CloudVaultCrypto.encrypt(local, pass, "a", 20000))
+            assertTrue(svc.syncNow(pass, stale) is CloudResult.Error)
+            assertTrue(svc.syncNow("      ") is CloudResult.Error)
+            assertTrue(writes.isEmpty())
+            assertTrue(runCatching { svc.syncNow(pass) }.exceptionOrNull() is CancellationException)
+            assertEquals(1, writes.size)
+            assertFalse(acc.current().syncStatus == SyncUiStatus.SYNCING)
+        } finally {
+            server.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun androidAuthUsesServerByteLimitsAndKeepsExplicitUsername() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-auth-bytes").toFile()
+        val requests = CopyOnWriteArrayList<String>()
+        val server = LoopbackHttpServer { _, path, _, body ->
+            requests += body
+            when (path) {
+                "/v1/auth/config" -> 200 to """{"requireInvite":true}"""
+                else -> 200 to """{"accountId":"a","username":"alice","token":"test"}"""
+            }
+        }
+        try {
+            val acc = WispAccountStore(dir).apply { initialize() }
+            val service = WispCloudService(acc, PolicyStore(dir), NetworkSceneStore(dir),
+                WispCloudConfig(officialBaseUrl = server.baseUrl), deviceNameProvider = { "test" })
+            assertTrue(service.register("中".repeat(11), "password", "u@example.com") is CloudResult.Error)
+            assertTrue(service.register("alice", "中".repeat(43), "u@example.com") is CloudResult.Error)
+            assertTrue(requests.isEmpty())
+            assertEquals(true, service.fetchAuthConfig()?.requireInvite)
+            assertTrue(service.register("中", "口令123", "u@example.com") is CloudResult.Success)
+            assertTrue(service.changePassword("口令123", "口令456") is CloudResult.Success)
+            assertTrue(service.login("中", "口令456") is CloudResult.Success)
+            assertTrue(service.register("a@b", "password", "u@example.com") is CloudResult.Success)
+            assertTrue(requests.last().contains("a@b"))
+            assertEquals(5, requests.size)
+        } finally {
+            server.close()
+            dir.deleteRecursively()
+        }
+    }
+
     @Test
     fun cancelledVaultPreparationRestoresStatusAndSkipsPush() = runBlocking {
         val dir = Files.createTempDirectory("wisp-sync-cancel").toFile()

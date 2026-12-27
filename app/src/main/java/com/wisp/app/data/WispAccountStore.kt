@@ -244,6 +244,7 @@ class WispAccountStore(filesDir: File) {
         payload: SyncPayload,
         expectedAccountId: String? = null,
         expected: WispAccountState = current(),
+        importPending: Boolean = false,
         applyLocal: suspend (commit: () -> Boolean) -> Boolean = { it() },
     ): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
@@ -254,7 +255,7 @@ class WispAccountStore(filesDir: File) {
             val next = cur.copy(
                 session = sess.copy(lastSyncedAtMs = syncedAtMs, lastSyncRevision = revision),
                 lastSyncPayload = payload,
-                syncStatus = SyncUiStatus.SYNCED,
+                syncStatus = if (importPending) SyncUiStatus.SYNCING else SyncUiStatus.SYNCED,
                 lastError = null,
             )
             applyLocal { persistStateLocked(next) }

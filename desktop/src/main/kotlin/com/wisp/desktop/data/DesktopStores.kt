@@ -4,8 +4,14 @@ import com.wisp.core.model.GroupType
 import com.wisp.core.model.WispConfig
 import com.wisp.core.model.WispJson
 import com.wisp.core.parse.ProfileParser
+import com.wisp.core.parse.SubscriptionQuota
 import com.wisp.core.sync.SyncPayload
+import com.wisp.core.sync.VaultPayload
+import com.wisp.core.sync.VaultProfileEntry
+import com.wisp.desktop.runtime.DesktopUpdateChecker
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -102,8 +108,10 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
         sourceUrl: String? = null,
         existingId: String? = null,
         activate: Boolean = true,
+        vaultEntry: VaultProfileEntry? = null,
+        quota: SubscriptionQuota? = null,
     ): Result<LoadedDesktopProfile> = withContext(Dispatchers.IO) {
-        val id = existingId ?: "p_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+        val id = existingId ?: vaultEntry?.localIdOrNull() ?: "p_${UUID.randomUUID().toString().replace("-", "").take(12)}"
         val parsed = ProfileParser.parse(
             text = rawText,
             profileId = id,
@@ -121,6 +129,11 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
         mutex.withLock {
             val cur = _state.value
             val existing = cur.profiles.firstOrNull { it.id == id }
+            currentCoroutineContext().ensureActive()
+            // Network I/O and parsing run outside the lock. Recheck identity and activation at commit.
+            if (vaultEntry != null && (existing != null || cur.containsEntry(vaultEntry))) {
+                return@withLock Result.failure(IllegalStateException("配置已存在"))
+            }
             if (existingId != null && existing == null) {
                 return@withLock Result.failure(IllegalStateException("配置已删除"))
             }
@@ -128,17 +141,20 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
                 id = id,
                 name = name.trim().ifBlank { config.name.ifBlank { "未命名配置" } },
                 sourceUrl = sourceUrl?.trim()?.takeIf { it.isNotEmpty() } ?: existing?.sourceUrl,
-                updatedAtMs = System.currentTimeMillis(),
+                updatedAtMs = vaultEntry?.updatedAtMs ?: System.currentTimeMillis(),
+                vaultId = vaultEntry?.id?.takeUnless { it == id } ?: existing?.vaultId,
                 nodeCount = config.nodes.size,
                 selections = existing?.selections.orEmpty().filter { (group, choice) ->
                     config.groups.any { it.id == group && it.type != GroupType.URL_TEST && choice in it.members }
                 },
                 configVersion = UUID.randomUUID().toString(),
+                quota = quota ?: existing?.quota?.takeIf { sourceUrl.isNullOrBlank() },
             )
             // Publish the index last. A failed refresh must leave the previous config readable.
             val file = configFile(meta)
             val nextList = if (existing == null) cur.profiles + meta else cur.profiles.map { if (it.id == id) meta else it }
-            val activeId = if (existing == null && activate) id else cur.activeProfileId
+            val shouldActivate = if (vaultEntry == null) activate else cur.profiles.isEmpty()
+            val activeId = if (existing == null && shouldActivate) id else cur.activeProfileId
             try {
                 writeTextAtomic(file, WispJson.compact.encodeToString(WispConfig.serializer(), config))
                 persistIndexLocked(ProfileIndexFile(activeId, nextList))
@@ -158,6 +174,7 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
         name: String? = null,
         existingId: String? = null,
         activate: Boolean = true,
+        vaultEntry: VaultProfileEntry? = null,
     ): Result<LoadedDesktopProfile> =
         withContext(Dispatchers.IO) {
             val cleanUrl = url.trim()
@@ -166,23 +183,25 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
             ) {
                 return@withContext Result.failure(IllegalArgumentException("订阅地址需使用 HTTPS"))
             }
-            val body = runCatching {
+            val (body, quota) = runCatching {
                 val req = Request.Builder()
                     .url(cleanUrl)
-                    .header("User-Agent", "Wisp-Desktop/2.3.0 clash-verge")
+                    .header("User-Agent", "Wisp-Desktop/${DesktopUpdateChecker.CURRENT_VERSION} clash-verge")
                     .get()
                     .build()
                 httpClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) error("订阅拉取失败（HTTP ${resp.code}）")
                     val b = resp.body ?: error("订阅返回为空")
-                    DesktopHttp.readLimitedText(b, ProfileParser.MAX_INPUT_BYTES.toLong()) ?: error("订阅文件过大（超过 10 MB）")
+                    val text = DesktopHttp.readLimitedText(b, ProfileParser.MAX_INPUT_BYTES.toLong()) ?: error("订阅文件过大（超过 10 MB）")
+                    val parsedQuota = SubscriptionQuota.parse(resp.header("Subscription-Userinfo"))
+                    text to parsedQuota
                 }
             }.getOrElse { return@withContext Result.failure(it) }
 
             val derivedName = name?.trim()?.takeIf { it.isNotEmpty() }
                 ?: runCatching { java.net.URI(cleanUrl).host?.removePrefix("www.") }.getOrNull()
                 ?: "订阅配置"
-            importFromText(body, derivedName, sourceUrl = cleanUrl, existingId = existingId, activate = activate)
+            importFromText(body, derivedName, sourceUrl = cleanUrl, existingId = existingId, activate = activate, vaultEntry = vaultEntry, quota = quota)
         }
 
     suspend fun selectProfile(profileId: String): Boolean = withContext(Dispatchers.IO) {
@@ -242,6 +261,51 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
         }
     }
 
+    suspend fun exportVaultPayload(): VaultPayload = withContext(Dispatchers.IO) {
+        val snapshot = mutex.withLock {
+            _state.value.profiles.map { meta ->
+                val raw = if (meta.sourceUrl.isNullOrBlank()) {
+                    val f = configFile(meta)
+                    if (f.length() <= VaultPayload.MAX_MANUAL_RAW_BYTES) f.readText(Charsets.UTF_8) else null
+                } else null
+                VaultProfileEntry(
+                    id = meta.vaultId ?: meta.id,
+                    name = meta.name,
+                    sourceUrl = meta.sourceUrl,
+                    rawContent = raw,
+                    updatedAtMs = meta.updatedAtMs,
+                    deleted = false,
+                )
+            }
+        }
+        VaultPayload(
+            schemaVersion = VaultPayload.SCHEMA_VERSION,
+            updatedAtMs = snapshot.maxOfOrNull { it.updatedAtMs } ?: System.currentTimeMillis(),
+            profiles = snapshot,
+        )
+    }
+
+    private fun DesktopProfileState.containsEntry(entry: VaultProfileEntry) =
+        profiles.any { entry.matches(it.vaultId ?: it.id, it.sourceUrl) }
+
+    suspend fun importVaultEntries(entries: List<VaultProfileEntry>, reportFailures: Boolean = false): Int {
+        var imported = 0
+        var failed = 0
+        for (entry in entries) {
+            if (entry.deleted || current().containsEntry(entry)) continue
+            val url = entry.sourceUrl?.trim()
+            val raw = entry.rawContent
+            val result = when {
+                !url.isNullOrEmpty() -> importFromUrl(url, entry.name, vaultEntry = entry)
+                !raw.isNullOrBlank() -> importFromText(raw, entry.name, vaultEntry = entry)
+                else -> null
+            }
+            if (result?.isSuccess == true) imported++ else failed++
+        }
+        check(!reportFailures || failed == 0) { "规则已恢复，已导入 $imported 个配置，另有 $failed 个配置导入失败" }
+        return imported
+    }
+
     private fun saveIndexLocked(index: ProfileIndexFile) = runCatching { persistIndexLocked(index) }.isSuccess
 
     private fun configFile(meta: DesktopProfileMeta): File =
@@ -258,7 +322,7 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
     }
 }
 
-class DesktopPolicyStore(private val paths: DesktopPaths) {
+class DesktopPolicyStore(private val paths: DesktopPaths, private val onLocalEdit: () -> Unit = {}) {
     private val mutex = Mutex()
     private val _state = MutableStateFlow(DesktopPolicyState())
     val state: StateFlow<DesktopPolicyState> = _state.asStateFlow()
@@ -301,7 +365,10 @@ class DesktopPolicyStore(private val paths: DesktopPaths) {
         mutex.withLock {
             val next = transform(_state.value)
             val ok = persistLocked(next)
-            if (ok) _state.value = next
+            if (ok && next != _state.value) {
+                _state.value = next
+                onLocalEdit()
+            }
             ok
         }
     }
@@ -447,6 +514,16 @@ class DesktopAccountStore(private val paths: DesktopPaths) {
             }
         }
 
+    suspend fun updateVaultEnabled(enabled: Boolean, expected: DesktopAccountState = current()): Boolean =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                val cur = _state.value
+                if (cur.sessionEpoch != expected.sessionEpoch) return@withLock false
+                val sess = cur.session ?: return@withLock false
+                persistStateLocked(cur.copy(session = sess.copy(vaultEnabled = enabled)))
+            }
+        }
+
     internal suspend fun setSyncStatus(
         expected: DesktopAccountState,
         status: DesktopSyncStatus,
@@ -463,6 +540,7 @@ class DesktopAccountStore(private val paths: DesktopPaths) {
         syncedAtMs: Long,
         payload: SyncPayload,
         expected: DesktopAccountState = current(),
+        importPending: Boolean = false,
     ): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             val cur = _state.value
@@ -471,7 +549,7 @@ class DesktopAccountStore(private val paths: DesktopPaths) {
             val next = cur.copy(
                 session = sess.copy(lastSyncedAtMs = syncedAtMs, lastSyncRevision = revision),
                 lastSyncPayload = payload,
-                syncStatus = DesktopSyncStatus.SYNCED,
+                syncStatus = if (importPending) DesktopSyncStatus.SYNCING else DesktopSyncStatus.SYNCED,
                 lastError = null,
             )
             persistStateLocked(next)

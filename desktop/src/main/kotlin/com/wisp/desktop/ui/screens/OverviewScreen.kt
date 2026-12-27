@@ -56,16 +56,20 @@ import com.wisp.desktop.data.DesktopRuntimeState
 import com.wisp.desktop.data.DesktopSettings
 import com.wisp.desktop.data.EnginePhase
 import com.wisp.desktop.runtime.DesktopAppGraph
-import com.wisp.desktop.ui.components.FluidSpeedStream
+import com.wisp.desktop.runtime.WindowsPrivilege
+import com.wisp.desktop.ui.components.ConnectivityBrandIcon
+import com.wisp.desktop.ui.components.LocalDesktopToast
+import com.wisp.desktop.ui.components.ProxyGroupSemanticIcon
 import com.wisp.desktop.ui.components.SlidingSegmentedControl
 import com.wisp.desktop.ui.components.SoftSurface
+import com.wisp.desktop.ui.components.StackedDualSpeedStream
 import com.wisp.desktop.ui.components.TextActionLink
 import com.wisp.desktop.ui.components.WindowsAppBadge
-import com.wisp.desktop.ui.components.WindowsAppIconCache
 import com.wisp.desktop.ui.components.WispBloomSealButton
 import com.wisp.desktop.ui.components.WispDesktopSwitch
 import com.wisp.desktop.ui.theme.DesktopFormat
 import com.wisp.desktop.ui.theme.LocalDesktopColors
+import com.wisp.desktop.ui.theme.LocalDesktopStrings
 import com.wisp.desktop.ui.theme.WispDesktopType
 import kotlinx.coroutines.delay
 
@@ -95,6 +99,8 @@ fun OverviewScreen(
     onOpenImportProfile: () -> Unit,
 ) {
     val c = LocalDesktopColors.current
+    val s = LocalDesktopStrings.current
+    val toast = LocalDesktopToast.current
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(runtime.isRunning) {
         while (runtime.isRunning) {
@@ -218,11 +224,11 @@ fun OverviewScreen(
                             }
                             Box(Modifier.size(6.5.dp).clip(CircleShape).background(statusColor))
                             val statusText = when (runtime.phase) {
-                                EnginePhase.RUNNING -> "运行中"
-                                EnginePhase.STARTING -> "正在连接…"
-                                EnginePhase.STOPPING -> "正在断开…"
-                                EnginePhase.ERROR -> "连接异常"
-                                EnginePhase.STOPPED -> if (activeProfile == null) "待导入" else "已就绪"
+                                EnginePhase.RUNNING -> s.statusRunning
+                                EnginePhase.STARTING -> s.statusConnecting
+                                EnginePhase.STOPPING -> s.statusDisconnecting
+                                EnginePhase.ERROR -> s.statusError
+                                EnginePhase.STOPPED -> if (activeProfile == null) s.statusPendingImport else s.statusReady
                             }
                             Text(
                                 text = statusText,
@@ -319,7 +325,7 @@ fun OverviewScreen(
                     }
                 }
 
-                // Right luminous stage: Borderless Flowing Dual Speed Streams (Running) or Clean 3-Row Info (Idle)
+                // Right luminous stage: Stacked 2-row Download/Upload + Dual Sparkline (zero cumulative clutter)
                 if (runtime.isRunning) {
                     val (upV, upU) = DesktopFormat.rateParts(runtime.upBps)
                     val (downV, downU) = DesktopFormat.rateParts(runtime.downBps)
@@ -327,41 +333,23 @@ fun OverviewScreen(
                     val upSamples = remember(runtime.trafficHistory) { runtime.trafficHistory.map { it.upBps } }
                     val downSamples = remember(runtime.trafficHistory) { runtime.trafficHistory.map { it.downBps } }
 
-                    Row(
+                    StackedDualSpeedStream(
+                        downLabel = "↓ ${s.download}",
+                        downNumber = downV,
+                        downUnit = downU,
+                        upLabel = "↑ ${s.upload}",
+                        upNumber = upV,
+                        upUnit = upU,
+                        downSamples = downSamples,
+                        upSamples = upSamples,
+                        downColor = c.accent,
+                        upColor = c.amber,
+                        warmingUp = warmingUp,
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(0.92f)
                             .fillMaxHeight()
-                            .padding(start = 10.dp),
-                        verticalAlignment = Alignment.Bottom,
-                    ) {
-                        FluidSpeedStream(
-                            label = "↑ 上传",
-                            rateNumber = upV,
-                            rateUnit = upU,
-                            totalText = "累计 ${DesktopFormat.bytes(runtime.totalUploadBytes)}",
-                            samples = upSamples,
-                            accentColor = c.amber,
-                            warmingUp = warmingUp,
-                            modifier = Modifier.weight(1f).fillMaxHeight(),
-                        )
-                        Box(
-                            Modifier
-                                .width(1.dp)
-                                .fillMaxHeight()
-                                .padding(vertical = 18.dp)
-                                .background(c.surfaceBorder),
-                        )
-                        FluidSpeedStream(
-                            label = "↓ 下载",
-                            rateNumber = downV,
-                            rateUnit = downU,
-                            totalText = "累计 ${DesktopFormat.bytes(runtime.totalDownloadBytes)}",
-                            samples = downSamples,
-                            accentColor = c.accent,
-                            warmingUp = warmingUp,
-                            modifier = Modifier.weight(1f).fillMaxHeight(),
-                        )
-                    }
+                            .padding(start = 6.dp),
+                    )
                 } else {
                     val takeover = when {
                         settings.tunEnabled && settings.systemProxy -> "TUN + 系统代理"
@@ -432,7 +420,7 @@ fun OverviewScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("系统代理", style = WispDesktopType.bodyStrong, color = c.ink)
+                        Text(s.systemProxy, style = WispDesktopType.bodyStrong, color = c.ink)
                         Text(settings.mixedPort.toString(), style = WispDesktopType.mono, color = c.quiet)
                     }
                     WispDesktopSwitch(
@@ -442,8 +430,9 @@ fun OverviewScreen(
                 }
             }
 
+            val elevated = remember { WindowsPrivilege.isElevated() }
             SoftSurface(
-                modifier = Modifier.weight(0.85f).fillMaxHeight(),
+                modifier = Modifier.weight(0.95f).fillMaxHeight(),
                 radius = 14.dp,
                 padding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             ) {
@@ -452,10 +441,34 @@ fun OverviewScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("TUN 虚拟网卡", style = WispDesktopType.bodyStrong, color = c.ink)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(s.tunVirtualNic, style = WispDesktopType.bodyStrong, color = c.ink)
+                        if (!elevated) {
+                            TextActionLink(
+                                text = s.relaunchAdmin,
+                                onClick = {
+                                    WindowsPrivilege.relaunchElevated()
+                                        .onSuccess {
+                                            graph.shutdownBlocking()
+                                            kotlin.system.exitProcess(0)
+                                        }
+                                        .onFailure { toast.warning(it.message ?: s.tunNeedsAdmin) }
+                                },
+                            )
+                        }
+                    }
                     WispDesktopSwitch(
                         checked = settings.tunEnabled,
-                        onCheckedChange = { graph.controller.setTunEnabled(it) },
+                        onCheckedChange = { enable ->
+                            if (!WindowsPrivilege.canSetTun(enable, elevated)) {
+                                toast.warning(s.tunNeedsAdmin)
+                            } else {
+                                graph.controller.setTunEnabled(enable)
+                            }
+                        },
                     )
                 }
             }
@@ -478,8 +491,8 @@ fun OverviewScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("连通性测试", style = WispDesktopType.eyebrow, color = c.mid)
-                    TextActionLink("测速", onClick = { graph.controller.runConnectivityProbes() })
+                    Text(s.connectivityTest, style = WispDesktopType.eyebrow, color = c.mid)
+                    TextActionLink(s.testLatency, onClick = { graph.controller.runConnectivityProbes() })
                 }
 
                 val rows = remember(runtime.probes) { runtime.probes.chunked(2) }
@@ -518,9 +531,9 @@ fun OverviewScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("会话用量", style = WispDesktopType.eyebrow, color = c.mid)
+                    Text(s.sessionUsage, style = WispDesktopType.eyebrow, color = c.mid)
                     Text(
-                        text = if (runtime.coreMemoryBytes > 0L) "内存 ${DesktopFormat.bytes(runtime.coreMemoryBytes)}" else if (runtime.isRunning) "运行中" else "未运行",
+                        text = if (runtime.coreMemoryBytes > 0L) "${s.memoryPrefix} ${DesktopFormat.bytes(runtime.coreMemoryBytes)}" else if (runtime.isRunning) s.statusRunning else s.statusReady,
                         style = WispDesktopType.small,
                         color = c.quiet,
                     )
@@ -605,7 +618,63 @@ fun OverviewScreen(
                 )
 
                 Spacer(Modifier.weight(1f))
-                Spacer(Modifier.height(14.dp))
+
+                val quota = activeProfile?.meta?.quota
+                if (quota != null && (quota.hasQuota || quota.hasExpire)) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (quota.hasQuota) {
+                            val ratio = quota.usedRatio
+                            val usedStr = DesktopFormat.bytes(quota.usedBytes ?: 0L)
+                            val totalStr = DesktopFormat.bytes(quota.total ?: 0L)
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("$usedStr / $totalStr", style = WispDesktopType.small, color = c.mid)
+                                quota.remainingDays()?.let { d ->
+                                    Text(
+                                        text = s.formatDaysLeft(d),
+                                        style = WispDesktopType.small,
+                                        color = if (d <= 3L) c.amber else c.quiet,
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(CircleShape)
+                                    .background(c.track),
+                            ) {
+                                if (ratio > 0f) {
+                                    Box(
+                                        Modifier
+                                            .fillMaxHeight()
+                                            .weight(ratio.coerceAtLeast(0.02f))
+                                            .clip(CircleShape)
+                                            .background(if (ratio > 0.9f) c.amber else c.accent),
+                                    )
+                                }
+                                val rem = (1f - ratio).coerceAtLeast(0.001f)
+                                Box(Modifier.fillMaxHeight().weight(rem))
+                            }
+                        } else {
+                            quota.remainingDays()?.let { d ->
+                                Text(
+                                    text = s.formatDaysLeft(d),
+                                    style = WispDesktopType.small,
+                                    color = if (d <= 3L) c.amber else c.quiet,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Spacer(Modifier.height(14.dp))
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -648,16 +717,16 @@ fun OverviewScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("最近连接", style = WispDesktopType.eyebrow, color = c.mid)
+                        Text(s.recentConnections, style = WispDesktopType.eyebrow, color = c.mid)
                         if (runtime.connections.isNotEmpty()) {
                             Text(
-                                text = "${runtime.connections.size} 活跃",
+                                text = "${runtime.connections.size} ${s.activeUnit}",
                                 style = WispDesktopType.small,
                                 color = c.quiet,
                             )
                         }
                     }
-                    TextActionLink("查看全部 ›", onClick = onOpenActivity)
+                    TextActionLink(s.viewAll, onClick = onOpenActivity)
                 }
 
                 val rows = (if (runtime.connections.isNotEmpty()) runtime.connections else runtime.recentHistory).take(6)
@@ -806,20 +875,7 @@ fun OverviewScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(26.dp)
-                                        .clip(RoundedCornerShape(7.dp))
-                                        .background(c.surface)
-                                        .border(0.75.dp, c.surfaceBorder, RoundedCornerShape(7.dp)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = WindowsAppIconCache.monogramFor(group.name.ifBlank { "G" }),
-                                        style = WispDesktopType.small.copy(fontWeight = FontWeight.SemiBold),
-                                        color = c.accent,
-                                    )
-                                }
+                                ProxyGroupSemanticIcon(group = group, size = 28.dp)
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                     Text(
                                         text = group.name,
@@ -866,10 +922,6 @@ private fun ConnectivityMicroTile(
         }
         else -> "—" to c.quiet
     }
-    val initial = when (probe.name) {
-        "GitHub" -> "H"
-        else -> probe.name.firstOrNull()?.uppercaseChar()?.toString() ?: "•"
-    }
 
     Row(
         modifier = modifier
@@ -885,23 +937,10 @@ private fun ConnectivityMicroTile(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.weight(1f),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(20.dp)
-                    .clip(RoundedCornerShape(5.5.dp))
-                    .background(c.surface)
-                    .border(0.75.dp, c.surfaceBorder, RoundedCornerShape(5.5.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = initial,
-                    style = WispDesktopType.small.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                    color = c.ink,
-                )
-            }
+            ConnectivityBrandIcon(probeName = probe.name, size = 18.dp)
             Text(
                 text = probe.name,
                 style = WispDesktopType.caption.copy(fontWeight = FontWeight.Medium),

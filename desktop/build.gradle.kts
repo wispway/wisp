@@ -59,7 +59,7 @@ compose.desktop {
             appResourcesRootDir.set(bundledResources)
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "Wisp"
-            packageVersion = "2.3.0"
+            packageVersion = project.file("src/main/resources/desktop-version.txt").readText().trim()
             description = "Wisp Personal Proxy Client for Windows"
             vendor = "Wisp"
             includeAllModules = false
@@ -67,6 +67,7 @@ compose.desktop {
             windows {
                 iconFile.set(project.file("src/main/resources/icons/wisp.ico"))
                 menuGroup = "Wisp"
+                shortcut = true
                 perUserInstall = true
                 dirChooser = true
                 upgradeUuid = "3c6d2c19-7a91-4d8e-8f55-7a36e2f8c230"

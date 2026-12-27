@@ -34,6 +34,24 @@ import kotlin.concurrent.thread
 
 class V230CloudAlignmentTest {
 
+    @Test fun cloudApplyAndRollbackDoNotScheduleAnotherSyncButLocalEditsDo() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-policy-auto").toFile()
+        try {
+            var edits = 0
+            val policies = PolicyStore(dir) { edits++ }
+            val scenes = NetworkSceneStore(dir)
+            val remote = SyncPayload(androidAppPolicies = listOf(SyncRecord("app", 1, value = Targets.DIRECT)))
+            assertFalse(WispCloudService.applyMergedPayload(remote, policies, scenes, commit = { false }))
+            assertTrue(WispCloudService.applyMergedPayload(remote, policies, scenes))
+            assertEquals(0, edits)
+            val state = policies.current()
+            assertTrue(policies.replaceState(state, state.copy(global = state.global.copy(appPolicies = emptyMap()))))
+            assertEquals(1, edits)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Serializable
     private data class WireEnvelope(
         val payload: SyncPayload = SyncPayload(),

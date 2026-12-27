@@ -71,6 +71,7 @@ import com.wisp.desktop.ui.components.SoftSurface
 import com.wisp.desktop.ui.components.TextActionLink
 import com.wisp.desktop.ui.theme.DesktopFormat
 import com.wisp.desktop.ui.theme.LocalDesktopColors
+import com.wisp.desktop.ui.theme.LocalDesktopStrings
 import com.wisp.desktop.ui.theme.WispDesktopType
 
 // Mirror Compiler.compileGroup: urltest has no static selection; only a
@@ -89,6 +90,10 @@ internal fun proxyGroupTabs(groups: List<Group>, nodes: Set<String>): List<Pair<
     }
 
 @Composable
+internal fun rememberRegionFilter(profileId: String, groupId: String, regions: List<String>) =
+    remember(profileId, groupId, regions) { mutableStateOf<String?>(null) }
+
+@Composable
 fun ProxiesScreen(
     graph: DesktopAppGraph,
     profileState: DesktopProfileState,
@@ -97,6 +102,7 @@ fun ProxiesScreen(
     onOpenImportProfile: () -> Unit,
 ) {
     val c = LocalDesktopColors.current
+    val s = LocalDesktopStrings.current
     val toast = LocalDesktopToast.current
     val clipboard = LocalClipboardManager.current
     val activeProfile = profileState.activeProfile
@@ -123,19 +129,44 @@ fun ProxiesScreen(
     }
     var search by remember { mutableStateOf("") }
     var sortByLatency by remember { mutableStateOf(false) }
+    var hideTimeout by remember { mutableStateOf(false) }
     var inspectedNodeId by remember(activeProfile.meta.id, activeGroupId, activeProfile.meta.configVersion) { mutableStateOf<String?>(null) }
 
     val currentGroup = groups.firstOrNull { it.id == activeGroupId }
     val nodesById = remember(config.nodes) { config.nodes.associateBy { it.id } }
-    val groupNodes: List<Node> = remember(currentGroup, config.nodes, search, sortByLatency, runtime.nodeDelays) {
-        val base = if (currentGroup != null) {
-            currentGroup.members.mapNotNull { nodesById[it] }
-        } else {
-            config.nodes
+    val rawGroupNodes: List<Node> = remember(currentGroup, config.nodes) {
+        if (currentGroup != null) currentGroup.members.mapNotNull { nodesById[it] } else config.nodes
+    }
+    val availableRegions: List<String> = remember(rawGroupNodes) {
+        val codes = linkedSetOf<String>()
+        var hasOther = false
+        for (n in rawGroupNodes) {
+            val cc = DesktopFormat.regionCode(n.name)
+            if (cc != null) codes += cc else hasOther = true
         }
-        val filtered = if (search.isBlank()) base else {
+        val list = codes.toMutableList()
+        if (hasOther && list.isNotEmpty()) list += "__OTHER__"
+        list
+    }
+    var selectedRegion by rememberRegionFilter(activeProfile.meta.id, activeGroupId, availableRegions)
+    val groupNodes: List<Node> = remember(rawGroupNodes, search, sortByLatency, hideTimeout, selectedRegion, runtime.nodeDelays) {
+        var filtered = rawGroupNodes
+        if (selectedRegion != null) {
+            filtered = if (selectedRegion == "__OTHER__") {
+                filtered.filter { DesktopFormat.regionCode(it.name) == null }
+            } else {
+                filtered.filter { DesktopFormat.regionCode(it.name) == selectedRegion }
+            }
+        }
+        if (hideTimeout) {
+            filtered = filtered.filter { n ->
+                val d = runtime.nodeDelays[n.id]
+                d == null || d > 0
+            }
+        }
+        if (search.isNotBlank()) {
             val q = search.trim()
-            base.filter {
+            filtered = filtered.filter {
                 it.name.contains(q, ignoreCase = true) ||
                     it.type.contains(q, ignoreCase = true) ||
                     it.server.contains(q, ignoreCase = true)
@@ -180,13 +211,13 @@ fun ProxiesScreen(
             DesktopTextField(
                 value = search,
                 onValueChange = { search = it },
-                placeholder = "搜索节点或协议",
-                modifier = Modifier.width(206.dp),
+                placeholder = s.searchNodesPlaceholder,
+                modifier = Modifier.width(192.dp),
                 leading = { Icon(Icons.Rounded.Search, contentDescription = null, tint = c.quiet, modifier = Modifier.size(15.dp)) },
             )
 
             DesktopButton(
-                text = if (sortByLatency) "延迟排序" else "默认排序",
+                text = if (sortByLatency) s.sortLatency else s.sortDefault,
                 accentSoft = sortByLatency,
                 leading = {
                     Icon(
@@ -200,7 +231,7 @@ fun ProxiesScreen(
             )
 
             DesktopButton(
-                text = if (runtime.testingNodes) "测速中…" else "批量测速",
+                text = if (runtime.testingNodes) s.testing else s.testAll,
                 accentSoft = true,
                 enabled = !runtime.testingNodes,
                 leading = {
@@ -208,6 +239,53 @@ fun ProxiesScreen(
                 },
                 onClick = { graph.controller.batchTestNodes(groupNodes.map { it.id }) },
             )
+        }
+
+        val showTimeoutFilter = hideTimeout || runtime.nodeDelays.values.any { it < 0 }
+        if (availableRegions.size > 1 || showTimeoutFilter) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (availableRegions.size > 1) {
+                    Row(
+                        modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val chipShape = RoundedCornerShape(9.dp)
+                        @Composable
+                        fun RegionChip(code: String?, label: String) {
+                            val active = selectedRegion == code
+                            Text(
+                                text = label,
+                                style = if (active) WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold) else WispDesktopType.caption,
+                                color = if (active) c.accent else c.mid,
+                                modifier = Modifier
+                                    .clip(chipShape)
+                                    .background(if (active) c.accentSoft else c.surface)
+                                    .border(0.75.dp, if (active) c.accent.copy(alpha = 0.45f) else c.surfaceBorder, chipShape)
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .clickable { selectedRegion = code }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
+                        RegionChip(null, s.allRegions)
+                        availableRegions.forEach { code ->
+                            RegionChip(code, if (code == "__OTHER__") s.regionOther else code)
+                        }
+                    }
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+                if (showTimeoutFilter) {
+                    DesktopButton(
+                        text = s.hideTimeout,
+                        accentSoft = hideTimeout,
+                        onClick = { hideTimeout = !hideTimeout },
+                    )
+                }
+            }
         }
 
         if (runtime.testingNodes) {
@@ -335,7 +413,7 @@ fun ProxiesScreen(
                                     clipboard.setText(AnnotatedString(link))
                                     toast.success("已复制分享链接")
                                 } else {
-                                    toast.error("当前节点协议暂不支持分享链接")
+                                    toast.warning("当前节点协议暂不支持分享链接")
                                 }
                             },
                         )

@@ -33,6 +33,7 @@ import com.wisp.app.service.RunController
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import com.wisp.core.sync.PolicyAutoSync
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -45,7 +46,11 @@ class AppGraph(val app: Application) {
     val http = WispHttp()
     val settingsStore = SettingsStore(app)
     val groupStrategyStore = com.wisp.app.data.GroupStrategyStore(app)
-    val policyStore = PolicyStore(app.filesDir)
+    val accountStore = com.wisp.app.data.WispAccountStore(app.filesDir)
+    private val autoSync = PolicyAutoSync(accountStore::current) { state ->
+        state.sessionEpoch.takeIf { state.isSignedIn && state.session?.syncEnabled == true }
+    }
+    val policyStore = PolicyStore(app.filesDir, autoSync::onLocalEdit)
     val temporaryRuleStore = com.wisp.app.data.TemporaryRuleStore(app.filesDir)
     val store = ProfileStore(app.filesDir)
     val maintenanceStore = MaintenanceStore(app.filesDir)
@@ -55,7 +60,6 @@ class AppGraph(val app: Application) {
     val usageStore = UsageStore(app.filesDir)
     val appUsageStore = com.wisp.app.data.AppUsageStore(app.filesDir)
     val networkSceneStore = com.wisp.app.data.NetworkSceneStore(app.filesDir)
-    val accountStore = com.wisp.app.data.WispAccountStore(app.filesDir)
     val resources = ResourceService(store, http)
     val customRuleSetService = com.wisp.app.data.CustomRuleSetService(app.filesDir, http)
     val bridge = CoreBridge(app)
@@ -137,12 +141,46 @@ class AppGraph(val app: Application) {
         probeTransport = probeTransport,
         activeProxyNodeId = { controller.activeProxyForDiagnostics()?.nodeId },
         vaultExportProvider = {
-            val profiles = repository.index.value.profiles
-            if (profiles.isEmpty()) null
-            else com.wisp.core.model.WispJson.json.encodeToString(
-                kotlinx.serialization.builtins.ListSerializer(com.wisp.app.data.ProfileSummary.serializer()),
-                profiles,
+            com.wisp.core.model.WispJson.compact.encodeToString(
+                com.wisp.core.sync.VaultPayload.serializer(),
+                repository.exportVaultPayload(),
             )
+        },
+        vaultImportHandler = { entries ->
+            var imported = 0
+            for (entry in entries) {
+                if (entry.deleted) continue
+                val existing = repository.index.value.profiles
+                val urlNorm = entry.sourceUrl?.trim()?.takeIf { it.isNotEmpty() }
+                if (existing.any { entry.matches(it.vaultId ?: it.id, it.sourceUrl) }) continue
+                val ok = if (urlNorm != null) {
+                    val fetched = try {
+                        http.fetchSubscriptionWithHeader(urlNorm)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (fetched != null && fetched.text.isNotBlank()) {
+                        controller.importProfile(
+                            vaultEntry = entry,
+                            text = fetched.text,
+                            name = entry.name,
+                            sourceUrl = urlNorm,
+                            userinfo = com.wisp.app.data.SubscriptionUserinfo.parse(fetched.userinfoHeader),
+                            refreshUserinfo = true,
+                            contentType = fetched.contentType,
+                            headerAnnounce = fetched.announce,
+                            headerWebUrl = fetched.webPageUrl,
+                            suggestedIntervalHours = fetched.updateIntervalHours,
+                        ).ok
+                    } else false
+                } else if (!entry.rawContent.isNullOrBlank()) {
+                    controller.importProfile(text = entry.rawContent!!, name = entry.name, sourceUrl = null, vaultEntry = entry).ok
+                } else false
+                if (ok) imported++
+            }
+            imported
         },
         onLocalPolicySynced = {
             controller.reapplySettings()
@@ -191,6 +229,8 @@ class AppGraph(val app: Application) {
         nodeTestStore = nodeTestStore,
         runState = controller.state,
     )
+    // The launch form needs the persisted endpoint, not the later engine/profile setup.
+    internal val accountReady = CompletableDeferred<Unit>()
     val ready = CompletableDeferred<Unit>()
 
     init {
@@ -219,6 +259,7 @@ class AppGraph(val app: Application) {
                 val legacySettings = runCatching { settingsStore.current() }.getOrNull()
                 runCatching { networkSceneStore.initialize(legacySettings) }
                 runCatching { accountStore.initialize() }
+                accountReady.complete(Unit)
                 runCatching { policyDataUpdater.initialize() }
                 runCatching { bridge.ensureSetup() }
                     .onFailure { logStore.add(LogStore.LEVEL_WARN, "内核初始化失败：${it.message}") }
@@ -238,10 +279,17 @@ class AppGraph(val app: Application) {
                 runCatching {
                     com.wisp.app.service.schedulePolicyCheck(app, settingsStore.current().lastPolicyDataAutoCheckAtMs)
                 }.onFailure { logStore.add(LogStore.LEVEL_WARN, "规则数据检查计划恢复失败") }
+                // Silent debounced cloud auto-sync when signed in & sync enabled.
+                scope.launch(Dispatchers.IO) {
+                    autoSync.collect(5000L) { expected ->
+                        if (cloudService.isServiceConfigured) cloudService.syncNow(expected = expected, automatic = true)
+                    }
+                }
             } catch (t: Throwable) {
                 Log.w("Wisp", "init failed: ${t.javaClass.simpleName}")
                 logStore.add(LogStore.LEVEL_ERROR, "启动初始化失败：${t.message ?: t.javaClass.simpleName}")
             } finally {
+                accountReady.complete(Unit)
                 ready.complete(Unit)
             }
         }
