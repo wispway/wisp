@@ -31,7 +31,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -72,9 +71,7 @@ import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.WispDesktopType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 internal data class BatchSubscriptionEntry(
     val rawLine: String,
@@ -414,10 +411,6 @@ fun AccountCloudDialog(
     val toast = LocalDesktopToast.current
     val scope = rememberCoroutineScope()
     val session = accountState.session
-    // Validation of a custom HTTP loopback hostname can involve DNS.
-    val endpoint by produceState<String?>(null, accountState.sessionEpoch) {
-        value = withContext(Dispatchers.IO) { graph.cloudService.effectiveBaseUrl(accountState) }
-    }
 
     var isRegister by remember { mutableStateOf(false) }
     var emailOrUser by remember { mutableStateOf("") }
@@ -439,11 +432,6 @@ fun AccountCloudDialog(
     }
 
     DesktopModalFrame(title = if (session == null) "账号登录" else "账号", width = 448.dp, onDismiss = onDismiss) {
-        if (endpoint == null) {
-            Text(if (session == null) "云服务暂未开放" else "无法确认会话服务器，请退出后重新登录", style = WispDesktopType.caption, color = c.amber)
-        } else {
-            Text(endpoint.orEmpty(), style = WispDesktopType.caption, color = c.mid)
-        }
         if (session == null) {
             SlidingSegmentedControl(
                 items = listOf(false to "登录", true to "注册"),
@@ -486,7 +474,7 @@ fun AccountCloudDialog(
             DesktopButton(
                 text = if (busy) "请稍候…" else if (isRegister) "创建账号" else "登录",
                 primary = true,
-                enabled = endpoint != null && !busy && emailOrUser.isNotBlank() && password.isNotEmpty() &&
+                enabled = !busy && emailOrUser.isNotBlank() && password.isNotEmpty() &&
                     (!isRegister || DesktopCloudService.validNewPassword(password)),
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
