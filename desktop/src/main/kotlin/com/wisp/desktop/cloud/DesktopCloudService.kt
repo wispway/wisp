@@ -1,0 +1,635 @@
+package com.wisp.desktop.cloud
+
+import com.wisp.core.model.WispJson
+import com.wisp.core.policy.AdSettings
+import com.wisp.core.policy.CustomGroupDef
+import com.wisp.core.policy.PersonalRule
+import com.wisp.core.policy.PolicyTargets
+import com.wisp.core.policy.ProxyChainDef
+import com.wisp.core.policy.ServicePolicy
+import com.wisp.core.sync.EncryptedVaultBlob
+import com.wisp.core.sync.SyncMergeEngine
+import com.wisp.core.sync.SyncPayload
+import com.wisp.core.sync.SyncRecord
+import com.wisp.desktop.data.DesktopAccountSession
+import com.wisp.desktop.data.DesktopAccountState
+import com.wisp.desktop.data.DesktopAccountStore
+import com.wisp.desktop.data.DesktopDeviceSession
+import com.wisp.desktop.data.DesktopHttp
+import com.wisp.desktop.data.DesktopPolicyState
+import com.wisp.desktop.data.DesktopPolicyStore
+import com.wisp.desktop.data.DesktopSyncStatus
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.InetAddress
+import java.util.concurrent.TimeUnit
+
+sealed interface DesktopCloudResult<out T> {
+    data class Success<T>(val data: T) : DesktopCloudResult<T>
+    data class Error(val message: String) : DesktopCloudResult<Nothing>
+}
+
+data class DesktopSyncOutcome(
+    val revision: Long,
+    val remoteChangesApplied: Int,
+    val localChangesPushed: Int,
+)
+
+@Serializable
+data class DesktopSnapshotItem(
+    val id: Long = 0L,
+    val revision: Long = 0L,
+    val schemaVersion: Int = 2,
+    val deviceId: String = "",
+    val createdAtMs: Long = 0L,
+    val hasVault: Boolean = false,
+)
+
+@Serializable
+private data class AuthReq(
+    val email: String? = null,
+    val username: String? = null,
+    val password: String,
+    val inviteCode: String? = null,
+    val deviceId: String,
+    val deviceName: String,
+    val platform: String = "windows",
+    val appVersion: String = "2.3.0",
+)
+
+@Serializable
+private data class AuthResp(
+    val accountId: String = "",
+    val username: String = "",
+    val email: String? = null,
+    val role: String = "user",
+    val token: String = "",
+    val refreshToken: String? = null,
+    val createdAtMs: Long = 0L,
+    val devices: List<DesktopDeviceSession> = emptyList(),
+)
+
+@Serializable
+private data class RefreshReq(val refreshToken: String)
+
+@Serializable
+private data class ChangePasswordReq(val currentPassword: String, val newPassword: String)
+
+@Serializable
+private data class DevicesResp(val devices: List<DesktopDeviceSession> = emptyList())
+
+@Serializable
+private data class SyncStateEnvelope(
+    val payload: SyncPayload,
+    val vault: EncryptedVaultBlob? = null,
+)
+
+@Serializable
+private data class SyncPushReq(
+    val payload: SyncPayload,
+    val expectedRevision: Long? = null,
+)
+
+@Serializable
+private data class SyncPushResp(
+    val revision: Long = 0L,
+    val updatedAtMs: Long = 0L,
+)
+
+@Serializable
+private data class SyncConflictResp(
+    val message: String? = null,
+    val state: SyncStateEnvelope? = null,
+)
+
+@Serializable
+private data class SnapshotsResp(val snapshots: List<DesktopSnapshotItem> = emptyList())
+
+@Serializable
+private data class RollbackResp(
+    val revision: Long = 0L,
+    val updatedAtMs: Long = 0L,
+    val state: SyncStateEnvelope? = null,
+)
+
+@Serializable
+private data class ErrResp(val message: String? = null, val error: String? = null)
+
+/**
+ * Windows Desktop Cloud Sync service aligned 1:1 with `server/` and Android's hardened contract:
+ * - Syncs globalRules, adSettings, windowsAppPolicies, customGroups, servicePolicies, proxyChains.
+ * - Strictly preserves androidAppPolicies, scenes, and server-held E2EE vault untouched across round-trips.
+ * - Uses sessionEpoch isolation, mutex-serialized 401 refresh rotation, and atomic push-before-apply.
+ */
+class DesktopCloudService(
+    private val accountStore: DesktopAccountStore,
+    private val policyStore: DesktopPolicyStore,
+    private val onLocalPolicySynced: suspend () -> Unit = {},
+    private val clock: () -> Long = { System.currentTimeMillis() },
+    private val deviceNameProvider: () -> String = { defaultHostName() },
+) {
+    private val syncMutex = Mutex()
+    private val refreshMutex = Mutex()
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(45, TimeUnit.SECONDS)
+        .followSslRedirects(false)
+        .build()
+
+    fun effectiveBaseUrl(state: DesktopAccountState = accountStore.current()): String? =
+        DesktopHttp.normalizeServerUrl(state.customServerUrl)
+
+    suspend fun register(
+        email: String,
+        password: String,
+        inviteCode: String? = null,
+        username: String? = null,
+    ): DesktopCloudResult<DesktopAccountSession> = authenticate(
+        path = "/v1/auth/register",
+        email = email.trim(),
+        username = username?.trim()?.takeIf { it.isNotEmpty() },
+        password = password,
+        inviteCode = inviteCode?.trim()?.uppercase()?.takeIf { it.isNotEmpty() },
+    )
+
+    suspend fun login(identifier: String, password: String): DesktopCloudResult<DesktopAccountSession> {
+        val clean = identifier.trim()
+        return authenticate(
+            path = "/v1/auth/login",
+            email = clean.takeIf { it.contains("@") },
+            username = clean.takeIf { !it.contains("@") },
+            password = password,
+            inviteCode = null,
+        )
+    }
+
+    private suspend fun authenticate(
+        path: String,
+        email: String?,
+        username: String?,
+        password: String,
+        inviteCode: String?,
+    ): DesktopCloudResult<DesktopAccountSession> = withContext(Dispatchers.IO) {
+        val snapshot = accountStore.current()
+        val baseUrl = effectiveBaseUrl(snapshot)
+            ?: return@withContext DesktopCloudResult.Error("请先配置云同步服务器地址")
+        if (password.length < 8) return@withContext DesktopCloudResult.Error("密码至少需要 8 位")
+
+        val body = WispJson.compact.encodeToString(
+            AuthReq.serializer(),
+            AuthReq(
+                email = email,
+                username = username,
+                password = password,
+                inviteCode = inviteCode,
+                deviceId = snapshot.deviceId.ifBlank { "win_local" },
+                deviceName = deviceNameProvider(),
+            ),
+        )
+        when (val res = executeRequest("POST", "$baseUrl$path", body, token = null)) {
+            is HttpOutcome.Success -> {
+                val parsed = runCatching { WispJson.json.decodeFromString(AuthResp.serializer(), res.body) }.getOrNull()
+                if (parsed == null || parsed.accountId.isBlank() || parsed.token.isBlank()) {
+                    return@withContext DesktopCloudResult.Error("服务器返回数据无效")
+                }
+                val devices = parsed.devices.map { it.copy(current = it.deviceId == snapshot.deviceId) }
+                val sess = DesktopAccountSession(
+                    accountId = parsed.accountId,
+                    username = parsed.username.ifBlank { username ?: email?.substringBefore("@").orEmpty().ifBlank { "Wisp" } },
+                    email = parsed.email ?: email,
+                    role = parsed.role.ifBlank { "user" },
+                    createdAtMs = parsed.createdAtMs.takeIf { it > 0L } ?: clock(),
+                    devices = devices,
+                )
+                if (!accountStore.saveSession(sess, parsed.token, parsed.refreshToken, snapshot)) {
+                    return@withContext DesktopCloudResult.Error("保存会话失败")
+                }
+                DesktopCloudResult.Success(sess)
+            }
+            is HttpOutcome.Failure -> DesktopCloudResult.Error(res.message)
+        }
+    }
+
+    suspend fun logout(): Boolean = withContext(Dispatchers.IO) {
+        val state = accountStore.current()
+        val baseUrl = effectiveBaseUrl(state)
+        val token = accountStore.readAuthToken(state)
+        if (baseUrl != null && !token.isNullOrBlank()) {
+            runCatching { executeRequest("POST", "$baseUrl/v1/auth/logout", "{}", token) }
+        }
+        accountStore.signOut(state)
+    }
+
+    suspend fun changePassword(currentPassword: String, newPassword: String): DesktopCloudResult<Unit> =
+        withContext(Dispatchers.IO) {
+            val state = accountStore.current()
+            val baseUrl = effectiveBaseUrl(state) ?: return@withContext DesktopCloudResult.Error("未配置服务器地址")
+            if (newPassword.length !in 8..128) return@withContext DesktopCloudResult.Error("新密码长度需为 8 至 128 位")
+            val body = WispJson.compact.encodeToString(
+                ChangePasswordReq.serializer(),
+                ChangePasswordReq(currentPassword, newPassword),
+            )
+            when (val res = executeAuthed(state, "POST", "$baseUrl/v1/auth/change-password", body)) {
+                is HttpOutcome.Success -> DesktopCloudResult.Success(Unit)
+                is HttpOutcome.Failure -> DesktopCloudResult.Error(res.message)
+            }
+        }
+
+    suspend fun refreshDevices(): DesktopCloudResult<List<DesktopDeviceSession>> = withContext(Dispatchers.IO) {
+        val state = accountStore.current()
+        val baseUrl = effectiveBaseUrl(state) ?: return@withContext DesktopCloudResult.Error("未配置服务器地址")
+        when (val res = executeAuthed(state, "GET", "$baseUrl/v1/account/devices", null)) {
+            is HttpOutcome.Success -> {
+                val parsed = runCatching { WispJson.json.decodeFromString(DevicesResp.serializer(), res.body) }.getOrNull()
+                    ?: return@withContext DesktopCloudResult.Error("无法解析设备列表")
+                val marked = parsed.devices.map { it.copy(current = it.deviceId == state.deviceId) }
+                accountStore.updateDevices(marked, state)
+                DesktopCloudResult.Success(marked)
+            }
+            is HttpOutcome.Failure -> DesktopCloudResult.Error(res.message)
+        }
+    }
+
+    suspend fun revokeDevice(targetDeviceId: String): DesktopCloudResult<Unit> = withContext(Dispatchers.IO) {
+        val state = accountStore.current()
+        val baseUrl = effectiveBaseUrl(state) ?: return@withContext DesktopCloudResult.Error("未配置服务器地址")
+        when (val res = executeAuthed(state, "DELETE", "$baseUrl/v1/account/devices/$targetDeviceId", null)) {
+            is HttpOutcome.Success -> {
+                val remaining = accountStore.current().session?.devices.orEmpty().filterNot { it.deviceId == targetDeviceId }
+                accountStore.updateDevices(remaining, state)
+                DesktopCloudResult.Success(Unit)
+            }
+            is HttpOutcome.Failure -> DesktopCloudResult.Error(res.message)
+        }
+    }
+
+    suspend fun listSnapshots(limit: Int = 20): DesktopCloudResult<List<DesktopSnapshotItem>> = withContext(Dispatchers.IO) {
+        val state = accountStore.current()
+        val baseUrl = effectiveBaseUrl(state) ?: return@withContext DesktopCloudResult.Error("未配置服务器地址")
+        when (val res = executeAuthed(state, "GET", "$baseUrl/v1/sync/snapshots?limit=${limit.coerceIn(1, 50)}", null)) {
+            is HttpOutcome.Success -> {
+                val parsed = runCatching { WispJson.json.decodeFromString(SnapshotsResp.serializer(), res.body) }.getOrNull()
+                    ?: return@withContext DesktopCloudResult.Error("无法解析历史快照")
+                DesktopCloudResult.Success(parsed.snapshots)
+            }
+            is HttpOutcome.Failure -> DesktopCloudResult.Error(res.message)
+        }
+    }
+
+    suspend fun rollbackSnapshot(revision: Long): DesktopCloudResult<DesktopSyncOutcome> = syncMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val state = accountStore.current()
+            if (!state.isSignedIn) return@withContext DesktopCloudResult.Error("请先登录")
+            val baseUrl = effectiveBaseUrl(state) ?: return@withContext DesktopCloudResult.Error("未配置服务器地址")
+            when (val res = executeAuthed(state, "POST", "$baseUrl/v1/sync/snapshots/$revision/rollback", "{}")) {
+                is HttpOutcome.Success -> {
+                    val parsed = runCatching { WispJson.json.decodeFromString(RollbackResp.serializer(), res.body) }.getOrNull()
+                    val payload = parsed?.state?.payload
+                    if (parsed == null || payload == null || !payload.isSupported()) {
+                        return@withContext DesktopCloudResult.Error("服务器返回数据无效")
+                    }
+                    val rev = parsed.revision.takeIf { it > 0L } ?: payload.revision
+                    val syncedAt = parsed.updatedAtMs.takeIf { it > 0L } ?: clock()
+                    val applied = applyMergedPayload(payload, policyStore, commit = {
+                        accountStore.recordSyncComplete(rev, syncedAt, payload.copy(revision = rev), state)
+                    })
+                    if (!applied) return@withContext DesktopCloudResult.Error("本地应用快照失败")
+                    runCatching { onLocalPolicySynced() }
+                    DesktopCloudResult.Success(DesktopSyncOutcome(rev, 1, 0))
+                }
+                is HttpOutcome.Failure -> DesktopCloudResult.Error(res.message)
+            }
+        }
+    }
+
+    suspend fun syncNow(): DesktopCloudResult<DesktopSyncOutcome> = syncMutex.withLock {
+        val state = accountStore.current()
+        try {
+            syncLocked(state)
+        } finally {
+            if (state.isSignedIn && accountStore.current().syncStatus == DesktopSyncStatus.SYNCING) {
+                withContext(NonCancellable) {
+                    accountStore.setSyncStatus(state, state.syncStatus, state.lastError)
+                }
+            }
+        }
+    }
+
+    private suspend fun syncLocked(state: DesktopAccountState): DesktopCloudResult<DesktopSyncOutcome> = withContext(Dispatchers.IO) {
+        if (!state.isSignedIn) return@withContext DesktopCloudResult.Error("请先登录 Wisp 账号")
+        val baseUrl = effectiveBaseUrl(state) ?: return@withContext DesktopCloudResult.Error("请先配置服务器地址")
+        if (accountStore.readAuthToken(state).isNullOrBlank()) {
+            return@withContext DesktopCloudResult.Error("登录凭据已失效，请重新登录")
+        }
+        suspend fun fail(msg: String): DesktopCloudResult.Error {
+            accountStore.setSyncStatus(state, DesktopSyncStatus.ERROR, msg)
+            return DesktopCloudResult.Error(msg)
+        }
+        if (!accountStore.setSyncStatus(state, DesktopSyncStatus.SYNCING)) {
+            return@withContext DesktopCloudResult.Error("账号状态已变更")
+        }
+
+        var remoteEnvelope = when (val pull = executeAuthed(state, "GET", "$baseUrl/v1/sync/state", null)) {
+            is HttpOutcome.Success -> runCatching {
+                WispJson.json.decodeFromString(SyncStateEnvelope.serializer(), pull.body)
+            }.getOrNull() ?: return@withContext fail("服务器返回数据无效")
+            is HttpOutcome.Failure -> return@withContext fail(pull.message)
+        }
+        if (state.lastSyncPayload?.isSupported() == false || !remoteEnvelope.payload.isSupported()) {
+            return@withContext fail("服务器返回数据无效")
+        }
+
+        val now = clock()
+        for (attempt in 0..1) {
+            val expectedPolicy = policyStore.current()
+            val localPayload = buildLocalPayload(expectedPolicy, state.lastSyncPayload, state.deviceId, now)
+            val mergedResult = try {
+                SyncMergeEngine.merge(localPayload, remoteEnvelope.payload)
+            } catch (_: IllegalArgumentException) {
+                return@withContext fail("服务器返回数据无效")
+            }
+
+            currentCoroutineContext().ensureActive()
+            val pushPayload = mergedResult.merged
+            val pushBody = WispJson.compact.encodeToString(
+                SyncPushReq.serializer(),
+                SyncPushReq(payload = pushPayload, expectedRevision = remoteEnvelope.payload.revision),
+            )
+            when (val push = executeAuthed(state, "PUT", "$baseUrl/v1/sync/state", pushBody)) {
+                is HttpOutcome.Success -> {
+                    val resp = runCatching { WispJson.json.decodeFromString(SyncPushResp.serializer(), push.body) }.getOrNull()
+                    if (push.body.isNotBlank() && (resp == null || resp.revision !in 1 until Long.MAX_VALUE)) {
+                        return@withContext fail("服务器返回数据无效")
+                    }
+                    val nextRev = resp?.revision ?: pushPayload.revision
+                    val syncedAt = resp?.updatedAtMs?.takeIf { it > 0L } ?: now
+                    val finalPayload = pushPayload.copy(revision = nextRev)
+                    val ok = applyMergedPayload(
+                        merged = finalPayload,
+                        policyStore = policyStore,
+                        expected = expectedPolicy,
+                        commit = { accountStore.recordSyncComplete(nextRev, syncedAt, finalPayload, state) },
+                    )
+                    if (!ok) return@withContext fail("本地保存同步结果失败")
+                    if (mergedResult.remoteChangesApplied > 0) runCatching { onLocalPolicySynced() }
+                    return@withContext DesktopCloudResult.Success(
+                        DesktopSyncOutcome(nextRev, mergedResult.remoteChangesApplied, mergedResult.localOnlyChanges),
+                    )
+                }
+                is HttpOutcome.Failure -> {
+                    if (attempt == 0 && push.statusCode == 409 && !push.rawBody.isNullOrBlank()) {
+                        val conflictState = runCatching {
+                            WispJson.json.decodeFromString(SyncConflictResp.serializer(), push.rawBody).state
+                        }.getOrNull()
+                        if (conflictState != null && conflictState.payload.isSupported()) {
+                            remoteEnvelope = conflictState
+                            continue
+                        }
+                    }
+                    return@withContext fail(push.message)
+                }
+            }
+        }
+        fail("云端配置存在并发冲突，请稍后重试")
+    }
+
+    private suspend fun executeAuthed(
+        state: DesktopAccountState,
+        method: String,
+        url: String,
+        bodyJson: String?,
+    ): HttpOutcome {
+        val token = accountStore.readAuthToken(state)
+            ?: return HttpOutcome.Failure("登录凭据已失效，请重新登录", statusCode = 401)
+        val first = executeRequest(method, url, bodyJson, token)
+        if (first !is HttpOutcome.Failure || first.statusCode != 401) return first
+        val refreshed = tryRefresh(state, failedToken = token) ?: return first
+        if (accountStore.current().sessionEpoch != state.sessionEpoch) {
+            return HttpOutcome.Failure("账号状态已变更", statusCode = 401)
+        }
+        return executeRequest(method, url, bodyJson, refreshed)
+    }
+
+    private suspend fun tryRefresh(state: DesktopAccountState, failedToken: String): String? = refreshMutex.withLock {
+        val accountId = state.session?.accountId ?: return@withLock null
+        val latest = accountStore.readAuthToken(state)
+        if (!latest.isNullOrBlank() && latest != failedToken) return@withLock latest
+        val baseUrl = effectiveBaseUrl(state) ?: return@withLock null
+        val refreshToken = accountStore.readRefreshToken(state) ?: return@withLock null
+        val body = WispJson.compact.encodeToString(RefreshReq.serializer(), RefreshReq(refreshToken))
+        when (val res = executeRequest("POST", "$baseUrl/v1/auth/refresh", body, token = null)) {
+            is HttpOutcome.Success -> {
+                val parsed = runCatching { WispJson.json.decodeFromString(AuthResp.serializer(), res.body) }.getOrNull()
+                if (parsed == null || parsed.accountId != accountId || parsed.token.isBlank() || parsed.refreshToken.isNullOrBlank()) {
+                    return@withLock null
+                }
+                val saved = withContext(NonCancellable) {
+                    accountStore.updateTokens(parsed.token, parsed.refreshToken, accountId, state)
+                }
+                if (!saved) return@withLock null
+                parsed.token
+            }
+            is HttpOutcome.Failure -> null
+        }
+    }
+
+    private sealed interface HttpOutcome {
+        data class Success(val body: String) : HttpOutcome
+        data class Failure(val message: String, val statusCode: Int = 0, val rawBody: String? = null) : HttpOutcome
+    }
+
+    private suspend fun executeRequest(
+        method: String,
+        url: String,
+        bodyJson: String?,
+        token: String?,
+    ): HttpOutcome {
+        currentCoroutineContext().ensureActive()
+        return try {
+            val req = Request.Builder()
+                .url(url)
+                .header("Accept", "application/json")
+                .header("User-Agent", "Wisp-Desktop/2.3.0")
+                .apply {
+                    if (!token.isNullOrBlank()) header("Authorization", "Bearer $token")
+                    when (method) {
+                        "GET" -> get()
+                        "DELETE" -> delete()
+                        "PUT" -> put((bodyJson ?: "{}").toRequestBody(jsonMedia))
+                        else -> post((bodyJson ?: "{}").toRequestBody(jsonMedia))
+                    }
+                }
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.let { DesktopHttp.readLimitedText(it, 16L * 1024L * 1024L) }
+                    ?: if (resp.body != null) return HttpOutcome.Failure("服务器返回数据过大", statusCode = resp.code) else ""
+                if (resp.isSuccessful) {
+                    HttpOutcome.Success(text)
+                } else {
+                    val serverMsg = runCatching { WispJson.json.decodeFromString(ErrResp.serializer(), text) }
+                        .getOrNull()?.let { it.message ?: it.error }?.takeIf { it.isNotBlank() }
+                    HttpOutcome.Failure(serverMsg ?: "请求失败（HTTP ${resp.code}）", statusCode = resp.code, rawBody = text)
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            HttpOutcome.Failure("无法连接云端服务器，请检查网络或地址")
+        }
+    }
+
+    companion object {
+        private fun defaultHostName(): String =
+            runCatching { InetAddress.getLocalHost().hostName }.getOrNull()?.takeIf { it.isNotBlank() }?.take(36)
+                ?: "Windows PC"
+
+        fun buildLocalPayload(
+            policyState: DesktopPolicyState,
+            previous: SyncPayload?,
+            deviceId: String,
+            nowMs: Long,
+        ): SyncPayload {
+            val prevRules = previous?.globalRules.orEmpty().associateBy { it.id }
+            val curRuleIds = policyState.global.personalRules.mapTo(HashSet()) { it.id }
+            val ruleRecords = buildList<SyncRecord<PersonalRule>> {
+                for (r in policyState.global.personalRules) {
+                    val prev = prevRules[r.id]
+                    if (prev != null && !prev.deleted && prev.value == r) add(prev)
+                    else add(SyncRecord(r.id, nowMs, deviceId, false, r))
+                }
+                for ((id, prev) in prevRules) {
+                    if (id !in curRuleIds) add(if (prev.deleted) prev else SyncRecord(id, nowMs, deviceId, true, null))
+                }
+            }
+
+            val prevWinApps = previous?.windowsAppPolicies.orEmpty().associateBy { it.id }
+            val curWinApps = policyState.global.appPolicies.filterValues { PolicyTargets.isGlobalAllowed(it) }
+            val winAppRecords = buildList<SyncRecord<String>> {
+                for ((proc, target) in curWinApps) {
+                    val prev = prevWinApps[proc]
+                    if (prev != null && !prev.deleted && prev.value == target) add(prev)
+                    else add(SyncRecord(proc, nowMs, deviceId, false, target))
+                }
+                for ((proc, prev) in prevWinApps) {
+                    if (proc !in curWinApps) add(if (prev.deleted) prev else SyncRecord(proc, nowMs, deviceId, true, null))
+                }
+            }
+
+            val prevAd = previous?.adSettings
+            val adRecord = when {
+                prevAd?.deleted == true && policyState.adSettings == AdSettings() -> prevAd
+                prevAd != null && !prevAd.deleted && prevAd.value == policyState.adSettings -> prevAd
+                prevAd == null && policyState.adSettings == AdSettings() -> null
+                else -> SyncRecord("ad_settings", nowMs, deviceId, false, policyState.adSettings)
+            }
+
+            val prevGroups = previous?.customGroups.orEmpty().associateBy { it.id }
+            val curGroupIds = policyState.customGroups.mapTo(HashSet()) { it.id }
+            val groupRecords = buildList<SyncRecord<CustomGroupDef>> {
+                for (g in policyState.customGroups) {
+                    val prev = prevGroups[g.id]
+                    if (prev != null && !prev.deleted && prev.value == g) add(prev)
+                    else add(SyncRecord(g.id, nowMs, deviceId, false, g))
+                }
+                for ((id, prev) in prevGroups) {
+                    if (id !in curGroupIds) add(if (prev.deleted) prev else SyncRecord(id, nowMs, deviceId, true, null))
+                }
+            }
+
+            val prevServices = previous?.servicePolicies.orEmpty().associateBy { it.id }
+            val curServices = policyState.servicePolicies.filterValues { !it.isActive || PolicyTargets.isGlobalAllowed(it.target) }
+            val serviceRecords = buildList<SyncRecord<ServicePolicy>> {
+                for ((sid, sp) in curServices) {
+                    val prev = prevServices[sid]
+                    if (prev != null && !prev.deleted && prev.value == sp) add(prev)
+                    else add(SyncRecord(sid, nowMs, deviceId, false, sp))
+                }
+                for ((sid, prev) in prevServices) {
+                    if (sid !in curServices) add(if (prev.deleted) prev else SyncRecord(sid, nowMs, deviceId, true, null))
+                }
+            }
+
+            val prevChains = previous?.proxyChains.orEmpty().associateBy { it.id }
+            val curChainIds = policyState.proxyChains.mapTo(HashSet()) { it.id }
+            val chainRecords = buildList<SyncRecord<ProxyChainDef>> {
+                for (ch in policyState.proxyChains) {
+                    val prev = prevChains[ch.id]
+                    if (prev != null && !prev.deleted && prev.value == ch) add(prev)
+                    else add(SyncRecord(ch.id, nowMs, deviceId, false, ch))
+                }
+                for ((id, prev) in prevChains) {
+                    if (id !in curChainIds) add(if (prev.deleted) prev else SyncRecord(id, nowMs, deviceId, true, null))
+                }
+            }
+
+            return SyncPayload(
+                schemaVersion = SyncPayload.SCHEMA_VERSION,
+                revision = previous?.revision ?: 0L,
+                updatedAtMs = nowMs,
+                globalRules = ruleRecords,
+                adSettings = adRecord,
+                androidAppPolicies = previous?.androidAppPolicies.orEmpty(),
+                windowsAppPolicies = winAppRecords,
+                scenes = previous?.scenes.orEmpty(),
+                customGroups = groupRecords,
+                servicePolicies = serviceRecords,
+                proxyChains = chainRecords,
+            )
+        }
+
+        suspend fun applyMergedPayload(
+            merged: SyncPayload,
+            policyStore: DesktopPolicyStore,
+            expected: DesktopPolicyState = policyStore.current(),
+            commit: suspend () -> Boolean = { true },
+        ): Boolean {
+            val ruleOrder = expected.global.personalRules.withIndex().associate { it.value.id to it.index }
+            val mergedRules = merged.globalRules.filterNot { it.deleted }.mapNotNull { it.value }
+                .sortedBy { ruleOrder[it.id] ?: Int.MAX_VALUE }
+            val mergedWinApps = merged.windowsAppPolicies
+                .filter { !it.deleted && !it.value.isNullOrBlank() && PolicyTargets.isGlobalAllowed(it.value!!) }
+                .associate { it.id to it.value!! }
+            val mergedAds = if (merged.adSettings?.deleted == true) AdSettings() else merged.adSettings?.value ?: expected.adSettings
+            val mergedGroups = if (merged.schemaVersion >= 2 || merged.customGroups.isNotEmpty()) {
+                merged.customGroups.filter { !it.deleted && it.value != null }.mapNotNull { it.value }
+            } else expected.customGroups
+            val mergedServices = if (merged.schemaVersion >= 2 || merged.servicePolicies.isNotEmpty()) {
+                merged.servicePolicies
+                    .filter { !it.deleted && it.value != null }
+                    .mapNotNull { rec -> rec.value?.takeIf { !it.isActive || PolicyTargets.isGlobalAllowed(it.target) }?.let { rec.id to it } }
+                    .toMap()
+            } else expected.servicePolicies
+            val mergedChains = if (merged.schemaVersion >= 2 || merged.proxyChains.isNotEmpty()) {
+                merged.proxyChains.filter { !it.deleted && it.value != null }.mapNotNull { it.value }
+            } else expected.proxyChains
+
+            val next = expected.copy(
+                global = expected.global.copy(personalRules = mergedRules, appPolicies = mergedWinApps),
+                adSettings = mergedAds,
+                customGroups = mergedGroups,
+                servicePolicies = mergedServices,
+                proxyChains = mergedChains,
+            )
+            currentCoroutineContext().ensureActive()
+            return withContext(NonCancellable) {
+                if (next != expected && !policyStore.replaceState(expected, next)) return@withContext false
+                if (commit()) return@withContext true
+                if (next != expected) policyStore.replaceState(next, expected)
+                false
+            }
+        }
+    }
+}

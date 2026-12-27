@@ -30,6 +30,7 @@ Thumbs.db
 
 # local libbox AAR is fetched by scripts/fetch-libbox.sh
 app/libs/*.aar
+desktop/bin/
 
 # IDE/tool local state
 .serena/

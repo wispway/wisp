@@ -217,7 +217,9 @@ object Compiler {
                     is PolicyCondition.DomainSuffix -> mapOf("domain_suffix" to listOf(cond.value))
                     is PolicyCondition.DomainKeyword -> mapOf("domain_keyword" to listOf(cond.value))
                     is PolicyCondition.IpCidr -> mapOf("ip_cidr" to listOf(cond.value))
-                    is PolicyCondition.AppPackage -> mapOf("package_name" to listOf(cond.packageName))
+                    is PolicyCondition.AppPackage -> mapOf(
+                        (if (settings.useProcessNameForApps) "process_name" else "package_name") to listOf(cond.packageName),
+                    )
                     PolicyCondition.LocalNetwork -> mapOf("ip_cidr" to PolicyCondition.LocalNetwork.prefixes.map { it.text })
                     PolicyCondition.BundledDomesticDomains -> {
                         if (!effective.domesticDomainsAvailable) {
@@ -333,7 +335,7 @@ object Compiler {
                         )
                         continue
                     }
-                    compileCompositeRuleJson(cond.group, cond.isPersonal, target)
+                    compileCompositeRuleJson(cond.group, cond.isPersonal, target, settings.useProcessNameForApps)
                 } else {
                     policyRuleJson(fields, target, entry.port)
                 }
@@ -516,16 +518,29 @@ object Compiler {
                     put("enabled", true)
                     put("path", "${resources.workDirRel}/selector.db")
                 }
+                val clashAddr = settings.clashApiAddress?.trim()?.takeIf { it.isNotEmpty() }
+                if (clashAddr != null) {
+                    putJsonObject("clash_api") {
+                        put("external_controller", clashAddr)
+                        val clashSecret = settings.clashApiSecret?.trim()?.takeIf { it.isNotEmpty() }
+                        if (clashSecret != null) put("secret", clashSecret)
+                    }
+                }
             }
             put("dns", dns)
             put("inbounds", buildJsonArray {
-                add(tun)
-                if (settings.allowLan) {
+                require(settings.enableTun || settings.allowLan || settings.enableMixedInbound) {
+                    "至少需要启用 TUN 或本地混合代理入站"
+                }
+                if (settings.enableTun) {
+                    add(tun)
+                }
+                if (settings.allowLan || settings.enableMixedInbound) {
                     require(LocalNetworkOptions.validPort(settings.mixedPort)) { "局域网端口无效或与内核测速端口冲突" }
                     add(buildJsonObject {
                         put("type", "mixed")
                         put("tag", MIXED_TAG)
-                        put("listen", "0.0.0.0")
+                        put("listen", if (settings.allowLan) "0.0.0.0" else "127.0.0.1")
                         put("listen_port", settings.mixedPort)
                     })
                 }
@@ -670,8 +685,9 @@ object Compiler {
         group: com.wisp.core.policy.RuleConditionGroup,
         isPersonal: Boolean,
         target: String,
+        useProcessNameForApps: Boolean = false,
     ): JsonObject {
-        val body = compileConditionGroupBody(group, isPersonal)
+        val body = compileConditionGroupBody(group, isPersonal, useProcessNameForApps)
         return buildJsonObject {
             body.forEach { (k, v) -> put(k, v) }
             if (target == Targets.REJECT) {
@@ -686,18 +702,19 @@ object Compiler {
     private fun compileConditionGroupBody(
         group: com.wisp.core.policy.RuleConditionGroup,
         isPersonal: Boolean,
+        useProcessNameForApps: Boolean,
     ): JsonObject {
         // Single atomic predicate without group-level invert can emit flat sing-box default rule fields.
         if (group.subgroups.isEmpty() && group.predicates.size == 1 && !group.invert) {
-            return compilePredicateJson(group.predicates.single(), isPersonal)
+            return compilePredicateJson(group.predicates.single(), isPersonal, useProcessNameForApps)
         }
         return buildJsonObject {
             put("type", "logical")
             put("mode", if (group.mode == com.wisp.core.policy.LogicalMode.OR) "or" else "and")
             if (group.invert) put("invert", true)
             putJsonArray("rules") {
-                group.predicates.forEach { add(compilePredicateJson(it, isPersonal)) }
-                group.subgroups.forEach { add(compileConditionGroupBody(it, isPersonal)) }
+                group.predicates.forEach { add(compilePredicateJson(it, isPersonal, useProcessNameForApps)) }
+                group.subgroups.forEach { add(compileConditionGroupBody(it, isPersonal, useProcessNameForApps)) }
             }
         }
     }
@@ -705,6 +722,7 @@ object Compiler {
     private fun compilePredicateJson(
         p: com.wisp.core.policy.RulePredicate,
         isPersonal: Boolean,
+        useProcessNameForApps: Boolean,
     ): JsonObject = buildJsonObject {
         when (p.kind) {
             com.wisp.core.policy.RulePredicateKind.DOMAIN -> putJsonArray("domain") { add(JsonPrimitive(p.value)) }
@@ -720,7 +738,9 @@ object Compiler {
             }
             com.wisp.core.policy.RulePredicateKind.NETWORK -> putJsonArray("network") { add(JsonPrimitive(p.value)) }
             com.wisp.core.policy.RulePredicateKind.PROTOCOL -> putJsonArray("protocol") { add(JsonPrimitive(p.value)) }
-            com.wisp.core.policy.RulePredicateKind.PACKAGE_NAME -> putJsonArray("package_name") { add(JsonPrimitive(p.value)) }
+            com.wisp.core.policy.RulePredicateKind.PACKAGE_NAME -> putJsonArray(
+                if (useProcessNameForApps) "process_name" else "package_name",
+            ) { add(JsonPrimitive(p.value)) }
             com.wisp.core.policy.RulePredicateKind.RULE_SET -> {
                 val tag = if (isPersonal) "$CUSTOM_RULESET_TAG_PREFIX${p.value}" else p.value
                 putJsonArray("rule_set") { add(JsonPrimitive(tag)) }
