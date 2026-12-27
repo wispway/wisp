@@ -117,7 +117,7 @@ class WindowsSystemProxy(
                 ${'$'}value = ${'$'}snap.${'$'}name
                 if (${'$'}null -ne ${'$'}value) {
                     ${'$'}kind = if (${'$'}name -eq 'ProxyEnable') { 'DWord' } else { 'String' }
-                    Set-ItemProperty -Path ${'$'}reg -Name ${'$'}name -Type ${'$'}kind -Value ${'$'}value
+                    New-ItemProperty -Path ${'$'}reg -Name ${'$'}name -PropertyType ${'$'}kind -Value ${'$'}value -Force | Out-Null
                 } elseif ((Get-Item ${'$'}reg).GetValueNames() -contains ${'$'}name) {
                     Remove-ItemProperty -Path ${'$'}reg -Name ${'$'}name
                 }
@@ -152,7 +152,7 @@ internal fun runPowerShell(script: String, extraEnv: Map<String, String>): Pair<
         // Drain while waiting: readText() on the caller would block the timeout itself.
         val output = FutureTask { proc.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() } }
         thread(isDaemon = true, name = "wisp-wininet-output") { output.run() }
-        check(proc.waitFor(8, TimeUnit.SECONDS))
+        check(proc.waitFor(15, TimeUnit.SECONDS))
         proc.exitValue() to output.get(1, TimeUnit.SECONDS)
     } finally {
         if (proc.isAlive) proc.destroyForcibly()

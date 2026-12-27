@@ -58,9 +58,11 @@ import com.wisp.desktop.data.DesktopProfileState
 import com.wisp.desktop.data.DesktopRuntimeState
 import com.wisp.desktop.data.DesktopSettings
 import com.wisp.desktop.data.DesktopSyncStatus
+import com.wisp.desktop.data.TrayStyle
 import com.wisp.desktop.runtime.DesktopAppGraph
 import com.wisp.desktop.ui.components.DesktopButton
 import com.wisp.desktop.ui.components.DesktopTextField
+import com.wisp.desktop.ui.components.LocalDesktopToast
 import com.wisp.desktop.ui.components.SlidingSegmentedControl
 import com.wisp.desktop.ui.components.TextActionLink
 import com.wisp.desktop.ui.components.WispDesktopSwitch
@@ -68,6 +70,33 @@ import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.WispDesktopType
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+
+internal data class BatchSubscriptionEntry(
+    val rawLine: String,
+    val name: String?,
+    val url: String,
+)
+
+/**
+ * Parses multi-line batch subscription input.
+ * Supports either bare `https://...` or `自定义名称 | https://...` per line (ignoring blank lines and `#` comments).
+ */
+internal fun parseBatchSubscriptions(raw: String): List<BatchSubscriptionEntry> =
+    raw.lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && !it.startsWith("#") }
+        .map { line ->
+            val pipeIdx = line.indexOf('|')
+            if (pipeIdx >= 0) {
+                val n = line.substring(0, pipeIdx).trim().takeIf { it.isNotEmpty() }
+                val u = line.substring(pipeIdx + 1).trim()
+                BatchSubscriptionEntry(line, n, u)
+            } else {
+                BatchSubscriptionEntry(line, null, line)
+            }
+        }
+        .filter { it.url.isNotEmpty() }
+        .toList()
 
 @Composable
 fun DesktopModalFrame(
@@ -141,16 +170,19 @@ fun ProfilesDialog(
     onDismiss: () -> Unit,
 ) {
     val c = LocalDesktopColors.current
+    val toast = LocalDesktopToast.current
     val scope = rememberCoroutineScope()
-    var tab by remember { mutableIntStateOf(0) } // 0=订阅链接, 1=粘贴内容
+    var tab by remember { mutableIntStateOf(0) } // 0=订阅链接, 1=批量订阅, 2=粘贴内容
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
+    var batchText by remember { mutableStateOf("") }
     var rawText by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    var statusMsg by remember { mutableStateOf<String?>(null) }
-    var isError by remember { mutableStateOf(false) }
+    var batchProgress by remember { mutableStateOf<String?>(null) }
 
-    DesktopModalFrame(title = "配置管理", width = 540.dp, onDismiss = onDismiss) {
+    val batchEntries = remember(batchText) { parseBatchSubscriptions(batchText) }
+
+    DesktopModalFrame(title = "配置管理", width = 548.dp, onDismiss = onDismiss) {
         if (profileState.profiles.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("已导入配置", style = WispDesktopType.eyebrow, color = c.mid)
@@ -175,9 +207,10 @@ fun ProfilesDialog(
                                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                                     val result = graph.controller.saveAndReload { graph.profileStore.selectProfile(p.id) }
                                     scope.launch {
-                                        if (!result.await()) {
-                                            isError = true
-                                            statusMsg = "切换配置失败"
+                                        if (result.await()) {
+                                            toast.info("已切换至「${p.name}」")
+                                        } else {
+                                            toast.error("切换配置失败")
                                         }
                                     }
                                 },
@@ -195,7 +228,6 @@ fun ProfilesDialog(
                             TextActionLink("更新") {
                                 if (busy) return@TextActionLink
                                 busy = true
-                                statusMsg = null
                                 val refresh = graph.scope.async {
                                     graph.profileStore.importFromUrl(p.sourceUrl, p.name, existingId = p.id)
                                         .onSuccess { graph.controller.reloadIfRunning() }
@@ -204,11 +236,9 @@ fun ProfilesDialog(
                                     val r = refresh.await()
                                     busy = false
                                     r.onSuccess {
-                                        isError = false
-                                        statusMsg = "已更新「${it.meta.name}」（${it.meta.nodeCount} 节点）"
+                                        toast.success("已更新「${it.meta.name}」（${it.meta.nodeCount} 节点）")
                                     }.onFailure {
-                                        isError = true
-                                        statusMsg = it.message ?: "更新失败"
+                                        toast.error(it.message ?: "更新订阅失败")
                                     }
                                 }
                             }
@@ -216,9 +246,10 @@ fun ProfilesDialog(
                         TextActionLink("删除", color = c.red) {
                             val result = graph.controller.saveAndReload { graph.profileStore.deleteProfile(p.id) }
                             scope.launch {
-                                if (!result.await()) {
-                                    isError = true
-                                    statusMsg = "删除配置失败"
+                                if (result.await()) {
+                                    toast.info("已删除「${p.name}」")
+                                } else {
+                                    toast.error("删除配置失败")
                                 }
                             }
                         }
@@ -228,61 +259,137 @@ fun ProfilesDialog(
         }
 
         SlidingSegmentedControl(
-            items = listOf(0 to "订阅链接", 1 to "粘贴节点 / YAML"),
+            items = listOf(0 to "订阅链接", 1 to "批量订阅", 2 to "粘贴内容"),
             selected = tab,
             onSelect = { tab = it },
             fillWidth = true,
             modifier = Modifier.fillMaxWidth(),
         )
 
-        DesktopTextField(value = name, onValueChange = { name = it }, placeholder = "配置名称（留空自动识别）", modifier = Modifier.fillMaxWidth())
-        if (tab == 0) {
-            DesktopTextField(value = url, onValueChange = { url = it; statusMsg = null }, placeholder = "https://...", modifier = Modifier.fillMaxWidth())
-        } else {
-            DesktopTextField(
-                value = rawText,
-                onValueChange = { rawText = it; statusMsg = null },
-                placeholder = "粘贴 Clash YAML、sing-box JSON 或 vless:// / trojan:// / ss:// 链接",
-                singleLine = false,
-                modifier = Modifier.fillMaxWidth().height(120.dp),
-            )
+        when (tab) {
+            0 -> {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    DesktopTextField(value = name, onValueChange = { name = it }, placeholder = "配置名称（留空自动识别）", modifier = Modifier.fillMaxWidth())
+                    DesktopTextField(value = url, onValueChange = { url = it }, placeholder = "https://...", modifier = Modifier.fillMaxWidth())
+                }
+            }
+            1 -> {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("每行一条订阅，支持「名称 | https://...」", style = WispDesktopType.caption, color = c.quiet)
+                        if (batchEntries.isNotEmpty()) {
+                            Text("共 ${batchEntries.size} 条", style = WispDesktopType.small, color = c.accent)
+                        }
+                    }
+                    DesktopTextField(
+                        value = batchText,
+                        onValueChange = { batchText = it },
+                        placeholder = "主线路 | https://example.com/sub1\nhttps://example.com/sub2",
+                        singleLine = false,
+                        modifier = Modifier.fillMaxWidth().height(132.dp),
+                    )
+                }
+            }
+            else -> {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    DesktopTextField(value = name, onValueChange = { name = it }, placeholder = "配置名称（留空自动识别）", modifier = Modifier.fillMaxWidth())
+                    DesktopTextField(
+                        value = rawText,
+                        onValueChange = { rawText = it },
+                        placeholder = "粘贴 Clash YAML、sing-box JSON 或 vless:// / trojan:// / ss:// 链接",
+                        singleLine = false,
+                        modifier = Modifier.fillMaxWidth().height(124.dp),
+                    )
+                }
+            }
         }
 
-        statusMsg?.let { msg ->
-            Text(msg, style = WispDesktopType.caption, color = if (isError) c.red else c.success)
+        val canSubmit = !busy && when (tab) {
+            0 -> url.isNotBlank()
+            1 -> batchEntries.isNotEmpty()
+            else -> rawText.isNotBlank()
+        }
+        val submitLabel = when {
+            batchProgress != null -> batchProgress!!
+            busy -> "导入中…"
+            tab == 1 && batchEntries.size > 1 -> "批量导入（${batchEntries.size}）"
+            else -> "导入配置"
         }
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             DesktopButton(
-                text = if (busy) "导入中…" else "导入配置",
+                text = submitLabel,
                 primary = true,
-                enabled = !busy && (if (tab == 0) url.isNotBlank() else rawText.isNotBlank()),
+                enabled = canSubmit,
                 onClick = {
-                    busy = true
-                    statusMsg = null
-                    val fromUrl = tab == 0
-                    val input = if (fromUrl) url else rawText
-                    val inputName = name
-                    val pendingImport = graph.scope.async {
-                        val result = if (fromUrl) {
-                            graph.profileStore.importFromUrl(input, inputName.ifBlank { null })
-                        } else {
-                            graph.profileStore.importFromText(input, inputName.ifBlank { "手动导入" })
+                    if (tab == 1) {
+                        val entries = batchEntries
+                        if (entries.isEmpty()) return@DesktopButton
+                        busy = true
+                        batchProgress = "导入中 0/${entries.size}…"
+                        val pendingBatch = graph.scope.async {
+                            var okCount = 0
+                            var totalNodes = 0
+                            val failedLines = mutableListOf<String>()
+                            var firstError: String? = null
+                            entries.forEachIndexed { idx, entry ->
+                                batchProgress = "导入中 ${idx + 1}/${entries.size}…"
+                                val r = graph.profileStore.importFromUrl(entry.url, entry.name)
+                                r.onSuccess {
+                                    okCount++
+                                    totalNodes += it.meta.nodeCount
+                                }.onFailure { err ->
+                                    failedLines += entry.rawLine
+                                    if (firstError == null) firstError = err.message
+                                }
+                            }
+                            if (okCount > 0) graph.controller.reloadIfRunning()
+                            Triple(okCount, totalNodes, failedLines to firstError)
                         }
-                        result.onSuccess { graph.controller.reloadIfRunning() }
-                    }
-                    scope.launch {
-                        val res = pendingImport.await()
-                        busy = false
-                        res.onSuccess {
-                            if (fromUrl && url == input) url = ""
-                            if (!fromUrl && rawText == input) rawText = ""
-                            if (name == inputName) name = ""
-                            isError = false
-                            statusMsg = "导入成功：${it.meta.name}（${it.meta.nodeCount} 节点）"
-                        }.onFailure {
-                            isError = true
-                            statusMsg = it.message ?: "导入失败"
+                        scope.launch {
+                            val (okCount, totalNodes, failPair) = pendingBatch.await()
+                            val (failedLines, firstErr) = failPair
+                            busy = false
+                            batchProgress = null
+                            if (failedLines.isEmpty()) {
+                                batchText = ""
+                                toast.success("已批量导入 $okCount 个配置（共 $totalNodes 节点）")
+                                onDismiss()
+                            } else {
+                                batchText = failedLines.joinToString("\n")
+                                val summary = if (okCount > 0) {
+                                    "成功导入 $okCount 个，${failedLines.size} 个失败"
+                                } else {
+                                    firstErr ?: "批量导入失败（${failedLines.size} 条）"
+                                }
+                                toast.error(summary)
+                            }
+                        }
+                    } else {
+                        busy = true
+                        val fromUrl = tab == 0
+                        val input = if (fromUrl) url else rawText
+                        val inputName = name
+                        val pendingImport = graph.scope.async {
+                            val result = if (fromUrl) {
+                                graph.profileStore.importFromUrl(input, inputName.ifBlank { null })
+                            } else {
+                                graph.profileStore.importFromText(input, inputName.ifBlank { "手动导入" })
+                            }
+                            result.onSuccess { graph.controller.reloadIfRunning() }
+                        }
+                        scope.launch {
+                            val res = pendingImport.await()
+                            busy = false
+                            res.onSuccess {
+                                if (fromUrl && url == input) url = ""
+                                if (!fromUrl && rawText == input) rawText = ""
+                                if (name == inputName) name = ""
+                                toast.success("已导入「${it.meta.name}」（${it.meta.nodeCount} 节点）")
+                                onDismiss()
+                            }.onFailure {
+                                toast.error(it.message ?: "导入配置失败")
+                            }
                         }
                     }
                 },
@@ -298,6 +405,7 @@ fun AccountCloudDialog(
     onDismiss: () -> Unit,
 ) {
     val c = LocalDesktopColors.current
+    val toast = LocalDesktopToast.current
     val scope = rememberCoroutineScope()
     val session = accountState.session
 
@@ -307,8 +415,6 @@ fun AccountCloudDialog(
     var inviteCode by remember { mutableStateOf("") }
     var nickname by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf<String?>(null) }
-    var isError by remember { mutableStateOf(false) }
 
     var showChangePw by remember { mutableStateOf(false) }
     var oldPw by remember { mutableStateOf("") }
@@ -322,18 +428,12 @@ fun AccountCloudDialog(
         }
     }
 
-    DesktopModalFrame(title = if (session == null) "账号登录" else "账号", width = 460.dp, onDismiss = onDismiss) {
-        val endpoint = graph.cloudService.effectiveBaseUrl(accountState)
-        if (endpoint != null) {
-            Text(endpoint, style = WispDesktopType.caption, color = c.mid)
-        } else {
-            Text(if (session == null) "云服务暂未开放" else "无法确认会话服务器，请退出后重新登录", style = WispDesktopType.caption, color = c.amber)
-        }
+    DesktopModalFrame(title = if (session == null) "账号登录" else "账号", width = 448.dp, onDismiss = onDismiss) {
         if (session == null) {
             SlidingSegmentedControl(
                 items = listOf(false to "登录", true to "注册"),
                 selected = isRegister,
-                onSelect = { isRegister = it; message = null },
+                onSelect = { isRegister = it },
                 fillWidth = true,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -341,13 +441,13 @@ fun AccountCloudDialog(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 DesktopTextField(
                     value = emailOrUser,
-                    onValueChange = { emailOrUser = it; message = null },
+                    onValueChange = { emailOrUser = it },
                     placeholder = if (isRegister) "邮箱地址" else "邮箱或用户名",
                     modifier = Modifier.fillMaxWidth(),
                 )
                 DesktopTextField(
                     value = password,
-                    onValueChange = { password = it; message = null },
+                    onValueChange = { password = it },
                     placeholder = if (isRegister) "设置密码（8 至 128 字节）" else "密码",
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth(),
@@ -355,32 +455,27 @@ fun AccountCloudDialog(
                 if (isRegister) {
                     DesktopTextField(
                         value = inviteCode,
-                        onValueChange = { inviteCode = it.uppercase(); message = null },
+                        onValueChange = { inviteCode = it.uppercase() },
                         placeholder = "邀请码",
                         modifier = Modifier.fillMaxWidth(),
                     )
                     DesktopTextField(
                         value = nickname,
-                        onValueChange = { nickname = it; message = null },
+                        onValueChange = { nickname = it },
                         placeholder = "昵称（选填）",
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
 
-            message?.let { msg ->
-                Text(msg, style = WispDesktopType.caption, color = if (isError) c.red else c.success)
-            }
-
             DesktopButton(
                 text = if (busy) "请稍候…" else if (isRegister) "创建账号" else "登录",
                 primary = true,
-                enabled = endpoint != null && !busy && emailOrUser.isNotBlank() && password.isNotEmpty() &&
+                enabled = !busy && emailOrUser.isNotBlank() && password.isNotEmpty() &&
                     (!isRegister || DesktopCloudService.validNewPassword(password)),
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
                     busy = true
-                    message = null
                     scope.launch {
                         val res = if (isRegister) {
                             graph.cloudService.register(emailOrUser.trim(), password, inviteCode.trim(), nickname.trim().ifBlank { null })
@@ -392,12 +487,11 @@ fun AccountCloudDialog(
                             is DesktopCloudResult.Success -> {
                                 password = ""
                                 inviteCode = ""
-                                isError = false
-                                message = null
+                                toast.success(if (isRegister) "注册并登录成功" else "登录成功")
+                                onDismiss()
                             }
                             is DesktopCloudResult.Error -> {
-                                isError = true
-                                message = res.message
+                                toast.error(res.message)
                             }
                         }
                     }
@@ -442,22 +536,12 @@ fun AccountCloudDialog(
                     onClick = {
                         scope.launch {
                             when (val r = graph.cloudService.syncNow()) {
-                                is DesktopCloudResult.Success -> {
-                                    isError = false
-                                    message = "同步完成（版本 v${r.data.revision}）"
-                                }
-                                is DesktopCloudResult.Error -> {
-                                    isError = true
-                                    message = r.message
-                                }
+                                is DesktopCloudResult.Success -> toast.success("同步完成（v${r.data.revision}）")
+                                is DesktopCloudResult.Error -> toast.error(r.message)
                             }
                         }
                     },
                 )
-            }
-
-            message?.let { msg ->
-                Text(msg, style = WispDesktopType.caption, color = if (isError) c.red else c.success)
             }
 
             // Snapshots
@@ -475,8 +559,10 @@ fun AccountCloudDialog(
                         showSnapshots = !showSnapshots
                         if (showSnapshots) {
                             scope.launch {
-                                val r = graph.cloudService.listSnapshots()
-                                if (r is DesktopCloudResult.Success) snapshots = r.data
+                                when (val r = graph.cloudService.listSnapshots()) {
+                                    is DesktopCloudResult.Success -> snapshots = r.data
+                                    is DesktopCloudResult.Error -> toast.error(r.message)
+                                }
                             }
                         }
                     }
@@ -491,14 +577,8 @@ fun AccountCloudDialog(
                                 TextActionLink("恢复") {
                                     scope.launch {
                                         when (val r = graph.cloudService.rollbackSnapshot(sn.revision)) {
-                                            is DesktopCloudResult.Success -> {
-                                                isError = false
-                                                message = "已恢复至 v${r.data.revision}"
-                                            }
-                                            is DesktopCloudResult.Error -> {
-                                                isError = true
-                                                message = r.message
-                                            }
+                                            is DesktopCloudResult.Success -> toast.success("已恢复至 v${r.data.revision}")
+                                            is DesktopCloudResult.Error -> toast.error(r.message)
                                         }
                                     }
                                 }
@@ -530,7 +610,12 @@ fun AccountCloudDialog(
                         }
                         if (!dev.current) {
                             TextActionLink("下线", color = c.red) {
-                                scope.launch { graph.cloudService.revokeDevice(dev.deviceId) }
+                                scope.launch {
+                                    when (val r = graph.cloudService.revokeDevice(dev.deviceId)) {
+                                        is DesktopCloudResult.Success -> toast.info("已下线设备")
+                                        is DesktopCloudResult.Error -> toast.error(r.message)
+                                    }
+                                }
                             }
                         }
                     }
@@ -543,9 +628,10 @@ fun AccountCloudDialog(
                 }
                 TextActionLink("退出登录", color = c.red) {
                     scope.launch {
-                        if (!graph.cloudService.logout()) {
-                            isError = true
-                            message = "退出登录失败，请检查本地存储"
+                        if (graph.cloudService.logout()) {
+                            toast.info("已退出登录")
+                        } else {
+                            toast.error("退出登录失败，请检查本地存储")
                         }
                     }
                 }
@@ -562,13 +648,9 @@ fun AccountCloudDialog(
                                     oldPw = ""
                                     newPw = ""
                                     showChangePw = false
-                                    isError = false
-                                    message = "密码已更新，其余设备已下线"
+                                    toast.success("密码已更新，其余设备已下线")
                                 }
-                                is DesktopCloudResult.Error -> {
-                                    isError = true
-                                    message = r.message
-                                }
+                                is DesktopCloudResult.Error -> toast.error(r.message)
                             }
                         }
                     }
@@ -586,17 +668,17 @@ fun SettingsDialog(
     onDismiss: () -> Unit,
 ) {
     val c = LocalDesktopColors.current
+    val toast = LocalDesktopToast.current
     val scope = rememberCoroutineScope()
     var portText by remember(settings.mixedPort) { mutableStateOf(settings.mixedPort.toString()) }
     var directDns by remember(settings.directDns) { mutableStateOf(settings.directDns) }
     var remoteDoh by remember(settings.remoteDoh) { mutableStateOf(settings.remoteDoh) }
     var binPath by remember(settings.singBoxPath) { mutableStateOf(settings.singBoxPath.orEmpty()) }
-    var feedback by remember { mutableStateOf<String?>(null) }
 
     fun applySettings(edit: (DesktopSettings) -> DesktopSettings) {
         val result = graph.controller.saveAndReload { graph.settingsStore.update(edit) }
         scope.launch {
-            if (!result.await()) feedback = "设置保存失败"
+            if (!result.await()) toast.error("设置保存失败")
         }
     }
 
@@ -607,7 +689,29 @@ fun SettingsDialog(
             SlidingSegmentedControl(
                 items = listOf(null to "跟随系统", false to "浅色", true to "深色"),
                 selected = settings.darkTheme,
-                onSelect = { mode -> scope.launch { graph.settingsStore.update { it.copy(darkTheme = mode) } } },
+                onSelect = { mode ->
+                    scope.launch {
+                        if (!graph.settingsStore.update { it.copy(darkTheme = mode) }) {
+                            toast.error("保存外观失败")
+                        }
+                    }
+                },
+            )
+        }
+
+        // Tray Style (面板 / 菜单)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("托盘样式", style = WispDesktopType.bodyMedium, color = c.ink)
+            SlidingSegmentedControl(
+                items = listOf(TrayStyle.PANEL to "面板", TrayStyle.MENU to "菜单"),
+                selected = settings.trayStyle,
+                onSelect = { style ->
+                    scope.launch {
+                        if (!graph.settingsStore.update { it.copy(trayStyle = style) }) {
+                            toast.error("保存托盘样式失败")
+                        }
+                    }
+                },
             )
         }
 
@@ -626,7 +730,11 @@ fun SettingsDialog(
                 applySettings { it.copy(fakeIp = on) }
             }
             SettingSwitchRow("关闭窗口时最小化到托盘", settings.minimizeToTray) { on ->
-                scope.launch { graph.settingsStore.update { it.copy(minimizeToTray = on) } }
+                scope.launch {
+                    if (!graph.settingsStore.update { it.copy(minimizeToTray = on) }) {
+                        toast.error("保存托盘设置失败")
+                    }
+                }
             }
         }
 
@@ -662,19 +770,17 @@ fun SettingsDialog(
             DesktopTextField(binPath, { binPath = it }, "留空自动查找内置内核", modifier = Modifier.fillMaxWidth())
         }
 
-        feedback?.let { Text(it, style = WispDesktopType.caption, color = c.accent) }
-
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             DesktopButton("保存并应用", primary = true) {
                 val port = portText.toIntOrNull()
                 if (port == null || !LocalNetworkOptions.validPort(port)) {
-                    feedback = "端口需在 1024–65535 且不与测速端口冲突"
+                    toast.error("端口需在 1024–65535 且不与测速端口冲突")
                     return@DesktopButton
                 }
                 if ((directDns.isNotBlank() && !NetUtil.isValidDirectDns(directDns.trim())) ||
                     (remoteDoh.isNotBlank() && !NetUtil.isValidHttpsUrl(remoteDoh.trim()))
                 ) {
-                    feedback = "直连 DNS 或远程 DoH 地址无效"
+                    toast.error("直连 DNS 或远程 DoH 地址无效")
                     return@DesktopButton
                 }
                 val dns = directDns.trim().ifBlank { "223.5.5.5" }
@@ -688,7 +794,12 @@ fun SettingsDialog(
                     saved
                 }
                 scope.launch {
-                    feedback = if (result.await()) "设置已保存" else "设置保存失败"
+                    if (result.await()) {
+                        toast.success("设置已保存")
+                        onDismiss()
+                    } else {
+                        toast.error("设置保存失败")
+                    }
                 }
             }
         }

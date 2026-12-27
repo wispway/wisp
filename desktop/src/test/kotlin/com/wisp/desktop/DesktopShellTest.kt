@@ -62,4 +62,42 @@ class DesktopShellTest {
         assertEquals(100, recentProxyPercent(123, 0))
         assertEquals(50, recentProxyPercent(Long.MAX_VALUE, Long.MAX_VALUE))
     }
+
+    @Test fun batchSubscriptionParserHandlesNamesCommentsAndBareUrls() {
+        val raw = """
+            # comment line
+
+            主线路 | https://sub.example.com/a
+            https://sub.example.com/b
+             | https://sub.example.com/c
+        """.trimIndent()
+        val parsed = com.wisp.desktop.ui.dialogs.parseBatchSubscriptions(raw)
+        assertEquals(3, parsed.size)
+        assertEquals("主线路", parsed[0].name)
+        assertEquals("https://sub.example.com/a", parsed[0].url)
+        assertNull(parsed[1].name)
+        assertEquals("https://sub.example.com/b", parsed[1].url)
+        assertEquals("https://sub.example.com/c", parsed[2].url)
+    }
+
+    @Test fun trayPopoverPositionClampsInsideMonitorWorkArea() {
+        val area = Rectangle(0, 0, 1920, 1040)
+        val pos = com.wisp.desktop.ui.computeTrayPopoverLocation(java.awt.Point(1890, 1060), 332, 464, area)
+        assertTrue(pos.x >= 10 && pos.x + 332 <= 1910)
+        assertTrue(pos.y >= 10 && pos.y + 464 <= 1030)
+    }
+
+    @Test fun toastControllerDeduplicatesCapsAtThreeAndDismisses() {
+        val tc = com.wisp.desktop.ui.components.DesktopToastController()
+        tc.error("云服务暂未开放")
+        tc.error("云服务暂未开放")
+        assertEquals(1, tc.items.value.size)
+        tc.success("导入成功 1")
+        tc.info("提示 2")
+        tc.success("导入成功 3")
+        assertEquals(3, tc.items.value.size)
+        val firstId = tc.items.value.first().id
+        tc.dismiss(firstId)
+        assertEquals(2, tc.items.value.size)
+    }
 }

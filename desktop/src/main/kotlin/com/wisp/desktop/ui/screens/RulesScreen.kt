@@ -43,6 +43,7 @@ import com.wisp.desktop.data.DesktopPolicyState
 import com.wisp.desktop.runtime.DesktopAppGraph
 import com.wisp.desktop.ui.components.DesktopButton
 import com.wisp.desktop.ui.components.DesktopTextField
+import com.wisp.desktop.ui.components.LocalDesktopToast
 import com.wisp.desktop.ui.components.SlidingSegmentedControl
 import com.wisp.desktop.ui.components.SoftSurface
 import com.wisp.desktop.ui.components.TextActionLink
@@ -58,6 +59,7 @@ fun RulesScreen(
     policy: DesktopPolicyState,
 ) {
     val c = LocalDesktopColors.current
+    val toast = LocalDesktopToast.current
     val scope = rememberCoroutineScope()
     var tab by remember { mutableIntStateOf(0) } // 0=个人规则, 1=常用服务, 2=Windows应用, 3=广告拦截
 
@@ -66,13 +68,15 @@ fun RulesScreen(
     var newProcess by remember { mutableStateOf("") }
     var newProcTarget by remember { mutableStateOf(Targets.DIRECT) }
     var newAdDomain by remember { mutableStateOf("") }
-    var saveFailed by remember { mutableStateOf(false) }
 
     fun save(onSaved: () -> Unit = {}, edit: (DesktopPolicyState) -> DesktopPolicyState) {
         val result = graph.controller.updatePolicy(edit)
         scope.launch {
-            saveFailed = !result.await()
-            if (!saveFailed) onSaved()
+            if (result.await()) {
+                onSaved()
+            } else {
+                toast.error("保存规则失败")
+            }
         }
     }
 
@@ -92,8 +96,6 @@ fun RulesScreen(
             selected = tab,
             onSelect = { tab = it },
         )
-
-        if (saveFailed) Text("保存规则失败", style = WispDesktopType.caption, color = c.red)
 
         when (tab) {
             0 -> {

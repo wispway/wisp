@@ -145,14 +145,14 @@ fun OverviewScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
-                        val statusColor = if (runtime.lastError != null) c.red else when (runtime.phase) {
+                        val statusColor = when (runtime.phase) {
                             EnginePhase.RUNNING -> c.success
                             EnginePhase.STARTING, EnginePhase.STOPPING -> c.accent
                             EnginePhase.ERROR -> c.red
                             EnginePhase.STOPPED -> c.quiet
                         }
                         Box(Modifier.size(6.5.dp).clip(CircleShape).background(statusColor))
-                        val statusText = runtime.lastError ?: when (runtime.phase) {
+                        val statusText = when (runtime.phase) {
                             EnginePhase.RUNNING -> "运行中"
                             EnginePhase.STARTING -> "正在连接…"
                             EnginePhase.STOPPING -> "正在断开…"
@@ -162,7 +162,7 @@ fun OverviewScreen(
                         Text(
                             text = statusText,
                             style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (runtime.phase == EnginePhase.STOPPED && runtime.lastError == null) c.mid else statusColor,
+                            color = if (runtime.phase == EnginePhase.STOPPED) c.mid else statusColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )

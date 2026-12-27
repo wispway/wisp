@@ -102,9 +102,10 @@ class DesktopRuntimeTest {
         val proxy = WindowsSystemProxy(paths, true) { script, _ -> scripts += script; 0 to encoded }
         assertTrue(proxy.enable(7890))
         for (script in scripts) {
-            // Parse, never invoke the registry or WinINet commands.
+            // Parse, verify command parameter binding (e.g. New-ItemProperty -PropertyType), never change system proxy.
+            assertFalse(script.contains("Set-ItemProperty -Path \$reg -Name \$name -Type"))
             val result = runPowerShell(
-                "[void][scriptblock]::Create(\$env:SCRIPT); Write-Output \$env:TEXT",
+                "[void][scriptblock]::Create(\$env:SCRIPT); if (-not ((Get-Command New-ItemProperty).Parameters.Keys -contains 'PropertyType')) { throw 'missing PropertyType' }; Write-Output \$env:TEXT",
                 mapOf("SCRIPT" to script, "TEXT" to encoded),
             )
             assertEquals(0, result.first)

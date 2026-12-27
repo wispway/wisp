@@ -61,6 +61,7 @@ import com.wisp.desktop.data.DesktopRuntimeState
 import com.wisp.desktop.runtime.DesktopAppGraph
 import com.wisp.desktop.ui.components.DesktopButton
 import com.wisp.desktop.ui.components.DesktopTextField
+import com.wisp.desktop.ui.components.LocalDesktopToast
 import com.wisp.desktop.ui.components.SlidingSegmentedControl
 import com.wisp.desktop.ui.components.SoftSurface
 import com.wisp.desktop.ui.components.TextActionLink
@@ -86,6 +87,7 @@ fun ProxiesScreen(
     onOpenImportProfile: () -> Unit,
 ) {
     val c = LocalDesktopColors.current
+    val toast = LocalDesktopToast.current
     val clipboard = LocalClipboardManager.current
     val activeProfile = profileState.activeProfile
 
@@ -140,7 +142,6 @@ fun ProxiesScreen(
     val inspectedNode = groupNodes.firstOrNull { it.id == inspectedNodeId }
         ?: groupNodes.firstOrNull { it.id == selectedTarget }
         ?: groupNodes.firstOrNull()
-    var copiedNotice by remember(inspectedNode) { mutableStateOf(false) }
     val tabItems = remember(groups, nodesById) { proxyGroupTabs(groups, nodesById.keys) }
 
     Column(
@@ -231,7 +232,6 @@ fun ProxiesScreen(
                         inspected = isInspected,
                         onClick = {
                             inspectedNodeId = node.id
-                            copiedNotice = false
                             if (currentGroup != null) {
                                 graph.controller.selectNode(currentGroup.id, node.id)
                             }
@@ -314,12 +314,15 @@ fun ProxiesScreen(
                             onClick = { graph.controller.testSingleNode(inspectedNode.id) },
                         )
                         TextActionLink(
-                            text = if (copiedNotice) "已复制分享链接" else "复制分享链接",
-                            color = if (copiedNotice) c.success else c.mid,
+                            text = "复制分享链接",
+                            color = c.mid,
                             onClick = {
-                                ShareLinkEncoder.encode(inspectedNode)?.let { link ->
+                                val link = ShareLinkEncoder.encode(inspectedNode)
+                                if (link != null) {
                                     clipboard.setText(AnnotatedString(link))
-                                    copiedNotice = true
+                                    toast.success("已复制分享链接")
+                                } else {
+                                    toast.error("当前节点协议暂不支持分享链接")
                                 }
                             },
                         )

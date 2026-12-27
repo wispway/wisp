@@ -55,6 +55,7 @@ import com.wisp.desktop.data.LiveConnection
 import com.wisp.desktop.runtime.DesktopAppGraph
 import com.wisp.desktop.ui.components.DesktopButton
 import com.wisp.desktop.ui.components.DesktopTextField
+import com.wisp.desktop.ui.components.LocalDesktopToast
 import com.wisp.desktop.ui.components.SlidingSegmentedControl
 import com.wisp.desktop.ui.components.SoftSurface
 import com.wisp.desktop.ui.components.TextActionLink
@@ -69,6 +70,7 @@ fun ActivityScreen(
     runtime: DesktopRuntimeState,
 ) {
     val c = LocalDesktopColors.current
+    val toast = LocalDesktopToast.current
     var tab by remember { mutableIntStateOf(0) } // 0=实时连接, 1=历史记录, 2=日志
     var filter by remember { mutableIntStateOf(0) } // 0=全部, 1=代理, 2=直连, 3=拦截
     var query by remember { mutableStateOf("") }
@@ -95,14 +97,15 @@ fun ActivityScreen(
     }
     val selectedConn = filtered.firstOrNull { it.id == selectedConnId } ?: filtered.firstOrNull()
     val nowMs = System.currentTimeMillis()
-    var ruleFeedback by remember(selectedConn?.id) { mutableStateOf<String?>(null) }
-    var ruleFailed by remember(selectedConn?.id) { mutableStateOf(false) }
 
     fun addRule(host: String, target: String, label: String) {
         val result = graph.controller.addQuickDomainRule(host, target)
         scope.launch {
-            ruleFailed = !result.await()
-            ruleFeedback = if (ruleFailed) "保存规则失败" else "已添加${label}规则：$host"
+            if (result.await()) {
+                toast.success("已添加${label}规则：$host")
+            } else {
+                toast.error("保存规则失败")
+            }
         }
     }
 
@@ -213,7 +216,6 @@ fun ActivityScreen(
                                 selected = isSel,
                                 onClick = {
                                     selectedConnId = conn.id
-                                    ruleFeedback = null
                                 },
                             )
                         }
@@ -302,9 +304,6 @@ fun ActivityScreen(
 
                     Spacer(Modifier.weight(1f))
 
-                    ruleFeedback?.let { msg ->
-                        Text(msg, style = WispDesktopType.caption, color = if (ruleFailed) c.red else c.success, modifier = Modifier.padding(bottom = 8.dp))
-                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         DesktopButton(
                             text = "始终直连",

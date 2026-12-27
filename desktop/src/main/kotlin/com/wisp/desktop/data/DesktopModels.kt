@@ -12,6 +12,9 @@ import com.wisp.core.sync.SyncPayload
 import kotlinx.serialization.Serializable
 
 @Serializable
+enum class TrayStyle { PANEL, MENU }
+
+@Serializable
 data class DesktopSettings(
     val darkTheme: Boolean? = null,
     val mode: ProxyMode = ProxyMode.RULE,
@@ -27,6 +30,7 @@ data class DesktopSettings(
     val ipv6Enabled: Boolean = false,
     val logLevel: String = "info",
     val minimizeToTray: Boolean = true,
+    val trayStyle: TrayStyle = TrayStyle.PANEL,
     val startOnBoot: Boolean = false,
     val singBoxPath: String? = null,
 )
