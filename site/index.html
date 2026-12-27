@@ -29,9 +29,14 @@
       </a>
 
       <div class="top-actions">
-        <!-- Crisp Languages (文A) Dropdown Trigger -->
-        <div class="lang-menu-wrap" id="langMenuWrap">
-          <button type="button" class="nav-icon-btn" id="langMenuBtn" aria-haspopup="true" aria-expanded="false" aria-label="Language" title="语言 / Language">
+        <!-- Horizontal Inline Expanding Language Switcher (Zero Vertical Dropdown!) -->
+        <div class="lang-inline-wrap" id="langMenuWrap">
+          <div class="lang-inline-rail" id="langDropdown" role="group" aria-label="Language">
+            <button type="button" class="lang-opt" data-lang="system"><span data-i18n="lang.auto">自动</span></button>
+            <button type="button" class="lang-opt" data-lang="zh"><span>中文</span></button>
+            <button type="button" class="lang-opt" data-lang="en"><span>EN</span></button>
+          </div>
+          <button type="button" class="nav-icon-btn" id="langMenuBtn" aria-expanded="false" aria-label="Language" title="语言 / Language">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
               <path d="m5 8 6 6"/>
               <path d="m4 14 6-6 2-3"/>
@@ -41,20 +46,6 @@
               <path d="M14 18h6"/>
             </svg>
           </button>
-          <div class="lang-dropdown" id="langDropdown" role="menu">
-            <button type="button" class="lang-opt" data-lang="system" role="menuitem">
-              <span data-i18n="lang.system">跟随系统</span>
-              <svg class="opt-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
-            </button>
-            <button type="button" class="lang-opt" data-lang="zh" role="menuitem">
-              <span>简体中文</span>
-              <svg class="opt-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
-            </button>
-            <button type="button" class="lang-opt" data-lang="en" role="menuitem">
-              <span>English</span>
-              <svg class="opt-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
-            </button>
-          </div>
         </div>
 
         <span class="top-sep" aria-hidden="true"></span>
@@ -83,10 +74,7 @@
             <span data-i18n="hero.titleLine1">轻盈克制的多端</span>
             <span class="title-accent" data-i18n="hero.titleLine2">网络引擎</span>
           </h1>
-          <p class="hero-sub reveal" style="--d:110ms" data-i18n="hero.sub">
-            以原生手感贯穿桌面与移动，让每一次连接都清晰从容。
-          </p>
-          <div class="hero-actions reveal" style="--d:180ms">
+          <div class="hero-actions reveal" style="--d:140ms">
             <a class="cta-main" id="heroPrimaryCta" href="#download">
               <span id="heroCtaLabel" data-i18n="hero.ctaWindows">下载 Windows 版</span>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -96,13 +84,35 @@
           </div>
         </div>
 
-        <!-- Right Hardware Composition: Thin-Bezel Laptop Display + Overlapping Dark Android Phone -->
+        <!-- Right Hardware Composition: Thin-Bezel Studio Display (No Base, Real OS Status Bar) + Overlapping Dark Phone -->
         <div class="hero-right reveal" style="--d:160ms">
           <div class="hardware-stage">
             <div class="laptop-unit">
               <div class="laptop-bezel">
                 <div class="laptop-notch" aria-hidden="true"></div>
                 <div class="laptop-wallpaper">
+                  <div class="os-menubar" aria-hidden="true">
+                    <div class="os-menu-left">
+                      <strong>Wisp</strong>
+                      <span data-i18n="os.file">文件</span>
+                      <span data-i18n="os.edit">编辑</span>
+                      <span data-i18n="os.view">视图</span>
+                      <span data-i18n="os.window">窗口</span>
+                    </div>
+                    <div class="os-menu-right">
+                      <svg class="os-ic" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M2.5 7.5a11 11 0 0 1 15 0"/>
+                        <path d="M5.5 10.7a6.8 6.8 0 0 1 9 0"/>
+                        <circle cx="10" cy="14.6" r="1.2" fill="currentColor" stroke="none"/>
+                      </svg>
+                      <svg class="os-ic os-bat" viewBox="0 0 26 14" fill="none">
+                        <rect x="1" y="2" width="20" height="10" rx="2.6" stroke="currentColor" stroke-width="1.5"/>
+                        <rect x="3.2" y="4.2" width="14.5" height="5.6" rx="1.2" fill="currentColor"/>
+                        <path d="M23 5v4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                      </svg>
+                      <span class="os-time">9:41</span>
+                    </div>
+                  </div>
                   <div class="desktop-shell">
                     <aside class="d-sidebar">
                       <div class="d-brand">
@@ -223,13 +233,32 @@
                   </div>
                 </div>
               </div>
-              <div class="laptop-base" aria-hidden="true"><span class="laptop-lip"></span></div>
             </div>
 
-            <!-- Dark-Mode Android Phone Overlapping Laptop Bezel Bottom-Right -->
+            <!-- Dark-Mode Android Phone Overlapping Display Bezel Bottom-Right -->
             <div class="android-frame">
               <div class="a-screen">
-                <div class="a-notch"></div>
+                <div class="a-statusbar" aria-hidden="true">
+                  <span>9:41</span>
+                  <div class="a-status-icons">
+                    <svg viewBox="0 0 18 14" fill="currentColor">
+                      <rect x="1" y="9" width="2.4" height="4" rx="0.8"/>
+                      <rect x="5" y="6.5" width="2.4" height="6.5" rx="0.8"/>
+                      <rect x="9" y="4" width="2.4" height="9" rx="0.8"/>
+                      <rect x="13" y="1.5" width="2.4" height="11.5" rx="0.8"/>
+                    </svg>
+                    <svg viewBox="0 0 18 14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+                      <path d="M2 5.2a10 10 0 0 1 14 0"/>
+                      <path d="M5 8.2a5.8 5.8 0 0 1 8 0"/>
+                      <circle cx="9" cy="11.5" r="1.1" fill="currentColor" stroke="none"/>
+                    </svg>
+                    <svg class="a-bat" viewBox="0 0 24 12" fill="none">
+                      <rect x="1" y="1.5" width="18.5" height="9" rx="2.4" stroke="currentColor" stroke-width="1.4"/>
+                      <rect x="3" y="3.5" width="13.5" height="5" rx="1" fill="currentColor"/>
+                      <path d="M21.5 4.2v3.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+                    </svg>
+                  </div>
+                </div>
                 <div class="a-top">
                   <strong>Wisp</strong>
                   <span class="a-gear">⚙</span>
@@ -590,7 +619,6 @@ ${EDITOR:-vi} .env &amp;&amp; docker compose up -d --build</pre>
               </svg>
               <span>GitHub</span>
             </a>
-            <a href="https://github.com/wispway/wisp/releases" target="_blank" rel="noopener" data-i18n="footer.releases">历史版本</a>
             <a href="https://github.com/wispway/wisp/issues" target="_blank" rel="noopener" data-i18n="footer.issues">反馈问题</a>
           </div>
         </div>

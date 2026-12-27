@@ -517,62 +517,68 @@ fun main(args: Array<String>) {
             }
         }
 
-        // Compose-rendered Floating Tray Popover (Panel or Crisp Menu) with native Win11 DWM rounded corners
-        val anchor = trayPopoverAnchor
-        if (graphReady && anchor != null) {
+        // Persistent pre-warmed Floating Tray Popover (Panel or Crisp Menu) with native Win11 DWM rounded corners.
+        // Reuses one HWND + Skiko GPU surface across clicks so right-click pops up instantaneously with zero lag.
+        if (graphReady) {
+            val anchor = trayPopoverAnchor
             val settings by graph.settingsStore.state.collectAsState()
             val profileState by graph.profileStore.state.collectAsState()
             val runtime by graph.controller.state.collectAsState()
             val trayStyle = settings.trayStyle
-            key(anchor, trayStyle) {
-                val dismiss = {
-                    if (trayPopoverAnchor === anchor) {
-                        trayPopoverAnchor = null
-                        trayPopoverClosedAt = System.nanoTime()
-                    }
+            val dismissAnchor: (TrayAnchor) -> Unit = { expected ->
+                if (trayPopoverAnchor === expected) {
+                    trayPopoverAnchor = null
+                    trayPopoverClosedAt = System.nanoTime()
                 }
-                val popover = remember { TrayPopoverWindow(dismiss) }
-                Window(
-                    create = { popover.create(anchor, trayStyle) },
-                    dispose = popover::dispose,
-                    update = {},
-                    onPreviewKeyEvent = { ev ->
-                        if (ev.key == Key.Escape) {
-                            dismiss()
-                            true
-                        } else false
-                    },
-                ) {
-                    WispDesktopTheme(darkOverride = settings.darkTheme, accentKey = settings.accentTheme) {
-                        WindowStyle(window, LocalDesktopColors.current.dark, rounded = true, smallRadius = true)
-                        when (trayStyle) {
-                            TrayStyle.PANEL -> WispTrayPanelContent(
-                                graph = graph,
-                                settings = settings,
-                                profileState = profileState,
-                                runtime = runtime,
-                                onOpenMain = showMain,
-                                onOpenSettings = {
-                                    lifecycle.settingsVisible = true
-                                    showMain()
-                                },
-                                onQuit = {
-                                    trayPopoverAnchor = null
-                                    lifecycle.quit()
-                                },
-                            )
-                            TrayStyle.MENU -> WispTrayMenuContent(
-                                graph = graph,
-                                settings = settings,
-                                runtime = runtime,
-                                onOpenMain = showMain,
-                                onDismiss = dismiss,
-                                onQuit = {
-                                    trayPopoverAnchor = null
-                                    lifecycle.quit()
-                                },
-                            )
-                        }
+            }
+            val dismissCurrent = {
+                if (trayPopoverAnchor != null) {
+                    trayPopoverAnchor = null
+                    trayPopoverClosedAt = System.nanoTime()
+                }
+            }
+            val popover = remember { TrayPopoverWindow(dismissAnchor) }
+            Window(
+                visible = anchor != null,
+                create = { popover.create(trayStyle) },
+                dispose = popover::dispose,
+                update = { popover.sync(it, anchor, trayStyle) },
+                onPreviewKeyEvent = { ev ->
+                    if (ev.key == Key.Escape) {
+                        dismissCurrent()
+                        true
+                    } else false
+                },
+            ) {
+                WispDesktopTheme(darkOverride = settings.darkTheme, accentKey = settings.accentTheme) {
+                    WindowStyle(window, LocalDesktopColors.current.dark, rounded = true, smallRadius = true)
+                    when (trayStyle) {
+                        TrayStyle.PANEL -> WispTrayPanelContent(
+                            graph = graph,
+                            settings = settings,
+                            profileState = profileState,
+                            runtime = runtime,
+                            onOpenMain = showMain,
+                            onOpenSettings = {
+                                lifecycle.settingsVisible = true
+                                showMain()
+                            },
+                            onQuit = {
+                                trayPopoverAnchor = null
+                                lifecycle.quit()
+                            },
+                        )
+                        TrayStyle.MENU -> WispTrayMenuContent(
+                            graph = graph,
+                            settings = settings,
+                            runtime = runtime,
+                            onOpenMain = showMain,
+                            onDismiss = dismissCurrent,
+                            onQuit = {
+                                trayPopoverAnchor = null
+                                lifecycle.quit()
+                            },
+                        )
                     }
                 }
             }

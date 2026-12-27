@@ -235,24 +235,37 @@ class DesktopShellTest {
         org.junit.Assume.assumeFalse(GraphicsEnvironment.isHeadless())
         SwingUtilities.invokeAndWait {
             val gc = GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice.defaultConfiguration
-            var dismissed = 0
-            val popover = TrayPopoverWindow { dismissed++ }
-            val window = popover.create(TrayAnchor(Point(150, 200), gc), TrayStyle.MENU)
+            val anchor1 = TrayAnchor(Point(150, 200), gc)
+            val anchor2 = TrayAnchor(Point(220, 240), gc)
+            val dismissed = mutableListOf<TrayAnchor>()
+            val popover = TrayPopoverWindow { dismissed += it }
+            val window = popover.create(TrayStyle.MENU)
             val lost = WindowEvent(window, WindowEvent.WINDOW_LOST_FOCUS)
             try {
                 assertEquals(Window.Type.UTILITY, window.type)
                 assertTrue(window.isUndecorated && !window.isTransparent && !window.isResizable)
                 assertFalse(window.isDisplayable)
+                // Hidden window ignores focus-loss events before first show.
+                popover.windowLostFocus(lost)
+                assertEquals(0, dismissed.size)
                 window.addNotify()
                 assertTrue(window.isDisplayable)
+                popover.sync(window, anchor1, TrayStyle.MENU)
                 popover.windowLostFocus(lost)
-                assertEquals(1, dismissed)
+                assertEquals(listOf(anchor1), dismissed)
+                // Hiding clears the active anchor so programmatic hide never re-dismisses.
+                popover.sync(window, null, TrayStyle.MENU)
+                popover.windowLostFocus(lost)
+                assertEquals(1, dismissed.size)
+                // Re-showing with a different style reuses the same window and updates bounds.
+                popover.sync(window, anchor2, TrayStyle.PANEL)
+                assertTrue(window.width > 250)
             } finally {
                 popover.dispose(window)
             }
             assertFalse(window.isDisplayable)
             popover.windowLostFocus(lost)
-            assertEquals(1, dismissed)
+            assertEquals(1, dismissed.size)
         }
     }
 
