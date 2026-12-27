@@ -48,10 +48,10 @@ import com.wisp.desktop.data.DesktopRuntimeState
 import com.wisp.desktop.data.DesktopSettings
 import com.wisp.desktop.data.EnginePhase
 import com.wisp.desktop.runtime.DesktopAppGraph
+import com.wisp.desktop.ui.components.DesktopSpeedSparkTile
 import com.wisp.desktop.ui.components.SlidingSegmentedControl
 import com.wisp.desktop.ui.components.SoftSurface
 import com.wisp.desktop.ui.components.TextActionLink
-import com.wisp.desktop.ui.components.TrafficSparkline
 import com.wisp.desktop.ui.components.WispBloomSealButton
 import com.wisp.desktop.ui.components.WispDesktopSwitch
 import com.wisp.desktop.ui.theme.DesktopFormat
@@ -242,35 +242,39 @@ fun OverviewScreen(
 
             Spacer(Modifier.width(18.dp))
 
-            // Right side: Cohesive Liquid-Glass Telemetry Capsule (Running) or Balanced 3-Row Vertical Summary (Idle)
+            // Right side: Android-aligned Dual Upload/Download Spark Tiles (Running) or 3-Row Summary (Idle)
             val rightCapsuleShape = RoundedCornerShape(14.dp)
             if (runtime.isRunning) {
+                val (upV, upU) = DesktopFormat.rateParts(runtime.upBps)
+                val (downV, downU) = DesktopFormat.rateParts(runtime.downBps)
+                val warmingUp = runtime.trafficHistory.isEmpty()
+                val upSamples = remember(runtime.trafficHistory) { runtime.trafficHistory.map { it.upBps } }
+                val downSamples = remember(runtime.trafficHistory) { runtime.trafficHistory.map { it.downBps } }
+
                 Row(
-                    modifier = Modifier
-                        .clip(rightCapsuleShape)
-                        .background(c.glassTileBg)
-                        .border(
-                            width = 0.85.dp,
-                            brush = Brush.verticalGradient(listOf(c.glassSpecularTop, c.glassSpecularBot)),
-                            shape = rightCapsuleShape,
-                        )
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
-                    TrafficSparkline(
-                        samples = runtime.trafficHistory,
-                        modifier = Modifier.width(204.dp).height(62.dp),
+                    DesktopSpeedSparkTile(
+                        label = "↑ 上传",
+                        rateNumber = upV,
+                        rateUnit = upU,
+                        totalText = "累计 ${DesktopFormat.bytes(runtime.totalUploadBytes)}",
+                        samples = upSamples,
+                        accentColor = c.amber,
+                        warmingUp = warmingUp,
+                        modifier = Modifier.width(166.dp),
                     )
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.width(126.dp),
-                    ) {
-                        val (downV, downU) = DesktopFormat.rateParts(runtime.downBps)
-                        val (upV, upU) = DesktopFormat.rateParts(runtime.upBps)
-                        RateReadout("↓ 下载", downV, downU, c.accent)
-                        RateReadout("↑ 上传", upV, upU, c.amber)
-                    }
+                    DesktopSpeedSparkTile(
+                        label = "↓ 下载",
+                        rateNumber = downV,
+                        rateUnit = downU,
+                        totalText = "累计 ${DesktopFormat.bytes(runtime.totalDownloadBytes)}",
+                        samples = downSamples,
+                        accentColor = c.accent,
+                        warmingUp = warmingUp,
+                        modifier = Modifier.width(166.dp),
+                    )
                 }
             } else {
                 val takeover = when {
@@ -602,22 +606,6 @@ private fun HeroIdleRow(label: String, value: String, mono: Boolean = false) {
     ) {
         Text(label, style = WispDesktopType.small, color = c.quiet)
         Text(value, style = if (mono) WispDesktopType.monoStrong else WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold), color = c.ink)
-    }
-}
-
-@Composable
-private fun RateReadout(label: String, value: String, unit: String, tint: Color) {
-    val c = LocalDesktopColors.current
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.Bottom,
-    ) {
-        Text(label, style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold), color = tint)
-        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(value, style = WispDesktopType.rate, color = c.ink)
-            Text(unit, style = WispDesktopType.small, color = c.mid, modifier = Modifier.padding(bottom = 2.dp))
-        }
     }
 }
 

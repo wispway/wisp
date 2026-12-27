@@ -35,6 +35,14 @@ sync.yourdomain.com {
 }
 ```
 
+## Built-in Web Admin Console
+
+`wisp-server` embeds a zero-dependency Web Admin console directly in the single Go binary (no extra frontend container required):
+
+- URL: `https://sync.yourdomain.com/admin/` (visiting `/` automatically redirects to `/admin/`)
+- Sign in with the bootstrapped admin account (`WISP_BOOTSTRAP_ADMIN_EMAIL` / `WISP_BOOTSTRAP_ADMIN_PASSWORD`)
+- Features: system overview KPIs, batch invite generation/revocation, user & device management (disable/role/password reset/force logout), Android & Windows release/policy-data publishing, and audit logs.
+
 ## Generate Invite Codes (Admin Quickstart)
 
 1. Sign in as the bootstrapped admin:

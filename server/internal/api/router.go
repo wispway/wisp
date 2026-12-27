@@ -15,6 +15,7 @@ import (
 	"github.com/wispway/wisp/server/internal/middleware"
 	"github.com/wispway/wisp/server/internal/model"
 	"github.com/wispway/wisp/server/internal/store"
+	"github.com/wispway/wisp/server/internal/web"
 )
 
 const (
@@ -87,6 +88,19 @@ func (s *Server) Handler() http.Handler {
 	adminOnly := func(fn http.HandlerFunc) http.Handler {
 		return s.generalLimiter.LimitByIP("admin", adminMW(fn))
 	}
+
+	// Embedded Single-Container Web Admin Console
+	webHandler := web.Handler()
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/admin/", http.StatusFound)
+	})
+	mux.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/admin/", http.StatusFound)
+	})
+	mux.Handle("GET /admin/{$}", webHandler)
+	mux.Handle("HEAD /admin/{$}", webHandler)
+	mux.Handle("GET /admin/assets/{file}", webHandler)
+	mux.Handle("HEAD /admin/assets/{file}", webHandler)
 
 	// Health & Readiness
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
