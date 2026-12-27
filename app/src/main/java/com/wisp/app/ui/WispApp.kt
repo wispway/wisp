@@ -22,6 +22,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -66,7 +67,11 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wisp.app.AppGraph
+import com.wisp.app.BuildConfig
 import com.wisp.app.data.AppSettings
+import com.wisp.app.feature.account.AppWelcomeKind
+import com.wisp.app.feature.account.WelcomeVeilOverlay
+import com.wisp.app.feature.account.initialWelcomeKind
 import com.wisp.app.feature.connections.AppInspectorSheet
 import com.wisp.app.feature.connections.AppRoutingSheet
 import com.wisp.app.feature.connections.ConnectionsLogsScreen
@@ -112,7 +117,6 @@ fun WispApp(graph: AppGraph) {
     var proxySection by rememberSaveable { mutableIntStateOf(0) }
     var activitySection by rememberSaveable { mutableIntStateOf(0) }
     var pendingImport by remember { mutableStateOf<ImportKind?>(null) }
-    var welcomeDismissed by rememberSaveable { mutableStateOf(false) }
 
     val profileScope = rememberCoroutineScope()
     val profileBusy = remember { mutableStateOf<String?>(null) }
@@ -211,15 +215,14 @@ fun WispApp(graph: AppGraph) {
         com.wisp.app.shortcut.ShortcutCommandBus.consume(cmd.id)
     }
 
-    BackHandler(enabled = navigator.isInSubRoute && sheetStack.isEmpty()) {
-        navigator.pop()
-    }
-
     val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
     val appStrings = remember(settings.language, locale) { appStringsFor(settings.language, locale) }
     CompositionLocalProvider(LocalRouteNavigator provides navigator, LocalAppStrings provides appStrings) {
-        val c = LocalWispColors.current
-        Box(Modifier.fillMaxSize().background(c.paper)) {
+        AppLaunchHost(graph, loadedSettings) {
+            BackHandler(enabled = navigator.isInSubRoute && sheetStack.isEmpty()) {
+                navigator.pop()
+            }
+            val c = LocalWispColors.current
             // Structural column: page content is strictly clipped ABOVE the solid docked bottom bar (zero bleed/overlap).
             Column(Modifier.fillMaxSize()) {
                 Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -550,41 +553,68 @@ fun WispApp(graph: AppGraph) {
             }
 
             SheetHost(sheetStack, sheetController)
+        }
+    }
+}
 
-            val welcomeKind = if (welcomeDismissed || loadedSettings == null) {
-                null
-            } else {
-                com.wisp.app.feature.account.resolveAppWelcomeKind(loadedSettings?.lastSeenWelcomeVersion)
+@Composable
+private fun AppLaunchHost(
+    graph: AppGraph,
+    loadedSettings: AppSettings?,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    var dismissedVersion by rememberSaveable { mutableStateOf<String?>(null) }
+    var welcomeKind by remember(graph) { mutableStateOf<AppWelcomeKind?>(null) }
+    var welcomeResolved by remember(graph) { mutableStateOf(false) }
+    LaunchedEffect(graph, loadedSettings != null) {
+        val loaded = loadedSettings ?: return@LaunchedEffect
+        if (dismissedVersion != BuildConfig.VERSION_NAME) {
+            welcomeKind = initialWelcomeKind(loaded.lastSeenWelcomeVersion, graph.accountReady) {
+                graph.accountStore.current().isSignedIn
             }
-            AnimatedVisibility(
-                visible = welcomeKind != null,
-                enter = fadeIn(tween(220)),
-                exit = fadeOut(tween(260)),
-            ) {
-                val activeKind = welcomeKind
-                if (activeKind != null) {
-                    com.wisp.app.feature.account.WelcomeVeilOverlay(
-                        kind = activeKind,
-                        graph = graph,
-                        onFinish = {
-                            welcomeDismissed = true
-                            profileScope.launch {
-                                graph.settingsStore.setLastSeenWelcomeVersion(com.wisp.app.BuildConfig.VERSION_NAME)
+        }
+        welcomeResolved = true
+    }
+
+    Box(Modifier.fillMaxSize().background(LocalWispColors.current.paper)) {
+        // The shell must not receive taps, focus or Back events through the veil.
+        if (welcomeResolved && welcomeKind == null) content()
+
+        AnimatedVisibility(
+            visible = welcomeKind != null,
+            enter = fadeIn(tween(220)),
+            exit = fadeOut(tween(260)),
+        ) {
+            // Retain the outgoing content until the fade completes, without accepting input.
+            val activeKind = remember { welcomeKind } ?: return@AnimatedVisibility
+            WelcomeVeilOverlay(
+                kind = activeKind,
+                graph = graph,
+                exiting = welcomeKind == null,
+                onFinish = {
+                    if (welcomeKind != null) {
+                        welcomeKind = null
+                        dismissedVersion = BuildConfig.VERSION_NAME
+                        graph.scope.launch {
+                            try {
+                                graph.settingsStore.setLastSeenWelcomeVersion(BuildConfig.VERSION_NAME)
+                            } catch (_: java.io.IOException) {
+                                // Stay dismissed for this activity; retry on the next cold launch.
                             }
-                        },
-                    )
-                }
-            }
+                        }
+                    }
+                },
+            )
+        }
 
-            val updateState by graph.updateCoordinator.state.collectAsStateWithLifecycle()
-            updateState.dialogRelease?.let { release ->
-                com.wisp.app.feature.settings.AppUpdateDialog(
-                    graph = graph,
-                    release = release,
-                    forceUpdate = updateState.forceDialog,
-                    onDismiss = { graph.updateCoordinator.dismissDialog() },
-                )
-            }
+        val updateState by graph.updateCoordinator.state.collectAsStateWithLifecycle()
+        updateState.dialogRelease?.let { release ->
+            com.wisp.app.feature.settings.AppUpdateDialog(
+                graph = graph,
+                release = release,
+                forceUpdate = updateState.forceDialog,
+                onDismiss = { graph.updateCoordinator.dismissDialog() },
+            )
         }
     }
 }

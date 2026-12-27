@@ -50,6 +50,20 @@ object NetUtil {
     fun isUuid(value: String): Boolean =
         Regex("""^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$""").matches(value)
 
+    /** Browser sign-in links, unlike DNS endpoints, may include an encoded query and fragment. */
+    fun providerBrowserUrl(value: String): String? {
+        val url = value.trim()
+        val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return null
+        val host = uri.host?.removeSurrounding("[", "]") ?: return null
+        if (host.isBlank() || uri.rawUserInfo != null || uri.rawAuthority.endsWith(':') ||
+            (uri.port != -1 && uri.port !in 1..65535)) return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        val local = host.equals("localhost", true) || host == "127.0.0.1" || host == "::1"
+        if (scheme != "https" && !(scheme == "http" && local)) return null
+        // Android intent scheme matching is case-sensitive. Keep the rest byte-for-byte.
+        return scheme + url.substring(uri.scheme.length)
+    }
+
     fun isValidHttpsUrl(value: String): Boolean = parseHttps(value) != null
 
     /** Direct DNS supports IPv4 UDP (e.g. 223.5.5.5), DoH (https://...) and DoT (tls://...). */

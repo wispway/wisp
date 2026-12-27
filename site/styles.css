@@ -141,12 +141,12 @@ html[data-theme="dark"] .moon-glyph { opacity: 0; transform: rotate(90deg) scale
   min-width: 152px; padding: 6px; border-radius: 14px;
   background: var(--surface); border: 1px solid var(--border);
   box-shadow: 0 18px 44px -14px rgba(15, 23, 42, 0.22);
-  opacity: 0; transform: translateY(-6px) scale(0.97); pointer-events: none;
+  visibility: hidden; opacity: 0; transform: translateY(-6px) scale(0.97); pointer-events: none;
   transform-origin: top right;
   transition: opacity 0.2s var(--ease), transform 0.24s var(--ease);
 }
 html[data-theme="dark"] .lang-dropdown { box-shadow: 0 22px 48px -12px rgba(0, 0, 0, 0.6); }
-.lang-menu-wrap.open .lang-dropdown { opacity: 1; transform: translateY(0) scale(1); pointer-events: auto; }
+.lang-menu-wrap.open .lang-dropdown { visibility: visible; opacity: 1; transform: translateY(0) scale(1); pointer-events: auto; }
 .lang-opt {
   width: 100%; border: 0; background: transparent; color: var(--mid);
   padding: 9px 12px; border-radius: 9px; font-size: 13.5px; font-weight: 500;
@@ -168,7 +168,8 @@ html[data-motion="on"] .reveal {
   will-change: opacity, transform, filter;
 }
 html[data-motion="on"] .reveal.is-visible { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); }
-html[data-motion="off"] .reveal { opacity: 1; transform: none; filter: none; transition: none; }
+html[data-motion="off"] { scroll-behavior: auto; }
+html[data-motion="off"] * { animation: none !important; transition: none !important; }
 
 /* Fluid Horizon Dividers */
 .band { position: relative; overflow: hidden; }
@@ -557,8 +558,8 @@ html[data-theme="dark"] .laptop-base {
 .marquee-track:hover { animation-play-state: paused; }
 @keyframes marqueeLeft { from { transform: translateX(0); } to { transform: translateX(calc(-50% - 28px)); } }
 @keyframes marqueeRight { from { transform: translateX(calc(-50% - 28px)); } to { transform: translateX(0); } }
-html[data-motion="off"] .track-left,
-html[data-motion="off"] .track-right { animation: none; }
+html[data-motion="off"] .marquee-wrap { overflow-x: auto; }
+html[data-motion="off"] .marquee-group[aria-hidden] { display: none; }
 
 .proto-tag {
   padding: 0; border: 0; background: transparent; border-radius: 0; box-shadow: none;
@@ -646,7 +647,7 @@ html[data-motion="off"] .track-right { animation: none; }
 .dl-links a { color: var(--accent-top); text-decoration: none; font-weight: 700; font-size: 14.5px; }
 .dl-links a:hover { text-decoration: underline; }
 
-.dl-card { padding: 24px; border-radius: 26px; background: var(--dark-card); border: 1px solid rgba(255,255,255,0.10); }
+.dl-card { min-width: 0; padding: 24px; border-radius: 26px; background: var(--dark-card); border: 1px solid rgba(255,255,255,0.10); }
 .dl-tabs { position: relative; display: inline-flex; padding: 4px; border-radius: 13px; background: rgba(255,255,255,0.06); margin-bottom: 18px; }
 .dl-tab-thumb {
   position: absolute; top: 4px; bottom: 4px; left: 4px; border-radius: 9px; background: #ffffff;
@@ -661,7 +662,6 @@ html[data-motion="off"] .track-right { animation: none; }
 .dl-tab.active { color: #0f172a; }
 .dl-panel { display: none; flex-direction: column; gap: 10px; }
 .dl-panel.active { display: flex; animation: panelIn 0.32s var(--ease); }
-html[data-motion="off"] .dl-panel.active { animation: none; }
 @keyframes panelIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 
 .dl-row {
@@ -745,4 +745,21 @@ html[data-motion="off"] .dl-panel.active { animation: none; }
 }
 @media (max-width: 600px) {
   .scroll-ruler { display: none; }
+  .dl-card { padding: 14px; }
+  .dl-tabs { max-width: 100%; }
+  .dl-tab { padding-inline: clamp(5px, 2vw, 12px); white-space: nowrap; }
+  .deck-list { min-width: 0; }
+  .deck-item { padding-inline: 10px; }
+  .deck-item.active p { max-height: 16em; }
+  .stack-card { padding: 16px; }
+  .conn-row { grid-template-columns: auto 1fr auto; gap: 6px; padding-inline: 8px; }
+  .rank-row { grid-template-columns: auto 1fr auto; }
+  .pill-act { padding-inline: 6px; }
+}
+@media (max-width: 380px) {
+  .container { padding-inline: 16px; }
+  .hero-title { font-size: 32px; }
+  .dl-tab { font-size: 12px; padding-inline: 5px; }
+  .conn-row { grid-template-columns: 1fr auto; padding-block: 6px; }
+  .conn-row span { grid-area: 2 / 1 / 3 / -1; }
 }

@@ -88,7 +88,19 @@ class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaul
     internal fun submitProfileEdit(edit: suspend () -> Boolean) =
         profileOperations.submit { controller.saveAndReload(edit).await() }
 
-    suspend fun initialize() {
+    private val lifecycleMutex = Mutex()
+    @Volatile private var welcomeWrite: Job? = null
+
+    // Shutdown (including the JVM hook) must not race store recovery or the elevated handoff.
+    suspend fun initialize(elevatedHandoff: Boolean = false) = lifecycleMutex.withLock {
+        if (!scope.isActive) throw kotlinx.coroutines.CancellationException("Desktop graph closed")
+        initializeStores()
+        if (elevatedHandoff && !settingsStore.update { it.copy(tunEnabled = true) }) {
+            throw java.io.IOException("无法保存 TUN 设置")
+        }
+    }
+
+    private suspend fun initializeStores() {
         val recovered = systemProxy.recoverIfNeeded()
         settingsStore.initialize()
         profileStore.initialize()
@@ -163,7 +175,15 @@ class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaul
         }
     }
 
-    suspend fun shutdown() {
+    // Hiding to tray disposes the window's composition, not this write.
+    internal fun markWelcomeSeen() {
+        welcomeWrite = scope.launch {
+            settingsStore.update { it.copy(lastSeenWelcomeVersion = DesktopUpdateChecker.CURRENT_VERSION) }
+        }
+    }
+
+    suspend fun shutdown() = lifecycleMutex.withLock {
+        welcomeWrite?.join()
         scope.cancel()
         if (::controller.isInitialized) controller.shutdown()
     }

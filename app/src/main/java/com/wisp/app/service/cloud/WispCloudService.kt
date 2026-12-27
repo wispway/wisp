@@ -81,7 +81,14 @@ data class CloudAuthProvider(
 data class CloudAuthConfig(
     val requireInvite: Boolean,
     val providers: List<CloudAuthProvider> = emptyList(),
-)
+) {
+    val browserProviders: List<CloudAuthProvider>
+        get() = providers.mapNotNull { provider ->
+            if (provider.label.isBlank()) return@mapNotNull null
+            val url = com.wisp.core.util.NetUtil.providerBrowserUrl(provider.authUrl) ?: return@mapNotNull null
+            provider.copy(authUrl = url)
+        }
+}
 
 @Serializable
 data class SyncSnapshotItem(

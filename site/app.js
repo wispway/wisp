@@ -158,7 +158,8 @@
   function prefSet(k, v) { try { localStorage.setItem(k, v); } catch { /* ignore */ } }
 
   const urlMotion = new URLSearchParams(window.location.search).get("motion");
-  root.dataset.motion = urlMotion === "off" ? "off" : "on";
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  root.dataset.motion = urlMotion === "off" || reducedMotion || typeof IntersectionObserver !== "function" ? "off" : "on";
 
   // 1. Scalloped 10-lobe bloom path for desktop & Android seals
   function buildBloom(cx, cy, rBase, amp, lobes) {
@@ -175,7 +176,8 @@
 
   // 2. Smooth Circular Ripple Theme Transition (View Transitions API with graceful fallback)
   const systemDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-  root.dataset.theme = prefGet("wisp_site_theme") || (systemDark ? "dark" : "light");
+  const themePref = prefGet("wisp_site_theme");
+  root.dataset.theme = ["dark", "light"].includes(themePref) ? themePref : (systemDark ? "dark" : "light");
 
   const themeBtn = document.getElementById("themeToggle");
   themeBtn?.addEventListener("click", () => {
@@ -206,7 +208,8 @@
     if (p === "zh" || p === "en") return p;
     return (navigator.language || "zh").toLowerCase().startsWith("zh") ? "zh" : "en";
   }
-  let langPref = prefGet("wisp_site_lang") || "system";
+  let langPref = prefGet("wisp_site_lang");
+  if (!["zh", "en"].includes(langPref)) langPref = "system";
   let runningDemo = true;
 
   function applyLangImmediate() {
@@ -302,12 +305,15 @@
     btn.addEventListener("click", () => {
       document.querySelectorAll(".d-nav-item").forEach((b) => b.classList.toggle("active", b === btn));
       const title = document.getElementById("desktopPageTitle");
-      if (title) title.textContent = btn.textContent;
+      if (title) {
+        title.setAttribute("data-i18n", btn.getAttribute("data-i18n"));
+        title.textContent = btn.textContent;
+      }
     });
   });
 
   setInterval(() => {
-    if (!runningDemo) return;
+    if (!runningDemo || root.dataset.motion === "off") return;
     const down = (1.8 + Math.random() * 1.9).toFixed(1);
     const up = String(Math.round(130 + Math.random() * 120));
     ["deskDown", "phoneDown"].forEach((id) => { const el = document.getElementById(id); if (el) el.textContent = down; });
@@ -349,7 +355,9 @@
     positionDlThumb();
   }
   dlTabs.forEach((t) => t.addEventListener("click", () => selectDlOs(t.dataset.os || "windows")));
-  if (isAndroidVisitor) selectDlOs("android");
+  const visitorOs = isAndroidVisitor ? "android" : "windows";
+  selectDlOs(visitorOs);
+  document.getElementById("heroPrimaryCta")?.addEventListener("click", () => selectDlOs(visitorOs));
   window.addEventListener("resize", positionDlThumb, { passive: true });
 
   const copyBtn = document.getElementById("copyDockerBtn");
@@ -366,49 +374,44 @@
   requestAnimationFrame(positionDlThumb);
 
   // 7. Scroll-Reveal & Active Ruler
-  const revealObserver = new IntersectionObserver(
-    (entries) => {
+  if (root.dataset.motion === "on") {
+    const revealObserver = new IntersectionObserver((entries) => {
       entries.forEach((e) => {
         if (e.isIntersecting) {
           e.target.classList.add("is-visible");
           revealObserver.unobserve(e.target);
         }
       });
-    },
-    { threshold: 0.12, rootMargin: "0px 0px -48px 0px" }
-  );
-  document.querySelectorAll(".reveal").forEach((el) => revealObserver.observe(el));
-
-  const rulerItems = Array.from(document.querySelectorAll(".ruler-item"));
-  const trackedIds = ["hero", "engine", "protocols", "capabilities", "download"];
-  const secObserver = new IntersectionObserver(
-    (entries) => {
-      entries.forEach((e) => {
-        if (e.isIntersecting) {
-          rulerItems.forEach((r) => r.classList.toggle("active", r.dataset.target === e.target.id));
-        }
-      });
-    },
-    { threshold: 0.25 }
-  );
-  trackedIds.forEach((id) => {
-    const el = document.getElementById(id);
-    if (el) secObserver.observe(el);
-  });
-
-  const wordmark = document.getElementById("giantWordmark");
-  if (wordmark) {
-    let ticking = false;
-    window.addEventListener("scroll", () => {
-      if (ticking || root.dataset.motion === "off") return;
-      ticking = true;
-      requestAnimationFrame(() => {
-        const y = Math.min(window.scrollY, 500);
-        wordmark.style.transform = `translateY(${(y * 0.10).toFixed(1)}px)`;
-        ticking = false;
-      });
-    }, { passive: true });
+    }, { rootMargin: "0px 0px -48px 0px" });
+    document.querySelectorAll(".reveal").forEach((el) => revealObserver.observe(el));
   }
+
+  // Intersection entries only describe changes. Pick the current section from all
+  // positions so scrolling up, tall sections and the shorter final band work too.
+  const rulerItems = Array.from(document.querySelectorAll(".ruler-item"));
+  const sections = rulerItems.map((item) => document.getElementById(item.dataset.target));
+  const wordmark = document.getElementById("giantWordmark");
+  let ticking = false;
+  function updateScroll() {
+    ticking = false;
+    let active = 0;
+    sections.forEach((section, i) => {
+      if (section && section.getBoundingClientRect().top <= window.innerHeight * 0.35) active = i;
+    });
+    if (window.scrollY + window.innerHeight >= root.scrollHeight - 1) active = sections.length - 1;
+    rulerItems.forEach((item, i) => item.classList.toggle("active", i === active));
+    if (wordmark && root.dataset.motion === "on") {
+      wordmark.style.transform = `translateY(${(Math.min(window.scrollY, 500) * 0.10).toFixed(1)}px)`;
+    }
+  }
+  function scheduleScroll() {
+    if (ticking) return;
+    ticking = true;
+    requestAnimationFrame(updateScroll);
+  }
+  window.addEventListener("scroll", scheduleScroll, { passive: true });
+  window.addEventListener("resize", scheduleScroll, { passive: true });
+  scheduleScroll();
 
   // 8. Silent GitHub Release Asset Sync
   fetch("https://api.github.com/repos/wispway/wisp/releases/latest", { headers: { Accept: "application/vnd.github+json" } })
@@ -416,7 +419,15 @@
     .then((rel) => {
       if (!rel) return;
       const assets = Array.isArray(rel.assets) ? rel.assets : [];
-      const findUrl = (pred) => assets.find((a) => pred((a.name || "").toLowerCase()))?.browser_download_url;
+      const findUrl = (pred) => {
+        for (const asset of assets) {
+          if (typeof asset?.name !== "string" || !pred(asset.name.toLowerCase())) continue;
+          try {
+            const url = new URL(asset.browser_download_url);
+            if (url.protocol === "https:" && !url.username && !url.password) return url.href;
+          } catch { /* Keep looking; preserve the release page fallback. */ }
+        }
+      };
       const msi = findUrl((n) => n.endsWith(".msi"));
       const zip = findUrl((n) => n.includes("windows") && n.endsWith(".zip"));
       const apk = findUrl((n) => /(?:^|[-_.])(?:arm64(?:-v8a)?|aarch64)\.apk$/.test(n) && !n.includes("debug"));

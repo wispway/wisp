@@ -33,7 +33,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
@@ -57,6 +59,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -77,6 +82,7 @@ import com.wisp.app.ui.LocalAppStrings
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.WispIcons
 import com.wisp.app.ui.WispType
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -88,10 +94,23 @@ internal enum class AppWelcomeKind {
 internal fun resolveAppWelcomeKind(
     lastSeenWelcomeVersion: String?,
     currentVersion: String = BuildConfig.VERSION_NAME,
+    signedIn: Boolean = false,
 ): AppWelcomeKind? = when {
     lastSeenWelcomeVersion == currentVersion -> null
-    lastSeenWelcomeVersion.isNullOrBlank() -> AppWelcomeKind.FIRST_LAUNCH
+    !signedIn && lastSeenWelcomeVersion.isNullOrBlank() -> AppWelcomeKind.FIRST_LAUNCH
     else -> AppWelcomeKind.POST_UPDATE
+}
+
+// DataStore can emit before the account (including its custom endpoint) has been loaded.
+internal suspend fun initialWelcomeKind(
+    lastSeen: String?,
+    ready: Deferred<Unit>,
+    currentVersion: String = BuildConfig.VERSION_NAME,
+    signedIn: () -> Boolean,
+): AppWelcomeKind? {
+    if (!lastSeen.isNullOrBlank()) return resolveAppWelcomeKind(lastSeen, currentVersion)
+    ready.await()
+    return resolveAppWelcomeKind(lastSeen, currentVersion, signedIn())
 }
 
 /**
@@ -104,6 +123,7 @@ internal fun resolveAppWelcomeKind(
 internal fun WelcomeVeilOverlay(
     kind: AppWelcomeKind,
     graph: AppGraph,
+    exiting: Boolean,
     onFinish: () -> Unit,
 ) {
     val c = LocalWispColors.current
@@ -120,8 +140,9 @@ internal fun WelcomeVeilOverlay(
     var inviteCode by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
-    var authConfig by remember { mutableStateOf<CloudAuthConfig?>(null) }
     var configAttempt by remember { mutableIntStateOf(0) }
+    var authConfig by remember(isRegister, configAttempt) { mutableStateOf<CloudAuthConfig?>(null) }
+    var loadingConfig by remember(isRegister, configAttempt) { mutableStateOf(true) }
 
     LaunchedEffect(kind) {
         if (kind == AppWelcomeKind.FIRST_LAUNCH) {
@@ -130,13 +151,15 @@ internal fun WelcomeVeilOverlay(
         }
     }
 
-    LaunchedEffect(kind, configAttempt) {
-        if (kind == AppWelcomeKind.FIRST_LAUNCH && graph.cloudService.effectiveBaseUrl() != null) {
+    LaunchedEffect(kind, isRegister, configAttempt) {
+        if (kind == AppWelcomeKind.FIRST_LAUNCH) {
             authConfig = graph.cloudService.fetchAuthConfig()
+            loadingConfig = false
         }
     }
 
-    BackHandler(enabled = !busy) {
+    BackHandler {
+        if (busy || exiting) return@BackHandler
         if (kind == AppWelcomeKind.FIRST_LAUNCH && isRegister) {
             isRegister = false
             feedback = null
@@ -191,7 +214,13 @@ internal fun WelcomeVeilOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(c.paper),
+            .background(c.paper)
+            .onPreviewKeyEvent { exiting || bloomActive }
+            .pointerInput(exiting, bloomActive) {
+                if (exiting || bloomActive) awaitPointerEventScope {
+                    while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                }
+            },
     ) {
         // Upper Organic Bezier Fluid Veil
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -280,7 +309,7 @@ internal fun WelcomeVeilOverlay(
                 val cleanRegUser = regUsername.trim()
                 val cleanRegEmail = regEmail.trim()
                 val canSubmit = if (isRegister) {
-                    !busy &&
+                    !busy && !loadingConfig &&
                         WispCloudService.validUsername(cleanRegUser) &&
                         WispCloudService.validNewPassword(password) &&
                         WispCloudService.isLikelyEmail(cleanRegEmail) &&
@@ -293,7 +322,11 @@ internal fun WelcomeVeilOverlay(
                     modifier = Modifier.weight(0.72f).fillMaxWidth(),
                     verticalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                    // Reserve the footer even in landscape or with the IME open.
+                    Column(
+                        modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(18.dp),
+                    ) {
                         AnimatedContent(
                             targetState = isRegister,
                             transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
@@ -383,6 +416,7 @@ internal fun WelcomeVeilOverlay(
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(if (canSubmit) c.accent else c.accent.copy(alpha = 0.36f))
                                 .clickable(enabled = canSubmit) {
+                                    if (busy) return@clickable
                                     busy = true
                                     feedback = null
                                     scope.launch {
@@ -421,7 +455,7 @@ internal fun WelcomeVeilOverlay(
                         }
 
                         // Extensible Third-Party OAuth Provider Slot (hidden when empty)
-                        val providers = authConfig?.providers.orEmpty().filter { it.label.isNotBlank() && it.authUrl.isNotBlank() }
+                        val providers = authConfig?.browserProviders.orEmpty()
                         if (providers.isNotEmpty()) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Row(
@@ -445,7 +479,7 @@ internal fun WelcomeVeilOverlay(
                                                 .clip(RoundedCornerShape(12.dp))
                                                 .background(if (c.dark) Color(0xFF151821) else Color.White)
                                                 .border(0.75.dp, c.cardBorder, RoundedCornerShape(12.dp))
-                                                .clickable {
+                                                .clickable(enabled = !busy) {
                                                     runCatching {
                                                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(provider.authUrl)))
                                                     }.onFailure {
@@ -515,7 +549,10 @@ internal fun WelcomeVeilOverlay(
                     modifier = Modifier.weight(0.66f).fillMaxWidth(),
                     verticalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(22.dp)) {
+                    Column(
+                        modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(22.dp),
+                    ) {
                         Text(
                             text = s.whatsNewTitle,
                             style = WispType.title.copy(

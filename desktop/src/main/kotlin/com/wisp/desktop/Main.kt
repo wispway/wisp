@@ -224,6 +224,14 @@ internal class DesktopWindowLifecycle(initialVisible: Boolean = true) {
         private set
 
     var settingsVisible by mutableStateOf(false)
+    var welcomeDismissed by mutableStateOf(false)
+        private set
+
+    fun dismissWelcome(graph: DesktopAppGraph) {
+        if (welcomeDismissed || quitting) return
+        welcomeDismissed = true
+        graph.markWelcomeSeen()
+    }
 
     fun show() {
         if (quitting) return
@@ -309,15 +317,13 @@ fun main(args: Array<String>) {
             val startedAt = System.nanoTime()
             val error = withContext(Dispatchers.IO) {
                 try {
-                    graph.initialize()
-                    if (elevatedHandoff && !graph.settingsStore.update { it.copy(tunEnabled = true) }) {
-                        throw java.io.IOException("无法保存 TUN 设置")
-                    }
+                    graph.initialize(elevatedHandoff)
                     null
                 } catch (ex: java.io.IOException) {
                     ex.message ?: "初始化失败"
                 }
             }
+            if (lifecycle.quitting) return@LaunchedEffect
             if (error != null) {
                 initError = error
                 lifecycle.quit()
@@ -632,8 +638,10 @@ internal fun WindowScope.WispDesktopApp(
     val canSwitch = profileState.profiles.isNotEmpty() && profileProgress == null &&
         !showProfilesDialog && !accountDialog.visible && !lifecycle.settingsVisible
     var profileDropdownOpen by remember(activeTab, canSwitch) { mutableStateOf(false) }
-    var welcomeDismissed by remember { mutableStateOf(false) }
-    val welcomeKind = if (welcomeDismissed || curtainVisible) null else resolveDesktopWelcomeKind(settings.lastSeenWelcomeVersion)
+    val signedInAtLaunch = remember(graph) { accountState.isSignedIn }
+    val welcomeKind = if (lifecycle.welcomeDismissed || curtainVisible) null else resolveDesktopWelcomeKind(
+        settings.lastSeenWelcomeVersion, signedIn = signedInAtLaunch,
+    )
     val scope = rememberCoroutineScope()
 
     val mainContentAlpha by animateFloatAsState(
@@ -653,18 +661,7 @@ internal fun WindowScope.WispDesktopApp(
         WindowStyle(window, c.dark, rounded = !isMaximized)
         val canvasShape = RoundedCornerShape(if (isMaximized) 10.dp else 14.dp)
 
-        // Opaque edge-to-edge shell; Windows 11 DWM natively antialiases outer corners & shadow.
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(c.shell)
-                .onPreviewKeyEvent { event ->
-                    if (profileDropdownOpen && event.key == Key.Escape) {
-                        profileDropdownOpen = false
-                        true
-                    } else false
-                },
-        ) {
+        val shell: @Composable () -> Unit = {
             Row(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1242,30 +1239,38 @@ internal fun WindowScope.WispDesktopApp(
                     visibilityScope = this,
                 ) { lifecycle.settingsVisible = false }
             }
+        }
+
+        // Opaque edge-to-edge shell; Windows 11 DWM natively antialiases outer corners & shadow.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(c.shell)
+                .onPreviewKeyEvent { event ->
+                    if (profileDropdownOpen && event.key == Key.Escape) {
+                        profileDropdownOpen = false
+                        true
+                    } else false
+                },
+        ) {
+            // Do not leave a focusable, clickable shell behind the opaque launch screens.
+            if (!curtainVisible && welcomeKind == null) shell()
 
             AnimatedVisibility(
                 visible = welcomeKind != null,
                 enter = fadeIn(tween(240, easing = FastOutSlowInEasing)),
                 exit = fadeOut(tween(260, easing = FastOutSlowInEasing)),
             ) {
-                val activeKind = welcomeKind
-                if (activeKind != null) {
-                    DesktopWelcomeOverlay(
-                        kind = activeKind,
-                        graph = graph,
-                        authScope = scope,
-                        onMinimize = onMinimize,
-                        onClose = onClose,
-                        onFinish = {
-                            welcomeDismissed = true
-                            scope.launch {
-                                graph.settingsStore.update {
-                                    it.copy(lastSeenWelcomeVersion = DesktopUpdateChecker.CURRENT_VERSION)
-                                }
-                            }
-                        },
-                    )
-                }
+                val activeKind = remember { welcomeKind } ?: return@AnimatedVisibility
+                DesktopWelcomeOverlay(
+                    kind = activeKind,
+                    graph = graph,
+                    authScope = scope,
+                    onMinimize = onMinimize,
+                    onClose = onClose,
+                    exiting = welcomeKind == null,
+                    onFinish = { lifecycle.dismissWelcome(graph) },
+                )
             }
 
             AnimatedVisibility(

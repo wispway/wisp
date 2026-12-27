@@ -3,7 +3,6 @@ package com.wisp.desktop.ui.components
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -36,7 +35,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.window.WindowDraggableArea
 import androidx.compose.material.icons.Icons
@@ -66,6 +66,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontWeight
@@ -74,19 +77,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.WindowScope
-import com.wisp.desktop.cloud.DesktopAuthConfig
 import com.wisp.desktop.cloud.DesktopAuthProvider
 import com.wisp.desktop.cloud.DesktopCloudResult
 import com.wisp.desktop.cloud.DesktopCloudService
 import com.wisp.desktop.runtime.DesktopAppGraph
 import com.wisp.desktop.runtime.DesktopUpdateChecker
-import com.wisp.desktop.ui.dialogs.InvitePolicy
+import com.wisp.desktop.ui.dialogs.registrationConfig
 import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.LocalDesktopStrings
 import com.wisp.desktop.ui.theme.WispDesktopType
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.awt.Desktop
 import java.net.URI
 
@@ -98,9 +102,10 @@ internal enum class DesktopWelcomeKind {
 internal fun resolveDesktopWelcomeKind(
     lastSeenWelcomeVersion: String?,
     currentVersion: String = DesktopUpdateChecker.CURRENT_VERSION,
+    signedIn: Boolean = false,
 ): DesktopWelcomeKind? = when {
     lastSeenWelcomeVersion == currentVersion -> null
-    lastSeenWelcomeVersion.isNullOrBlank() -> DesktopWelcomeKind.FIRST_LAUNCH
+    !signedIn && lastSeenWelcomeVersion.isNullOrBlank() -> DesktopWelcomeKind.FIRST_LAUNCH
     else -> DesktopWelcomeKind.POST_UPDATE
 }
 
@@ -126,7 +131,11 @@ fun DesktopLaunchCurtain() {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(c.shell),
+            .background(c.shell)
+            .pointerInput(Unit) {
+                // Keep the fading curtain above the newly mounted shell for hit testing.
+                awaitPointerEventScope { while (true) awaitPointerEvent() }
+            },
         contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.size(220.dp)) {
@@ -158,12 +167,12 @@ internal fun WindowScope.DesktopWelcomeOverlay(
     authScope: CoroutineScope,
     onMinimize: () -> Unit,
     onClose: () -> Unit,
+    exiting: Boolean,
     onFinish: () -> Unit,
 ) {
     val c = LocalDesktopColors.current
     val s = LocalDesktopStrings.current
     val toast = LocalDesktopToast.current
-    val scope = rememberCoroutineScope()
 
     var bloomActive by remember(kind) { mutableStateOf(kind == DesktopWelcomeKind.FIRST_LAUNCH) }
     var isRegister by remember { mutableStateOf(false) }
@@ -173,7 +182,6 @@ internal fun WindowScope.DesktopWelcomeOverlay(
     var password by remember { mutableStateOf("") }
     var inviteCode by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    var authConfig by remember { mutableStateOf<DesktopAuthConfig?>(null) }
     var authConfigAttempt by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(kind) {
@@ -183,19 +191,9 @@ internal fun WindowScope.DesktopWelcomeOverlay(
         }
     }
 
-    LaunchedEffect(kind, authConfigAttempt) {
-        if (kind == DesktopWelcomeKind.FIRST_LAUNCH) {
-            authConfig = graph.cloudService.fetchAuthConfig()
-        }
-    }
-
-    val invitePolicy = remember(authConfig) {
-        when (authConfig?.requireInvite) {
-            true -> InvitePolicy.Required
-            false -> InvitePolicy.Optional
-            null -> InvitePolicy.Unknown
-        }
-    }
+    val config = if (kind == DesktopWelcomeKind.FIRST_LAUNCH) {
+        registrationConfig(authConfigAttempt, isRegister) { graph.cloudService.fetchAuthConfig() }
+    } else null
 
     val stageTop by animateColorAsState(
         targetValue = when {
@@ -233,7 +231,13 @@ internal fun WindowScope.DesktopWelcomeOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(c.canvas),
+            .background(c.canvas)
+            .onPreviewKeyEvent { exiting || bloomActive }
+            .pointerInput(exiting, bloomActive) {
+                if (exiting || bloomActive) awaitPointerEventScope {
+                    while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                }
+            },
     ) {
         // Right form / release notes canvas
         Box(
@@ -249,12 +253,15 @@ internal fun WindowScope.DesktopWelcomeOverlay(
                         .fillMaxHeight()
                         .padding(start = 42.dp, end = 42.dp, top = 56.dp, bottom = 30.dp),
                 ) {
-                    if (kind == DesktopWelcomeKind.FIRST_LAUNCH) {
+                    if (config != null) {
+                        val invitePolicy = config.policy
                         Column(
                             modifier = Modifier
                                 .align(Alignment.Center)
                                 .widthIn(max = 368.dp)
-                                .fillMaxWidth(),
+                                .fillMaxWidth()
+                                .padding(vertical = 36.dp)
+                                .verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(22.dp),
                         ) {
                             AnimatedContent(
@@ -379,19 +386,8 @@ internal fun WindowScope.DesktopWelcomeOverlay(
                                 },
                             )
 
-                            val providers = authConfig?.providers.orEmpty().filter { it.label.isNotBlank() && it.authUrl.isNotBlank() }
-                            if (providers.isNotEmpty()) {
-                                ThirdPartyProviderSlot(
-                                    label = s.orContinueWith,
-                                    providers = providers,
-                                    onSelect = { provider ->
-                                        runCatching {
-                                            if (Desktop.isDesktopSupported()) {
-                                                Desktop.getDesktop().browse(URI(provider.authUrl))
-                                            }
-                                        }.onFailure { toast.warning("未能打开系统浏览器") }
-                                    },
-                                )
+                            if (config.providers.isNotEmpty()) {
+                                ThirdPartyProviderSlot(s.orContinueWith, config.providers, enabled = !busy)
                             }
                         }
 
@@ -429,7 +425,8 @@ internal fun WindowScope.DesktopWelcomeOverlay(
                             modifier = Modifier
                                 .align(Alignment.Center)
                                 .widthIn(max = 428.dp)
-                                .fillMaxWidth(),
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(26.dp),
                         ) {
                             Text(
@@ -617,9 +614,11 @@ private fun UpdateHighlightTile(
 internal fun ThirdPartyProviderSlot(
     label: String,
     providers: List<DesktopAuthProvider>,
-    onSelect: (DesktopAuthProvider) -> Unit,
+    enabled: Boolean,
 ) {
     val c = LocalDesktopColors.current
+    val toast = LocalDesktopToast.current
+    val scope = rememberCoroutineScope()
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -638,7 +637,17 @@ internal fun ThirdPartyProviderSlot(
                 DesktopButton(
                     text = provider.label,
                     modifier = Modifier.weight(1f),
-                    onClick = { onSelect(provider) },
+                    enabled = enabled,
+                    onClick = {
+                        scope.launch {
+                            val opened = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    Desktop.getDesktop().browse(URI(provider.authUrl))
+                                }.isSuccess
+                            }
+                            if (!opened) toast.warning("未能打开系统浏览器")
+                        }
+                    },
                 )
             }
         }

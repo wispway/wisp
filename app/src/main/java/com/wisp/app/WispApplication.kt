@@ -229,6 +229,8 @@ class AppGraph(val app: Application) {
         nodeTestStore = nodeTestStore,
         runState = controller.state,
     )
+    // The launch form needs the persisted endpoint, not the later engine/profile setup.
+    internal val accountReady = CompletableDeferred<Unit>()
     val ready = CompletableDeferred<Unit>()
 
     init {
@@ -257,6 +259,7 @@ class AppGraph(val app: Application) {
                 val legacySettings = runCatching { settingsStore.current() }.getOrNull()
                 runCatching { networkSceneStore.initialize(legacySettings) }
                 runCatching { accountStore.initialize() }
+                accountReady.complete(Unit)
                 runCatching { policyDataUpdater.initialize() }
                 runCatching { bridge.ensureSetup() }
                     .onFailure { logStore.add(LogStore.LEVEL_WARN, "内核初始化失败：${it.message}") }
@@ -286,6 +289,7 @@ class AppGraph(val app: Application) {
                 Log.w("Wisp", "init failed: ${t.javaClass.simpleName}")
                 logStore.add(LogStore.LEVEL_ERROR, "启动初始化失败：${t.message ?: t.javaClass.simpleName}")
             } finally {
+                accountReady.complete(Unit)
                 ready.complete(Unit)
             }
         }

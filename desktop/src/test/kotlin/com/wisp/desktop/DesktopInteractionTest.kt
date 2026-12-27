@@ -43,12 +43,13 @@ import com.wisp.desktop.ui.components.DesktopToastController
 import com.wisp.desktop.ui.components.FluidSpeedStream
 import com.wisp.desktop.ui.components.LocalDesktopToast
 import com.wisp.desktop.ui.components.SlidingSegmentedControl
+import com.wisp.desktop.ui.components.StackedDualSpeedStream
 import com.wisp.desktop.ui.components.ToastKind
 import com.wisp.desktop.ui.components.WispBloomSealButton
 import com.wisp.desktop.ui.dialogs.DesktopModalFrame
 import com.wisp.desktop.ui.dialogs.InvitePolicy
 import com.wisp.desktop.ui.dialogs.SettingsDialog
-import com.wisp.desktop.ui.dialogs.registrationPolicy
+import com.wisp.desktop.ui.dialogs.registrationConfig
 import com.wisp.desktop.ui.screens.ActivityScreen
 import com.wisp.desktop.ui.screens.OverviewScreen
 import kotlinx.coroutines.CompletableDeferred
@@ -132,6 +133,33 @@ class DesktopInteractionTest {
         }
     }
 
+    @Test fun stackedSpeedStreamSettlesAfterFirstSampleAndDrawsBothDirections() {
+        val history = mutableStateOf(emptyList<Long>())
+        val scene = ImageComposeScene(270, 160) {
+            StackedDualSpeedStream(
+                "↓ Download", "0", "B/s", "↑ Upload", "0", "B/s",
+                history.value, history.value.map { it / 2 }, Color.Blue, Color.Red,
+                warmingUp = history.value.isEmpty(), modifier = Modifier.height(160.dp),
+            )
+        }
+        try {
+            repeat(3) { scene.render(it * 100_000_000L).close() }
+            assertTrue(scene.hasInvalidations())
+            history.value = List(24) { 1_000_000L }
+            repeat(8) { scene.render((it + 1) * 500_000_000L).close() }
+            assertFalse(scene.hasInvalidations())
+            scene.render(5_000_000_000L).use { image ->
+                Bitmap.makeFromImage(image).use { pixels ->
+                    val colors = (128 until 160).map { pixels.getColor(135, it) }.filter { it ushr 24 > 100 }
+                    assertTrue(colors.any { it and 0xff > 200 })
+                    assertTrue(colors.any { (it ushr 16) and 0xff > 200 })
+                }
+            }
+        } finally {
+            scene.close()
+        }
+    }
+
     @Test fun sparklineDoesNotClipBothPlateausDuringAnUpwardScaleTransition() {
         val history = mutableStateOf(listOf(1L))
         val scene = ImageComposeScene(230, 32) { DesktopSmoothSparkline(history.value, Color.Blue) }
@@ -182,13 +210,13 @@ class DesktopInteractionTest {
         var reads = 0
         var current: InvitePolicy? = null
         val scene = ImageComposeScene(100, 100) {
-            current = if (active.value) registrationPolicy(attempt.value) {
+            current = if (active.value) registrationConfig(attempt.value, registering = true) {
                 when (++reads) {
                     1 -> first.await()
                     2 -> DesktopAuthConfig(false)
                     else -> null
                 }
-            } else null
+            }.policy else null
         }
         try {
             var time = 0L
@@ -211,6 +239,7 @@ class DesktopInteractionTest {
             settle()
             assertEquals(InvitePolicy.Unknown, current)
             assertTrue(current!!.accepts(""))
+            assertEquals(3, reads)
         } finally {
             scene.close()
         }
@@ -332,6 +361,7 @@ class DesktopInteractionTest {
         val graph = DesktopAppGraph(DesktopPaths(tmp.root))
         runBlocking {
             graph.initialize()
+            graph.settingsStore.update { it.copy(lastSeenWelcomeVersion = "0.1") }
             repeat(6) {
                 graph.profileStore.importFromText("socks://198.51.100.1:1080#Test", "Test $it").getOrThrow()
             }
@@ -352,6 +382,16 @@ class DesktopInteractionTest {
                         scene.render(time).close()
                         time += 100_000_000L
                     }
+                    settle()
+                    // The old launch screen let clicks go straight through its opaque left side.
+                    scene.click(197f, 504f)
+                    assertFalse(lifecycle.settingsVisible)
+                    lifecycle.dismissWelcome(graph)
+                    scene.render(time).close()
+                    time += 60_000_000L
+                    scene.render(time).close()
+                    scene.click(197f, 504f) // Still covered during the exit fade.
+                    assertFalse(lifecycle.settingsVisible)
                     settle()
                     scene.click(80f, 80f) // Profile picker
                     settle()

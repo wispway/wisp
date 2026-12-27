@@ -93,6 +93,7 @@ import com.wisp.core.compile.LocalNetworkOptions
 import com.wisp.core.compile.ProbeSpec
 import com.wisp.core.util.NetUtil
 import com.wisp.desktop.cloud.DesktopAuthConfig
+import com.wisp.desktop.cloud.DesktopAuthProvider
 import com.wisp.desktop.cloud.DesktopCloudResult
 import com.wisp.desktop.cloud.DesktopCloudService
 import com.wisp.desktop.cloud.DesktopSnapshotItem
@@ -503,21 +504,33 @@ internal enum class InvitePolicy(val placeholder: String) {
     fun accepts(code: String) = this != Loading && (this != Required || code.isNotBlank())
 }
 
+internal data class RegistrationConfig(
+    val policy: InvitePolicy,
+    val providers: List<DesktopAuthProvider> = emptyList(),
+)
+
 @Composable
-internal fun registrationPolicy(attempt: Int, fetch: suspend () -> DesktopAuthConfig?): InvitePolicy {
-    var policy by remember(attempt) { mutableStateOf(InvitePolicy.Loading) }
-    LaunchedEffect(attempt) {
+internal fun registrationConfig(
+    attempt: Int,
+    registering: Boolean,
+    fetch: suspend () -> DesktopAuthConfig?,
+): RegistrationConfig {
+    var config by remember(attempt, registering) { mutableStateOf(RegistrationConfig(InvitePolicy.Loading)) }
+    LaunchedEffect(attempt, registering) {
         while (true) {
-            policy = when (fetch()?.requireInvite) {
+            val response = fetch()
+            val policy = when (response?.requireInvite) {
                 true -> InvitePolicy.Required
                 false -> InvitePolicy.Optional
                 null -> InvitePolicy.Unknown
             }
+            config = RegistrationConfig(policy, response?.browserProviders.orEmpty())
+            if (!registering) break
             // An open form must not stay blocked after the admin relaxes the policy.
             delay(60_000L)
         }
     }
-    return policy
+    return config
 }
 
 @Composable
@@ -541,7 +554,6 @@ fun AccountCloudDialog(
     var password by remember { mutableStateOf("") }
     var inviteCode by remember { mutableStateOf("") }
     var registrationAttempt by remember { mutableStateOf(0) }
-    var authConfig by remember { mutableStateOf<DesktopAuthConfig?>(null) }
     var busy by remember { mutableStateOf(false) }
 
     var showChangePw by remember { mutableStateOf(false) }
@@ -555,14 +567,10 @@ fun AccountCloudDialog(
     if (session != null && !exiting) {
         LaunchedEffect(session.accountId) { graph.cloudService.refreshDevices() }
     }
-    if (session == null && !exiting) {
-        LaunchedEffect(registrationAttempt) {
-            authConfig = graph.cloudService.fetchAuthConfig()
-        }
-    }
-    val policy = if (session == null && isRegister && !exiting) {
-        registrationPolicy(registrationAttempt) { graph.cloudService.fetchAuthConfig() }
-    } else InvitePolicy.Unknown
+    val config = if (session == null && !exiting) {
+        registrationConfig(registrationAttempt, isRegister) { graph.cloudService.fetchAuthConfig() }
+    } else RegistrationConfig(InvitePolicy.Unknown)
+    val policy = config.policy
 
     DesktopModalFrame(
         title = if (session == null) (if (isRegister) s.createAccount else s.welcomeBack) else "账号",
@@ -687,19 +695,8 @@ fun AccountCloudDialog(
                 },
             )
 
-            val providers = authConfig?.providers.orEmpty().filter { it.label.isNotBlank() && it.authUrl.isNotBlank() }
-            if (providers.isNotEmpty()) {
-                ThirdPartyProviderSlot(
-                    label = s.orContinueWith,
-                    providers = providers,
-                    onSelect = { provider ->
-                        runCatching {
-                            if (Desktop.isDesktopSupported()) {
-                                Desktop.getDesktop().browse(URI(provider.authUrl))
-                            }
-                        }.onFailure { toast.warning("未能打开系统浏览器") }
-                    },
-                )
+            if (config.providers.isNotEmpty()) {
+                ThirdPartyProviderSlot(s.orContinueWith, config.providers, enabled = !busy)
             }
         } else {
             // Signed in clean profile header

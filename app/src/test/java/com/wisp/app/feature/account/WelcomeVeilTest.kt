@@ -2,12 +2,31 @@ package com.wisp.app.feature.account
 
 import com.wisp.app.service.cloud.CloudAuthConfig
 import com.wisp.core.model.WispJson
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WelcomeVeilTest {
+    @Test
+    fun legacyInstallWaitsForAccountHydrationBeforeChoosingForm() = runBlocking {
+        val ready = CompletableDeferred<Unit>()
+        var signedIn = false
+        val kind = async(start = CoroutineStart.UNDISPATCHED) {
+            initialWelcomeKind(null, ready, "2.5.0") { signedIn }
+        }
+        assertFalse(kind.isCompleted)
+        assertNull(initialWelcomeKind("2.5.0", ready, "2.5.0") { error("not needed") })
+        signedIn = true
+        ready.complete(Unit)
+        assertEquals(AppWelcomeKind.POST_UPDATE, kind.await())
+    }
+
     @Test
     fun resolveWelcomeKindDistinguishesFirstLaunchPostUpdateAndDailyLaunch() {
         assertEquals(AppWelcomeKind.FIRST_LAUNCH, resolveAppWelcomeKind(null, "2.5.0"))
@@ -26,5 +45,21 @@ class WelcomeVeilTest {
         )
         assertTrue(extended.requireInvite)
         assertEquals("Google", extended.providers.single().label)
+    }
+
+    @Test
+    fun browserProvidersKeepEncodedParametersAndSkipUnusableEntries() {
+        val cfg = WispJson.json.decodeFromString<CloudAuthConfig>(
+            """{"requireInvite":true,"providers":[
+                {"label":"Test","authUrl":" HTTPS://example.org:8443/oauth?next=a%2Fb&lang=en "},
+                {"label":"Test","authUrl":"/relative"},
+                {"label":"Test","authUrl":"https://example.org:65536"},
+                {"label":"Test","authUrl":"file:///example"},
+                {"label":"Test","authUrl":"https://user@example.org"},
+                {"label":" ","authUrl":"https://example.org"}
+            ]}""",
+        )
+        assertTrue(cfg.requireInvite)
+        assertEquals("https://example.org:8443/oauth?next=a%2Fb&lang=en", cfg.browserProviders.single().authUrl)
     }
 }
