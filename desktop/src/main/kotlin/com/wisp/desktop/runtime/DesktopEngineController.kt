@@ -92,7 +92,7 @@ class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaul
             accountStore = accountStore,
             policyStore = policyStore,
             vaultExportProvider = { profileStore.exportVaultPayload() },
-            vaultImportHandler = { entries -> profileStore.importVaultEntries(entries) },
+            vaultImportHandler = { entries -> profileOperations.whenIdle { profileStore.importVaultEntries(entries) } },
             onLocalPolicySynced = {
                 controller.reloadIfRunning()
             },

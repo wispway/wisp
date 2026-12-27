@@ -4,7 +4,10 @@ import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.ProxyMode
 import com.wisp.core.model.WispConfig
 import com.wisp.core.policy.AdSettings
+import com.wisp.core.policy.ChainHopKind
 import com.wisp.core.policy.CustomGroupDef
+import com.wisp.core.policy.PolicyTargets
+import com.wisp.core.policy.SERVICE_FOLLOW
 import com.wisp.core.policy.ProfilePolicy
 import com.wisp.core.policy.ProxyChainDef
 import com.wisp.core.policy.ServicePolicy
@@ -60,6 +63,7 @@ data class DesktopProfileMeta(
     val nodeCount: Int = 0,
     val selections: Map<String, String> = emptyMap(),
     val configVersion: String? = null,
+    val vaultId: String? = null,
 )
 
 data class LoadedDesktopProfile(
@@ -80,7 +84,45 @@ data class DesktopPolicyState(
     val customGroups: List<CustomGroupDef> = emptyList(),
     val servicePolicies: Map<String, ServicePolicy> = emptyMap(),
     val proxyChains: List<ProxyChainDef> = emptyList(),
-)
+) {
+    internal fun withServiceTarget(id: String, target: String): DesktopPolicyState {
+        val policy = (servicePolicies[id] ?: ServicePolicy(id)).copy(target = target)
+        val services = if (policy == ServicePolicy(id)) servicePolicies - id else servicePolicies + (id to policy)
+        return copy(servicePolicies = services)
+    }
+
+    // Mirror Android's deletion semantics for references that can arrive via cloud sync.
+    internal fun withoutGroup(id: String): DesktopPolicyState {
+        if (customGroups.none { it.id == id }) return this
+        return copy(
+            customGroups = customGroups.filterNot { it.id == id }.mapIndexed { index, group ->
+                group.copy(order = index, nestedGroupIds = group.nestedGroupIds.filterNot { it == id },
+                    selectedMemberTag = group.selectedMemberTag?.takeUnless { it == id })
+            },
+            proxyChains = proxyChains.map { chain ->
+                val depends = listOf(chain.front, chain.exit).any { it.kind == ChainHopKind.CUSTOM_GROUP && it.groupId == id }
+                if (depends) chain.copy(enabled = false) else chain
+            },
+            servicePolicies = clearTarget(id, PolicyTargets.group(id)),
+        )
+    }
+
+    internal fun withoutChain(id: String): DesktopPolicyState {
+        if (proxyChains.none { it.id == id }) return this
+        return copy(
+            proxyChains = proxyChains.filterNot { it.id == id }.mapIndexed { index, chain -> chain.copy(order = index) },
+            customGroups = customGroups.map { group ->
+                group.copy(chainIds = group.chainIds.filterNot { it == id },
+                    selectedMemberTag = group.selectedMemberTag?.takeUnless { it == id })
+            },
+            servicePolicies = clearTarget(id, PolicyTargets.chain(id)),
+        )
+    }
+
+    private fun clearTarget(id: String, target: String) = servicePolicies.mapValues { (_, policy) ->
+        if (policy.target == target || policy.target == id) policy.copy(target = SERVICE_FOLLOW) else policy
+    }
+}
 
 @Serializable
 data class DesktopDeviceSession(

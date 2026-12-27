@@ -5,6 +5,9 @@ import com.wisp.core.model.Targets
 import com.wisp.core.policy.AdSettings
 import com.wisp.core.policy.PersonalRule
 import com.wisp.core.policy.PolicyTargets
+import com.wisp.core.sync.VaultMergeEngine
+import com.wisp.core.sync.VaultProfileEntry
+import com.wisp.core.sync.VaultPayload
 import com.wisp.core.sync.CloudVaultCrypto
 import com.wisp.core.sync.SyncMergeEngine
 import com.wisp.core.sync.SyncPayload
@@ -147,7 +150,7 @@ class V180CloudSyncAndVaultTest {
                 com.wisp.core.sync.VaultProfileEntry(
                     id = "and_p1",
                     name = "机场主线路",
-                    sourceUrl = "HTTPS://SUB.EXAMPLE.COM/MAIN",
+                    sourceUrl = "HTTPS://SUB.EXAMPLE.COM/main",
                     updatedAtMs = 1200L,
                 ),
                 com.wisp.core.sync.VaultProfileEntry(
@@ -163,5 +166,32 @@ class V180CloudSyncAndVaultTest {
         assertEquals("机场主线路（桌面重命名）", merged.profiles.first { it.sourceUrl?.equals("https://sub.example.com/main", true) == true }.name)
         assertTrue(merged.profiles.any { it.sourceUrl == "https://backup.example.com/sub" })
         assertTrue(merged.profiles.any { it.id == "win_manual" && it.rawContent != null })
+    }
+
+    @Test fun vaultIdentityRespectsCaseSensitiveUrlPartsAndStableTies() {
+        val a = VaultProfileEntry("one", "A", "https://EXAMPLE.org/Sub?t=Key")
+        assertTrue(a.matches("two", " HTTPS://example.org/Sub?t=Key "))
+        assertFalse(a.matches("two", "https://example.org/sub?t=Key"))
+        assertFalse(a.matches("two", "https://example.org/Sub?t=key"))
+        val x = VaultPayload(profiles = listOf(a, a.copy(id = "two", sourceUrl = "https://example.org/Sub?t=key")))
+        val y = VaultPayload(profiles = listOf(a.copy(name = "B")))
+        val merged = VaultMergeEngine.merge(x, y)
+        assertEquals(2, merged.profiles.size)
+        assertEquals(merged, VaultMergeEngine.merge(y, x))
+        assertEquals(merged, VaultMergeEngine.merge(merged, merged))
+    }
+
+    @Test fun vaultKeepsUsableManualDataAndValidatesWireContract() {
+        val manual = VaultProfileEntry("p_012345abcdef", "A", rawContent = "config")
+        val valid = VaultPayload(profiles = listOf(manual))
+        val missing = manual.copy(rawContent = null, updatedAtMs = 4)
+        assertEquals(manual, VaultMergeEngine.merge(valid, VaultPayload(profiles = listOf(missing))).profiles.single())
+        assertTrue(VaultMergeEngine.merge(valid, VaultPayload(profiles = listOf(missing.copy(deleted = true)))).profiles.single().deleted)
+        assertFalse(VaultPayload(profiles = listOf(manual.copy(rawContent = "大".repeat(90000)))).isSupported())
+        assertEquals(manual.id, manual.localIdOrNull())
+        assertNull(manual.copy(id = "../other").localIdOrNull())
+        val blob = CloudVaultCrypto.encrypt("test", "passphrase", "account", 20000)
+        assertNull(CloudVaultCrypto.decrypt(blob.copy(algorithm = "other"), "passphrase", "account"))
+        assertNull(CloudVaultCrypto.decrypt(blob.copy(kdf = "other"), "passphrase", "account"))
     }
 }

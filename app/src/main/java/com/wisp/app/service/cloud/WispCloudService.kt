@@ -31,6 +31,7 @@ import com.wisp.core.sync.SyncSceneRecord
 import com.wisp.core.sync.VaultMergeEngine
 import com.wisp.core.sync.VaultPayload
 import com.wisp.core.sync.VaultProfileEntry
+import com.wisp.core.sync.importVaultProfiles
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -260,25 +261,25 @@ class WispCloudService(
         val cleanId = identifier.trim()
         val cleanEmail = email?.trim()?.takeIf { it.isNotEmpty() }
             ?: cleanId.takeIf { it.contains("@") }
-        val cleanUser = cleanId.takeIf { it.isNotEmpty() && !it.contains("@") }
+        val cleanUser = cleanId.takeIf { it.isNotEmpty() && (email != null || !it.contains("@")) }
 
         if (isRegister) {
             if (cleanEmail != null && !isLikelyEmail(cleanEmail)) {
                 return@withContext CloudResult.Error("请输入有效邮箱地址")
             }
-            if (cleanUser != null && cleanUser.length !in 3..32) {
+            if (cleanUser != null && !validUsername(cleanUser)) {
                 return@withContext CloudResult.Error("用户名需为 3 至 32 位字符")
             }
             if (cleanEmail == null && cleanUser == null) {
                 return@withContext CloudResult.Error("请输入邮箱或用户名")
             }
         } else {
-            if (cleanEmail == null && (cleanUser == null || cleanUser.length !in 3..32)) {
+            if (cleanId.isEmpty()) {
                 return@withContext CloudResult.Error("请输入有效邮箱或用户名")
             }
         }
-        if (password.length < 8) {
-            return@withContext CloudResult.Error("密码至少需要 8 位")
+        if (password.isEmpty() || (isRegister && !validNewPassword(password))) {
+            return@withContext CloudResult.Error(if (isRegister) "密码长度需为 8 至 128 字节" else "请输入密码")
         }
         val state = accountStore.current()
         val baseUrl = effectiveBaseUrl(state)
@@ -352,8 +353,8 @@ class WispCloudService(
     }
 
     suspend fun changePassword(currentPassword: String, newPassword: String): CloudResult<Unit> = withContext(Dispatchers.IO) {
-        if (currentPassword.isEmpty() || newPassword.length !in 8..128) {
-            return@withContext CloudResult.Error("新密码长度需为 8 至 128 位")
+        if (currentPassword.isEmpty() || !validNewPassword(newPassword)) {
+            return@withContext CloudResult.Error("新密码长度需为 8 至 128 字节")
         }
         if (currentPassword == newPassword) {
             return@withContext CloudResult.Error("新密码不能与当前密码相同")
@@ -463,8 +464,15 @@ class WispCloudService(
      * Two-way deterministic sync (Pull -> `:core` LWW/Tombstone Merge -> Local Apply -> Optional E2EE Vault -> Push).
      * Automatically resolves HTTP 409 optimistic-lock conflicts by re-merging against the returned server state once.
      */
-    suspend fun syncNow(vaultPassphrase: String? = null): CloudResult<SyncOutcome> = syncMutex.withLock {
+    suspend fun syncNow(
+        vaultPassphrase: String? = null,
+        expected: WispAccountState = accountStore.current(),
+    ): CloudResult<SyncOutcome> = syncMutex.withLock {
         val state = accountStore.current()
+        if (state.sessionEpoch != expected.sessionEpoch) return@withLock CloudResult.Error("账号状态已变更")
+        if (vaultPassphrase != null && (state.session?.vaultEnabled != true || vaultPassphrase.isBlank())) {
+            return@withLock CloudResult.Error("请开启加密配置库并输入口令")
+        }
         try {
             syncLocked(state, vaultPassphrase)
         } finally {
@@ -531,7 +539,9 @@ class WispCloudService(
                     CloudVaultCrypto.decrypt(remoteEnvelope.vault!!, vaultPassphrase, session.accountId)
                         ?: return@withContext fail("加密配置库口令不正确")
                 } else null
-                val remoteVaultPayload = remoteDecrypted?.let { VaultPayload.decodeOrNull(it) }
+                val remoteVaultPayload = remoteDecrypted?.let {
+                    VaultPayload.decodeOrNull(it) ?: return@withContext fail("云端加密配置库格式不受支持")
+                }
                 val localPlain = try {
                     vaultExportProvider()
                 } catch (e: CancellationException) {
@@ -540,13 +550,16 @@ class WispCloudService(
                     return@withContext fail("本地保存同步结果失败")
                 }
                 val localVaultPayload = localPlain?.let { VaultPayload.decodeOrNull(it) }
+                if (remoteVaultPayload != null && !localPlain.isNullOrBlank() && localVaultPayload == null) {
+                    return@withContext fail("本地加密配置库格式不受支持")
+                }
                 val uploadPlaintext: String? = when {
                     localVaultPayload != null || remoteVaultPayload != null -> {
                         val merged = VaultMergeEngine.merge(
                             local = localVaultPayload ?: VaultPayload(updatedAtMs = now, profiles = emptyList()),
                             remote = remoteVaultPayload ?: VaultPayload(updatedAtMs = 0L, profiles = emptyList()),
                         )
-                        mergedVaultProfiles = merged.profiles.filterNot { it.deleted }
+                        mergedVaultProfiles = merged.profiles
                         WispJson.compact.encodeToString(VaultPayload.serializer(), merged)
                     }
                     !localPlain.isNullOrBlank() -> localPlain
@@ -587,14 +600,30 @@ class WispCloudService(
                     val finalPayload = pushPayload.copy(revision = nextRev)
                     val syncedAt = resp?.updatedAtMs?.takeIf { it > 0L } ?: now
                     val applyRemote = mergedResult.remoteChangesApplied > 0
-                    val saved = accountStore.recordSyncComplete(nextRev, syncedAt, finalPayload, session.accountId, state) { commit ->
+                    val saved = accountStore.recordSyncComplete(nextRev, syncedAt, finalPayload, session.accountId, state, importPending = mergedVaultProfiles != null) { commit ->
                         if (applyRemote) applyMergedPayload(finalPayload, policyStore, sceneStore, policy, scenes, commit) else commit()
                     }
                     if (!saved) return@withContext fail("本地保存同步结果失败")
-                    val importedVault = mergedVaultProfiles?.let { entries ->
-                        runCatching { vaultImportHandler(entries) }.getOrDefault(0)
-                    } ?: 0
-                    if (applyRemote || importedVault > 0) runCatching { onLocalPolicySynced() }
+                    var importedProfiles = 0
+                    val profiles = mergedVaultProfiles
+                    try {
+                        if (profiles != null) {
+                            importedProfiles = importVaultProfiles(profiles, accountStore.state, {
+                                it.sessionEpoch == state.sessionEpoch && it.session?.vaultEnabled == true
+                            }, vaultImportHandler)
+                            if (!accountStore.setSyncStatus(state, SyncUiStatus.SYNCED)) {
+                                return@withContext CloudResult.Error("账号状态已变更")
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        return@withContext fail("已同步规则，但加密配置库导入失败")
+                    } finally {
+                        if (applyRemote || importedProfiles > 0) {
+                            withContext(NonCancellable) { runCatching { onLocalPolicySynced() } }
+                        }
+                    }
                     return@withContext CloudResult.Success(
                         SyncOutcome(
                             revision = nextRev,
@@ -781,7 +810,12 @@ class WispCloudService(
     }
 
     companion object {
-        private fun isLikelyEmail(raw: String): Boolean {
+        internal fun validUsername(value: String) =
+            value.toByteArray(Charsets.UTF_8).size in 3..32 && value.none(Char::isWhitespace)
+
+        internal fun validNewPassword(value: String) = value.toByteArray(Charsets.UTF_8).size in 8..128
+
+        internal fun isLikelyEmail(raw: String): Boolean {
             val at = raw.indexOf('@')
             if (at <= 0 || at != raw.lastIndexOf('@')) return false
             val domain = raw.substring(at + 1)

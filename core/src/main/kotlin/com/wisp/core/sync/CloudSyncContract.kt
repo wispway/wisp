@@ -240,7 +240,29 @@ data class VaultProfileEntry(
     val rawContent: String? = null,
     val updatedAtMs: Long = 0L,
     val deleted: Boolean = false,
-)
+) {
+    // Only locally generated IDs can be reused as filesystem keys. Keep other wire IDs as metadata.
+    fun localIdOrNull(): String? = id.takeIf { LOCAL_ID.matches(it) }
+
+    fun matches(profileId: String, url: String?): Boolean =
+        if (sourceUrl.isNullOrBlank()) url.isNullOrBlank() && id == profileId
+        else !url.isNullOrBlank() && subscriptionKey(sourceUrl) == subscriptionKey(url)
+
+    companion object {
+        private val LOCAL_ID = Regex("p_[0-9a-f]{12}")
+
+        // Scheme and host are case-insensitive; paths, user info and query tokens are not.
+        internal fun subscriptionKey(raw: String): String {
+            val value = raw.trim()
+            val uri = runCatching { java.net.URI(value) }.getOrNull() ?: return value
+            if (uri.host == null || uri.scheme == null) return value
+            val authority = uri.rawAuthority
+            val hostPort = authority.substringAfterLast('@')
+            return uri.scheme.lowercase() + "://" + authority.dropLast(hostPort.length) +
+                hostPort.lowercase() + value.substring(uri.scheme.length + 3 + authority.length)
+        }
+    }
+}
 
 @Serializable
 data class VaultPayload(
@@ -248,7 +270,9 @@ data class VaultPayload(
     val updatedAtMs: Long = 0L,
     val profiles: List<VaultProfileEntry> = emptyList(),
 ) {
-    fun isSupported(): Boolean = schemaVersion in 1..SCHEMA_VERSION && profiles.all { it.id.isNotBlank() }
+    fun isSupported(): Boolean = schemaVersion in 1..SCHEMA_VERSION && profiles.all {
+        it.id.isNotBlank() && (it.rawContent == null || it.rawContent.toByteArray(Charsets.UTF_8).size <= MAX_MANUAL_RAW_BYTES)
+    }
 
     companion object {
         const val SCHEMA_VERSION = 1
@@ -269,28 +293,26 @@ data class VaultPayload(
 object VaultMergeEngine {
     private fun keyOf(entry: VaultProfileEntry): String {
         val url = entry.sourceUrl?.trim()?.takeIf { it.isNotEmpty() }
-        return if (url != null) "url:${url.lowercase()}" else "id:${entry.id.trim()}"
+        return if (url != null) "url:${VaultProfileEntry.subscriptionKey(url)}" else "id:${entry.id}"
     }
 
-    private fun newer(a: VaultProfileEntry, b: VaultProfileEntry): VaultProfileEntry = when {
-        a.updatedAtMs > b.updatedAtMs -> a
-        b.updatedAtMs > a.updatedAtMs -> b
-        a.deleted != b.deleted -> if (a.deleted) a else b
-        else -> if (a.id >= b.id) a else b
-    }
+    // A metadata-only manual export (e.g. an oversized file) must not erase a usable backup.
+    private val precedence = compareBy<VaultProfileEntry>(
+        { it.deleted || !it.sourceUrl.isNullOrBlank() || !it.rawContent.isNullOrBlank() },
+        { it.updatedAtMs }, { it.deleted }, { it.id }, { it.name }, { it.sourceUrl }, { it.rawContent },
+    )
 
     fun merge(local: VaultPayload, remote: VaultPayload): VaultPayload {
         require(local.isSupported() && remote.isSupported()) { "Unsupported vault schema" }
         val byKey = linkedMapOf<String, VaultProfileEntry>()
-        for (entry in remote.profiles) {
-            val k = keyOf(entry)
-            byKey[k] = byKey[k]?.let { newer(it, entry) } ?: entry
+        for (entry in remote.profiles.asSequence() + local.profiles) {
+            val key = keyOf(entry)
+            val previous = byKey[key]
+            if (previous == null || precedence.compare(entry, previous) > 0) byKey[key] = entry
         }
-        for (entry in local.profiles) {
-            val k = keyOf(entry)
-            byKey[k] = byKey[k]?.let { newer(it, entry) } ?: entry
-        }
-        val mergedList = byKey.values.sortedByDescending { it.updatedAtMs }
+        val mergedList = byKey.entries.sortedWith(
+            compareByDescending<Map.Entry<String, VaultProfileEntry>> { it.value.updatedAtMs }.thenBy { it.key },
+        ).map { it.value }
         val maxTs = maxOf(
             local.updatedAtMs,
             remote.updatedAtMs,
@@ -345,6 +367,7 @@ object CloudVaultCrypto {
         passphrase: String,
         accountId: String,
     ): String? {
+        if (blob.algorithm != "AES-256-GCM" || blob.kdf != "PBKDF2WithHmacSHA256") return null
         if (blob.version != 1 || passphrase.isEmpty() || accountId.isBlank()) return null
         if (blob.iterations !in 10_000..1_000_000) return null
         return runCatching {

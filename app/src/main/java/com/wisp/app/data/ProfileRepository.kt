@@ -1,5 +1,7 @@
 package com.wisp.app.data
 
+import com.wisp.core.sync.VaultPayload
+import com.wisp.core.sync.VaultProfileEntry
 import com.wisp.core.compile.CompileResult
 import com.wisp.core.compile.Compiler
 import com.wisp.core.compile.EffectiveSettings
@@ -106,6 +108,7 @@ data class PreparedProfile(
     val refreshNotices: Boolean = false,
     val webPageUrl: String? = null,
     val suggestedIntervalHours: Int? = null,
+    val vaultEntry: VaultProfileEntry? = null,
 )
 
 sealed class PrepareOutcome {
@@ -662,6 +665,26 @@ class ProfileRepository(
         return a == b
     }
 
+    suspend fun exportVaultPayload(): VaultPayload = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val entries = _index.value.profiles.map { summary ->
+                val raw = if (summary.sourceUrl.isNullOrBlank()) {
+                    val config = checkNotNull(store.readConfig(summary.id, summary.revision))
+                    WispJson.compact.encodeToString(WispConfig.serializer(), config)
+                        .takeIf { it.toByteArray(Charsets.UTF_8).size <= VaultPayload.MAX_MANUAL_RAW_BYTES }
+                } else null
+                VaultProfileEntry(
+                    id = summary.vaultId ?: summary.id,
+                    name = summary.name,
+                    sourceUrl = summary.sourceUrl,
+                    rawContent = raw,
+                    updatedAtMs = runCatching { Instant.parse(summary.updatedAt).toEpochMilli() }.getOrDefault(0L),
+                )
+            }
+            VaultPayload(updatedAtMs = entries.maxOfOrNull { it.updatedAtMs } ?: 0L, profiles = entries)
+        }
+    }
+
     suspend fun prepareNew(
         text: String,
         requestedName: String?,
@@ -672,11 +695,17 @@ class ProfileRepository(
         headerAnnounce: String? = null,
         headerWebUrl: String? = null,
         suggestedIntervalHours: Int? = null,
+        vaultEntry: VaultProfileEntry? = null,
     ): PrepareOutcome = mutex.withLock {
+        if (vaultEntry != null && _index.value.profiles.any {
+                it.id == vaultEntry.id || vaultEntry.matches(it.vaultId ?: it.id, it.sourceUrl)
+            }) {
+            return@withLock PrepareOutcome.Failed(listOf(error(Codes.E_APP_003, "vault", "配置已存在")))
+        }
         val fallbackName = "配置 ${_index.value.profiles.size + 1}"
         val name = ProfileStore.sanitizeName(requestedName, fallbackName)
-        val profileId = ProfileStore.newProfileId()
-        prepareLocked(
+        val profileId = vaultEntry?.localIdOrNull() ?: ProfileStore.newProfileId()
+        val result = prepareLocked(
             text, profileId, name, sourceUrl, emptyList(),
             userinfo = userinfo, refreshUserinfo = refreshUserinfo,
             fixedScheme = null, preserveScheme = false,
@@ -684,6 +713,9 @@ class ProfileRepository(
             headerAnnounce = headerAnnounce,
             headerWebUrl = headerWebUrl,
         ).withProviderInterval(suggestedIntervalHours)
+        if (result is PrepareOutcome.Ready && vaultEntry != null) {
+            result.copy(prepared = result.prepared.copy(vaultEntry = vaultEntry))
+        } else result
     }
 
     private suspend fun prepareLocked(
@@ -873,6 +905,10 @@ class ProfileRepository(
         mutex.withLock {
             val index = store.readIndex()
             val existing = index.profiles.firstOrNull { it.id == prepared.profileId }
+            val entry = prepared.vaultEntry
+            if (entry != null) {
+                check(existing == null && index.profiles.none { entry.matches(it.vaultId ?: it.id, it.sourceUrl) })
+            }
             check(prepared.baseRevision == null || prepared.baseRevision == existing?.revision) { "配置已更改，请重新更新" }
             // Retrying the live rules must not discard a separately staged subscription.
             val pending = existing?.pendingUpdate?.takeIf { prepared.resourceRetry }
@@ -886,7 +922,8 @@ class ProfileRepository(
             val summary = ProfileSummary(
                 id = prepared.profileId,
                 name = prepared.config.name,
-                updatedAt = prepared.config.updatedAt,
+                updatedAt = entry?.let { Instant.ofEpochMilli(it.updatedAtMs).toString() } ?: prepared.config.updatedAt,
+                vaultId = entry?.id?.takeUnless { it == prepared.profileId } ?: existing?.vaultId,
                 sourceKind = prepared.config.source.kind,
                 sourceUrl = prepared.config.source.url,
                 sourceHost = hostOfUrl(prepared.config.source.url),

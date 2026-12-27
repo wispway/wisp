@@ -45,8 +45,10 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.wisp.core.model.Node
 import com.wisp.core.model.RuleTypes
 import com.wisp.core.model.Targets
+import com.wisp.core.policy.AttachedNodeResolver
 import com.wisp.core.policy.BundledServiceCatalog
 import com.wisp.core.policy.ChainHop
 import com.wisp.core.policy.ChainHopKind
@@ -57,7 +59,8 @@ import com.wisp.core.policy.CustomNodeRef
 import com.wisp.core.policy.PersonalRule
 import com.wisp.core.policy.PolicyTargets
 import com.wisp.core.policy.ProxyChainDef
-import com.wisp.core.policy.ServicePolicy
+import com.wisp.core.policy.SERVICE_FOLLOW
+import com.wisp.desktop.data.DesktopProfileMeta
 import com.wisp.desktop.data.DesktopPolicyState
 import com.wisp.desktop.data.DesktopProfileState
 import com.wisp.desktop.runtime.DesktopAppGraph
@@ -285,7 +288,7 @@ fun RulesScreen(
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             items(catalog, key = { it.id }) { svc ->
                                 val activePol = policy.servicePolicies[svc.id]
-                                val curTarget = if (activePol?.isActive == true) activePol.target else "__default__"
+                                val curTarget = if (activePol?.isActive == true) activePol.target else SERVICE_FOLLOW
                                 val hover = remember { MutableInteractionSource() }
                                 val hovered by hover.collectIsHoveredAsState()
                                 Row(
@@ -304,20 +307,14 @@ fun RulesScreen(
                                     }
                                     SlidingSegmentedControl(
                                         items = listOf(
-                                            "__default__" to "默认",
+                                            SERVICE_FOLLOW to "默认",
                                             PolicyTargets.PROXY to "代理",
                                             Targets.DIRECT to "直连",
                                             Targets.REJECT to "拦截",
                                         ),
                                         selected = curTarget,
                                         onSelect = { chosen ->
-                                            save { cur ->
-                                                if (chosen == "__default__") {
-                                                    cur.copy(servicePolicies = cur.servicePolicies - svc.id)
-                                                } else {
-                                                    cur.copy(servicePolicies = cur.servicePolicies + (svc.id to ServicePolicy(svc.id, chosen)))
-                                                }
-                                            }
+                                            save { cur -> cur.withServiceTarget(svc.id, chosen) }
                                         },
                                     )
                                 }
@@ -515,13 +512,13 @@ fun RulesScreen(
                                     ) {
                                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                             Text(grp.name, style = WispDesktopType.bodyStrong, color = c.ink)
-                                            val strat = if (grp.strategy == CustomGroupStrategy.MANUAL) "手动选择" else "智能优选"
+                                            val strat = CustomGroupStrategy.label(grp.strategy)
                                             val kws = grp.filter.includeKeywords.joinToString("、")
                                             val detail = if (kws.isNotBlank()) "$strat  关键词：$kws" else strat
                                             Text(detail, style = WispDesktopType.small, color = c.mid, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                         TextActionLink("删除", color = c.red) {
-                                            save { cur -> cur.copy(customGroups = cur.customGroups.filterNot { it.id == grp.id }) }
+                                            save { cur -> cur.withoutGroup(grp.id) }
                                         }
                                     }
                                 }
@@ -639,7 +636,7 @@ fun RulesScreen(
                                             },
                                         )
                                         TextActionLink("删除", color = c.red) {
-                                            save { cur -> cur.copy(proxyChains = cur.proxyChains.filterNot { it.id == chain.id }) }
+                                            save { cur -> cur.withoutChain(chain.id) }
                                         }
                                     }
                                 }
@@ -697,28 +694,8 @@ fun RulesScreen(
                                             val def = ProxyChainDef(
                                                 id = "pc_${UUID.randomUUID().toString().replace("-", "").take(10)}",
                                                 name = chainNameInput.trim(),
-                                                front = ChainHop(
-                                                    kind = ChainHopKind.NODE,
-                                                    node = CustomNodeRef(
-                                                        sourceProfileId = activeProfile.meta.id,
-                                                        sourceNodeId = frontNode.id,
-                                                        cachedNodeName = frontNode.name,
-                                                        cachedSourceName = activeProfile.meta.name,
-                                                    ),
-                                                    cachedLabel = DesktopFormat.cleanNodeName(frontNode.name, DesktopFormat.regionCode(frontNode.name)),
-                                                    cachedSourceName = activeProfile.meta.name,
-                                                ),
-                                                exit = ChainHop(
-                                                    kind = ChainHopKind.NODE,
-                                                    node = CustomNodeRef(
-                                                        sourceProfileId = activeProfile.meta.id,
-                                                        sourceNodeId = exitNode.id,
-                                                        cachedNodeName = exitNode.name,
-                                                        cachedSourceName = activeProfile.meta.name,
-                                                    ),
-                                                    cachedLabel = DesktopFormat.cleanNodeName(exitNode.name, DesktopFormat.regionCode(exitNode.name)),
-                                                    cachedSourceName = activeProfile.meta.name,
-                                                ),
+                                                front = chainHop(activeProfile.meta, frontNode),
+                                                exit = chainHop(activeProfile.meta, exitNode),
                                                 order = cur.proxyChains.size,
                                             )
                                             cur.copy(proxyChains = cur.proxyChains + def)
@@ -733,6 +710,19 @@ fun RulesScreen(
         }
     }
 }
+
+internal fun chainHop(profile: DesktopProfileMeta, node: Node) = ChainHop(
+    kind = ChainHopKind.NODE,
+    node = CustomNodeRef(
+        sourceProfileId = profile.id,
+        sourceNodeId = node.id,
+        paramHash = AttachedNodeResolver.nodeParamHash(node),
+        cachedNodeName = node.name,
+        cachedSourceName = profile.name,
+    ),
+    cachedLabel = DesktopFormat.cleanNodeName(node.name, DesktopFormat.regionCode(node.name)),
+    cachedSourceName = profile.name,
+)
 
 @Composable
 private fun NodePickerList(

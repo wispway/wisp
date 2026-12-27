@@ -137,37 +137,9 @@ class AppGraph(val app: Application) {
         probeTransport = probeTransport,
         activeProxyNodeId = { controller.activeProxyForDiagnostics()?.nodeId },
         vaultExportProvider = {
-            val profiles = repository.index.value.profiles
-            val entries = profiles.map { summary ->
-                val ts = runCatching { java.time.Instant.parse(summary.updatedAt).toEpochMilli() }.getOrDefault(0L)
-                val raw = if (summary.sourceUrl.isNullOrBlank()) {
-                    runCatching {
-                        val loaded = repository.loadProfile(summary.id)
-                        loaded?.config?.let { cfg ->
-                            val json = com.wisp.core.model.WispJson.compact.encodeToString(
-                                com.wisp.core.model.WispConfig.serializer(),
-                                cfg,
-                            )
-                            json.takeIf { it.toByteArray(Charsets.UTF_8).size <= com.wisp.core.sync.VaultPayload.MAX_MANUAL_RAW_BYTES }
-                        }
-                    }.getOrNull()
-                } else null
-                com.wisp.core.sync.VaultProfileEntry(
-                    id = summary.id,
-                    name = summary.name,
-                    sourceUrl = summary.sourceUrl,
-                    rawContent = raw,
-                    updatedAtMs = ts,
-                    deleted = false,
-                )
-            }
-            val payload = com.wisp.core.sync.VaultPayload(
-                updatedAtMs = entries.maxOfOrNull { it.updatedAtMs } ?: System.currentTimeMillis(),
-                profiles = entries,
-            )
             com.wisp.core.model.WispJson.compact.encodeToString(
                 com.wisp.core.sync.VaultPayload.serializer(),
-                payload,
+                repository.exportVaultPayload(),
             )
         },
         vaultImportHandler = { entries ->
@@ -176,16 +148,18 @@ class AppGraph(val app: Application) {
                 if (entry.deleted) continue
                 val existing = repository.index.value.profiles
                 val urlNorm = entry.sourceUrl?.trim()?.takeIf { it.isNotEmpty() }
-                val dup = if (urlNorm != null) {
-                    existing.any { it.sourceUrl?.trim()?.equals(urlNorm, ignoreCase = true) == true }
-                } else {
-                    existing.any { it.id == entry.id || (it.sourceUrl == null && it.name == entry.name) }
-                }
-                if (dup) continue
+                if (existing.any { entry.matches(it.vaultId ?: it.id, it.sourceUrl) }) continue
                 val ok = if (urlNorm != null) {
-                    val fetched = runCatching { http.fetchSubscriptionWithHeader(urlNorm) }.getOrNull()
+                    val fetched = try {
+                        http.fetchSubscriptionWithHeader(urlNorm)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
                     if (fetched != null && fetched.text.isNotBlank()) {
                         controller.importProfile(
+                            vaultEntry = entry,
                             text = fetched.text,
                             name = entry.name,
                             sourceUrl = urlNorm,
@@ -198,7 +172,7 @@ class AppGraph(val app: Application) {
                         ).ok
                     } else false
                 } else if (!entry.rawContent.isNullOrBlank()) {
-                    controller.importProfile(text = entry.rawContent!!, name = entry.name, sourceUrl = null).ok
+                    controller.importProfile(text = entry.rawContent!!, name = entry.name, sourceUrl = null, vaultEntry = entry).ok
                 } else false
                 if (ok) imported++
             }

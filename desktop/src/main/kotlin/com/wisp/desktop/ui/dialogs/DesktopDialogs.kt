@@ -106,6 +106,7 @@ import java.awt.Desktop
 import java.net.URI
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -690,11 +691,11 @@ fun AccountCloudDialog(
                     text = if (accountState.syncStatus == DesktopSyncStatus.SYNCING) "同步中…" else "立即同步",
                     primary = true,
                     enabled = accountState.syncStatus != DesktopSyncStatus.SYNCING &&
-                        (!session.vaultEnabled || vaultPassphrase.isNotEmpty()),
+                        (!session.vaultEnabled || (vaultPassphrase.isNotBlank() && vaultPassphrase.length >= 6)),
                     onClick = {
                         val pass = if (session.vaultEnabled) vaultPassphrase else null
-                        scope.launch {
-                            when (val r = graph.cloudService.syncNow(pass)) {
+                        authScope.launch {
+                            when (val r = graph.cloudService.syncNow(pass, accountState)) {
                                 is DesktopCloudResult.Success -> {
                                     vaultPassphrase = ""
                                     val extra = when {
@@ -733,7 +734,7 @@ fun AccountCloudDialog(
                     DesktopTextField(
                         value = vaultPassphrase,
                         onValueChange = { vaultPassphrase = it },
-                        placeholder = "输入主口令以加密/解密订阅（仅本机使用）",
+                        placeholder = "输入主口令（至少 6 位，仅本机使用）",
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -1151,15 +1152,11 @@ fun SettingsDialog(
                                     SettingSwitchRow("开机自动启动（静默驻留托盘）", settings.startOnBoot) { on ->
                                         if (bootBusy) return@SettingSwitchRow
                                         bootBusy = true
+                                        val update = graph.scope.async { WindowsStartupManager.setEnabled(on, graph.settingsStore) }
                                         scope.launch {
-                                            val reg = WindowsStartupManager.setEnabled(on)
-                                            if (reg.isSuccess) {
-                                                val saved = graph.settingsStore.update { it.copy(startOnBoot = on) }
-                                                if (saved) toast.success(if (on) "已开启开机自启" else "已关闭开机自启")
-                                                else toast.error("保存开机自启状态失败")
-                                            } else {
-                                                toast.error(reg.exceptionOrNull()?.message ?: "修改开机自启失败")
-                                            }
+                                            update.await().onSuccess {
+                                                toast.success(if (on) "已开启开机自启" else "已关闭开机自启")
+                                            }.onFailure { toast.error(it.message ?: "修改开机自启失败") }
                                             bootBusy = false
                                         }
                                     }

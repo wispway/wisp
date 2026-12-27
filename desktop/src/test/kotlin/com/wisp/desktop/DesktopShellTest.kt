@@ -14,6 +14,8 @@ import com.wisp.core.model.WispConfig
 import com.wisp.desktop.data.DesktopRuntimeState
 import com.wisp.desktop.data.TrayStyle
 import com.wisp.desktop.runtime.ProfileOperations
+import com.wisp.desktop.runtime.WindowsStartupManager
+import com.wisp.desktop.runtime.DesktopUpdateChecker
 import com.wisp.desktop.ui.TrayAnchor
 import com.wisp.desktop.ui.TrayPopoverWindow
 import com.wisp.desktop.ui.WindowsDwmStyler
@@ -405,6 +407,67 @@ class DesktopShellTest {
             com.wisp.desktop.ui.components.ProxyGroupIconKind.SELECTOR,
             com.wisp.desktop.ui.components.classifyProxyGroupIcon(Group("g_def", "节点选择", GroupType.SELECT)),
         )
+    }
+
+    @Test fun startupChangeRollsBackExactPreviousValueAndSurvivesDialogCancellation() = runBlocking {
+        var value: String? = "previous command"
+        val write: (String?) -> Unit = { value = it }
+        assertTrue(WindowsStartupManager.applyChange(null, { value }, write) { false }.isFailure)
+        assertEquals("previous command", value)
+        assertTrue(WindowsStartupManager.applyChange("new", { value }, write) { error("disk") }.isFailure)
+        assertEquals("previous command", value)
+        val started = CompletableDeferred<Unit>()
+        val complete = CompletableDeferred<Unit>()
+        var saved = false
+        val dialog = launch {
+            WindowsStartupManager.applyChange(null, { value }, write) {
+                started.complete(Unit)
+                complete.await()
+                saved = true
+                true
+            }
+        }
+        started.await()
+        dialog.cancel()
+        complete.complete(Unit)
+        dialog.join()
+        assertTrue(saved)
+        assertNull(value)
+        assertNull(WindowsStartupManager.buildStartupCommand("Wisp.exe"))
+        assertNull(WindowsStartupManager.buildStartupCommand("C:\\Other.exe"))
+    }
+
+    @Test fun scheduledRefreshAndRestoreWaitForEditsAndReleaseOnCancellation() = runTest {
+        val operations = ProfileOperations(this)
+        val resume = CompletableDeferred<Unit>()
+        val edit = operations.submit { resume.await() }!!
+        val scheduled = async { operations.submitWhenIdle { 42 }.await() }
+        testScheduler.runCurrent()
+        assertFalse(scheduled.isCompleted)
+        resume.complete(Unit)
+        edit.await()
+        assertEquals(42, scheduled.await())
+        val restore = launch { operations.whenIdle { kotlinx.coroutines.awaitCancellation() } }
+        testScheduler.runCurrent()
+        assertNull(operations.submit { error("overlap") })
+        restore.cancel()
+        restore.join()
+        assertNull(operations.progress.value)
+    }
+
+    @Test fun updateMetadataHandlesPrereleasesBuildsAndMissingNotes() {
+        val checker = DesktopUpdateChecker
+        assertEquals("2.4.0", checker.CURRENT_VERSION)
+        assertEquals(0, checker.compareSemver("v2.4.1+build.9", "2.4.1"))
+        assertTrue(checker.compareSemver("2.4.0-rc.9", "2.4.0-rc.12") < 0)
+        assertTrue(checker.compareSemver("2.4.0", "2.4.0-rc.1") > 0)
+        assertTrue(runCatching { checker.compareSemver("invalid", "2.4.0") }.isFailure)
+        val release = checker.parseGitHubRelease("""{"tag_name":"v2.4.1+build.2","body":null,"assets":[
+            {"name":"Wisp-windows.sha256","browser_download_url":"https://example.org/hash"},
+            {"name":"Wisp.msi","browser_download_url":"https://example.org/setup"}]}""", checker.CURRENT_VERSION)
+        assertTrue(release.isNewer)
+        assertEquals("", release.releaseNotes)
+        assertEquals("https://example.org/setup", release.downloadUrl)
     }
 
     @Test fun startupCommandRejectsJavaAndQuotesPackagedWispExe() {

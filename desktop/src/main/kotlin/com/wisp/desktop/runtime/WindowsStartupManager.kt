@@ -1,67 +1,77 @@
 package com.wisp.desktop.runtime
 
+import com.sun.jna.Platform
+import com.sun.jna.platform.win32.Advapi32Util
+import com.sun.jna.platform.win32.WinReg
+import com.wisp.desktop.data.DesktopSettingsStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.File
-import java.util.Locale
-import java.util.concurrent.TimeUnit
 
-/**
- * Manages Windows sign-in autostart via `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (`Wisp`).
- * Launches the packaged `Wisp.exe` with `--minimized` so boot start silently docks in the system tray.
- */
+/** Manage the per-user Run value without command-line quoting or a child process. */
 object WindowsStartupManager {
-    internal const val RUN_KEY = "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"
-    internal const val VALUE_NAME = "Wisp"
+    private const val RUN_KEY = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+    private const val VALUE_NAME = "Wisp"
+    private val mutex = Mutex()
 
     internal fun buildStartupCommand(executablePath: String): String? {
         val clean = executablePath.trim()
-        if (clean.isEmpty()) return null
-        val file = File(clean)
-        val nameLower = file.name.lowercase(Locale.US)
-        // Never register raw java.exe/javaw.exe from IDE/Gradle dev runs as a startup app.
-        if (nameLower == "java.exe" || nameLower == "javaw.exe") return null
-        if (!nameLower.endsWith(".exe")) return null
-        return "\"${file.absolutePath}\" --minimized"
+        if ('"' in clean || '\r' in clean || '\n' in clean) return null
+        val path = clean.replace('/', '\\')
+        if (!path.matches(Regex("""[A-Za-z]:\\.*""")) || !path.substringAfterLast('\\').equals("Wisp.exe", true)) return null
+        return "\"$path\" --minimized"
     }
 
-    internal fun currentExecutablePath(): String? =
-        runCatching { ProcessHandle.current().info().command().orElse(null) }.getOrNull()
+    private fun currentValue(): String? {
+        val root = WinReg.HKEY_CURRENT_USER
+        return if (Advapi32Util.registryValueExists(root, RUN_KEY, VALUE_NAME)) {
+            Advapi32Util.registryGetStringValue(root, RUN_KEY, VALUE_NAME)
+        } else null
+    }
 
-    suspend fun setEnabled(enabled: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
-        if (!System.getProperty("os.name").orEmpty().contains("Windows", ignoreCase = true)) {
-            return@withContext Result.failure(UnsupportedOperationException("仅支持 Windows 开机自启"))
-        }
-        val script = if (enabled) {
-            val exe = currentExecutablePath()
-            val cmd = exe?.let(::buildStartupCommand)
-                ?: return@withContext Result.failure(IllegalStateException("请使用打包后的 Wisp.exe 开启开机自启"))
-            val escaped = cmd.replace("'", "''")
-            "New-ItemProperty -Path '$RUN_KEY' -Name '$VALUE_NAME' -PropertyType String -Value '$escaped' -Force | Out-Null"
+    private fun writeValue(value: String?) {
+        val root = WinReg.HKEY_CURRENT_USER
+        if (value == null) {
+            Advapi32Util.registryDeleteValue(root, RUN_KEY, VALUE_NAME)
         } else {
-            "Remove-ItemProperty -Path '$RUN_KEY' -Name '$VALUE_NAME' -ErrorAction SilentlyContinue"
+            if (!Advapi32Util.registryKeyExists(root, RUN_KEY)) Advapi32Util.registryCreateKey(root, RUN_KEY)
+            Advapi32Util.registrySetStringValue(root, RUN_KEY, VALUE_NAME, value)
         }
-        runPowerShell(script)
     }
 
-    private fun runPowerShell(script: String): Result<Unit> = runCatching {
-        val proc = ProcessBuilder(
-            "powershell.exe",
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            script,
-        ).redirectErrorStream(true).start()
-        val output = proc.inputStream.bufferedReader(Charsets.UTF_8).readText()
-        val finished = proc.waitFor(10, TimeUnit.SECONDS)
-        if (!finished) {
-            proc.destroyForcibly()
-            error("修改开机自启超时")
+    suspend fun setEnabled(enabled: Boolean, settings: DesktopSettingsStore): Result<Unit> {
+        if (!Platform.isWindows()) return Result.failure(UnsupportedOperationException("仅支持 Windows 开机自启"))
+        val command = if (enabled) {
+            val exe = runCatching { ProcessHandle.current().info().command().orElse(null) }.getOrNull()
+            exe?.let(::buildStartupCommand)
+                ?: return Result.failure(IllegalStateException("请使用打包后的 Wisp.exe 开启开机自启"))
+        } else null
+        return applyChange(command, ::currentValue, ::writeValue) {
+            settings.update { it.copy(startOnBoot = enabled) }
         }
-        if (proc.exitValue() != 0) {
-            error(output.trim().ifBlank { "修改 Windows 启动项失败" })
+    }
+
+    // Closing or reopening Settings must not split or interleave registry and file commits.
+    internal suspend fun applyChange(
+        command: String?,
+        read: () -> String?,
+        write: (String?) -> Unit,
+        save: suspend () -> Boolean,
+    ): Result<Unit> = mutex.withLock {
+        withContext(Dispatchers.IO + NonCancellable) {
+            runCatching {
+                val previous = read()
+                if (previous != command) write(command)
+                var committed = false
+                try {
+                    committed = save()
+                    check(committed) { "保存开机自启状态失败" }
+                } finally {
+                    if (!committed && previous != command) write(previous)
+                }
+            }
         }
     }
 }

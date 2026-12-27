@@ -446,9 +446,10 @@ internal class ProfileMaintenanceCoordinator(
         headerAnnounce: String? = null,
         headerWebUrl: String? = null,
         suggestedIntervalHours: Int? = null,
+        vaultEntry: com.wisp.core.sync.VaultProfileEntry? = null,
     ): ImportReport =
         changeProfile {
-            repository.prepareNew(text, name, sourceUrl, userinfo, refreshUserinfo, contentType, headerAnnounce, headerWebUrl, suggestedIntervalHours)
+            repository.prepareNew(text, name, sourceUrl, userinfo, refreshUserinfo, contentType, headerAnnounce, headerWebUrl, suggestedIntervalHours, vaultEntry)
         }
 
     private suspend fun changeProfile(prepare: suspend () -> PrepareOutcome): ImportReport =

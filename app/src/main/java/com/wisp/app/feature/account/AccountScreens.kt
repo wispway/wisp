@@ -88,6 +88,7 @@ import com.wisp.app.data.WispAccountState
 import com.wisp.app.data.WispAccountStore
 import com.wisp.app.data.WispDeviceSession
 import com.wisp.app.service.cloud.CloudResult
+import com.wisp.app.service.cloud.WispCloudService
 import com.wisp.app.service.cloud.SyncSnapshotItem
 import com.wisp.app.ui.Chevron
 import com.wisp.app.ui.GroupTitle
@@ -312,10 +313,12 @@ private fun SignedOutAccountScreen(
     var identifier by rememberSaveable { mutableStateOf("") }
     var regUsername by rememberSaveable { mutableStateOf("") }
     var regEmail by rememberSaveable { mutableStateOf("") }
-    var password by rememberSaveable { mutableStateOf("") }
-    var inviteCode by rememberSaveable { mutableStateOf("") }
-    var requireInvite by remember { mutableStateOf(false) }
-    var showPassword by remember { mutableStateOf(false) }
+    val serverUrl = graph.cloudService.effectiveBaseUrl()
+    var password by remember(serverUrl, isRegister) { mutableStateOf("") }
+    var inviteCode by remember(serverUrl, isRegister) { mutableStateOf("") }
+    var requireInvite by remember(serverUrl, isRegister) { mutableStateOf(false) }
+    var registrationAttempt by remember { mutableIntStateOf(0) }
+    var showPassword by remember(serverUrl, isRegister, step) { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
     var feedbackIsError by remember { mutableStateOf(false) }
@@ -324,12 +327,11 @@ private fun SignedOutAccountScreen(
     val emailFocus = remember { FocusRequester() }
     val inviteFocus = remember { FocusRequester() }
 
-    val serverUrl = graph.cloudService.effectiveBaseUrl()
     val serverHost = remember(serverUrl) {
         serverUrl?.let { runCatching { URI(it).host }.getOrNull() }
     }
 
-    LaunchedEffect(isRegister, serverUrl) {
+    LaunchedEffect(isRegister, serverUrl, registrationAttempt) {
         if (isRegister && serverUrl != null) {
             val cfg = graph.cloudService.fetchAuthConfig()
             if (cfg != null) requireInvite = cfg.requireInvite
@@ -337,6 +339,7 @@ private fun SignedOutAccountScreen(
     }
 
     fun openServerSheet() {
+        if (busy) return
         sheets.open(SheetSpec("cloud-server-url") { ctl ->
             ServerUrlSheet(
                 initialUrl = accountState.customServerUrl.orEmpty(),
@@ -374,10 +377,10 @@ private fun SignedOutAccountScreen(
     val cleanId = identifier.trim()
     val cleanRegUser = regUsername.trim()
     val cleanRegEmail = regEmail.trim()
-    val idReady = cleanId.length >= 3 && !cleanId.any { it.isWhitespace() }
-    val regUserReady = cleanRegUser.toByteArray(Charsets.UTF_8).size in 3..32 && cleanRegUser.none(Char::isWhitespace)
-    val regEmailReady = cleanRegEmail.contains("@") && cleanRegEmail.substringAfter("@").contains(".") && !cleanRegEmail.any { it.isWhitespace() }
-    val passwordReady = password.toByteArray(Charsets.UTF_8).size in 8..128
+    val idReady = cleanId.isNotEmpty() && !cleanId.any { it.isWhitespace() }
+    val regUserReady = WispCloudService.validUsername(cleanRegUser)
+    val regEmailReady = WispCloudService.isLikelyEmail(cleanRegEmail)
+    val passwordReady = WispCloudService.validNewPassword(password)
     val inviteReady = !requireInvite || inviteCode.trim().isNotEmpty()
     val registerReady = regUserReady && passwordReady && regEmailReady && inviteReady
 
@@ -401,7 +404,7 @@ private fun SignedOutAccountScreen(
                 return
             }
             if (!passwordReady) {
-                feedback = "密码至少需要 8 位"
+                feedback = "密码长度需为 8 至 128 字节"
                 feedbackIsError = true
                 return
             }
@@ -458,9 +461,7 @@ private fun SignedOutAccountScreen(
                     feedbackIsError = false
                 }
                 is CloudResult.Error -> {
-                    if (isRegister) {
-                        graph.cloudService.fetchAuthConfig()?.let { requireInvite = it.requireInvite }
-                    }
+                    if (isRegister) registrationAttempt++
                     feedback = res.message
                     feedbackIsError = true
                 }
@@ -769,6 +770,7 @@ private fun SignedOutAccountScreen(
                 text = if (isRegister) "已有账号，直接登录" else "创建新账号",
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    if (busy) return@LaterButton
                     isRegister = !isRegister
                     step = 0
                     password = ""
@@ -889,7 +891,7 @@ private fun SignedInAccountContent(
     fun runSync(passphrase: String? = null) {
         if (accountState.syncStatus == SyncUiStatus.SYNCING) return
         scope.launch {
-            when (val res = graph.cloudService.syncNow(passphrase)) {
+            when (val res = graph.cloudService.syncNow(passphrase, accountState)) {
                 is CloudResult.Success -> Toast.makeText(context, "同步完成", Toast.LENGTH_SHORT).show()
                 is CloudResult.Unavailable -> Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
                 is CloudResult.Error -> Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
@@ -1154,7 +1156,7 @@ private fun ChangePasswordSheet(
     PrimaryButton(
         text = "更新密码",
         busy = busy,
-        enabled = currentPw.isNotEmpty() && newPw.length >= 8 && confirmPw.isNotEmpty(),
+        enabled = currentPw.isNotEmpty() && WispCloudService.validNewPassword(newPw) && confirmPw.isNotEmpty(),
         onClick = {
             if (newPw != confirmPw) {
                 error = "两次输入的新密码不一致"
@@ -1287,7 +1289,7 @@ private fun VaultPassphraseSheet(
         text = "加密并同步",
         enabled = passphrase.isNotEmpty(),
         onClick = {
-            if (passphrase.length < 6) {
+            if (passphrase.isBlank() || passphrase.length < 6) {
                 error = "口令至少需要 6 位"
             } else {
                 onConfirm(passphrase)

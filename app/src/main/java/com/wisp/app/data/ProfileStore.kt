@@ -59,6 +59,7 @@ data class ProfileSummary(
     val renameRules: List<com.wisp.core.parse.NodeRenameRule> = emptyList(),
     /** Provider advice only, never changes the user's update schedule. */
     val suggestedIntervalHours: Int? = null,
+    val vaultId: String? = null,
 )
 
 @Serializable

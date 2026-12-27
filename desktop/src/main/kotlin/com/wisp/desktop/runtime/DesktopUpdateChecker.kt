@@ -41,7 +41,7 @@ private data class GitHubAsset(
 @Serializable
 private data class GitHubReleaseResp(
     val tag_name: String = "",
-    val body: String = "",
+    val body: String? = null,
     val html_url: String = "",
     val assets: List<GitHubAsset> = emptyList(),
 )
@@ -51,31 +51,53 @@ private data class GitHubReleaseResp(
  * (`/v1/releases/latest?platform=windows`) or the official GitHub Releases feed.
  */
 object DesktopUpdateChecker {
-    const val CURRENT_VERSION = "2.4.0"
+    val CURRENT_VERSION: String = checkNotNull(javaClass.getResourceAsStream("/desktop-version.txt"))
+        .bufferedReader().use { it.readText().trim() }
     private const val GITHUB_LATEST_URL = "https://api.github.com/repos/wispway/wisp/releases/latest"
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .callTimeout(25, TimeUnit.SECONDS)
-        .followSslRedirects(false)
-        .build()
+    private val client by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(25, TimeUnit.SECONDS)
+            .followSslRedirects(false)
+            .build()
+    }
+
+    private val versionPattern = Regex(
+        """[vV]?([0-9]+(?:\.[0-9]+)*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?""",
+    )
 
     internal fun compareSemver(a: String, b: String): Int {
-        fun parts(raw: String): List<Int> =
-            raw.trim().removePrefix("v").removePrefix("V")
-                .substringBefore('-')
-                .split('.')
-                .map { it.toIntOrNull() ?: 0 }
-        val pa = parts(a)
-        val pb = parts(b)
-        val len = maxOf(pa.size, pb.size)
-        for (i in 0 until len) {
-            val da = pa.getOrElse(i) { 0 }
-            val db = pb.getOrElse(i) { 0 }
-            if (da != db) return da.compareTo(db)
+        fun parse(value: String) = requireNotNull(versionPattern.matchEntire(value.trim())) { "版本号无效" }.groupValues
+        fun numeric(x: String, y: String): Int {
+            val left = x.trimStart('0')
+            val right = y.trimStart('0')
+            return if (left.length == right.length) left.compareTo(right) else left.length.compareTo(right.length)
         }
-        return 0
+        val left = parse(a)
+        val right = parse(b)
+        val x = left[1].split('.')
+        val y = right[1].split('.')
+        for (i in 0 until maxOf(x.size, y.size)) {
+            val diff = numeric(x.getOrElse(i) { "0" }, y.getOrElse(i) { "0" })
+            if (diff != 0) return diff
+        }
+        // Build metadata has no precedence. A release outranks its prereleases.
+        if (left[2].isEmpty() || right[2].isEmpty()) return left[2].isEmpty().compareTo(right[2].isEmpty())
+        val preX = left[2].split('.')
+        val preY = right[2].split('.')
+        for (i in 0 until minOf(preX.size, preY.size)) {
+            val xn = preX[i].all(Char::isDigit)
+            val yn = preY[i].all(Char::isDigit)
+            val diff = when {
+                xn && yn -> numeric(preX[i], preY[i])
+                xn != yn -> yn.compareTo(xn)
+                else -> preX[i].compareTo(preY[i])
+            }
+            if (diff != 0) return diff
+        }
+        return preX.size.compareTo(preY.size)
     }
 
     internal fun isSafeHttpsUrl(raw: String): Boolean = runCatching {
@@ -130,22 +152,26 @@ object DesktopUpdateChecker {
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) error("检查更新失败（HTTP ${resp.code}）")
             val text = resp.body?.let { DesktopHttp.readLimitedText(it, 512 * 1024) } ?: error("响应为空")
-            val parsed = WispJson.json.decodeFromString(GitHubReleaseResp.serializer(), text)
-            val ver = parsed.tag_name.trim().removePrefix("v").removePrefix("V")
-            require(ver.isNotEmpty()) { "无法识别最新版本号" }
-            val winAsset = parsed.assets.firstOrNull { a ->
-                val n = a.name.lowercase()
-                (n.endsWith(".exe") || n.endsWith(".msi") || n.contains("windows")) && isSafeHttpsUrl(a.browser_download_url)
-            }
-            val url = winAsset?.browser_download_url ?: parsed.html_url
-            require(isSafeHttpsUrl(url)) { "无效的下载链接" }
-            DesktopUpdateInfo(
-                versionName = ver,
-                releaseNotes = parsed.body.trim(),
-                downloadUrl = url.trim(),
-                sha256 = null,
-                isNewer = compareSemver(ver, currentVersion) > 0,
-            )
+            parseGitHubRelease(text, currentVersion)
         }
+    }
+
+    internal fun parseGitHubRelease(text: String, currentVersion: String): DesktopUpdateInfo {
+        val parsed = WispJson.json.decodeFromString(GitHubReleaseResp.serializer(), text)
+        val ver = parsed.tag_name.trim().removePrefix("v").removePrefix("V")
+        require(ver.isNotEmpty()) { "无法识别最新版本号" }
+        val winAsset = parsed.assets.firstOrNull { a ->
+            val n = a.name.lowercase()
+            (n.endsWith(".exe") || n.endsWith(".msi") || (n.contains("windows") && n.endsWith(".zip"))) && isSafeHttpsUrl(a.browser_download_url)
+        }
+        val url = winAsset?.browser_download_url ?: parsed.html_url
+        require(isSafeHttpsUrl(url)) { "无效的下载链接" }
+        return DesktopUpdateInfo(
+            versionName = ver,
+            releaseNotes = parsed.body.orEmpty().trim(),
+            downloadUrl = url.trim(),
+            sha256 = null,
+            isNewer = compareSemver(ver, currentVersion) > 0,
+        )
     }
 }

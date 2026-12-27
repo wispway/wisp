@@ -59,7 +59,7 @@ compose.desktop {
             appResourcesRootDir.set(bundledResources)
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "Wisp"
-            packageVersion = "2.3.0"
+            packageVersion = project.file("src/main/resources/desktop-version.txt").readText().trim()
             description = "Wisp Personal Proxy Client for Windows"
             vendor = "Wisp"
             includeAllModules = false

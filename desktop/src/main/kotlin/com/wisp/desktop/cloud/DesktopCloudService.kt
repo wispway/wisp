@@ -15,6 +15,7 @@ import com.wisp.core.sync.SyncRecord
 import com.wisp.core.sync.VaultMergeEngine
 import com.wisp.core.sync.VaultPayload
 import com.wisp.core.sync.VaultProfileEntry
+import com.wisp.core.sync.importVaultProfiles
 import com.wisp.desktop.data.DesktopAccountSession
 import com.wisp.desktop.data.DesktopAccountState
 import com.wisp.desktop.data.DesktopAccountStore
@@ -24,6 +25,7 @@ import com.wisp.desktop.data.DesktopPolicyState
 import com.wisp.desktop.data.DesktopPolicyStore
 import com.wisp.desktop.data.DesktopSyncStatus
 import kotlinx.coroutines.CancellationException
+import com.wisp.desktop.runtime.DesktopUpdateChecker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -76,7 +78,7 @@ private data class AuthReq(
     val deviceId: String,
     val deviceName: String,
     val platform: String = "windows",
-    val appVersion: String = "2.3.0",
+    val appVersion: String = DesktopUpdateChecker.CURRENT_VERSION,
 )
 
 @Serializable
@@ -378,10 +380,17 @@ class DesktopCloudService(
         }
     }
 
-    suspend fun syncNow(vaultPassphrase: String? = null): DesktopCloudResult<DesktopSyncOutcome> = syncMutex.withLock {
+    suspend fun syncNow(
+        vaultPassphrase: String? = null,
+        expected: DesktopAccountState = accountStore.current(),
+    ): DesktopCloudResult<DesktopSyncOutcome> = syncMutex.withLock {
         val state = accountStore.current()
+        if (state.sessionEpoch != expected.sessionEpoch) return@withLock DesktopCloudResult.Error("账号状态已变更")
+        if (vaultPassphrase != null && (state.session?.vaultEnabled != true || vaultPassphrase.isBlank())) {
+            return@withLock DesktopCloudResult.Error("请开启加密配置库并输入口令")
+        }
         try {
-            syncLocked(state, vaultPassphrase?.takeIf { it.isNotEmpty() })
+            syncLocked(state, vaultPassphrase)
         } finally {
             if (state.isSignedIn && accountStore.current().syncStatus == DesktopSyncStatus.SYNCING) {
                 withContext(NonCancellable) {
@@ -445,7 +454,14 @@ class DesktopCloudService(
                 } else {
                     VaultPayload(updatedAtMs = 0L, profiles = emptyList())
                 }
-                val localVault = vaultExportProvider() ?: VaultPayload(updatedAtMs = now, profiles = emptyList())
+                val localVault = try {
+                    vaultExportProvider() ?: VaultPayload()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    return@withContext fail("本地加密配置库读取失败")
+                }
+                if (!localVault.isSupported()) return@withContext fail("本地加密配置库格式不受支持")
                 val combined = VaultMergeEngine.merge(localVault, remoteVaultPayload)
                 val plainJson = WispJson.compact.encodeToString(VaultPayload.serializer(), combined)
                 encryptedVault = runCatching {
@@ -480,17 +496,28 @@ class DesktopCloudService(
                         merged = finalPayload,
                         policyStore = policyStore,
                         expected = expectedPolicy,
-                        commit = { accountStore.recordSyncComplete(nextRev, syncedAt, finalPayload, state) },
+                        commit = { accountStore.recordSyncComplete(nextRev, syncedAt, finalPayload, state, importPending = mergedVault != null) },
                     )
                     if (!ok) return@withContext fail("本地保存同步结果失败")
                     var importedProfiles = 0
-                    if (mergedVault != null) {
-                        importedProfiles = runCatching {
-                            vaultImportHandler(mergedVault.profiles.filterNot { it.deleted })
-                        }.getOrDefault(0)
-                    }
-                    if (mergedResult.remoteChangesApplied > 0 || importedProfiles > 0) {
-                        runCatching { onLocalPolicySynced() }
+                    val profiles = mergedVault?.profiles
+                    try {
+                        if (profiles != null) {
+                            importedProfiles = importVaultProfiles(profiles, accountStore.state, {
+                                it.sessionEpoch == state.sessionEpoch && it.session?.vaultEnabled == true
+                            }, vaultImportHandler)
+                            if (!accountStore.setSyncStatus(state, DesktopSyncStatus.SYNCED)) {
+                                return@withContext DesktopCloudResult.Error("账号状态已变更")
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        return@withContext fail("已同步规则，但加密配置库导入失败")
+                    } finally {
+                        if (mergedResult.remoteChangesApplied > 0 || importedProfiles > 0) {
+                            withContext(NonCancellable) { runCatching { onLocalPolicySynced() } }
+                        }
                     }
                     return@withContext DesktopCloudResult.Success(
                         DesktopSyncOutcome(
@@ -575,7 +602,7 @@ class DesktopCloudService(
             val req = Request.Builder()
                 .url(url)
                 .header("Accept", "application/json")
-                .header("User-Agent", "Wisp-Desktop/2.3.0")
+                .header("User-Agent", "Wisp-Desktop/${DesktopUpdateChecker.CURRENT_VERSION}")
                 .apply {
                     if (!token.isNullOrBlank()) header("Authorization", "Bearer $token")
                     when (method) {

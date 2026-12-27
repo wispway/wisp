@@ -316,17 +316,16 @@ fun main(args: Array<String>) {
             val intervalMs = hours.coerceIn(1, 168) * 3_600_000L
             while (true) {
                 kotlinx.coroutines.delay(intervalMs)
-                val urls = graph.profileStore.current().profiles.filter { !it.sourceUrl.isNullOrBlank() }
-                if (urls.isNotEmpty()) {
-                    graph.profileOperations.submit {
-                        var refreshed = false
-                        for (meta in urls) {
-                            val src = meta.sourceUrl ?: continue
+                graph.profileOperations.submitWhenIdle {
+                    var refreshed = false
+                    try {
+                        for (meta in graph.profileStore.current().profiles) {
+                            val src = meta.sourceUrl?.takeIf { it.isNotBlank() } ?: continue
                             val res = graph.profileStore.importFromUrl(src, meta.name, existingId = meta.id, activate = false)
                             if (res.isSuccess) refreshed = true
                         }
+                    } finally {
                         if (refreshed) graph.controller.reloadIfRunning()
-                        refreshed
                     }
                 }
             }
