@@ -754,7 +754,7 @@ internal fun ServiceDetailSheet(
             InsetDivider(16.dp)
             ToggleRow(
                 title = "同时匹配对应应用",
-                subtitle = "包含 ${def.androidPackages.size} 个官方客户端包名",
+                subtitle = "${def.androidPackages.size} 个应用",
                 checked = includeApps,
                 onChange = { includeApps = it },
             )
@@ -762,7 +762,6 @@ internal fun ServiceDetailSheet(
         InsetDivider(16.dp)
         ToggleRow(
             title = "钉选到首页",
-            subtitle = "在首页快捷切换此服务线路",
             checked = pinnedOnHome,
             onChange = { pinnedOnHome = it },
         )

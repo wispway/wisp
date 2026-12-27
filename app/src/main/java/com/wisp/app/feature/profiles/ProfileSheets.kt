@@ -781,21 +781,18 @@ private fun SubscriptionFetchProxySheet(
     SheetPanel {
         SheetRow(
             title = "自动优选",
-            subtitle = "已连接时优先走代理，失败自动回退直连",
             checked = currentMode == null || currentMode == com.wisp.app.data.WispHttp.FETCH_PROXY_AUTO,
             onClick = { onSelect(null) },
         )
         InsetDivider(16.dp)
         SheetRow(
             title = "仅经由代理",
-            subtitle = "强制通过当前运行中的代理节点拉取订阅",
             checked = currentMode == com.wisp.app.data.WispHttp.FETCH_PROXY_ONLY,
             onClick = { onSelect(com.wisp.app.data.WispHttp.FETCH_PROXY_ONLY) },
         )
         InsetDivider(16.dp)
         SheetRow(
             title = "仅直连",
-            subtitle = "不经过代理，始终直接请求订阅地址",
             checked = currentMode == com.wisp.app.data.WispHttp.FETCH_PROXY_DIRECT,
             onClick = { onSelect(com.wisp.app.data.WispHttp.FETCH_PROXY_DIRECT) },
         )
@@ -816,14 +813,14 @@ private fun SubscriptionUaModeSheet(
     SheetPanel {
         SheetRow(
             title = "完整订阅",
-            subtitle = "优先获取策略组、分流规则与完整订阅信息",
+            subtitle = "含策略组与分流规则",
             checked = !isRaw && customUa.isBlank(),
             onClick = { mode = null; customUa = "" },
         )
         InsetDivider(16.dp)
         SheetRow(
             title = "仅节点链接",
-            subtitle = "仅拉取基础节点列表",
+            subtitle = "仅基础节点",
             checked = isRaw && customUa.isBlank(),
             onClick = { mode = com.wisp.app.data.WispHttp.UA_MODE_RAW; customUa = "" },
         )
@@ -833,7 +830,7 @@ private fun SubscriptionUaModeSheet(
         value = customUa,
         onValueChange = { customUa = it },
         label = "自定义 User-Agent",
-        placeholder = "留空则使用上方预设格式",
+        placeholder = "留空使用上方预设",
         singleLine = true,
     )
     PrimaryButton(
@@ -866,7 +863,6 @@ private fun NodePreprocessSheet(
     SheetPanel {
         ToggleRow(
             title = "过滤套餐信息节点",
-            subtitle = "自动隐藏剩余流量、到期时间、官网等提示节点",
             checked = stripInfo,
             onChange = { stripInfo = it },
         )
@@ -877,7 +873,7 @@ private fun NodePreprocessSheet(
             value = rawKeywords,
             onValueChange = { rawKeywords = it },
             label = "排除关键词",
-            placeholder = "每行或逗号分隔，命中任一词即隐藏",
+            placeholder = "每行或逗号分隔",
             singleLine = false,
             minLines = 2,
             maxLines = 4,
@@ -886,7 +882,7 @@ private fun NodePreprocessSheet(
             value = rawRegex,
             onValueChange = { rawRegex = it },
             label = "排除正则",
-            placeholder = "例如：倍率|实验|0\\.1x",
+            placeholder = "倍率|实验|0\\.1x",
             singleLine = true,
         )
         if (regexInvalid) {
@@ -896,7 +892,7 @@ private fun NodePreprocessSheet(
             value = rawRename,
             onValueChange = { rawRename = it },
             label = "节点重命名",
-            placeholder = "每行一条：原文本 => 替换文本（留空右侧即删除前缀）",
+            placeholder = "原文本 => 替换文本",
             singleLine = false,
             minLines = 2,
             maxLines = 4,

@@ -408,7 +408,6 @@ internal fun ProxyChainEditorSheet(
 
     SheetHeader(
         title = if (existing != null) "编辑链式代理" else "新建链式代理",
-        subtitle = "本机 → 前置中转 → 最终落地",
         controller = controller,
     )
 
@@ -585,9 +584,6 @@ private fun ChainHopPickerContent(
     )
 
     if (tab == 1) {
-        if (!allowProfileGroup) {
-            SheetHint("落地选择策略组时最多编译前 ${ProxyChainResolver.MAX_EXIT_GROUP_MEMBERS} 个节点，避免出站膨胀", top = 0)
-        }
         SheetPanel {
             var count = 0
             customGroups.forEach { cg ->

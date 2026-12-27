@@ -351,14 +351,15 @@ internal fun WispLanShareCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        if (settings.allowLan) "HTTP / SOCKS5 混合端口 · $port" else "开启后允许同局域网设备接入",
-                        style = WispType.caption.copy(fontSize = 11.5.sp),
-                        color = c.mid,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (primaryIp != null) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "HTTP / SOCKS5",
+                            style = WispType.caption.copy(fontSize = 11.5.sp),
+                            color = c.mid,
+                            maxLines = 1,
+                        )
+                    }
                 }
                 if (primaryIp != null) {
                     RowAction(
@@ -394,22 +395,18 @@ private fun LanShareQrSheet(
     controller: SheetController,
 ) {
     val c = LocalWispColors.current
-    val context = LocalContext.current
     val proxyUri = "http://$ip:$port"
     var bitmap by remember(proxyUri) { mutableStateOf<Bitmap?>(null) }
-    var copied by remember { mutableStateOf(false) }
 
     LaunchedEffect(proxyUri) {
         bitmap = withContext(Dispatchers.Default) { generateQrBitmap(proxyUri, 640) }
     }
-    LaunchedEffect(copied) {
-        if (copied) {
-            delay(1_400)
-            copied = false
-        }
-    }
 
-    SheetHeader(title = "局域网代理二维码", subtitle = "$ip:$port", controller = controller)
+    SheetHeader(
+        title = "局域网共享",
+        subtitle = "开启后允许同局域网设备接入",
+        controller = controller,
+    )
     SheetPanel {
         Box(
             modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
@@ -437,19 +434,10 @@ private fun LanShareQrSheet(
             }
         }
         InsetDivider(16.dp)
-        SheetRow(title = "HTTP / SOCKS5 地址", value = ip)
+        SheetRow(title = "地址", value = ip)
         InsetDivider(16.dp)
         SheetRow(title = "端口", value = port.toString())
     }
-    LaterButton(
-        text = if (copied) "已复制地址" else "复制 $proxyUri",
-        onClick = {
-            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            if (runCatching { cm?.setPrimaryClip(ClipData.newPlainText("lan-proxy-uri", proxyUri)) }.isSuccess) {
-                copied = true
-            }
-        },
-    )
 }
 
 /**

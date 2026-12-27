@@ -48,7 +48,6 @@ fun GroupStrategySheet(
     val state by graph.controller.state.collectAsStateWithLifecycle()
     SheetHeader(
         title = group.name,
-        subtitle = "优先级或优选模式下，手选节点将切回手动模式",
         controller = controller,
     )
 

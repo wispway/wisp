@@ -398,7 +398,6 @@ private fun NetworkRuntimeScreen(
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
             ToggleRow(
                 title = "节点异常自动切换",
-                subtitle = "当前节点无响应时自动切换到可用节点",
                 checked = settings.autoFailover,
                 onChange = { on ->
                     scope.launch { graph.settingsStore.setAutoFailover(on) }

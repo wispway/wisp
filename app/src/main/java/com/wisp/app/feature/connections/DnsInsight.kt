@@ -195,8 +195,6 @@ internal fun LazyListScope.inlineDnsInsightItems(
     kindFilter: DnsRouteKind?,
     onSelectKind: (DnsRouteKind?) -> Unit,
     live: Boolean,
-    debugDnsEnabled: Boolean,
-    onToggleDebugDns: () -> Unit,
     onInspectDomain: (String) -> Unit,
 ) {
     val fakeCount = records.count { it.kind == DnsRouteKind.FAKE_IP }
@@ -215,7 +213,6 @@ internal fun LazyListScope.inlineDnsInsightItems(
     }
 
     item(key = "dns-controls") {
-        val c = LocalWispColors.current
         Column(Modifier.fillMaxWidth()) {
             WispSearchField(
                 value = query,
@@ -237,23 +234,6 @@ internal fun LazyListScope.inlineDnsInsightItems(
                 ChoiceChip("远程 $remoteCount", selected = kindFilter == DnsRouteKind.REMOTE, onClick = { onSelectKind(DnsRouteKind.REMOTE) })
                 if (blockCount > 0 || kindFilter == DnsRouteKind.BLOCKED) {
                     ChoiceChip("拦截 $blockCount", selected = kindFilter == DnsRouteKind.BLOCKED, onClick = { onSelectKind(DnsRouteKind.BLOCKED) })
-                }
-            }
-            if (live) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        if (debugDnsEnabled) "详细 DNS 内核日志已开启" else "当前展示连接观测与已记录解析",
-                        style = WispType.caption,
-                        color = c.mid,
-                        modifier = Modifier.weight(1f),
-                    )
-                    RowAction(
-                        text = if (debugDnsEnabled) "恢复精简" else "记录完整 DNS",
-                        onClick = onToggleDebugDns,
-                    )
                 }
             }
         }

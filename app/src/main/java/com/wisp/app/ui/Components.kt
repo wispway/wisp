@@ -801,20 +801,31 @@ fun WispTextField(
     val shape = RoundedCornerShape(12.dp)
     Column(modifier = modifier.fillMaxWidth()) {
         if (!label.isNullOrBlank()) {
-            Text(label, style = WispType.caption, color = if (focused) c.accent else c.mid, modifier = Modifier.padding(start = 2.dp, bottom = 5.dp))
+            Text(
+                label,
+                style = WispType.caption.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                color = if (focused) c.accent else c.mid,
+                modifier = Modifier.padding(start = 2.dp, bottom = 5.dp),
+            )
         }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = if (singleLine) 44.dp else 80.dp)
+                .heightIn(min = if (singleLine) 42.dp else 64.dp)
                 .clip(shape)
                 .background(c.fieldBg)
                 .then(if (focused) Modifier.border(1.dp, c.accent.copy(alpha = 0.7f), shape) else Modifier)
-                .padding(horizontal = 13.dp, vertical = if (singleLine) 11.dp else 10.dp),
+                .padding(horizontal = 13.dp, vertical = 10.dp),
             contentAlignment = if (singleLine) Alignment.CenterStart else Alignment.TopStart,
         ) {
             if (value.isEmpty()) {
-                Text(placeholder, style = WispType.label, color = c.quiet, maxLines = if (singleLine) 1 else 3, overflow = TextOverflow.Ellipsis)
+                Text(
+                    placeholder,
+                    style = WispType.label.copy(fontSize = 13.5.sp, lineHeight = 19.sp),
+                    color = c.quiet,
+                    maxLines = if (singleLine) 1 else 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             BasicTextField(
                 value = value,
@@ -824,7 +835,7 @@ fun WispTextField(
                 maxLines = maxLines,
                 interactionSource = interaction,
                 visualTransformation = visualTransformation,
-                textStyle = WispType.body.copy(color = c.ink),
+                textStyle = WispType.value.copy(fontSize = 14.sp, lineHeight = 20.sp, color = c.ink),
                 cursorBrush = SolidColor(c.accent),
                 modifier = Modifier.fillMaxWidth(),
             )

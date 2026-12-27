@@ -2,6 +2,7 @@ package com.wisp.app.ui
 
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,7 +48,13 @@ fun RoutingSheet(graph: AppGraph, profileId: String, controller: SheetController
             InsetDivider(16.dp)
             WispRow(
                 title = "分流方案",
-                value = Scheme.label(current) + if (auto) " · 自动" else "",
+                value = Scheme.label(current),
+                trailing = if (auto) {
+                    {
+                        Spacer(Modifier.width(6.dp))
+                        StatusPill(text = "自动", tone = StatusTone.ACCENT)
+                    }
+                } else null,
                 onClick = {
                     controller.replace(SheetSpec("home-scheme") { ctl ->
                         SchemeSheet(current, reload = live, onSelect = { chosen ->
@@ -61,9 +68,8 @@ fun RoutingSheet(graph: AppGraph, profileId: String, controller: SheetController
         if (live && state.activeSceneName != null) {
             InsetDivider(16.dp)
             SheetRow(
-                title = "网络场景 · ${state.activeSceneName}",
-                subtitle = if (state.activeSceneOverridden) "已手动临时覆盖，离开该网络后自动恢复" else "当前按场景自动运行",
-                value = if (state.activeSceneOverridden) "立即恢复" else "生效中",
+                title = state.activeSceneName!!,
+                value = if (state.activeSceneOverridden) "恢复场景" else "自动生效",
                 valueColor = if (state.activeSceneOverridden) c.accent else c.success,
                 onClick = if (state.activeSceneOverridden) ({
                     controller.close()
@@ -91,7 +97,6 @@ fun RoutingSheet(graph: AppGraph, profileId: String, controller: SheetController
             }
             WispRow(
                 title = "暂停代理",
-                value = if (pauseExpanded) null else "定时自动恢复",
                 leading = { RowIconBadge(WispIcons.Pause, tint = c.warn, containerColor = c.warnBg) },
                 chevron = !pauseExpanded,
                 onClick = { pauseExpanded = !pauseExpanded },
@@ -101,7 +106,6 @@ fun RoutingSheet(graph: AppGraph, profileId: String, controller: SheetController
                     InsetDivider(56.dp)
                     SheetRow(
                         title = "暂停 $label",
-                        subtitle = "$label 后自动恢复连接",
                         onClick = {
                             controller.close()
                             graph.controller.pauseConnection(durationMs)
@@ -119,13 +123,12 @@ fun SchemeSheet(current: String, reload: Boolean, onSelect: (String) -> Unit, co
     SheetHeader(
         title = "分流方案",
         controller = controller,
-        subtitle = if (reload) "切换会重新加载连接" else null,
     )
     SheetPanel {
         val entries = listOf(
-            Scheme.SMART to "局域网与国内直连，其余代理",
+            Scheme.SMART to "国内直连，其余代理",
             Scheme.ORIGINAL to "沿用配置自带规则",
-            Scheme.PROXY_ONLY to "仅指定流量走代理，其余直连",
+            Scheme.PROXY_ONLY to "仅指定流量走代理",
         )
         entries.forEachIndexed { i, (value, desc) ->
             if (i > 0) InsetDivider(16.dp)

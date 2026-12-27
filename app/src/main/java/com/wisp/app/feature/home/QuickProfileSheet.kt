@@ -129,7 +129,6 @@ fun QuickPauseSheet(
 ) {
     SheetHeader(
         title = "临时暂停",
-        subtitle = "暂停期间流量直连，到期后自动恢复代理",
         controller = controller,
     )
     SheetPanel {
