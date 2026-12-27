@@ -3,6 +3,13 @@
 *.local.json
 *.local.yaml
 
+# Cloud server secrets & local binaries
+server/.env
+server/.env.*
+!server/.env.example
+server/wisp-server
+server/wisp-server.exe
+
 # Android / Gradle
 .gradle/
 .kotlin/

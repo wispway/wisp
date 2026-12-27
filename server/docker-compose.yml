@@ -1,0 +1,54 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: wisp-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-wisp}
+      POSTGRES_USER: ${POSTGRES_USER:-wisp}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+    volumes:
+      - wisp_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-wisp} -d ${POSTGRES_DB:-wisp}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - wisp-internal
+
+  wisp-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: wisp-server
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      WISP_LISTEN_ADDR: ":8080"
+      WISP_DATABASE_URL: "postgres://${POSTGRES_USER:-wisp}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-wisp}?sslmode=disable"
+      WISP_JWT_SECRET: ${WISP_JWT_SECRET:?WISP_JWT_SECRET must be set (>= 32 chars)}
+      WISP_ACCESS_TTL: ${WISP_ACCESS_TTL:-15m}
+      WISP_REFRESH_TTL: ${WISP_REFRESH_TTL:-720h}
+      WISP_REQUIRE_INVITE: ${WISP_REQUIRE_INVITE:-true}
+      WISP_MAX_SNAPSHOTS: ${WISP_MAX_SNAPSHOTS:-20}
+      WISP_MAX_SYNC_BODY_BYTES: ${WISP_MAX_SYNC_BODY_BYTES:-16777216}
+      WISP_TRUST_PROXY: ${WISP_TRUST_PROXY:-true}
+      WISP_CORS_ORIGINS: ${WISP_CORS_ORIGINS:-}
+      WISP_BOOTSTRAP_ADMIN_EMAIL: ${WISP_BOOTSTRAP_ADMIN_EMAIL:-}
+      WISP_BOOTSTRAP_ADMIN_PASSWORD: ${WISP_BOOTSTRAP_ADMIN_PASSWORD:-}
+      WISP_BOOTSTRAP_ADMIN_USERNAME: ${WISP_BOOTSTRAP_ADMIN_USERNAME:-admin}
+      WISP_LOG_LEVEL: ${WISP_LOG_LEVEL:-info}
+    ports:
+      - "${WISP_BIND_ADDR:-127.0.0.1}:${WISP_PORT:-8080}:8080"
+    networks:
+      - wisp-internal
+
+volumes:
+  wisp_pgdata:
+
+networks:
+  wisp-internal:
+    driver: bridge
