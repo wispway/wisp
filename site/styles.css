@@ -920,7 +920,7 @@ html[data-theme="dark"] .icon-btn .moon-icon { display: none; }
 /* Footer */
 .footer {
   border-top: 1px solid var(--border);
-  padding: 28px 0 36px;
+  padding: 28px 0 88px;
 }
 .footer-inner {
   display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 14px;
