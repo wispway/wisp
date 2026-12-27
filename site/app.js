@@ -1,7 +1,7 @@
 (() => {
   const I18N = {
     zh: {
-      "lang.auto": "自动",
+      "lang.system": "跟随系统",
       "os.file": "文件",
       "os.edit": "编辑",
       "os.view": "视图",
@@ -79,7 +79,7 @@
       "footer.issues": "反馈问题",
     },
     en: {
-      "lang.auto": "Auto",
+      "lang.system": "Follow System",
       "os.file": "File",
       "os.edit": "Edit",
       "os.view": "View",
