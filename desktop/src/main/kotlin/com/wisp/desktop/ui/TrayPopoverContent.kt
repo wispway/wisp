@@ -58,6 +58,7 @@ import com.wisp.desktop.runtime.DesktopAppGraph
 import com.wisp.desktop.ui.components.SlidingSegmentedControl
 import com.wisp.desktop.ui.components.TextActionLink
 import com.wisp.desktop.ui.components.WispBloomSealButton
+import com.wisp.desktop.ui.components.WispBrandMark
 import com.wisp.desktop.ui.components.WispDesktopSwitch
 import com.wisp.desktop.ui.theme.DesktopFormat
 import com.wisp.desktop.ui.theme.LocalDesktopColors
@@ -122,8 +123,6 @@ fun WispTrayPanelContent(
 ) {
     val c = LocalDesktopColors.current
     var tab by remember { mutableIntStateOf(0) } // 0=控制, 1=节点
-    val shape = RoundedCornerShape(16.dp)
-    val outerRim = if (c.dark) Color(0x28FFFFFF) else Color(0x1E0F172A)
 
     val activeProfile = profileState.activeProfile
     val activeGroup = activeProfile?.config?.groups?.firstOrNull { it.id == activeProfile.config.defaultProxy }
@@ -142,9 +141,7 @@ fun WispTrayPanelContent(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .clip(shape)
-            .background(c.canvas)
-            .border(1.dp, outerRim, shape),
+            .background(c.canvas),
     ) {
         // Header
         Row(
@@ -158,17 +155,7 @@ fun WispTrayPanelContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(9.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(22.dp)
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(
-                            Brush.linearGradient(listOf(Color(0xFF4EA8FF), Color(0xFF0066FF), Color(0xFF0046B8))),
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("W", style = WispDesktopType.small.copy(fontWeight = FontWeight.ExtraBold), color = Color.White)
-                }
+                WispBrandMark(size = 22.dp)
                 Text("Wisp", style = WispDesktopType.topbar, color = c.ink)
                 Box(
                     Modifier.size(6.dp).clip(CircleShape)
@@ -452,15 +439,11 @@ fun WispTrayMenuContent(
     onQuit: () -> Unit,
 ) {
     val c = LocalDesktopColors.current
-    val shape = RoundedCornerShape(14.dp)
-    val outerRim = if (c.dark) Color(0x28FFFFFF) else Color(0x1E0F172A)
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .clip(shape)
             .background(c.canvas)
-            .border(1.dp, outerRim, shape)
             .padding(6.dp)
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(2.dp),

@@ -292,7 +292,7 @@ fun ProfilesDialog(
         }
 
         SlidingSegmentedControl(
-            items = listOf(0 to "订阅链接", 1 to "批量订阅", 2 to "粘贴内容"),
+            items = listOf(0 to "订阅链接", 1 to "批量导入", 2 to "手动导入"),
             selected = tab,
             onSelect = { draft = draft.copy(tab = it) },
             fillWidth = true,

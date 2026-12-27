@@ -185,27 +185,51 @@ fun OverviewScreen(
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
                     ) {
                         if (nodeRegion.isNotBlank()) {
-                            Text(nodeRegion, style = WispDesktopType.monoStrong, color = c.ink)
-                            Text("·", style = WispDesktopType.caption, color = c.quiet)
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(c.glassTileBg)
+                                    .border(
+                                        width = 0.8.dp,
+                                        brush = Brush.verticalGradient(listOf(c.glassSpecularTop, c.glassSpecularBot)),
+                                        shape = RoundedCornerShape(6.dp),
+                                    )
+                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                            ) {
+                                Text(nodeRegion, style = WispDesktopType.monoStrong, color = c.ink)
+                            }
                         }
                         if (activeDelay != null) {
-                            Text("${activeDelay} ms", style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold), color = c.success)
-                            Text("·", style = WispDesktopType.caption, color = c.quiet)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Box(Modifier.size(5.5.dp).clip(CircleShape).background(c.success))
+                                Text("${activeDelay} ms", style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold), color = c.success)
+                            }
                         }
-                        val egressLabel = listOfNotNull(
-                            runtime.egress.org.takeIf { it.isNotBlank() },
-                            runtime.egress.ip.takeIf { it.isNotBlank() },
-                        ).joinToString(" · ")
-                        if (egressLabel.isNotBlank()) {
-                            Text(egressLabel, style = WispDesktopType.caption, color = c.mid, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val isp = runtime.egress.org.takeIf { it.isNotBlank() }
+                        val ip = runtime.egress.ip.takeIf { it.isNotBlank() }
+                        if (isp != null || ip != null) {
+                            if (isp != null) {
+                                Text(isp, style = WispDesktopType.caption.copy(fontWeight = FontWeight.Medium), color = c.ink.copy(alpha = 0.85f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (ip != null) {
+                                Text(ip, style = WispDesktopType.mono, color = c.mid, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         } else if (activeNode != null) {
                             Text(
-                                "${activeNode.type.uppercase()} · ${activeProfile?.meta?.name.orEmpty()} · ${activeProfile?.meta?.nodeCount ?: 0} 个节点",
-                                style = WispDesktopType.caption,
+                                activeNode.type.uppercase(),
+                                style = WispDesktopType.mono,
                                 color = c.mid,
+                            )
+                            Text(
+                                "${activeProfile?.meta?.name.orEmpty()} · ${activeProfile?.meta?.nodeCount ?: 0} 节点",
+                                style = WispDesktopType.caption,
+                                color = c.quiet,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -218,19 +242,29 @@ fun OverviewScreen(
 
             Spacer(Modifier.width(18.dp))
 
-            // Right side: Connected -> Live sparkline & rates; Idle -> Balanced port & takeover readout (zero empty void)
+            // Right side: Cohesive Liquid-Glass Telemetry Capsule (Running) or Balanced 3-Row Vertical Summary (Idle)
+            val rightCapsuleShape = RoundedCornerShape(14.dp)
             if (runtime.isRunning) {
                 Row(
+                    modifier = Modifier
+                        .clip(rightCapsuleShape)
+                        .background(c.glassTileBg)
+                        .border(
+                            width = 0.85.dp,
+                            brush = Brush.verticalGradient(listOf(c.glassSpecularTop, c.glassSpecularBot)),
+                            shape = rightCapsuleShape,
+                        )
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(22.dp),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
                     TrafficSparkline(
                         samples = runtime.trafficHistory,
-                        modifier = Modifier.width(236.dp).height(76.dp),
+                        modifier = Modifier.width(204.dp).height(62.dp),
                     )
                     Column(
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.width(136.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.width(126.dp),
                     ) {
                         val (downV, downU) = DesktopFormat.rateParts(runtime.downBps)
                         val (upV, upU) = DesktopFormat.rateParts(runtime.upBps)
@@ -239,24 +273,33 @@ fun OverviewScreen(
                     }
                 }
             } else {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(26.dp),
+                val takeover = when {
+                    settings.tunEnabled && settings.systemProxy -> "TUN + 系统代理"
+                    settings.tunEnabled -> "TUN 网卡"
+                    settings.systemProxy -> "系统代理"
+                    else -> "仅本地端口"
+                }
+                val modeName = when (settings.mode) {
+                    ProxyMode.RULE -> "智能分流"
+                    ProxyMode.GLOBAL -> "全局代理"
+                    ProxyMode.DIRECT -> "直连模式"
+                }
+                Column(
+                    modifier = Modifier
+                        .width(224.dp)
+                        .clip(rightCapsuleShape)
+                        .background(c.glassTileBg)
+                        .border(
+                            width = 0.85.dp,
+                            brush = Brush.verticalGradient(listOf(c.glassSpecularTop, c.glassSpecularBot)),
+                            shape = rightCapsuleShape,
+                        )
+                        .padding(horizontal = 15.dp, vertical = 11.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("本地端口", style = WispDesktopType.small, color = c.quiet)
-                        Text("127.0.0.1:${settings.mixedPort}", style = WispDesktopType.monoStrong, color = c.ink)
-                    }
-                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("接管方式", style = WispDesktopType.small, color = c.quiet)
-                        val takeover = when {
-                            settings.tunEnabled && settings.systemProxy -> "TUN + 系统代理"
-                            settings.tunEnabled -> "TUN 网卡"
-                            settings.systemProxy -> "系统代理"
-                            else -> "仅本地端口"
-                        }
-                        Text(takeover, style = WispDesktopType.bodyStrong, color = c.ink)
-                    }
+                    HeroIdleRow("本地端口", "127.0.0.1:${settings.mixedPort}", mono = true)
+                    HeroIdleRow("接管方式", takeover)
+                    HeroIdleRow("分流模式", modeName)
                 }
             }
         }
@@ -509,7 +552,7 @@ fun OverviewScreen(
                                 modifier = Modifier.weight(1.5f),
                             )
                             Text(
-                                text = conn.rule.ifBlank { "默认" },
+                                text = DesktopFormat.formatRuleLabel(conn.rule, conn.rulePayload),
                                 style = WispDesktopType.caption,
                                 color = c.quiet,
                                 maxLines = 1,
@@ -524,7 +567,7 @@ fun OverviewScreen(
                             val outLabel = when {
                                 conn.isReject -> "拦截"
                                 conn.isDirect -> "直连"
-                                else -> conn.outbound
+                                else -> conn.displayOutbound
                             }
                             Text(
                                 text = outLabel,
@@ -546,6 +589,19 @@ fun OverviewScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HeroIdleRow(label: String, value: String, mono: Boolean = false) {
+    val c = LocalDesktopColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = WispDesktopType.small, color = c.quiet)
+        Text(value, style = if (mono) WispDesktopType.monoStrong else WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold), color = c.ink)
     }
 }
 

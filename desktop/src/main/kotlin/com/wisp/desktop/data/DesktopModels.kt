@@ -124,8 +124,10 @@ data class LiveConnection(
     val uploadBytes: Long,
     val startEpochMs: Long,
     val destinationIp: String = "",
+    val displayChains: List<String> = chains,
 ) {
     val outbound: String get() = chains.firstOrNull().orEmpty().ifBlank { "direct" }
+    val displayOutbound: String get() = displayChains.firstOrNull().orEmpty().ifBlank { outbound }
     val isDirect: Boolean get() = outbound.equals("direct", ignoreCase = true)
     val isReject: Boolean get() = outbound.equals("reject", ignoreCase = true) || outbound.equals("block", ignoreCase = true)
 }

@@ -1,5 +1,8 @@
 package com.wisp.desktop.ui.theme
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -7,6 +10,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
@@ -18,10 +22,10 @@ import java.io.File
 import java.util.Locale
 
 /**
- * Wisp Desktop Visual Contract v4:
- * - Undecorated rounded window shell over soft cool-mist backdrop + inset floating rounded canvas.
- * - Zero hairline gridlines: strictly <= 1 layer soft tonal surfaces with generous spacing.
- * - Native Windows modern UI typography (Microsoft YaHei / Cascadia Mono) with safe fallback.
+ * Wisp Desktop Visual Contract v5 — Liquid Glass & Smooth Theme Transitions:
+ * - Animated 280ms Light <-> Dark color crossfade across all surface/ink/glass tokens.
+ * - Specular top-edge glass bevels, translucent hover lens, and native Windows 11 DWM rounded shell.
+ * - Windows modern UI typography (Microsoft YaHei / Cascadia Mono) with safe fallback.
  */
 @Immutable
 data class WispDesktopColors(
@@ -33,6 +37,10 @@ data class WispDesktopColors(
     val surface: Color,
     val surfaceHover: Color,
     val surfaceBorder: Color,
+    val glassSpecularTop: Color,
+    val glassSpecularBot: Color,
+    val glassLens: Color,
+    val glassTileBg: Color,
     val heroRunningStart: Color,
     val heroRunningMid: Color,
     val heroRunningEnd: Color,
@@ -70,33 +78,37 @@ val LightDesktopColors = WispDesktopColors(
     shell = Color(0xFFECEFF5),
     shellBorder = Color(0xCCFFFFFF),
     canvas = Color(0xFFFFFFFF),
-    canvasBorder = Color(0x0E0F172A),
+    canvasBorder = Color(0x100F172A),
     surface = Color(0xFFF5F7FB),
-    surfaceHover = Color(0xFFEDF1F8),
-    surfaceBorder = Color(0x0A0F172A),
-    heroRunningStart = Color(0xFFF3F8FF),
-    heroRunningMid = Color(0xFFF7FAFF),
-    heroRunningEnd = Color(0xFFF4F9F7),
+    surfaceHover = Color(0xFFEDF2F9),
+    surfaceBorder = Color(0x0D0F172A),
+    glassSpecularTop = Color(0xC8FFFFFF),
+    glassSpecularBot = Color(0x0D0F172A),
+    glassLens = Color(0x99FFFFFF),
+    glassTileBg = Color(0xB8FFFFFF),
+    heroRunningStart = Color(0xFFF1F7FF),
+    heroRunningMid = Color(0xFFF6FAFF),
+    heroRunningEnd = Color(0xFFF2FAF6),
     heroIdleStart = Color(0xFFF6F8FC),
-    heroIdleEnd = Color(0xFFF3F6FB),
-    heroBorder = Color(0x170066FF),
+    heroIdleEnd = Color(0xFFF1F5FB),
+    heroBorder = Color(0x200066FF),
     segTrack = Color(0xFFE7ECF4),
     segThumb = Color(0xFFFFFFFF),
-    navActive = Color(0xFFFFFFFF),
-    accountBg = Color(0xFFFFFFFF),
-    profilePickBg = Color(0x0A0F172A),
+    navActive = Color(0xF5FFFFFF),
+    accountBg = Color(0xF7FFFFFF),
+    profilePickBg = Color(0x88FFFFFF),
     nodeBg = Color(0xFFF6F8FC),
-    nodeSelStart = Color(0xFFEFF6FF),
+    nodeSelStart = Color(0xFFEDF5FF),
     nodeSelEnd = Color(0xFFF6FAFF),
-    nodeSelRing = Color(0x8C0066FF),
-    rowHover = Color(0x090F172A),
-    rowActive = Color(0x120066FF),
+    nodeSelRing = Color(0x940066FF),
+    rowHover = Color(0x0A0F172A),
+    rowActive = Color(0x130066FF),
     ink = Color(0xFF111827),
     mid = Color(0xFF5A6578),
     quiet = Color(0xFF8D97A8),
     accent = Color(0xFF0066FF),
-    accentTop = Color(0xFF2882FF),
-    accentBot = Color(0xFF0060F0),
+    accentTop = Color(0xFF2B84FF),
+    accentBot = Color(0xFF005EEB),
     accentSoft = Color(0x1A0066FF),
     success = Color(0xFF16A34A),
     successSoft = Color(0x1E16A34A),
@@ -109,35 +121,39 @@ val LightDesktopColors = WispDesktopColors(
 val DarkDesktopColors = WispDesktopColors(
     dark = true,
     shell = Color(0xFF0D1017),
-    shellBorder = Color(0x16FFFFFF),
+    shellBorder = Color(0x18FFFFFF),
     canvas = Color(0xFF131823),
-    canvasBorder = Color(0x12FFFFFF),
+    canvasBorder = Color(0x14FFFFFF),
     surface = Color(0xFF1A202E),
-    surfaceHover = Color(0xFF222A3C),
-    surfaceBorder = Color(0x0CFFFFFF),
-    heroRunningStart = Color(0xFF162238),
-    heroRunningMid = Color(0xFF171E2E),
-    heroRunningEnd = Color(0xFF152324),
+    surfaceHover = Color(0xFF232C3F),
+    surfaceBorder = Color(0x10FFFFFF),
+    glassSpecularTop = Color(0x24FFFFFF),
+    glassSpecularBot = Color(0x06FFFFFF),
+    glassLens = Color(0x14FFFFFF),
+    glassTileBg = Color(0x12FFFFFF),
+    heroRunningStart = Color(0xFF16233A),
+    heroRunningMid = Color(0xFF171F30),
+    heroRunningEnd = Color(0xFF142426),
     heroIdleStart = Color(0xFF1A202E),
-    heroIdleEnd = Color(0xFF171C28),
-    heroBorder = Color(0x2A3892FF),
+    heroIdleEnd = Color(0xFF161C28),
+    heroBorder = Color(0x323892FF),
     segTrack = Color(0xFF10141E),
-    segThumb = Color(0xFF252E42),
-    navActive = Color(0xFF1C2333),
-    accountBg = Color(0xFF171C28),
-    profilePickBg = Color(0x0BFFFFFF),
+    segThumb = Color(0xFF263044),
+    navActive = Color(0xFF1E2638),
+    accountBg = Color(0xFF181E2C),
+    profilePickBg = Color(0x10FFFFFF),
     nodeBg = Color(0xFF1A202E),
-    nodeSelStart = Color(0xFF172742),
-    nodeSelEnd = Color(0xFF192234),
-    nodeSelRing = Color(0x9E3892FF),
-    rowHover = Color(0x0BFFFFFF),
-    rowActive = Color(0x203892FF),
+    nodeSelStart = Color(0xFF172844),
+    nodeSelEnd = Color(0xFF192336),
+    nodeSelRing = Color(0xA63892FF),
+    rowHover = Color(0x0DFFFFFF),
+    rowActive = Color(0x223892FF),
     ink = Color(0xFFF3F6FB),
     mid = Color(0xFF94A0B8),
     quiet = Color(0xFF647088),
     accent = Color(0xFF3892FF),
-    accentTop = Color(0xFF4B9EFF),
-    accentBot = Color(0xFF247DF2),
+    accentTop = Color(0xFF4FA2FF),
+    accentBot = Color(0xFF227AF0),
     accentSoft = Color(0x2E3892FF),
     success = Color(0xFF34D399),
     successSoft = Color(0x2834D399),
@@ -205,7 +221,7 @@ object WispDesktopType {
     private val base get() = TextStyle(fontFamily = WispDesktopFonts.ui, color = Color.Unspecified)
     val hero get() = base.copy(fontSize = 25.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.55).sp, lineHeight = 31.sp)
     val metric get() = base.copy(fontSize = 26.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.6).sp, fontFeatureSettings = "tnum")
-    val rate get() = base.copy(fontSize = 20.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.45).sp, fontFeatureSettings = "tnum")
+    val rate get() = base.copy(fontSize = 18.5.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp, fontFeatureSettings = "tnum")
     val heading get() = base.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp)
     val topbar get() = base.copy(fontSize = 15.5.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.25).sp)
     val body get() = base.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Normal, lineHeight = 19.sp)
@@ -219,12 +235,63 @@ object WispDesktopType {
 }
 
 @Composable
+private fun animColor(target: Color): Color {
+    val v by animateColorAsState(target, tween(280, easing = FastOutSlowInEasing))
+    return v
+}
+
+@Composable
 fun WispDesktopTheme(
     darkOverride: Boolean? = null,
     content: @Composable () -> Unit,
 ) {
     val isDark = darkOverride ?: isSystemInDarkTheme()
-    val colors = if (isDark) DarkDesktopColors else LightDesktopColors
+    val t = if (isDark) DarkDesktopColors else LightDesktopColors
+    val colors = WispDesktopColors(
+        dark = isDark,
+        shell = animColor(t.shell),
+        shellBorder = animColor(t.shellBorder),
+        canvas = animColor(t.canvas),
+        canvasBorder = animColor(t.canvasBorder),
+        surface = animColor(t.surface),
+        surfaceHover = animColor(t.surfaceHover),
+        surfaceBorder = animColor(t.surfaceBorder),
+        glassSpecularTop = animColor(t.glassSpecularTop),
+        glassSpecularBot = animColor(t.glassSpecularBot),
+        glassLens = animColor(t.glassLens),
+        glassTileBg = animColor(t.glassTileBg),
+        heroRunningStart = animColor(t.heroRunningStart),
+        heroRunningMid = animColor(t.heroRunningMid),
+        heroRunningEnd = animColor(t.heroRunningEnd),
+        heroIdleStart = animColor(t.heroIdleStart),
+        heroIdleEnd = animColor(t.heroIdleEnd),
+        heroBorder = animColor(t.heroBorder),
+        segTrack = animColor(t.segTrack),
+        segThumb = animColor(t.segThumb),
+        navActive = animColor(t.navActive),
+        accountBg = animColor(t.accountBg),
+        profilePickBg = animColor(t.profilePickBg),
+        nodeBg = animColor(t.nodeBg),
+        nodeSelStart = animColor(t.nodeSelStart),
+        nodeSelEnd = animColor(t.nodeSelEnd),
+        nodeSelRing = animColor(t.nodeSelRing),
+        rowHover = animColor(t.rowHover),
+        rowActive = animColor(t.rowActive),
+        ink = animColor(t.ink),
+        mid = animColor(t.mid),
+        quiet = animColor(t.quiet),
+        accent = animColor(t.accent),
+        accentTop = animColor(t.accentTop),
+        accentBot = animColor(t.accentBot),
+        accentSoft = animColor(t.accentSoft),
+        success = animColor(t.success),
+        successSoft = animColor(t.successSoft),
+        amber = animColor(t.amber),
+        red = animColor(t.red),
+        track = animColor(t.track),
+        modalScrim = animColor(t.modalScrim),
+    )
+
     val m3Scheme = if (isDark) {
         darkColorScheme(
             primary = colors.accent,
@@ -287,6 +354,55 @@ object DesktopFormat {
         return String.format(Locale.US, "%02d:%02d", m, s)
     }
 
+    /** Translates internal sing-box / compiled tags (`n_...`, `g_default`, `direct`, `reject`) into clean labels. */
+    fun resolveOutboundTag(
+        tag: String,
+        nodeNames: Map<String, String>,
+        groupNames: Map<String, String>,
+    ): String {
+        val clean = tag.trim()
+        if (clean.isEmpty()) return "直连"
+        return when {
+            clean.equals("direct", ignoreCase = true) -> "直连"
+            clean.equals("reject", ignoreCase = true) || clean.equals("block", ignoreCase = true) -> "拦截"
+            clean in nodeNames -> {
+                val raw = nodeNames.getValue(clean)
+                cleanNodeName(raw, regionCode(raw))
+            }
+            clean in groupNames -> groupNames.getValue(clean)
+            clean == "g_default" -> "节点选择"
+            clean == "g_auto" -> "自动选择"
+            else -> clean
+        }
+    }
+
+    /** Formats raw sing-box rule identifiers (`final`, `domain_suffix`, `rule_set`, etc.) into readable Chinese labels. */
+    fun formatRuleLabel(rawRule: String, payload: String = ""): String {
+        val r = rawRule.trim().lowercase(Locale.US)
+        return when {
+            r.isEmpty() || r == "final" || r == "default" || r == "match" -> "默认路由"
+            r == "rule_set" || r == "ruleset" -> {
+                val p = payload.lowercase(Locale.US)
+                when {
+                    "ad" in p || "reject" in p -> "广告拦截"
+                    "cn" in p || "direct" in p || "private" in p -> "国内直连"
+                    "ai" in p || "openai" in p || "claude" in p -> "AI 服务"
+                    "media" in p || "youtube" in p || "netflix" in p -> "流媒体"
+                    else -> "规则集"
+                }
+            }
+            r == "domain" || r == "domain_suffix" -> "域名规则"
+            r == "domain_keyword" -> "关键词"
+            r == "ip_cidr" || r == "source_ip_cidr" -> "IP 规则"
+            r == "process_name" || r == "process_path" -> "应用分流"
+            r == "geosite" -> "分流服务"
+            r == "geoip" -> "地区路由"
+            r == "protocol" -> "协议规则"
+            r == "port" -> "端口规则"
+            else -> rawRule.trim()
+        }
+    }
+
     fun regionCode(nodeName: String): String? = when (com.wisp.core.policy.NodeRegion.classify(nodeName)) {
         com.wisp.core.policy.NodeRegion.REGION_HK -> "HK"
         com.wisp.core.policy.NodeRegion.REGION_JP -> "JP"
@@ -299,7 +415,6 @@ object DesktopFormat {
         else -> null
     }
 
-    /** Strips duplicated ISO country prefix (e.g. "🇯🇵 JP - 东京 01" -> "东京 01") when region code is shown beside it. */
     fun cleanNodeName(rawName: String, regionCode: String?): String {
         var name = rawName.trim()
         var offset = 0

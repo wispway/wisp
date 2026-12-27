@@ -18,6 +18,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,7 +27,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
@@ -66,7 +67,74 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Strictly 1-layer soft tonal rounded container (replaces harsh 1px gridlines).
+ * Official Wisp Cobalt Squircle Brand Mark (matches Android launcher & Desktop `.ico` 1:1).
+ */
+@Composable
+fun WispBrandMark(
+    size: Dp = 28.dp,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val corner = CornerRadius(w * 0.27f, h * 0.27f)
+        drawRoundRect(
+            brush = Brush.linearGradient(
+                colors = listOf(Color(0xFF4DA8FF), Color(0xFF136FE8), Color(0xFF0A48B8)),
+                start = Offset(0f, 0f),
+                end = Offset(w, h),
+            ),
+            cornerRadius = corner,
+        )
+        drawRoundRect(
+            brush = Brush.verticalGradient(
+                listOf(Color.White.copy(alpha = 0.34f), Color.Transparent, Color.Black.copy(alpha = 0.12f)),
+            ),
+            cornerRadius = corner,
+        )
+        drawRoundRect(
+            color = Color.White.copy(alpha = 0.36f),
+            cornerRadius = corner,
+            style = Stroke(width = (w * 0.032f).coerceAtLeast(0.8f)),
+        )
+
+        // Android ic_launcher_foreground vector W + spark dot mapped cleanly to [0..w]
+        val scale = (w / 108f) * 2.55f
+        val ox = (23.4f / 108f) * w
+        val oy = (24.2f / 108f) * h
+        fun pt(vx: Float, vy: Float) = Offset(ox + vx * scale, oy + vy * scale)
+
+        val wPath = Path().apply {
+            val p0 = pt(4.3f, 6.8f)
+            val p1 = pt(7.6f, 17.6f)
+            val p2 = pt(12.0f, 10.2f)
+            val p3 = pt(16.4f, 17.6f)
+            val p4 = pt(19.7f, 6.8f)
+            moveTo(p0.x, p0.y)
+            lineTo(p1.x, p1.y)
+            lineTo(p2.x, p2.y)
+            lineTo(p3.x, p3.y)
+            lineTo(p4.x, p4.y)
+        }
+        drawPath(
+            path = wPath,
+            color = Color.White,
+            style = Stroke(
+                width = 2.95f * scale,
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+            ),
+        )
+        drawCircle(
+            color = Color.White,
+            radius = 1.45f * scale,
+            center = pt(19.35f, 3.65f),
+        )
+    }
+}
+
+/**
+ * Strictly 1-layer soft tonal Liquid-Glass surface with top specular edge bevel.
  */
 @Composable
 fun SoftSurface(
@@ -81,14 +149,18 @@ fun SoftSurface(
         modifier = modifier
             .clip(shape)
             .background(c.surface)
-            .border(1.dp, c.surfaceBorder, shape)
+            .border(
+                width = 1.dp,
+                brush = Brush.verticalGradient(listOf(c.glassSpecularTop, c.glassSpecularBot)),
+                shape = shape,
+            )
             .padding(padding),
         content = content,
     )
 }
 
 /**
- * macOS-style sliding rounded segmented control with crisp elevated active thumb.
+ * macOS-style sliding rounded segmented control with Liquid-Glass elevated thumb & tactile press physics.
  */
 @Composable
 fun <T> SlidingSegmentedControl(
@@ -106,6 +178,7 @@ fun <T> SlidingSegmentedControl(
         modifier = modifier
             .clip(trackShape)
             .background(c.segTrack)
+            .border(0.75.dp, c.surfaceBorder, trackShape)
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -114,22 +187,28 @@ fun <T> SlidingSegmentedControl(
             val isSel = value == selected
             val interaction = remember { MutableInteractionSource() }
             val hovered by interaction.collectIsHoveredAsState()
+            val pressed by interaction.collectIsPressedAsState()
+            val scale by animateFloatAsState(
+                targetValue = if (pressed) 0.96f else 1f,
+                animationSpec = spring(dampingRatio = 0.65f, stiffness = 520f),
+            )
             val textColor by animateColorAsState(
                 when {
                     isSel -> c.ink
-                    hovered -> c.ink.copy(alpha = 0.85f)
+                    hovered -> c.ink.copy(alpha = 0.88f)
                     else -> c.mid
                 },
-                tween(130),
+                tween(140),
             )
             Box(
                 modifier = Modifier
                     .then(if (fillWidth) Modifier.weight(1f) else Modifier)
+                    .scale(scale)
                     .then(
                         if (isSel) {
                             Modifier
                                 .shadow(
-                                    elevation = if (c.dark) 3.dp else 2.5.dp,
+                                    elevation = if (c.dark) 3.5.dp else 2.5.dp,
                                     shape = thumbShape,
                                     ambientColor = Color.Black.copy(alpha = if (c.dark) 0.45f else 0.14f),
                                     spotColor = Color.Black.copy(alpha = if (c.dark) 0.45f else 0.14f),
@@ -137,12 +216,14 @@ fun <T> SlidingSegmentedControl(
                                 .clip(thumbShape)
                                 .background(c.segThumb)
                                 .border(
-                                    width = 0.75.dp,
-                                    color = if (c.dark) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.9f),
+                                    width = 0.85.dp,
+                                    brush = Brush.verticalGradient(listOf(c.glassSpecularTop, c.glassSpecularBot)),
                                     shape = thumbShape,
                                 )
                         } else {
-                            Modifier.clip(thumbShape)
+                            Modifier
+                                .clip(thumbShape)
+                                .background(if (hovered) c.rowHover else Color.Transparent)
                         },
                     )
                     .pointerHoverIcon(PointerIcon.Hand)
@@ -164,7 +245,7 @@ fun <T> SlidingSegmentedControl(
 }
 
 /**
- * Wisp's signature 8-petal ceramic Bloom Seal with sculpted satin sheen & ambient glow shadow.
+ * Wisp's signature 8-petal ceramic Bloom Seal with sculpted satin sheen, hover spring, & tactile press.
  */
 @Composable
 fun WispBloomSealButton(
@@ -177,10 +258,15 @@ fun WispBloomSealButton(
     val c = LocalDesktopColors.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val pressed by interaction.collectIsPressedAsState()
 
     val scale by animateFloatAsState(
-        targetValue = if (hovered) 1.045f else 1f,
-        animationSpec = spring(dampingRatio = 0.7f, stiffness = 360f),
+        targetValue = when {
+            pressed -> 0.94f
+            hovered -> 1.045f
+            else -> 1f
+        },
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = 400f),
     )
     val inf = rememberInfiniteTransition()
     val slowRot by inf.animateFloat(
@@ -200,7 +286,7 @@ fun WispBloomSealButton(
             c.dark -> Color(0xFF2B3448)
             else -> Color(0xFFFFFFFF)
         },
-        animationSpec = tween(220),
+        animationSpec = tween(260),
     )
     val botCol by animateColorAsState(
         targetValue = when {
@@ -208,7 +294,7 @@ fun WispBloomSealButton(
             c.dark -> Color(0xFF1F2636)
             else -> Color(0xFFE6EDF7)
         },
-        animationSpec = tween(220),
+        animationSpec = tween(260),
     )
     val iconColor by animateColorAsState(
         targetValue = when {
@@ -216,7 +302,7 @@ fun WispBloomSealButton(
             c.dark -> Color(0xFFE5ECF8)
             else -> Color(0xFF1E293B)
         },
-        animationSpec = tween(220),
+        animationSpec = tween(260),
     )
 
     Box(
@@ -238,7 +324,6 @@ fun WispBloomSealButton(
             val baseR = this.size.minDimension * 0.405f
             val rotRad = Math.toRadians(if (running || busy) slowRot.toDouble() else 11.0).toFloat()
 
-            // Soft luminous ambient shadow underneath the seal
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
@@ -253,21 +338,19 @@ fun WispBloomSealButton(
                 radius = baseR * 1.38f,
             )
 
-            // Delicate outer petal halo
             val haloR = baseR * (1.13f + if (running || busy) 0.025f * breathe else 0f)
             val haloPath = buildPetalPath(cx, cy, haloR, lobes = 8, depth = 0.060f, rotRad = -rotRad * 0.5f)
             drawPath(
                 path = haloPath,
                 color = when {
                     running || busy -> c.accent.copy(alpha = 0.24f + 0.12f * breathe)
-                    hovered -> c.accent.copy(alpha = 0.22f)
+                    hovered -> c.accent.copy(alpha = 0.24f)
                     c.dark -> Color.White.copy(alpha = 0.10f)
                     else -> Color(0x160F172A)
                 },
                 style = Stroke(width = 1.2.dp.toPx()),
             )
 
-            // Sculpted 8-petal body with ceramic vertical gradient
             val sealPath = buildPetalPath(cx, cy, baseR, lobes = 8, depth = 0.084f, rotRad = rotRad)
             drawPath(
                 path = sealPath,
@@ -275,7 +358,7 @@ fun WispBloomSealButton(
             )
             drawPath(
                 path = sealPath,
-                color = Color.White.copy(alpha = if (running || busy) 0.34f else if (c.dark) 0.14f else 0.72f),
+                color = Color.White.copy(alpha = if (running || busy) 0.34f else if (c.dark) 0.16f else 0.72f),
                 style = Stroke(width = 1.dp.toPx()),
             )
 
@@ -341,30 +424,63 @@ private fun buildPetalPath(
     return path
 }
 
-/** Velvety dual-line Bezier traffic sparkline (zero harsh reference gridlines). */
+/**
+ * Liquid-silk dual-line traffic waveform with gentle 3-point smoothing and animated ceiling
+ * (eliminates harsh sharp spikes on low-volume 1s bursts).
+ */
 @Composable
 fun TrafficSparkline(
     samples: List<TrafficSample>,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalDesktopColors.current
+    val padded = remember(samples) {
+        val targetSize = 36
+        if (samples.size >= targetSize) samples.takeLast(targetSize)
+        else List(targetSize - samples.size) { TrafficSample(0L, 0L) } + samples
+    }
+    val rawMax = remember(padded) {
+        padded.maxOf { maxOf(it.downBps, it.upBps) }.coerceAtLeast(32L * 1024L).toFloat() * 1.25f
+    }
+    val smoothMax by animateFloatAsState(
+        targetValue = rawMax,
+        animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
+    )
+
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
         val padTop = 8.dp.toPx()
         val padBottom = 6.dp.toPx()
         val usableH = (h - padTop - padBottom).coerceAtLeast(1f)
+        val stepX = (w - 10f) / (padded.size - 1).coerceAtLeast(1)
 
-        val pts = if (samples.size >= 2) samples else List(24) { TrafficSample(0L, 0L) }
-        val maxVal = pts.maxOf { maxOf(it.downBps, it.upBps) }.coerceAtLeast(64 * 1024L).toFloat() * 1.15f
-        val stepX = (w - 10f) / (pts.size - 1).coerceAtLeast(1)
+        // Ultra-faint frosted horizon guide
+        drawLine(
+            color = c.ink.copy(alpha = if (c.dark) 0.06f else 0.05f),
+            start = Offset(0f, h - padBottom),
+            end = Offset(w - 8f, h - padBottom),
+            strokeWidth = 1f,
+        )
 
-        fun buildLine(selector: (TrafficSample) -> Long): Pair<Path, Offset> {
+        fun smoothSeries(selector: (TrafficSample) -> Long): FloatArray {
+            val raw = FloatArray(padded.size) { selector(padded[it]).toFloat() }
+            val out = FloatArray(raw.size)
+            for (i in raw.indices) {
+                val prev = raw[(i - 1).coerceAtLeast(0)]
+                val cur = raw[i]
+                val next = raw[(i + 1).coerceAtMost(raw.lastIndex)]
+                out[i] = 0.22f * prev + 0.56f * cur + 0.22f * next
+            }
+            return out
+        }
+
+        fun buildLine(values: FloatArray): Pair<Path, Offset> {
             val path = Path()
             var last = Offset(0f, h - padBottom)
-            pts.forEachIndexed { idx, s ->
+            values.forEachIndexed { idx, v ->
                 val x = idx * stepX
-                val ratio = (selector(s).toFloat() / maxVal).coerceIn(0f, 1f)
+                val ratio = (v / smoothMax.coerceAtLeast(1f)).coerceIn(0f, 1f)
                 val y = h - padBottom - ratio * usableH
                 val cur = Offset(x, y)
                 if (idx == 0) {
@@ -378,7 +494,7 @@ fun TrafficSparkline(
             return path to last
         }
 
-        val (downPath, downEnd) = buildLine { it.downBps }
+        val (downPath, downEnd) = buildLine(smoothSeries { it.downBps })
         val fillPath = Path().apply {
             addPath(downPath)
             lineTo(downEnd.x, h - padBottom)
@@ -388,19 +504,19 @@ fun TrafficSparkline(
         drawPath(
             path = fillPath,
             brush = Brush.verticalGradient(
-                listOf(c.accent.copy(alpha = if (c.dark) 0.26f else 0.17f), Color.Transparent),
+                listOf(c.accent.copy(alpha = if (c.dark) 0.28f else 0.18f), Color.Transparent),
                 startY = padTop,
                 endY = h - padBottom,
             ),
         )
-        drawPath(downPath, color = c.accent, style = Stroke(width = 2.3.dp.toPx(), cap = StrokeCap.Round))
+        drawPath(downPath, color = c.accent, style = Stroke(width = 2.1.dp.toPx(), cap = StrokeCap.Round))
 
-        val (upPath, upEnd) = buildLine { it.upBps }
-        drawPath(upPath, color = c.amber, style = Stroke(width = 1.75.dp.toPx(), cap = StrokeCap.Round))
+        val (upPath, upEnd) = buildLine(smoothSeries { it.upBps })
+        drawPath(upPath, color = c.amber.copy(alpha = 0.90f), style = Stroke(width = 1.65.dp.toPx(), cap = StrokeCap.Round))
 
-        drawCircle(c.accent.copy(alpha = 0.22f), radius = 7.dp.toPx(), center = downEnd)
-        drawCircle(c.accent, radius = 3.5.dp.toPx(), center = downEnd)
-        drawCircle(c.amber, radius = 2.6.dp.toPx(), center = upEnd)
+        drawCircle(c.accent.copy(alpha = 0.22f), radius = 6.dp.toPx(), center = downEnd)
+        drawCircle(c.accent, radius = 3.dp.toPx(), center = downEnd)
+        drawCircle(c.amber, radius = 2.4.dp.toPx(), center = upEnd)
     }
 }
 
@@ -412,7 +528,7 @@ fun WispDesktopSwitch(
     enabled: Boolean = true,
 ) {
     val c = LocalDesktopColors.current
-    val track by animateColorAsState(if (checked) c.accent else c.track, tween(160))
+    val track by animateColorAsState(if (checked) c.accent else c.track, tween(180))
     val thumbX by animateDpAsState(if (checked) 18.dp else 2.5.dp, spring(dampingRatio = 0.76f, stiffness = 420f))
     val interaction = remember { MutableInteractionSource() }
 
@@ -491,6 +607,11 @@ fun DesktopButton(
     val c = LocalDesktopColors.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.97f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 520f),
+    )
     val shape = RoundedCornerShape(11.dp)
 
     val bgModifier = when {
@@ -510,12 +631,16 @@ fun DesktopButton(
                     ),
                 ),
             )
-            .border(0.75.dp, Color.White.copy(alpha = 0.22f), shape)
+            .border(0.85.dp, Color.White.copy(alpha = 0.24f), shape)
         accentSoft -> Modifier.background(if (hovered) c.accentSoft.copy(alpha = c.accentSoft.alpha * 1.35f) else c.accentSoft)
         danger -> Modifier.background(if (hovered) c.red.copy(alpha = 0.16f) else c.red.copy(alpha = 0.10f))
         else -> Modifier
             .background(if (hovered) c.surfaceHover else c.surface)
-            .border(1.dp, c.surfaceBorder, shape)
+            .border(
+                width = 1.dp,
+                brush = Brush.verticalGradient(listOf(c.glassSpecularTop, c.glassSpecularBot)),
+                shape = shape,
+            )
     }
 
     val fg = when {
@@ -527,6 +652,7 @@ fun DesktopButton(
     }
     Row(
         modifier = modifier
+            .scale(scale)
             .clip(shape)
             .then(bgModifier)
             .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)

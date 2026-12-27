@@ -1,6 +1,8 @@
 package com.wisp.desktop.ui.screens
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -9,6 +11,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -347,20 +351,23 @@ private fun NodeTileClean(
     val c = LocalDesktopColors.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.975f else 1f, spring(dampingRatio = 0.65f, stiffness = 520f))
     val shape = RoundedCornerShape(14.dp)
 
     val borderCol by animateColorAsState(
         when {
             selected -> c.nodeSelRing
-            inspected || hovered -> c.accent.copy(alpha = 0.25f)
+            inspected || hovered -> c.accent.copy(alpha = 0.28f)
             else -> c.surfaceBorder
         },
-        tween(130),
+        tween(140),
     )
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .scale(scale)
             .then(
                 if (selected) {
                     Modifier.shadow(

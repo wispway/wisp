@@ -22,7 +22,10 @@ internal fun trayPopoverBounds(point: Point, style: TrayStyle, area: Rectangle):
 }
 
 /** One owner per keyed popover. A late native event must not close its replacement. */
-internal class TrayPopoverWindow(private val dismiss: () -> Unit) : WindowAdapter() {
+internal class TrayPopoverWindow(
+    private val isDarkProvider: () -> Boolean = { false },
+    private val dismiss: () -> Unit,
+) : WindowAdapter() {
     private var owner: Window? = null
     // A window denied foreground activation will never receive WINDOW_LOST_FOCUS.
     private val activationTimeout = Timer(750) {
@@ -33,14 +36,14 @@ internal class TrayPopoverWindow(private val dismiss: () -> Unit) : WindowAdapte
         check(SwingUtilities.isEventDispatchThread())
         val gc = anchor.configuration
         val area = workArea(gc.bounds, Toolkit.getDefaultToolkit().getScreenInsets(gc))
-        // Configure before Compose creates a peer. All coordinates are AWT user
-        // units on the pointer's device; applying the DPI transform again is wrong.
+        // Opaque window + native Windows 11 DWM rounded corners (DWMWCP_ROUND) eliminates
+        // Skiko transparent=true black corner artifacts and gives native Win11 drop shadows.
         return ComposeWindow(gc).apply {
             type = Window.Type.UTILITY
             title = "Wisp Tray"
             defaultCloseOperation = WindowConstants.DO_NOTHING_ON_CLOSE
             isUndecorated = true
-            isTransparent = true
+            isTransparent = false
             isResizable = false
             isAlwaysOnTop = true
             bounds = trayPopoverBounds(anchor.point, style, area)
@@ -52,6 +55,7 @@ internal class TrayPopoverWindow(private val dismiss: () -> Unit) : WindowAdapte
 
     override fun windowOpened(e: WindowEvent) {
         if (e.window !== owner || !e.window.isShowing) return
+        WindowsDwmStyler.apply(e.window, dark = isDarkProvider(), rounded = true)
         e.window.toFront()
         e.window.requestFocus()
         if (!e.window.isFocused) activationTimeout.restart()

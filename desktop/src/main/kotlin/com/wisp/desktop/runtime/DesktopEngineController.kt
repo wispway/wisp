@@ -477,11 +477,20 @@ class DesktopEngineController(
                 val snap = session.apiClient.fetchConnections()
                 if (snap != null) opMutex.withLock {
                     if (historyEpoch != epoch || processManager.current() !== session) return@withLock
+                    val cfg = profileStore.current().activeProfile?.config
+                    val nodeNames = cfg?.nodes?.associate { it.id to it.name }.orEmpty()
+                    val groupNames = cfg?.groups?.associate { it.id to it.name }.orEmpty()
+                    val resolvedConnections = snap.connections.map { c ->
+                        val display = c.chains.map { tag ->
+                            com.wisp.desktop.ui.theme.DesktopFormat.resolveOutboundTag(tag, nodeNames, groupNames)
+                        }
+                        c.copy(displayChains = display)
+                    }
                     val historyMap = _state.value.recentHistory.asReversed().associateByTo(linkedMapOf()) { it.id }
                     var proxyB = 0L
                     var directB = 0L
                     var blocked = 0
-                    for (c in snap.connections) {
+                    for (c in resolvedConnections) {
                         historyMap[c.id] = c
                     }
                     while (historyMap.size > 200) {
@@ -503,7 +512,7 @@ class DesktopEngineController(
                             proxyBytes = proxyB,
                             directBytes = directB,
                             blockedCount = blocked,
-                            connections = snap.connections.sortedByDescending { it.downloadBytes + it.uploadBytes },
+                            connections = resolvedConnections.sortedByDescending { it.downloadBytes + it.uploadBytes },
                             recentHistory = historyMap.values.toList().reversed(),
                             coreMemoryBytes = snap.memory,
                         )

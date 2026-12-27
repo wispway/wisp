@@ -233,7 +233,7 @@ fun ActivityScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = selectedConn.rule.ifBlank { "默认路由" },
+                                text = DesktopFormat.formatRuleLabel(selectedConn.rule, selectedConn.rulePayload),
                                 style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold),
                                 color = c.accent,
                             )
@@ -271,8 +271,8 @@ fun ActivityScreen(
                         verticalArrangement = Arrangement.spacedBy(13.dp),
                     ) {
                         ChainStepRow(c.quiet, selectedConn.process, "进程", mono = true)
-                        ChainStepRow(c.accent, selectedConn.rule.ifBlank { "FINAL" }, "规则")
-                        val chainText = selectedConn.chains.reversed().joinToString(" → ").ifBlank { selectedConn.outbound }
+                        ChainStepRow(c.accent, DesktopFormat.formatRuleLabel(selectedConn.rule, selectedConn.rulePayload), "规则")
+                        val chainText = selectedConn.displayChains.reversed().joinToString(" → ").ifBlank { selectedConn.displayOutbound }
                         ChainStepRow(if (selectedConn.isReject) c.red else c.success, chainText, "出站", accentText = !selectedConn.isDirect)
                     }
 
@@ -375,7 +375,7 @@ private fun ConnectionRowClean(
             Text(conn.network, style = WispDesktopType.small, color = c.quiet)
         }
         Text(
-            text = conn.rule.ifBlank { "默认" },
+            text = DesktopFormat.formatRuleLabel(conn.rule, conn.rulePayload),
             style = WispDesktopType.caption,
             color = c.quiet,
             maxLines = 1,
@@ -390,7 +390,7 @@ private fun ConnectionRowClean(
         val outText = when {
             conn.isReject -> "拦截"
             conn.isDirect -> "直连"
-            else -> conn.outbound
+            else -> conn.displayOutbound
         }
         Text(
             text = outText,

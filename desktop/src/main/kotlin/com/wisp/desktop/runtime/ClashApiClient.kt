@@ -54,6 +54,7 @@ private data class ClashConnMeta(
     val host: String = "",
     val destinationIP: String = "",
     val destinationPort: String = "",
+    val process: String = "",
     val processPath: String = "",
 )
 
@@ -141,10 +142,9 @@ class ClashApiClient(
                 val text = resp.body?.let { DesktopHttp.readLimitedText(it, 4L * 1024L * 1024L) } ?: return@runCatching null
                 val parsed = json.decodeFromString(ClashConnectionsResp.serializer(), text)
                 val items = parsed.connections.map { c ->
-                    val procName = c.metadata.processPath
-                        .replace('\\', '/')
-                        .substringAfterLast('/')
-                        .ifBlank { "System" }
+                    val procName = c.metadata.process
+                        .ifBlank { c.metadata.processPath.replace('\\', '/').substringAfterLast('/') }
+                        .ifBlank { "未知进程" }
                     val host = c.metadata.host.ifBlank { c.metadata.destinationIP }
                     val startMs = runCatching { Instant.parse(c.start).toEpochMilli() }.getOrDefault(System.currentTimeMillis())
                     LiveConnection(

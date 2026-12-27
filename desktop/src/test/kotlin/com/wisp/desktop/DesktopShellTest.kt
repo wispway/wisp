@@ -158,7 +158,7 @@ class DesktopShellTest {
             val lost = WindowEvent(window, WindowEvent.WINDOW_LOST_FOCUS)
             try {
                 assertEquals(Window.Type.UTILITY, window.type)
-                assertTrue(window.isUndecorated && window.isTransparent && !window.isResizable)
+                assertTrue(window.isUndecorated && !window.isTransparent && !window.isResizable)
                 assertFalse(window.isDisplayable)
                 window.addNotify()
                 assertTrue(window.isDisplayable)
@@ -231,5 +231,24 @@ class DesktopShellTest {
         assertTrue(replacement.id != item.id)
         controller.expire(replacement) { testScheduler.currentTime * 1_000_000 }
         assertTrue(controller.items.value.isEmpty())
+    }
+
+    @Test fun outboundTagAndRuleFormattingHideInternalIds() {
+        val nodes = mapOf("n_7e0891cfd56611e8" to "🇺🇸 US DMIT-US")
+        val groups = mapOf("g_default" to "节点选择")
+        assertEquals("DMIT-US", com.wisp.desktop.ui.theme.DesktopFormat.resolveOutboundTag("n_7e0891cfd56611e8", nodes, groups))
+        assertEquals("节点选择", com.wisp.desktop.ui.theme.DesktopFormat.resolveOutboundTag("g_default", nodes, groups))
+        assertEquals("直连", com.wisp.desktop.ui.theme.DesktopFormat.resolveOutboundTag("direct", nodes, groups))
+        assertEquals("拦截", com.wisp.desktop.ui.theme.DesktopFormat.resolveOutboundTag("reject", nodes, groups))
+        assertEquals("默认路由", com.wisp.desktop.ui.theme.DesktopFormat.formatRuleLabel("final"))
+        assertEquals("广告拦截", com.wisp.desktop.ui.theme.DesktopFormat.formatRuleLabel("rule_set", "wisp_ad_reject"))
+        assertEquals("应用分流", com.wisp.desktop.ui.theme.DesktopFormat.formatRuleLabel("process_name"))
+    }
+
+    @Test fun officialWispIconsLoadFromResources() {
+        val icon256 = loadWispIcon("icons/wisp-256.png")
+        val icon64 = loadWispIcon("icons/wisp-64.png")
+        assertEquals(256, icon256.width)
+        assertEquals(64, icon64.width)
     }
 }

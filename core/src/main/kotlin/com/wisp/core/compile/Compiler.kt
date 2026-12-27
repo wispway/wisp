@@ -565,6 +565,7 @@ object Compiler {
                 if (routeRuleSets.isNotEmpty()) put("rule_set", JsonArray(routeRuleSets))
                 put("final", finalTag)
                 put("auto_detect_interface", true)
+                if (settings.useProcessNameForApps) put("find_process", true)
                 put("default_domain_resolver", DNS_DIRECT)
             })
         }

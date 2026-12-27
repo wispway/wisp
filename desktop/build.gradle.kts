@@ -29,6 +29,8 @@ dependencies {
     implementation(libs.kotlinx.coroutines.swing)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.okhttp)
+    implementation("net.java.dev.jna:jna:5.14.0")
+    implementation("net.java.dev.jna:jna-platform:5.14.0")
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlin.test)
@@ -63,6 +65,7 @@ compose.desktop {
             includeAllModules = false
             modules("java.instrument", "java.logging", "java.naming", "java.net.http", "jdk.crypto.ec", "jdk.unsupported")
             windows {
+                iconFile.set(project.file("src/main/resources/icons/wisp.ico"))
                 menuGroup = "Wisp"
                 perUserInstall = true
                 dirChooser = true
