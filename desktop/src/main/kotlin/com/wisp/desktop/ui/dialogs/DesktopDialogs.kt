@@ -3,7 +3,9 @@ package com.wisp.desktop.ui.dialogs
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -34,8 +37,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -43,11 +50,10 @@ import androidx.compose.ui.unit.dp
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.LocalNetworkOptions
 import com.wisp.core.util.NetUtil
-import com.wisp.desktop.cloud.DesktopCloudService
 import com.wisp.desktop.cloud.DesktopCloudResult
+import com.wisp.desktop.cloud.DesktopCloudService
 import com.wisp.desktop.cloud.DesktopSnapshotItem
 import com.wisp.desktop.data.DesktopAccountState
-import com.wisp.desktop.data.DesktopHttp
 import com.wisp.desktop.data.DesktopProfileState
 import com.wisp.desktop.data.DesktopRuntimeState
 import com.wisp.desktop.data.DesktopSettings
@@ -55,9 +61,8 @@ import com.wisp.desktop.data.DesktopSyncStatus
 import com.wisp.desktop.runtime.DesktopAppGraph
 import com.wisp.desktop.ui.components.DesktopButton
 import com.wisp.desktop.ui.components.DesktopTextField
-import com.wisp.desktop.ui.components.HairlineH
+import com.wisp.desktop.ui.components.SlidingSegmentedControl
 import com.wisp.desktop.ui.components.TextActionLink
-import com.wisp.desktop.ui.components.UnderlineTab
 import com.wisp.desktop.ui.components.WispDesktopSwitch
 import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.WispDesktopType
@@ -66,11 +71,12 @@ import kotlinx.coroutines.launch
 @Composable
 fun DesktopModalFrame(
     title: String,
-    width: Dp = 520.dp,
+    width: Dp = 500.dp,
     onDismiss: () -> Unit,
     content: @Composable () -> Unit,
 ) {
     val c = LocalDesktopColors.current
+    val shape = RoundedCornerShape(18.dp)
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -82,33 +88,43 @@ fun DesktopModalFrame(
             modifier = Modifier
                 .width(width)
                 .heightIn(max = 680.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(c.bg)
-                .border(1.dp, c.hairline, RoundedCornerShape(14.dp))
+                .shadow(
+                    elevation = 20.dp,
+                    shape = shape,
+                    ambientColor = Color.Black.copy(alpha = if (c.dark) 0.55f else 0.20f),
+                    spotColor = Color.Black.copy(alpha = if (c.dark) 0.55f else 0.20f),
+                )
+                .clip(shape)
+                .background(c.canvas)
+                .border(1.dp, c.canvasBorder, shape)
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 18.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 18.dp, top = 20.dp, bottom = 12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(title, style = WispDesktopType.heading, color = c.ink)
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "关闭",
-                    tint = c.mid,
+                val closeHover = remember { MutableInteractionSource() }
+                val hovered by closeHover.collectIsHoveredAsState()
+                Box(
                     modifier = Modifier
-                        .size(18.dp)
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (hovered) c.rowHover else Color.Transparent)
                         .pointerHoverIcon(PointerIcon.Hand)
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
-                )
+                        .hoverable(closeHover)
+                        .clickable(interactionSource = closeHover, indication = null, onClick = onDismiss),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = c.mid, modifier = Modifier.size(16.dp))
+                }
             }
-            HairlineH()
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp, vertical = 20.dp),
+                    .padding(start = 24.dp, end = 24.dp, top = 6.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 content()
@@ -125,7 +141,7 @@ fun ProfilesDialog(
 ) {
     val c = LocalDesktopColors.current
     val scope = rememberCoroutineScope()
-    var tab by remember { mutableIntStateOf(0) } // 0=订阅 URL, 1=粘贴内容
+    var tab by remember { mutableIntStateOf(0) } // 0=订阅链接, 1=粘贴内容
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
     var rawText by remember { mutableStateOf("") }
@@ -133,15 +149,21 @@ fun ProfilesDialog(
     var statusMsg by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
 
-    DesktopModalFrame(title = "配置管理", width = 560.dp, onDismiss = onDismiss) {
+    DesktopModalFrame(title = "配置管理", width = 540.dp, onDismiss = onDismiss) {
         if (profileState.profiles.isNotEmpty()) {
-            Column {
-                Text("已导入配置", style = WispDesktopType.eyebrow, color = c.quiet, modifier = Modifier.padding(bottom = 8.dp))
-                profileState.profiles.forEachIndexed { idx, p ->
-                    if (idx > 0) HairlineH(soft = true)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("已导入配置", style = WispDesktopType.eyebrow, color = c.mid)
+                profileState.profiles.forEach { p ->
                     val active = p.id == profileState.activeProfileId
+                    val hover = remember { MutableInteractionSource() }
+                    val hovered by hover.collectIsHoveredAsState()
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (active) c.rowActive else if (hovered) c.rowHover else c.surface)
+                            .hoverable(hover)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -192,13 +214,15 @@ fun ProfilesDialog(
                     }
                 }
             }
-            HairlineH()
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-            UnderlineTab("订阅链接", tab == 0, { tab = 0 }, verticalPadding = 6.dp)
-            UnderlineTab("粘贴节点 / YAML", tab == 1, { tab = 1 }, verticalPadding = 6.dp)
-        }
+        SlidingSegmentedControl(
+            items = listOf(0 to "订阅链接", 1 to "粘贴节点 / YAML"),
+            selected = tab,
+            onSelect = { tab = it },
+            fillWidth = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
 
         DesktopTextField(value = name, onValueChange = { name = it }, placeholder = "配置名称（留空自动识别）", modifier = Modifier.fillMaxWidth())
         if (tab == 0) {
@@ -260,7 +284,6 @@ fun AccountCloudDialog(
     val scope = rememberCoroutineScope()
     val session = accountState.session
 
-    var serverUrl by remember(accountState.customServerUrl) { mutableStateOf(accountState.customServerUrl.orEmpty()) }
     var isRegister by remember { mutableStateOf(false) }
     var emailOrUser by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -282,60 +305,44 @@ fun AccountCloudDialog(
         }
     }
 
-    DesktopModalFrame(title = "Wisp 账号与云同步", width = 540.dp, onDismiss = onDismiss) {
+    DesktopModalFrame(title = if (session == null) "账号登录" else "账号", width = 460.dp, onDismiss = onDismiss) {
         if (session == null) {
+            SlidingSegmentedControl(
+                items = listOf(false to "登录", true to "注册"),
+                selected = isRegister,
+                onSelect = { isRegister = it; message = null },
+                fillWidth = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("云同步服务器", style = WispDesktopType.eyebrow, color = c.quiet)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                DesktopTextField(
+                    value = emailOrUser,
+                    onValueChange = { emailOrUser = it; message = null },
+                    placeholder = if (isRegister) "邮箱地址" else "邮箱或用户名",
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                DesktopTextField(
+                    value = password,
+                    onValueChange = { password = it; message = null },
+                    placeholder = if (isRegister) "设置密码（8 至 128 字节）" else "密码",
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (isRegister) {
                     DesktopTextField(
-                        value = serverUrl,
-                        onValueChange = { serverUrl = it; message = null },
-                        placeholder = "https://sync.yourdomain.com",
-                        modifier = Modifier.weight(1f),
+                        value = inviteCode,
+                        onValueChange = { inviteCode = it.uppercase(); message = null },
+                        placeholder = "邀请码",
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    DesktopButton("保存地址") {
-                        scope.launch {
-                            val ok = graph.accountStore.setCustomServerUrl(serverUrl.trim().ifBlank { null })
-                            isError = !ok
-                            message = if (ok) "服务器地址已保存" else "请输入有效的 HTTPS 地址"
-                        }
-                    }
+                    DesktopTextField(
+                        value = nickname,
+                        onValueChange = { nickname = it; message = null },
+                        placeholder = "昵称（选填）",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
-            }
-
-            HairlineH(soft = true)
-
-            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                UnderlineTab("登录", !isRegister, { isRegister = false; message = null }, verticalPadding = 6.dp)
-                UnderlineTab("注册", isRegister, { isRegister = true; message = null }, verticalPadding = 6.dp)
-            }
-
-            DesktopTextField(
-                value = emailOrUser,
-                onValueChange = { emailOrUser = it; message = null },
-                placeholder = if (isRegister) "邮箱地址" else "邮箱或用户名",
-                modifier = Modifier.fillMaxWidth(),
-            )
-            DesktopTextField(
-                value = password,
-                onValueChange = { password = it; message = null },
-                placeholder = if (isRegister) "设置密码（8 至 128 字节）" else "密码",
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            if (isRegister) {
-                DesktopTextField(
-                    value = inviteCode,
-                    onValueChange = { inviteCode = it.uppercase(); message = null },
-                    placeholder = "邀请码",
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                DesktopTextField(
-                    value = nickname,
-                    onValueChange = { nickname = it; message = null },
-                    placeholder = "昵称（选填）",
-                    modifier = Modifier.fillMaxWidth(),
-                )
             }
 
             message?.let { msg ->
@@ -349,20 +356,9 @@ fun AccountCloudDialog(
                     (!isRegister || DesktopCloudService.validNewPassword(password)),
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
-                    if (DesktopHttp.normalizeServerUrl(serverUrl) == null) {
-                        isError = true
-                        message = "请先填写有效的 HTTPS 服务器地址"
-                        return@DesktopButton
-                    }
                     busy = true
                     message = null
                     scope.launch {
-                        if (!graph.accountStore.setCustomServerUrl(serverUrl.trim())) {
-                            busy = false
-                            isError = true
-                            message = "保存服务器地址失败"
-                            return@launch
-                        }
                         val res = if (isRegister) {
                             graph.cloudService.register(emailOrUser.trim(), password, inviteCode.trim(), nickname.trim().ifBlank { null })
                         } else {
@@ -385,19 +381,36 @@ fun AccountCloudDialog(
                 },
             )
         } else {
-            // Signed in view
+            // Signed in clean profile header
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column {
-                    Text(session.username, style = WispDesktopType.heading, color = c.ink)
-                    Text(
-                        listOfNotNull(session.email, accountState.customServerUrl).joinToString(" · "),
-                        style = WispDesktopType.caption,
-                        color = c.mid,
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Brush.linearGradient(listOf(Color(0xFF56B2FF), Color(0xFF0A7AFF), Color(0xFF004EC4)))),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = session.username.firstOrNull()?.uppercaseChar()?.toString() ?: "W",
+                            style = WispDesktopType.heading.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White,
+                        )
+                    }
+                    Column {
+                        Text(session.username, style = WispDesktopType.heading, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (!session.email.isNullOrBlank()) {
+                            Text(session.email, style = WispDesktopType.caption, color = c.mid, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                 }
                 DesktopButton(
                     text = if (accountState.syncStatus == DesktopSyncStatus.SYNCING) "同步中…" else "立即同步",
@@ -424,35 +437,46 @@ fun AccountCloudDialog(
                 Text(msg, style = WispDesktopType.caption, color = if (isError) c.red else c.success)
             }
 
-            HairlineH(soft = true)
-
-            // Snapshots toggle & list
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("云端历史快照（当前 v${session.lastSyncRevision}）", style = WispDesktopType.bodyMedium, color = c.ink)
-                TextActionLink(if (showSnapshots) "收起" else "查看快照") {
-                    showSnapshots = !showSnapshots
-                    if (showSnapshots) {
-                        scope.launch {
-                            val r = graph.cloudService.listSnapshots()
-                            if (r is DesktopCloudResult.Success) snapshots = r.data
+            // Snapshots
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(c.surface)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("历史快照", style = WispDesktopType.bodyStrong, color = c.ink)
+                    TextActionLink(if (showSnapshots) "收起" else "查看") {
+                        showSnapshots = !showSnapshots
+                        if (showSnapshots) {
+                            scope.launch {
+                                val r = graph.cloudService.listSnapshots()
+                                if (r is DesktopCloudResult.Success) snapshots = r.data
+                            }
                         }
                     }
                 }
-            }
-            if (showSnapshots) {
-                snapshots.take(8).forEach { sn ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("版本 v${sn.revision}", style = WispDesktopType.mono, color = c.mid)
-                        TextActionLink("恢复") {
-                            scope.launch {
-                                when (val r = graph.cloudService.rollbackSnapshot(sn.revision)) {
-                                    is DesktopCloudResult.Success -> {
-                                        isError = false
-                                        message = "已恢复至 v${r.data.revision}"
-                                    }
-                                    is DesktopCloudResult.Error -> {
-                                        isError = true
-                                        message = r.message
+                if (showSnapshots) {
+                    if (snapshots.isEmpty()) {
+                        Text("暂无历史快照", style = WispDesktopType.caption, color = c.quiet)
+                    } else {
+                        snapshots.take(8).forEach { sn ->
+                            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("版本 v${sn.revision}", style = WispDesktopType.mono, color = c.mid)
+                                TextActionLink("恢复") {
+                                    scope.launch {
+                                        when (val r = graph.cloudService.rollbackSnapshot(sn.revision)) {
+                                            is DesktopCloudResult.Success -> {
+                                                isError = false
+                                                message = "已恢复至 v${r.data.revision}"
+                                            }
+                                            is DesktopCloudResult.Error -> {
+                                                isError = true
+                                                message = r.message
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -461,11 +485,16 @@ fun AccountCloudDialog(
                 }
             }
 
-            HairlineH(soft = true)
-
             // Devices
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("已登录设备（${session.devices.size}）", style = WispDesktopType.eyebrow, color = c.quiet)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(c.surface)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("已登录设备（${session.devices.size}）", style = WispDesktopType.bodyStrong, color = c.ink)
                 session.devices.forEach { dev ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column {
@@ -485,9 +514,6 @@ fun AccountCloudDialog(
                 }
             }
 
-            HairlineH(soft = true)
-
-            // Change password inline toggle
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 TextActionLink(if (showChangePw) "取消修改密码" else "修改密码", color = c.mid) {
                     showChangePw = !showChangePw
@@ -501,22 +527,25 @@ fun AccountCloudDialog(
                     }
                 }
             }
+
             if (showChangePw) {
-                DesktopTextField(oldPw, { oldPw = it }, "当前密码", visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                DesktopTextField(newPw, { newPw = it }, "新密码（8 至 128 字节）", visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                DesktopButton("确认更新密码", primary = true, enabled = oldPw.isNotEmpty() && DesktopCloudService.validNewPassword(newPw)) {
-                    scope.launch {
-                        when (val r = graph.cloudService.changePassword(oldPw, newPw)) {
-                            is DesktopCloudResult.Success -> {
-                                oldPw = ""
-                                newPw = ""
-                                showChangePw = false
-                                isError = false
-                                message = "密码已更新，其余设备已下线"
-                            }
-                            is DesktopCloudResult.Error -> {
-                                isError = true
-                                message = r.message
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    DesktopTextField(oldPw, { oldPw = it }, "当前密码", visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                    DesktopTextField(newPw, { newPw = it }, "新密码（8 至 128 字节）", visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                    DesktopButton("确认更新密码", primary = true, enabled = oldPw.isNotEmpty() && DesktopCloudService.validNewPassword(newPw)) {
+                        scope.launch {
+                            when (val r = graph.cloudService.changePassword(oldPw, newPw)) {
+                                is DesktopCloudResult.Success -> {
+                                    oldPw = ""
+                                    newPw = ""
+                                    showChangePw = false
+                                    isError = false
+                                    message = "密码已更新，其余设备已下线"
+                                }
+                                is DesktopCloudResult.Error -> {
+                                    isError = true
+                                    message = r.message
+                                }
                             }
                         }
                     }
@@ -545,55 +574,54 @@ fun SettingsDialog(
         // Appearance
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text("外观", style = WispDesktopType.bodyMedium, color = c.ink)
-            Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                UnderlineTab("跟随系统", settings.darkTheme == null, { scope.launch { graph.settingsStore.update { it.copy(darkTheme = null) } } }, verticalPadding = 4.dp)
-                UnderlineTab("浅色", settings.darkTheme == false, { scope.launch { graph.settingsStore.update { it.copy(darkTheme = false) } } }, verticalPadding = 4.dp)
-                UnderlineTab("深色", settings.darkTheme == true, { scope.launch { graph.settingsStore.update { it.copy(darkTheme = true) } } }, verticalPadding = 4.dp)
-            }
+            SlidingSegmentedControl(
+                items = listOf(null to "跟随系统", false to "浅色", true to "深色"),
+                selected = settings.darkTheme,
+                onSelect = { mode -> scope.launch { graph.settingsStore.update { it.copy(darkTheme = mode) } } },
+            )
         }
-        HairlineH(soft = true)
 
-        SettingSwitchRow("局域网共享", settings.allowLan) { on ->
-            scope.launch {
-                graph.settingsStore.update { it.copy(allowLan = on) }
-                graph.controller.reloadIfRunning()
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(c.surface)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SettingSwitchRow("局域网共享", settings.allowLan) { on ->
+                scope.launch {
+                    graph.settingsStore.update { it.copy(allowLan = on) }
+                    graph.controller.reloadIfRunning()
+                }
+            }
+            SettingSwitchRow("Fake-IP 解析", settings.fakeIp) { on ->
+                scope.launch {
+                    graph.settingsStore.update { it.copy(fakeIp = on) }
+                    graph.controller.reloadIfRunning()
+                }
+            }
+            SettingSwitchRow("关闭窗口时最小化到托盘", settings.minimizeToTray) { on ->
+                scope.launch { graph.settingsStore.update { it.copy(minimizeToTray = on) } }
             }
         }
-        HairlineH(soft = true)
-        SettingSwitchRow("Fake-IP 解析", settings.fakeIp) { on ->
-            scope.launch {
-                graph.settingsStore.update { it.copy(fakeIp = on) }
-                graph.controller.reloadIfRunning()
-            }
-        }
-        HairlineH(soft = true)
-        SettingSwitchRow("关闭窗口时最小化到托盘", settings.minimizeToTray) { on ->
-            scope.launch { graph.settingsStore.update { it.copy(minimizeToTray = on) } }
-        }
-        HairlineH(soft = true)
 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text("TUN 协议栈", style = WispDesktopType.bodyMedium, color = c.ink)
-            Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                EffectiveSettings.TUN_STACKS.forEach { st ->
-                    UnderlineTab(
-                        st.uppercase(),
-                        settings.tunStack == st,
-                        {
-                            scope.launch {
-                                graph.settingsStore.update { it.copy(tunStack = st) }
-                                graph.controller.reloadIfRunning()
-                            }
-                        },
-                        verticalPadding = 4.dp,
-                    )
-                }
-            }
+            SlidingSegmentedControl(
+                items = EffectiveSettings.TUN_STACKS.map { it to it.uppercase() },
+                selected = settings.tunStack,
+                onSelect = { st ->
+                    scope.launch {
+                        graph.settingsStore.update { it.copy(tunStack = st) }
+                        graph.controller.reloadIfRunning()
+                    }
+                },
+            )
         }
-        HairlineH(soft = true)
 
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("端口与 DNS", style = WispDesktopType.eyebrow, color = c.quiet)
+            Text("端口与 DNS", style = WispDesktopType.eyebrow, color = c.mid)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 DesktopTextField(portText, { portText = it.filter(Char::isDigit).take(5) }, "端口（7890）", modifier = Modifier.width(120.dp))
                 DesktopTextField(directDns, { directDns = it }, "直连 DNS（223.5.5.5）", modifier = Modifier.weight(1f))
@@ -603,14 +631,14 @@ fun SettingsDialog(
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("sing-box 内核路径", style = WispDesktopType.eyebrow, color = c.quiet)
+                Text("sing-box 内核路径", style = WispDesktopType.eyebrow, color = c.mid)
                 Text(
                     if (runtime.singBoxFound) "已就绪 (${runtime.singBoxVersion})" else "未检测到 sing-box.exe",
                     style = WispDesktopType.small,
                     color = if (runtime.singBoxFound) c.success else c.amber,
                 )
             }
-            DesktopTextField(binPath, { binPath = it }, "留空自动查找 desktop/bin/sing-box.exe", modifier = Modifier.fillMaxWidth())
+            DesktopTextField(binPath, { binPath = it }, "留空自动查找内置内核", modifier = Modifier.fillMaxWidth())
         }
 
         feedback?.let { Text(it, style = WispDesktopType.caption, color = c.accent) }

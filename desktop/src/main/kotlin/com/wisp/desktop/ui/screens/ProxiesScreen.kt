@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -24,9 +25,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
@@ -40,6 +43,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
@@ -50,16 +55,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.wisp.core.model.Node
 import com.wisp.core.parse.ShareLinkEncoder
-import com.wisp.core.policy.NodeRegion
 import com.wisp.desktop.data.DesktopProfileState
 import com.wisp.desktop.data.DesktopRuntimeState
 import com.wisp.desktop.runtime.DesktopAppGraph
 import com.wisp.desktop.ui.components.DesktopButton
 import com.wisp.desktop.ui.components.DesktopTextField
-import com.wisp.desktop.ui.components.HairlineH
-import com.wisp.desktop.ui.components.HairlineV
+import com.wisp.desktop.ui.components.SlidingSegmentedControl
+import com.wisp.desktop.ui.components.SoftSurface
 import com.wisp.desktop.ui.components.TextActionLink
-import com.wisp.desktop.ui.components.UnderlineTab
 import com.wisp.desktop.ui.theme.DesktopFormat
 import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.WispDesktopType
@@ -77,9 +80,9 @@ fun ProxiesScreen(
 
     if (activeProfile == null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text("尚未导入节点配置", style = WispDesktopType.heading, color = c.ink)
-                DesktopButton("导入订阅或链接", onClick = onOpenImportProfile, primary = true)
+                DesktopButton("导入订阅或链接", primary = true, onClick = onOpenImportProfile)
             }
         }
         return
@@ -128,32 +131,35 @@ fun ProxiesScreen(
         ?: nodesById[selectedTarget]
         ?: groupNodes.firstOrNull()
 
-    Column(Modifier.fillMaxSize()) {
-        // Subbar: Clean underline group tabs + search + sort + batch test
+    val tabItems = remember(groups, nodesById, config.nodes.size) {
+        if (groups.isEmpty()) {
+            listOf("__all__" to "全部节点 · ${config.nodes.size}")
+        } else {
+            groups.take(6).map { g ->
+                val count = g.members.count { it in nodesById }
+                g.id to if (count > 0) "${g.name} · $count" else g.name
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(start = 24.dp, end = 24.dp, top = 2.dp, bottom = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        // Toolbar: macOS Sliding Group Tabs + Soft Search + Sort + Batch Speed Test
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 28.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(20.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(22.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                if (groups.isEmpty()) {
-                    UnderlineTab("全部节点", true, {}, count = config.nodes.size.toString())
-                } else {
-                    groups.take(6).forEach { g ->
-                        val count = g.members.count { it in nodesById }.takeIf { it > 0 }?.toString()
-                        UnderlineTab(
-                            label = g.name,
-                            selected = g.id == activeGroupId,
-                            onClick = { activeGroupId = g.id },
-                            count = count,
-                        )
-                    }
-                }
+            Box(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+                SlidingSegmentedControl(
+                    items = tabItems,
+                    selected = activeGroupId,
+                    onSelect = { activeGroupId = it },
+                )
             }
 
             DesktopTextField(
@@ -164,53 +170,50 @@ fun ProxiesScreen(
                 leading = { Icon(Icons.Rounded.Search, contentDescription = null, tint = c.quiet, modifier = Modifier.size(15.dp)) },
             )
 
-            TextActionLink(
+            DesktopButton(
                 text = if (sortByLatency) "延迟排序" else "默认排序",
-                color = if (sortByLatency) c.accent else c.mid,
+                accentSoft = sortByLatency,
+                leading = {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.Sort,
+                        contentDescription = null,
+                        tint = if (sortByLatency) c.accent else c.mid,
+                        modifier = Modifier.size(15.dp),
+                    )
+                },
                 onClick = { sortByLatency = !sortByLatency },
             )
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier
-                    .pointerHoverIcon(PointerIcon.Hand)
-                    .clickable(
-                        enabled = !runtime.testingNodes,
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) {
-                        graph.controller.batchTestNodes(groupNodes.map { it.id })
-                    },
-            ) {
-                Icon(Icons.Rounded.Bolt, contentDescription = null, tint = c.accent, modifier = Modifier.size(15.dp))
-                Text(
-                    text = if (runtime.testingNodes) "测速中…" else "批量测速",
-                    style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold),
-                    color = c.accent,
-                )
-            }
+            DesktopButton(
+                text = if (runtime.testingNodes) "测速中…" else "批量测速",
+                accentSoft = true,
+                enabled = !runtime.testingNodes,
+                leading = {
+                    Icon(Icons.Rounded.Bolt, contentDescription = null, tint = c.accent, modifier = Modifier.size(15.dp))
+                },
+                onClick = { graph.controller.batchTestNodes(groupNodes.map { it.id }) },
+            )
         }
 
-        // Subtle sweeping accent progress line during batch speed-testing
         if (runtime.testingNodes) {
             LinearProgressIndicator(
                 progress = { runtime.testProgress.coerceIn(0.05f, 1f) },
-                modifier = Modifier.fillMaxWidth().height(2.dp),
-                color = c.accent.copy(alpha = 0.72f),
-                trackColor = c.hairline,
+                modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
+                color = c.accent,
+                trackColor = c.track,
             )
-        } else {
-            HairlineH()
         }
 
-        // Seamless Split: Left 1-Layer Node Grid + 1px Vertical Hairline + Right Node Inspector
-        Row(Modifier.weight(1f).fillMaxWidth()) {
+        // Split: Left 1-Layer Node Grid + Right Floating Rounded Inspector (ZERO vertical black line!)
+        Row(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 232.dp),
-                contentPadding = PaddingValues(horizontal = 28.dp, vertical = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                columns = GridCells.Adaptive(minSize = 224.dp),
+                horizontalArrangement = Arrangement.spacedBy(11.dp),
+                verticalArrangement = Arrangement.spacedBy(11.dp),
+                contentPadding = PaddingValues(bottom = 8.dp),
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             ) {
                 items(groupNodes, key = { it.id }) { node ->
@@ -236,15 +239,10 @@ fun ProxiesScreen(
                 }
             }
 
-            HairlineV()
-
-            // Right Seamless Inspector Pane (NO outer card box!)
-            Column(
-                modifier = Modifier
-                    .width(296.dp)
-                    .fillMaxHeight()
-                    .padding(horizontal = 24.dp, vertical = 22.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
+            // Right Floating Rounded Soft Inspector
+            SoftSurface(
+                modifier = Modifier.width(286.dp).fillMaxHeight(),
+                padding = PaddingValues(20.dp),
             ) {
                 if (inspectedNode != null) {
                     val cc = DesktopFormat.regionCode(inspectedNode.name)
@@ -281,13 +279,11 @@ fun ProxiesScreen(
                         Text(activeProfile.meta.name, style = WispDesktopType.caption, color = c.quiet)
                     }
 
-                    HairlineH(soft = true)
+                    Spacer(Modifier.height(20.dp))
 
-                    Column {
+                    Column(verticalArrangement = Arrangement.spacedBy(13.dp)) {
                         InspectorKv("协议", inspectedNode.type.uppercase())
-                        HairlineH(soft = true)
                         InspectorKv("服务器", "${inspectedNode.server}:${inspectedNode.port}", mono = true)
-                        HairlineH(soft = true)
                         val delayLabel = when {
                             delayMs == null -> "未测速"
                             delayMs < 0 -> "超时"
@@ -299,36 +295,33 @@ fun ProxiesScreen(
                             delayMs < 260 -> c.amber
                             else -> c.red
                         }
-                        InspectorKv("延迟", delayLabel, valueColor = delayColor)
-                        HairlineH(soft = true)
-                        InspectorKv("TLS", if (inspectedNode.tls?.enabled == true) "已启用" else "无")
+                        InspectorKv("当前延迟", delayLabel, valueColor = delayColor)
+                        InspectorKv("传输加密", if (inspectedNode.tls?.enabled == true) "TLS 已启用" else "无")
                     }
 
                     Spacer(Modifier.weight(1f))
 
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
                         DesktopButton(
                             text = "独立测速",
-                            onClick = { graph.controller.testSingleNode(inspectedNode.id) },
                             primary = true,
                             enabled = runtime.isRunning,
                             modifier = Modifier.fillMaxWidth(),
+                            onClick = { graph.controller.testSingleNode(inspectedNode.id) },
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                        ) {
-                            TextActionLink(
-                                text = if (copiedNotice) "已复制" else "复制分享链接",
-                                color = if (copiedNotice) c.success else c.mid,
-                                onClick = {
-                                    ShareLinkEncoder.encode(inspectedNode)?.let { link ->
-                                        clipboard.setText(AnnotatedString(link))
-                                        copiedNotice = true
-                                    }
-                                },
-                            )
-                        }
+                        TextActionLink(
+                            text = if (copiedNotice) "已复制分享链接" else "复制分享链接",
+                            color = if (copiedNotice) c.success else c.mid,
+                            onClick = {
+                                ShareLinkEncoder.encode(inspectedNode)?.let { link ->
+                                    clipboard.setText(AnnotatedString(link))
+                                    copiedNotice = true
+                                }
+                            },
+                        )
                     }
                 }
             }
@@ -336,7 +329,7 @@ fun ProxiesScreen(
     }
 }
 
-/** Strictly 1-layer node card: ZERO inner pills or nested boxes, smooth hover feedback. */
+/** Strictly 1-layer sculpted node card (zero nested boxes or pill soup). */
 @Composable
 private fun NodeTileClean(
     regionCode: String?,
@@ -350,35 +343,46 @@ private fun NodeTileClean(
     val c = LocalDesktopColors.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val shape = RoundedCornerShape(14.dp)
 
-    val bg by animateColorAsState(
-        when {
-            selected -> c.cardSelected
-            hovered -> c.hover
-            else -> c.cardBg
-        },
-        tween(120),
-    )
     val borderCol by animateColorAsState(
         when {
-            selected -> c.accent
-            inspected || hovered -> c.hairline.copy(alpha = if (c.dark) 0.24f else 0.16f)
-            else -> c.hairline
+            selected -> c.nodeSelRing
+            inspected || hovered -> c.accent.copy(alpha = 0.25f)
+            else -> c.surfaceBorder
         },
-        tween(120),
+        tween(130),
     )
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(bg)
-            .border(if (selected) 1.5.dp else 1.dp, borderCol, RoundedCornerShape(12.dp))
+            .then(
+                if (selected) {
+                    Modifier.shadow(
+                        elevation = if (c.dark) 6.dp else 5.dp,
+                        shape = shape,
+                        ambientColor = c.accent.copy(alpha = 0.16f),
+                        spotColor = c.accent.copy(alpha = 0.16f),
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .clip(shape)
+            .then(
+                if (selected) {
+                    Modifier.background(Brush.linearGradient(listOf(c.nodeSelStart, c.nodeSelEnd)))
+                } else {
+                    Modifier.background(if (hovered) c.surfaceHover else c.nodeBg)
+                },
+            )
+            .border(if (selected) 1.5.dp else 1.dp, borderCol, shape)
             .pointerHoverIcon(PointerIcon.Hand)
             .hoverable(interaction)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 15.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(11.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -415,7 +419,15 @@ private fun NodeTileClean(
                     else -> c.red
                 }
             }
-            Text(latText, style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold), color = latColor)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                if (delayMs != null && delayMs > 0) {
+                    Box(Modifier.size(5.5.dp).clip(CircleShape).background(latColor))
+                }
+                Text(latText, style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold), color = latColor)
+            }
         }
     }
 }
@@ -429,7 +441,7 @@ private fun InspectorKv(
 ) {
     val c = LocalDesktopColors.current
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+        modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {

@@ -1,8 +1,9 @@
 package com.wisp.desktop.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -27,9 +29,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.PointerIcon
-import androidx.compose.ui.input.pointer.pointerHoverIcon
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.wisp.core.model.RuleTypes
@@ -42,10 +43,9 @@ import com.wisp.desktop.data.DesktopPolicyState
 import com.wisp.desktop.runtime.DesktopAppGraph
 import com.wisp.desktop.ui.components.DesktopButton
 import com.wisp.desktop.ui.components.DesktopTextField
-import com.wisp.desktop.ui.components.HairlineH
-import com.wisp.desktop.ui.components.HairlineV
+import com.wisp.desktop.ui.components.SlidingSegmentedControl
+import com.wisp.desktop.ui.components.SoftSurface
 import com.wisp.desktop.ui.components.TextActionLink
-import com.wisp.desktop.ui.components.UnderlineTab
 import com.wisp.desktop.ui.components.WispDesktopSwitch
 import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.WispDesktopType
@@ -61,269 +61,266 @@ fun RulesScreen(
     val scope = rememberCoroutineScope()
     var tab by remember { mutableIntStateOf(0) } // 0=个人规则, 1=常用服务, 2=Windows应用, 3=广告拦截
 
-    // Inline add form state
     var newDomain by remember { mutableStateOf("") }
     var newRuleTarget by remember { mutableStateOf(PolicyTargets.PROXY) }
     var newProcess by remember { mutableStateOf("") }
     var newProcTarget by remember { mutableStateOf(Targets.DIRECT) }
     var newAdDomain by remember { mutableStateOf("") }
 
-    Column(Modifier.fillMaxSize()) {
-        // Subbar: Clean underline tabs
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 28.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(24.dp),
-        ) {
-            UnderlineTab("个人规则", tab == 0, { tab = 0 }, count = policy.global.personalRules.size.toString())
-            UnderlineTab("常用服务", tab == 1, { tab = 1 }, count = policy.servicePolicies.count { it.value.isActive }.toString())
-            UnderlineTab("Windows 应用", tab == 2, { tab = 2 }, count = policy.global.appPolicies.size.toString())
-            UnderlineTab("广告拦截", tab == 3, { tab = 3 })
-        }
-        HairlineH()
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(start = 24.dp, end = 24.dp, top = 2.dp, bottom = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        SlidingSegmentedControl(
+            items = listOf(
+                0 to "个人规则 · ${policy.global.personalRules.size}",
+                1 to "常用服务 · ${policy.servicePolicies.count { it.value.isActive }}",
+                2 to "Windows 应用 · ${policy.global.appPolicies.size}",
+                3 to "广告拦截",
+            ),
+            selected = tab,
+            onSelect = { tab = it },
+        )
 
         when (tab) {
             0 -> {
-                Row(Modifier.weight(1f).fillMaxWidth()) {
-                    // Left: Rules list
-                    LazyColumn(
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                        contentPadding = PaddingValues(horizontal = 28.dp, vertical = 14.dp),
-                    ) {
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    SoftSurface(modifier = Modifier.weight(1f).fillMaxHeight(), padding = PaddingValues(16.dp)) {
                         if (policy.global.personalRules.isEmpty()) {
-                            item {
-                                Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
-                                    Text("暂无自定义规则，可在右侧快速添加", style = WispDesktopType.caption, color = c.quiet)
-                                }
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text("暂无自定义规则，可在右侧快速添加", style = WispDesktopType.caption, color = c.quiet)
                             }
                         } else {
-                            items(policy.global.personalRules, key = { it.id }) { rule ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 11.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                ) {
-                                    Text(
-                                        text = rule.type.replace("_", " ").lowercase(),
-                                        style = WispDesktopType.mono,
-                                        color = c.quiet,
-                                        modifier = Modifier.width(108.dp),
-                                    )
-                                    Text(
-                                        text = rule.value,
-                                        style = WispDesktopType.bodyStrong,
-                                        color = c.ink,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Text(
-                                        text = targetDisplay(rule.target),
-                                        style = WispDesktopType.bodyStrong,
-                                        color = targetColor(rule.target),
-                                        modifier = Modifier.width(72.dp),
-                                    )
-                                    TextActionLink(
-                                        text = "删除",
-                                        color = c.red,
-                                        onClick = {
+                            LazyColumn(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                items(policy.global.personalRules, key = { it.id }) { rule ->
+                                    val hover = remember { MutableInteractionSource() }
+                                    val hovered by hover.collectIsHoveredAsState()
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (hovered) c.rowHover else Color.Transparent)
+                                            .hoverable(hover)
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                    ) {
+                                        Text(
+                                            text = rule.type.replace("_", " ").lowercase(),
+                                            style = WispDesktopType.mono,
+                                            color = c.quiet,
+                                            modifier = Modifier.width(106.dp),
+                                        )
+                                        Text(
+                                            text = rule.value,
+                                            style = WispDesktopType.bodyStrong,
+                                            color = c.ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Text(
+                                            text = targetDisplay(rule.target),
+                                            style = WispDesktopType.bodyStrong,
+                                            color = targetColor(rule.target),
+                                            modifier = Modifier.width(68.dp),
+                                        )
+                                        TextActionLink("删除", color = c.red) {
                                             scope.launch {
                                                 graph.policyStore.update { cur ->
                                                     cur.copy(global = cur.global.copy(personalRules = cur.global.personalRules.filterNot { it.id == rule.id }))
                                                 }
                                                 graph.controller.reloadIfRunning()
                                             }
-                                        },
-                                    )
+                                        }
+                                    }
                                 }
-                                HairlineH(soft = true)
                             }
                         }
                     }
 
-                    HairlineV()
-
-                    // Right: Seamless Add Rule panel
-                    Column(
-                        modifier = Modifier.width(310.dp).fillMaxHeight().padding(24.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        Text("添加域名规则", style = WispDesktopType.eyebrow, color = c.quiet)
-                        DesktopTextField(
-                            value = newDomain,
-                            onValueChange = { newDomain = it },
-                            placeholder = "例：openai.com 或 github.com",
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                            TargetChoice("代理", newRuleTarget == PolicyTargets.PROXY) { newRuleTarget = PolicyTargets.PROXY }
-                            TargetChoice("直连", newRuleTarget == Targets.DIRECT) { newRuleTarget = Targets.DIRECT }
-                            TargetChoice("拦截", newRuleTarget == Targets.REJECT) { newRuleTarget = Targets.REJECT }
-                        }
-                        DesktopButton(
-                            text = "添加并应用",
-                            primary = true,
-                            enabled = newDomain.trim().isNotEmpty(),
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                val domain = newDomain.trim().lowercase()
-                                scope.launch {
-                                    graph.policyStore.update { cur ->
-                                        val r = PersonalRule(
-                                            id = "rule_${UUID.randomUUID().toString().replace("-", "").take(10)}",
-                                            type = RuleTypes.DOMAIN_SUFFIX,
-                                            value = domain,
-                                            target = newRuleTarget,
-                                        )
-                                        cur.copy(global = cur.global.copy(personalRules = listOf(r) + cur.global.personalRules))
+                    SoftSurface(modifier = Modifier.width(304.dp).fillMaxHeight(), padding = PaddingValues(20.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Text("添加域名规则", style = WispDesktopType.eyebrow, color = c.mid)
+                            DesktopTextField(
+                                value = newDomain,
+                                onValueChange = { newDomain = it },
+                                placeholder = "例：openai.com 或 github.com",
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            SlidingSegmentedControl(
+                                items = listOf(
+                                    PolicyTargets.PROXY to "代理",
+                                    Targets.DIRECT to "直连",
+                                    Targets.REJECT to "拦截",
+                                ),
+                                selected = newRuleTarget,
+                                onSelect = { newRuleTarget = it },
+                                fillWidth = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            DesktopButton(
+                                text = "添加并应用",
+                                primary = true,
+                                enabled = newDomain.trim().isNotEmpty(),
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    val domain = newDomain.trim().lowercase()
+                                    scope.launch {
+                                        graph.policyStore.update { cur ->
+                                            val r = PersonalRule(
+                                                id = "rule_${UUID.randomUUID().toString().replace("-", "").take(10)}",
+                                                type = RuleTypes.DOMAIN_SUFFIX,
+                                                value = domain,
+                                                target = newRuleTarget,
+                                            )
+                                            cur.copy(global = cur.global.copy(personalRules = listOf(r) + cur.global.personalRules))
+                                        }
+                                        newDomain = ""
+                                        graph.controller.reloadIfRunning()
                                     }
-                                    newDomain = ""
-                                    graph.controller.reloadIfRunning()
-                                }
-                            },
-                        )
+                                },
+                            )
+                        }
                     }
                 }
             }
 
             1 -> {
                 val catalog = remember { BundledServiceCatalog.data.services }
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 28.dp, vertical = 14.dp),
-                ) {
-                    items(catalog, key = { it.id }) { svc ->
-                        val activePol = policy.servicePolicies[svc.id]
-                        val curTarget = if (activePol?.isActive == true) activePol.target else null
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(svc.name, style = WispDesktopType.bodyStrong, color = c.ink)
-                                Text(svc.category, style = WispDesktopType.caption, color = c.quiet)
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                                TargetChoice("默认", curTarget == null) {
-                                    scope.launch {
-                                        graph.policyStore.update { cur ->
-                                            cur.copy(servicePolicies = cur.servicePolicies - svc.id)
-                                        }
-                                        graph.controller.reloadIfRunning()
-                                    }
+                SoftSurface(modifier = Modifier.weight(1f).fillMaxWidth(), padding = PaddingValues(16.dp)) {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        items(catalog, key = { it.id }) { svc ->
+                            val activePol = policy.servicePolicies[svc.id]
+                            val curTarget = if (activePol?.isActive == true) activePol.target else "__default__"
+                            val hover = remember { MutableInteractionSource() }
+                            val hovered by hover.collectIsHoveredAsState()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (hovered) c.rowHover else Color.Transparent)
+                                    .hoverable(hover)
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(svc.name, style = WispDesktopType.bodyStrong, color = c.ink)
+                                    Text(svc.category, style = WispDesktopType.caption, color = c.quiet)
                                 }
-                                TargetChoice("代理", curTarget == PolicyTargets.PROXY) {
-                                    scope.launch {
-                                        graph.policyStore.update { cur ->
-                                            cur.copy(servicePolicies = cur.servicePolicies + (svc.id to ServicePolicy(svc.id, PolicyTargets.PROXY)))
+                                SlidingSegmentedControl(
+                                    items = listOf(
+                                        "__default__" to "默认",
+                                        PolicyTargets.PROXY to "代理",
+                                        Targets.DIRECT to "直连",
+                                        Targets.REJECT to "拦截",
+                                    ),
+                                    selected = curTarget,
+                                    onSelect = { chosen ->
+                                        scope.launch {
+                                            graph.policyStore.update { cur ->
+                                                if (chosen == "__default__") {
+                                                    cur.copy(servicePolicies = cur.servicePolicies - svc.id)
+                                                } else {
+                                                    cur.copy(servicePolicies = cur.servicePolicies + (svc.id to ServicePolicy(svc.id, chosen)))
+                                                }
+                                            }
+                                            graph.controller.reloadIfRunning()
                                         }
-                                        graph.controller.reloadIfRunning()
-                                    }
-                                }
-                                TargetChoice("直连", curTarget == Targets.DIRECT) {
-                                    scope.launch {
-                                        graph.policyStore.update { cur ->
-                                            cur.copy(servicePolicies = cur.servicePolicies + (svc.id to ServicePolicy(svc.id, Targets.DIRECT)))
-                                        }
-                                        graph.controller.reloadIfRunning()
-                                    }
-                                }
-                                TargetChoice("拦截", curTarget == Targets.REJECT) {
-                                    scope.launch {
-                                        graph.policyStore.update { cur ->
-                                            cur.copy(servicePolicies = cur.servicePolicies + (svc.id to ServicePolicy(svc.id, Targets.REJECT)))
-                                        }
-                                        graph.controller.reloadIfRunning()
-                                    }
-                                }
+                                    },
+                                )
                             }
                         }
-                        HairlineH(soft = true)
                     }
                 }
             }
 
             2 -> {
-                Row(Modifier.weight(1f).fillMaxWidth()) {
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     val entries = policy.global.appPolicies.entries.toList()
-                    LazyColumn(
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                        contentPadding = PaddingValues(horizontal = 28.dp, vertical = 14.dp),
-                    ) {
+                    SoftSurface(modifier = Modifier.weight(1f).fillMaxHeight(), padding = PaddingValues(16.dp)) {
                         if (entries.isEmpty()) {
-                            item {
-                                Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
-                                    Text("暂无 Windows 应用进程分流策略（与云端 windowsAppPolicies 自动同步）", style = WispDesktopType.caption, color = c.quiet)
-                                }
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text("暂无 Windows 应用进程分流策略", style = WispDesktopType.caption, color = c.quiet)
                             }
                         } else {
-                            items(entries, key = { it.key }) { (proc, target) ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 11.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                ) {
-                                    Text(proc, style = WispDesktopType.monoStrong, color = c.ink, modifier = Modifier.weight(1f))
-                                    Text(targetDisplay(target), style = WispDesktopType.bodyStrong, color = targetColor(target), modifier = Modifier.width(72.dp))
-                                    TextActionLink("移除", color = c.red) {
-                                        scope.launch {
-                                            graph.policyStore.update { cur ->
-                                                cur.copy(global = cur.global.copy(appPolicies = cur.global.appPolicies - proc))
+                            LazyColumn(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                items(entries, key = { it.key }) { (proc, target) ->
+                                    val hover = remember { MutableInteractionSource() }
+                                    val hovered by hover.collectIsHoveredAsState()
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (hovered) c.rowHover else Color.Transparent)
+                                            .hoverable(hover)
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                    ) {
+                                        Text(proc, style = WispDesktopType.monoStrong, color = c.ink, modifier = Modifier.weight(1f))
+                                        Text(targetDisplay(target), style = WispDesktopType.bodyStrong, color = targetColor(target), modifier = Modifier.width(68.dp))
+                                        TextActionLink("移除", color = c.red) {
+                                            scope.launch {
+                                                graph.policyStore.update { cur ->
+                                                    cur.copy(global = cur.global.copy(appPolicies = cur.global.appPolicies - proc))
+                                                }
+                                                graph.controller.reloadIfRunning()
                                             }
-                                            graph.controller.reloadIfRunning()
                                         }
                                     }
                                 }
-                                HairlineH(soft = true)
                             }
                         }
                     }
 
-                    HairlineV()
-
-                    Column(
-                        modifier = Modifier.width(310.dp).fillMaxHeight().padding(24.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        Text("按进程名分流", style = WispDesktopType.eyebrow, color = c.quiet)
-                        DesktopTextField(
-                            value = newProcess,
-                            onValueChange = { newProcess = it },
-                            placeholder = "例：steam.exe 或 Cursor.exe",
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                            TargetChoice("直连", newProcTarget == Targets.DIRECT) { newProcTarget = Targets.DIRECT }
-                            TargetChoice("代理", newProcTarget == PolicyTargets.PROXY) { newProcTarget = PolicyTargets.PROXY }
-                            TargetChoice("拦截", newProcTarget == Targets.REJECT) { newProcTarget = Targets.REJECT }
-                        }
-                        DesktopButton(
-                            text = "添加应用策略",
-                            primary = true,
-                            enabled = newProcess.trim().isNotEmpty(),
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                val proc = newProcess.trim()
-                                scope.launch {
-                                    graph.policyStore.update { cur ->
-                                        cur.copy(global = cur.global.copy(appPolicies = cur.global.appPolicies + (proc to newProcTarget)))
+                    SoftSurface(modifier = Modifier.width(304.dp).fillMaxHeight(), padding = PaddingValues(20.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Text("按进程名分流", style = WispDesktopType.eyebrow, color = c.mid)
+                            DesktopTextField(
+                                value = newProcess,
+                                onValueChange = { newProcess = it },
+                                placeholder = "例：steam.exe 或 Cursor.exe",
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            SlidingSegmentedControl(
+                                items = listOf(
+                                    Targets.DIRECT to "直连",
+                                    PolicyTargets.PROXY to "代理",
+                                    Targets.REJECT to "拦截",
+                                ),
+                                selected = newProcTarget,
+                                onSelect = { newProcTarget = it },
+                                fillWidth = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            DesktopButton(
+                                text = "添加应用策略",
+                                primary = true,
+                                enabled = newProcess.trim().isNotEmpty(),
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    val proc = newProcess.trim()
+                                    scope.launch {
+                                        graph.policyStore.update { cur ->
+                                            cur.copy(global = cur.global.copy(appPolicies = cur.global.appPolicies + (proc to newProcTarget)))
+                                        }
+                                        newProcess = ""
+                                        graph.controller.reloadIfRunning()
                                     }
-                                    newProcess = ""
-                                    graph.controller.reloadIfRunning()
-                                }
-                            },
-                        )
+                                },
+                            )
+                        }
                     }
                 }
             }
 
             3 -> {
-                Row(Modifier.weight(1f).fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier.weight(1f).fillMaxHeight().padding(horizontal = 28.dp, vertical = 20.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    SoftSurface(modifier = Modifier.weight(1f).fillMaxHeight(), padding = PaddingValues(20.dp)) {
                         Row(
                             Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -340,12 +337,13 @@ fun RulesScreen(
                                 },
                             )
                         }
-                        HairlineH(soft = true)
-                        Text("自定义拦截域名（${policy.adSettings.blockDomains.size}）", style = WispDesktopType.eyebrow, color = c.quiet)
-                        LazyColumn(Modifier.weight(1f)) {
+                        Spacer(Modifier.height(18.dp))
+                        Text("自定义拦截域名（${policy.adSettings.blockDomains.size}）", style = WispDesktopType.eyebrow, color = c.mid)
+                        Spacer(Modifier.height(10.dp))
+                        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             items(policy.adSettings.blockDomains) { dom ->
                                 Row(
-                                    Modifier.fillMaxWidth().padding(vertical = 9.dp),
+                                    Modifier.fillMaxWidth().padding(vertical = 8.dp, horizontal = 4.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Text(dom, style = WispDesktopType.mono, color = c.ink)
@@ -358,59 +356,41 @@ fun RulesScreen(
                                         }
                                     }
                                 }
-                                HairlineH(soft = true)
                             }
                         }
                     }
 
-                    HairlineV()
-
-                    Column(
-                        modifier = Modifier.width(310.dp).fillMaxHeight().padding(24.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        Text("新增拦截域名", style = WispDesktopType.eyebrow, color = c.quiet)
-                        DesktopTextField(
-                            value = newAdDomain,
-                            onValueChange = { newAdDomain = it },
-                            placeholder = "例：doubleclick.net",
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        DesktopButton(
-                            text = "加入黑名单",
-                            primary = true,
-                            enabled = newAdDomain.trim().isNotEmpty(),
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = {
-                                val dom = newAdDomain.trim().lowercase()
-                                scope.launch {
-                                    graph.policyStore.update { cur ->
-                                        cur.copy(adSettings = cur.adSettings.copy(blockDomains = (cur.adSettings.blockDomains + dom).distinct()))
+                    SoftSurface(modifier = Modifier.width(304.dp).fillMaxHeight(), padding = PaddingValues(20.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Text("新增拦截域名", style = WispDesktopType.eyebrow, color = c.mid)
+                            DesktopTextField(
+                                value = newAdDomain,
+                                onValueChange = { newAdDomain = it },
+                                placeholder = "例：doubleclick.net",
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            DesktopButton(
+                                text = "加入黑名单",
+                                primary = true,
+                                enabled = newAdDomain.trim().isNotEmpty(),
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    val dom = newAdDomain.trim().lowercase()
+                                    scope.launch {
+                                        graph.policyStore.update { cur ->
+                                            cur.copy(adSettings = cur.adSettings.copy(blockDomains = (cur.adSettings.blockDomains + dom).distinct()))
+                                        }
+                                        newAdDomain = ""
+                                        graph.controller.reloadIfRunning()
                                     }
-                                    newAdDomain = ""
-                                    graph.controller.reloadIfRunning()
-                                }
-                            },
-                        )
+                                },
+                            )
+                        }
                     }
                 }
             }
         }
     }
-}
-
-@Composable
-private fun TargetChoice(label: String, selected: Boolean, onClick: () -> Unit) {
-    val c = LocalDesktopColors.current
-    Text(
-        text = label,
-        style = if (selected) WispDesktopType.bodyStrong else WispDesktopType.body,
-        color = if (selected) c.accent else c.mid,
-        modifier = Modifier
-            .pointerHoverIcon(PointerIcon.Hand)
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
-            .padding(vertical = 4.dp),
-    )
 }
 
 private fun targetDisplay(target: String): String = when (target) {

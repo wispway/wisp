@@ -1,9 +1,7 @@
 package com.wisp.desktop.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -12,6 +10,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -23,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,8 +34,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
@@ -45,17 +43,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.wisp.core.compile.ProxyMode
-import com.wisp.core.policy.NodeRegion
 import com.wisp.desktop.data.DesktopProfileState
 import com.wisp.desktop.data.DesktopRuntimeState
 import com.wisp.desktop.data.DesktopSettings
 import com.wisp.desktop.data.EnginePhase
 import com.wisp.desktop.runtime.DesktopAppGraph
-import com.wisp.desktop.ui.components.HairlineH
-import com.wisp.desktop.ui.components.HairlineV
+import com.wisp.desktop.ui.components.SlidingSegmentedControl
+import com.wisp.desktop.ui.components.SoftSurface
 import com.wisp.desktop.ui.components.TextActionLink
 import com.wisp.desktop.ui.components.TrafficSparkline
-import com.wisp.desktop.ui.components.UnderlineTab
 import com.wisp.desktop.ui.components.WispBloomSealButton
 import com.wisp.desktop.ui.components.WispDesktopSwitch
 import com.wisp.desktop.ui.theme.DesktopFormat
@@ -97,27 +93,28 @@ fun OverviewScreen(
         ?: if (activeProfile == null) "尚未导入配置" else activeProfile.meta.name
     val activeDelay = activeNode?.let { runtime.nodeDelays[it.id] }?.takeIf { it > 0 }
 
+    val heroShape = RoundedCornerShape(18.dp)
+    val heroBrush = if (runtime.isRunning) {
+        Brush.linearGradient(listOf(c.heroRunningStart, c.heroRunningMid, c.heroRunningEnd))
+    } else {
+        Brush.linearGradient(listOf(c.heroIdleStart, c.heroIdleEnd))
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
+            .verticalScroll(rememberScrollState())
+            .padding(start = 24.dp, end = 24.dp, top = 2.dp, bottom = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // 1. Top Full-Width Command Strip (Naked Wisp Bloom Seal + Node Hero + Animated Live Curve)
+        // 1. Sculpted Ceramic-Silk Hero Stage
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .drawBehind {
-                    if (runtime.isRunning) {
-                        drawRect(
-                            brush = Brush.radialGradient(
-                                colors = listOf(c.glowPrimary, c.glowSecondary, Color.Transparent),
-                                center = Offset(size.width * 0.10f, size.height * 0.5f),
-                                radius = size.width * 0.42f,
-                            ),
-                        )
-                    }
-                }
-                .padding(horizontal = 32.dp, vertical = 26.dp),
+                .clip(heroShape)
+                .background(heroBrush)
+                .border(1.dp, if (runtime.isRunning) c.heroBorder else c.surfaceBorder, heroShape)
+                .padding(horizontal = 26.dp, vertical = 22.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -133,7 +130,7 @@ fun OverviewScreen(
                         if (activeProfile == null) onOpenImportProfile()
                         else graph.controller.toggleStartStop()
                     },
-                    size = 62.dp,
+                    size = 70.dp,
                 )
 
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -153,12 +150,12 @@ fun OverviewScreen(
                             EnginePhase.STARTING -> "正在连接…"
                             EnginePhase.STOPPING -> "正在断开…"
                             EnginePhase.ERROR -> "连接异常"
-                            EnginePhase.STOPPED -> if (activeProfile == null) "待导入订阅" else "已就绪"
+                            EnginePhase.STOPPED -> if (activeProfile == null) "待导入订阅" else "已就绪 · 点击启动"
                         }
                         Text(
                             text = statusText,
                             style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold),
-                            color = statusColor,
+                            color = if (runtime.phase == EnginePhase.STOPPED && runtime.lastError == null) c.mid else statusColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -199,34 +196,34 @@ fun OverviewScreen(
                             Text(egressLabel, style = WispDesktopType.caption, color = c.mid, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         } else if (activeNode != null) {
                             Text(
-                                "${activeNode.type.uppercase()} · ${activeProfile?.meta?.nodeCount ?: 0} 个节点",
+                                "${activeNode.type.uppercase()} · ${activeProfile?.meta?.name.orEmpty()} · ${activeProfile?.meta?.nodeCount ?: 0} 个节点",
                                 style = WispDesktopType.caption,
                                 color = c.mid,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         } else {
-                            TextActionLink("导入订阅或节点链接 →", onClick = onOpenImportProfile)
+                            TextActionLink("导入订阅或节点链接 ›", onClick = onOpenImportProfile)
                         }
                     }
                 }
             }
 
-            // Smoothly reveal live sparkline & rates ONLY when connected (quiet when idle!)
-            AnimatedVisibility(
-                visible = runtime.isRunning,
-                enter = fadeIn(),
-                exit = fadeOut(),
-            ) {
+            Spacer(Modifier.width(18.dp))
+
+            // Right side: Connected -> Live sparkline & rates; Idle -> Balanced port & takeover readout (zero empty void)
+            if (runtime.isRunning) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(22.dp),
                 ) {
                     TrafficSparkline(
                         samples = runtime.trafficHistory,
-                        modifier = Modifier.width(248.dp).height(82.dp),
+                        modifier = Modifier.width(236.dp).height(76.dp),
                     )
                     Column(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.width(140.dp),
+                        modifier = Modifier.width(136.dp),
                     ) {
                         val (downV, downU) = DesktopFormat.rateParts(runtime.downBps)
                         val (upV, upU) = DesktopFormat.rateParts(runtime.upBps)
@@ -234,96 +231,116 @@ fun OverviewScreen(
                         RateReadout("↑ 上传", upV, upU, c.amber)
                     }
                 }
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(26.dp),
+                ) {
+                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("本地端口", style = WispDesktopType.small, color = c.quiet)
+                        Text("127.0.0.1:${settings.mixedPort}", style = WispDesktopType.monoStrong, color = c.ink)
+                    }
+                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("接管方式", style = WispDesktopType.small, color = c.quiet)
+                        val takeover = when {
+                            settings.tunEnabled && settings.systemProxy -> "TUN + 系统代理"
+                            settings.tunEnabled -> "TUN 网卡"
+                            settings.systemProxy -> "系统代理"
+                            else -> "仅本地端口"
+                        }
+                        Text(takeover, style = WispDesktopType.bodyStrong, color = c.ink)
+                    }
+                }
             }
         }
 
-        HairlineH()
-
-        // 2. Middle 3-Column Pure Hairline Split (ZERO outer boxes, ZERO nested tiles)
+        // 2. Middle 3-Column Soft Bento Row (Strictly 1 layer, zero horizontal/vertical gridlines)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Column 1: 代理与接管
-            Column(
-                modifier = Modifier.weight(1.12f).padding(horizontal = 32.dp, vertical = 22.dp),
-            ) {
+            // Card 1: 代理与接管
+            SoftSurface(modifier = Modifier.weight(1.12f).fillMaxHeight()) {
                 Row(
                     Modifier.fillMaxWidth().padding(bottom = 14.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("代理与接管", style = WispDesktopType.eyebrow, color = c.quiet)
-                    Text("127.0.0.1:${settings.mixedPort}", style = WispDesktopType.mono, color = c.quiet)
+                    Text("代理与接管", style = WispDesktopType.eyebrow, color = c.mid)
+                    Text(settings.mixedPort.toString(), style = WispDesktopType.mono, color = c.quiet)
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(22.dp)) {
-                    UnderlineTab("智能", settings.mode == ProxyMode.RULE, { graph.controller.setMode(ProxyMode.RULE) }, verticalPadding = 8.dp)
-                    UnderlineTab("全局", settings.mode == ProxyMode.GLOBAL, { graph.controller.setMode(ProxyMode.GLOBAL) }, verticalPadding = 8.dp)
-                    UnderlineTab("直连", settings.mode == ProxyMode.DIRECT, { graph.controller.setMode(ProxyMode.DIRECT) }, verticalPadding = 8.dp)
-                }
-                HairlineH(soft = true)
-                Spacer(Modifier.height(6.dp))
-
-                SwitchRowClean(
-                    label = "系统代理",
-                    checked = settings.systemProxy,
-                    onCheckedChange = { graph.controller.setSystemProxy(it) },
+                SlidingSegmentedControl(
+                    items = listOf(
+                        ProxyMode.RULE to "智能",
+                        ProxyMode.GLOBAL to "全局",
+                        ProxyMode.DIRECT to "直连",
+                    ),
+                    selected = settings.mode,
+                    onSelect = { graph.controller.setMode(it) },
+                    fillWidth = true,
+                    modifier = Modifier.fillMaxWidth(),
                 )
-                HairlineH(soft = true)
-                SwitchRowClean(
-                    label = "TUN 虚拟网卡",
-                    checked = settings.tunEnabled,
-                    onCheckedChange = { graph.controller.setTunEnabled(it) },
-                )
-                HairlineH(soft = true)
 
-                val nodeHover = remember { MutableInteractionSource() }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .pointerHoverIcon(PointerIcon.Hand)
-                        .hoverable(nodeHover)
-                        .clickable(interactionSource = nodeHover, indication = null, onClick = onOpenProxies)
-                        .padding(vertical = 11.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("默认节点", style = WispDesktopType.body, color = c.mid)
-                    Text(
-                        text = "$cleanNodeTitle  ›",
-                        style = WispDesktopType.bodyStrong,
-                        color = c.ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                Spacer(Modifier.height(12.dp))
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    SwitchRowClean(
+                        label = "系统代理",
+                        checked = settings.systemProxy,
+                        onCheckedChange = { graph.controller.setSystemProxy(it) },
                     )
-                }
-            }
+                    SwitchRowClean(
+                        label = "TUN 虚拟网卡",
+                        checked = settings.tunEnabled,
+                        onCheckedChange = { graph.controller.setTunEnabled(it) },
+                    )
 
-            HairlineV()
-
-            // Column 2: 连通性
-            Column(
-                modifier = Modifier.weight(1f).padding(horizontal = 32.dp, vertical = 22.dp),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(bottom = 14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("连通性", style = WispDesktopType.eyebrow, color = c.quiet)
-                    TextActionLink("一键测速", onClick = { graph.controller.runConnectivityProbes() })
-                }
-
-                runtime.probes.forEachIndexed { idx, p ->
-                    if (idx > 0) HairlineH(soft = true)
+                    val nodeHover = remember { MutableInteractionSource() }
+                    val nodeHovered by nodeHover.collectIsHoveredAsState()
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 11.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (nodeHovered) c.rowHover else Color.Transparent)
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .hoverable(nodeHover)
+                            .clickable(interactionSource = nodeHover, indication = null, onClick = onOpenProxies)
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(p.name, style = WispDesktopType.bodyMedium, color = c.ink)
+                        Text("默认节点", style = WispDesktopType.body, color = c.mid)
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = "$cleanNodeTitle  ›",
+                            style = WispDesktopType.bodyStrong,
+                            color = c.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            // Card 2: 连通性测试
+            SoftSurface(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(bottom = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("连通性测试", style = WispDesktopType.eyebrow, color = c.mid)
+                    TextActionLink("一键测速", onClick = { graph.controller.runConnectivityProbes() })
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    runtime.probes.forEach { p ->
                         val (valText, valColor) = when {
                             p.testing -> "检测中…" to c.accent
                             p.failed -> "超时" to c.quiet
@@ -334,74 +351,102 @@ fun OverviewScreen(
                             }
                             else -> "—" to c.quiet
                         }
-                        Text(valText, style = WispDesktopType.bodyStrong, color = valColor)
+                        val dotColor = when {
+                            p.testing -> c.accent
+                            p.failed -> c.red
+                            p.latencyMs != null -> valColor
+                            else -> c.quiet.copy(alpha = 0.55f)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                            ) {
+                                Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+                                Text(p.name, style = WispDesktopType.bodyMedium, color = c.ink)
+                            }
+                            Text(valText, style = WispDesktopType.bodyStrong, color = valColor)
+                        }
                     }
                 }
             }
 
-            HairlineV()
-
-            // Column 3: 今日用量
-            Column(
-                modifier = Modifier.weight(1f).padding(horizontal = 32.dp, vertical = 22.dp),
-            ) {
+            // Card 3: 今日用量
+            SoftSurface(modifier = Modifier.weight(1f).fillMaxHeight()) {
                 val totalBytes = (runtime.totalDownloadBytes + runtime.totalUploadBytes).coerceAtLeast(0L)
                 val proxyShare = if (runtime.proxyBytes + runtime.directBytes > 0L) {
                     ((runtime.proxyBytes * 100L) / (runtime.proxyBytes + runtime.directBytes)).toInt()
                 } else 0
+
                 Row(
                     Modifier.fillMaxWidth().padding(bottom = 14.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("今日用量", style = WispDesktopType.eyebrow, color = c.quiet)
-                    if (runtime.coreMemoryBytes > 0L) {
-                        Text("内存 ${DesktopFormat.bytes(runtime.coreMemoryBytes)}", style = WispDesktopType.small, color = c.quiet)
-                    }
+                    Text("今日用量", style = WispDesktopType.eyebrow, color = c.mid)
+                    Text(
+                        text = if (runtime.coreMemoryBytes > 0L) "内存 ${DesktopFormat.bytes(runtime.coreMemoryBytes)}" else if (runtime.isRunning) "运行中" else "未运行",
+                        style = WispDesktopType.small,
+                        color = c.quiet,
+                    )
                 }
 
                 Row(
                     verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
                 ) {
                     Text(DesktopFormat.bytes(totalBytes), style = WispDesktopType.metric, color = c.ink)
-                    if (proxyShare > 0) {
-                        Text("代理 $proxyShare%", style = WispDesktopType.caption, color = c.mid, modifier = Modifier.padding(bottom = 3.dp))
-                    }
+                    Text(
+                        text = if (proxyShare > 0) "代理 $proxyShare%" else if (runtime.isRunning) "统计中" else "待连接",
+                        style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (proxyShare > 0 || runtime.isRunning) c.accent else c.quiet,
+                        modifier = Modifier.padding(bottom = 4.dp),
+                    )
                 }
 
-                // Ultra-crisp 5dp dual-tone proportion bar
+                // Lush 8dp rounded gradient bar
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 14.dp, bottom = 16.dp)
-                        .height(5.dp)
+                        .height(8.dp)
                         .clip(CircleShape)
                         .background(c.track),
                 ) {
                     val pFrac = (proxyShare / 100f).coerceIn(0f, 1f)
                     if (pFrac > 0f) {
-                        Box(Modifier.fillMaxHeight().weight(pFrac).background(c.accent))
+                        Box(
+                            Modifier
+                                .fillMaxHeight()
+                                .weight(pFrac)
+                                .clip(CircleShape)
+                                .background(Brush.horizontalGradient(listOf(c.accentTop, c.accentBot))),
+                        )
                     }
                     val dFrac = (1f - pFrac).coerceAtLeast(0.001f)
-                    Box(Modifier.fillMaxHeight().weight(dFrac).background(c.quiet.copy(alpha = 0.25f)))
+                    Box(Modifier.fillMaxHeight().weight(dFrac))
                 }
 
-                UsageKvRow("代理流量", DesktopFormat.bytes(runtime.proxyBytes))
-                HairlineH(soft = true)
-                UsageKvRow("直连流量", DesktopFormat.bytes(runtime.directBytes))
-                HairlineH(soft = true)
-                UsageKvRow("广告拦截", "${runtime.blockedCount} 次")
+                Spacer(Modifier.weight(1f))
+
+                Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    UsageKvRow("代理流量", DesktopFormat.bytes(runtime.proxyBytes))
+                    UsageKvRow("直连流量", DesktopFormat.bytes(runtime.directBytes))
+                    UsageKvRow("广告拦截", "${runtime.blockedCount} 次")
+                }
             }
         }
 
-        HairlineH()
-
-        // 3. Bottom Seamless Recent Connections Strip
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 32.dp, vertical = 20.dp),
+        // 3. Bottom Recent Connections Soft Surface (Zero Excel gridlines!)
+        SoftSurface(
+            modifier = Modifier.fillMaxWidth(),
+            padding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
         ) {
             Row(
                 Modifier.fillMaxWidth().padding(bottom = 10.dp),
@@ -411,85 +456,87 @@ fun OverviewScreen(
                 Text(
                     text = if (runtime.connections.isNotEmpty()) "最近连接 · ${runtime.connections.size} 个活跃" else "最近连接",
                     style = WispDesktopType.eyebrow,
-                    color = c.quiet,
+                    color = c.mid,
                 )
-                TextActionLink("查看全部 →", onClick = onOpenActivity)
+                TextActionLink("查看全部 ›", onClick = onOpenActivity)
             }
 
             val rows = (if (runtime.connections.isNotEmpty()) runtime.connections else runtime.recentHistory).take(6)
             if (rows.isEmpty()) {
-                Box(Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxWidth().padding(vertical = 38.dp), contentAlignment = Alignment.Center) {
                     Text(
-                        text = if (runtime.isRunning) "暂无活跃连接" else "启动代理后将在此实时显示连接",
+                        text = if (runtime.isRunning) "暂无活跃连接" else "点击左上角启动代理后，此处将实时呈现连接活动",
                         style = WispDesktopType.caption,
                         color = c.quiet,
                     )
                 }
             } else {
-                rows.forEachIndexed { idx, conn ->
-                    if (idx > 0) HairlineH(soft = true)
-                    val hoverSrc = remember { MutableInteractionSource() }
-                    val hovered by hoverSrc.collectIsHoveredAsState()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(if (hovered) c.hover else Color.Transparent)
-                            .pointerHoverIcon(PointerIcon.Hand)
-                            .hoverable(hoverSrc)
-                            .clickable(interactionSource = hoverSrc, indication = null, onClick = onOpenActivity)
-                            .padding(vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        Text(
-                            text = conn.process,
-                            style = WispDesktopType.monoStrong,
-                            color = c.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.width(120.dp),
-                        )
-                        Text(
-                            text = conn.host,
-                            style = WispDesktopType.body,
-                            color = c.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1.4f),
-                        )
-                        Text(
-                            text = conn.rule.ifBlank { "默认" },
-                            style = WispDesktopType.caption,
-                            color = c.quiet,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.width(105.dp),
-                        )
-                        val outColor = when {
-                            conn.isReject -> c.red
-                            conn.isDirect -> c.mid
-                            else -> c.accent
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    rows.forEach { conn ->
+                        val hoverSrc = remember { MutableInteractionSource() }
+                        val hovered by hoverSrc.collectIsHoveredAsState()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (hovered) c.rowHover else Color.Transparent)
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .hoverable(hoverSrc)
+                                .clickable(interactionSource = hoverSrc, indication = null, onClick = onOpenActivity)
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                text = conn.process,
+                                style = WispDesktopType.monoStrong,
+                                color = c.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.width(124.dp),
+                            )
+                            Text(
+                                text = conn.host,
+                                style = WispDesktopType.body,
+                                color = c.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1.5f),
+                            )
+                            Text(
+                                text = conn.rule.ifBlank { "默认" },
+                                style = WispDesktopType.caption,
+                                color = c.quiet,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.width(104.dp),
+                            )
+                            val outColor = when {
+                                conn.isReject -> c.red
+                                conn.isDirect -> c.mid
+                                else -> c.accent
+                            }
+                            val outLabel = when {
+                                conn.isReject -> "拦截"
+                                conn.isDirect -> "直连"
+                                else -> conn.outbound
+                            }
+                            Text(
+                                text = outLabel,
+                                style = if (conn.isDirect) WispDesktopType.body else WispDesktopType.bodyStrong,
+                                color = outColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.width(120.dp),
+                            )
+                            Text(
+                                text = DesktopFormat.bytes(conn.downloadBytes + conn.uploadBytes),
+                                style = WispDesktopType.bodyStrong,
+                                color = if (conn.isReject) c.quiet else c.ink,
+                                textAlign = TextAlign.End,
+                                modifier = Modifier.width(84.dp),
+                            )
                         }
-                        val outLabel = when {
-                            conn.isReject -> "拦截"
-                            conn.isDirect -> "直连"
-                            else -> conn.outbound
-                        }
-                        Text(
-                            text = outLabel,
-                            style = if (conn.isDirect) WispDesktopType.body else WispDesktopType.bodyStrong,
-                            color = outColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.width(120.dp),
-                        )
-                        Text(
-                            text = DesktopFormat.bytes(conn.downloadBytes + conn.uploadBytes),
-                            style = WispDesktopType.bodyStrong,
-                            color = if (conn.isReject) c.quiet else c.ink,
-                            textAlign = TextAlign.End,
-                            modifier = Modifier.width(84.dp),
-                        )
                     }
                 }
             }
@@ -521,7 +568,7 @@ private fun SwitchRowClean(
 ) {
     val c = LocalDesktopColors.current
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 7.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -534,7 +581,7 @@ private fun SwitchRowClean(
 private fun UsageKvRow(label: String, value: String) {
     val c = LocalDesktopColors.current
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 7.dp),
+        modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {

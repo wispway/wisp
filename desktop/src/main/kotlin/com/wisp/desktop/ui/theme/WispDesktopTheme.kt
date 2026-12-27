@@ -12,110 +12,210 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.platform.Font
 import androidx.compose.ui.unit.sp
+import java.io.File
 import java.util.Locale
 
 /**
- * Wisp Desktop Design System (v3 Locked + Micro-Craft Refinement):
- * - Container nesting <= 1 layer (zero box-in-box, zero pill soup).
- * - Seamless 1px hairline splits on pure canvas with subtle ambient glow when connected.
+ * Wisp Desktop Visual Contract v4:
+ * - Undecorated rounded window shell over soft cool-mist backdrop + inset floating rounded canvas.
+ * - Zero hairline gridlines: strictly <= 1 layer soft tonal surfaces with generous spacing.
+ * - Native Windows modern UI typography (Microsoft YaHei / Cascadia Mono) with safe fallback.
  */
 @Immutable
 data class WispDesktopColors(
     val dark: Boolean,
-    val bg: Color,
-    val sidebar: Color,
-    val subtle: Color,
-    val hover: Color,
+    val shell: Color,
+    val shellBorder: Color,
+    val canvas: Color,
+    val canvasBorder: Color,
+    val surface: Color,
+    val surfaceHover: Color,
+    val surfaceBorder: Color,
+    val heroRunningStart: Color,
+    val heroRunningMid: Color,
+    val heroRunningEnd: Color,
+    val heroIdleStart: Color,
+    val heroIdleEnd: Color,
+    val heroBorder: Color,
+    val segTrack: Color,
+    val segThumb: Color,
     val navActive: Color,
+    val accountBg: Color,
+    val profilePickBg: Color,
+    val nodeBg: Color,
+    val nodeSelStart: Color,
+    val nodeSelEnd: Color,
+    val nodeSelRing: Color,
+    val rowHover: Color,
     val rowActive: Color,
-    val cardBg: Color,
-    val cardSelected: Color,
     val ink: Color,
     val mid: Color,
     val quiet: Color,
     val accent: Color,
+    val accentTop: Color,
+    val accentBot: Color,
     val accentSoft: Color,
-    val hairline: Color,
-    val hairlineSoft: Color,
     val success: Color,
+    val successSoft: Color,
     val amber: Color,
     val red: Color,
     val track: Color,
-    val glowPrimary: Color,
-    val glowSecondary: Color,
     val modalScrim: Color,
 )
 
 val LightDesktopColors = WispDesktopColors(
     dark = false,
-    bg = Color(0xFFFFFFFF),
-    sidebar = Color(0xFFF6F8FB),
-    subtle = Color(0xFFF1F5F9),
-    hover = Color(0x0A0F172A),
-    navActive = Color(0x160066FF),
-    rowActive = Color(0x0E0066FF),
-    cardBg = Color(0xFFF9FBFD),
-    cardSelected = Color(0x0C0066FF),
-    ink = Color(0xFF0C1220),
-    mid = Color(0xFF556173),
-    quiet = Color(0xFF8C96A8),
+    shell = Color(0xFFECEFF5),
+    shellBorder = Color(0xCCFFFFFF),
+    canvas = Color(0xFFFFFFFF),
+    canvasBorder = Color(0x0E0F172A),
+    surface = Color(0xFFF5F7FB),
+    surfaceHover = Color(0xFFEDF1F8),
+    surfaceBorder = Color(0x0A0F172A),
+    heroRunningStart = Color(0xFFF3F8FF),
+    heroRunningMid = Color(0xFFF7FAFF),
+    heroRunningEnd = Color(0xFFF4F9F7),
+    heroIdleStart = Color(0xFFF6F8FC),
+    heroIdleEnd = Color(0xFFF3F6FB),
+    heroBorder = Color(0x170066FF),
+    segTrack = Color(0xFFE7ECF4),
+    segThumb = Color(0xFFFFFFFF),
+    navActive = Color(0xFFFFFFFF),
+    accountBg = Color(0xFFFFFFFF),
+    profilePickBg = Color(0x0A0F172A),
+    nodeBg = Color(0xFFF6F8FC),
+    nodeSelStart = Color(0xFFEFF6FF),
+    nodeSelEnd = Color(0xFFF6FAFF),
+    nodeSelRing = Color(0x8C0066FF),
+    rowHover = Color(0x090F172A),
+    rowActive = Color(0x120066FF),
+    ink = Color(0xFF111827),
+    mid = Color(0xFF5A6578),
+    quiet = Color(0xFF8D97A8),
     accent = Color(0xFF0066FF),
-    accentSoft = Color(0x1E0066FF),
-    hairline = Color(0x140F172A),
-    hairlineSoft = Color(0x0E0F172A),
-    success = Color(0xFF159947),
-    amber = Color(0xFFD97706),
-    red = Color(0xFFDC2626),
-    track = Color(0xFFDFE5EE),
-    glowPrimary = Color(0x160066FF),
-    glowSecondary = Color(0x12159947),
-    modalScrim = Color(0x450B111E),
+    accentTop = Color(0xFF2882FF),
+    accentBot = Color(0xFF0060F0),
+    accentSoft = Color(0x1A0066FF),
+    success = Color(0xFF16A34A),
+    successSoft = Color(0x1E16A34A),
+    amber = Color(0xFFE08209),
+    red = Color(0xFFE11D48),
+    track = Color(0xFFE2E8F0),
+    modalScrim = Color(0x4A0B111E),
 )
 
 val DarkDesktopColors = WispDesktopColors(
     dark = true,
-    bg = Color(0xFF0B0D12),
-    sidebar = Color(0xFF10131A),
-    subtle = Color(0xFF171C26),
-    hover = Color(0x0EFFFFFF),
-    navActive = Color(0x26328EFF),
-    rowActive = Color(0x1C328EFF),
-    cardBg = Color(0xFF11151E),
-    cardSelected = Color(0x1C328EFF),
-    ink = Color(0xFFF2F5FA),
-    mid = Color(0xFF919BB0),
-    quiet = Color(0xFF606A7E),
-    accent = Color(0xFF328EFF),
-    accentSoft = Color(0x36328EFF),
-    hairline = Color(0x16FFFFFF),
-    hairlineSoft = Color(0x0EFFFFFF),
-    success = Color(0xFF30D158),
-    amber = Color(0xFFFF9F0A),
-    red = Color(0xFFFF6961),
-    track = Color(0xFF222836),
-    glowPrimary = Color(0x28328EFF),
-    glowSecondary = Color(0x1A30D158),
+    shell = Color(0xFF0D1017),
+    shellBorder = Color(0x16FFFFFF),
+    canvas = Color(0xFF131823),
+    canvasBorder = Color(0x12FFFFFF),
+    surface = Color(0xFF1A202E),
+    surfaceHover = Color(0xFF222A3C),
+    surfaceBorder = Color(0x0CFFFFFF),
+    heroRunningStart = Color(0xFF162238),
+    heroRunningMid = Color(0xFF171E2E),
+    heroRunningEnd = Color(0xFF152324),
+    heroIdleStart = Color(0xFF1A202E),
+    heroIdleEnd = Color(0xFF171C28),
+    heroBorder = Color(0x2A3892FF),
+    segTrack = Color(0xFF10141E),
+    segThumb = Color(0xFF252E42),
+    navActive = Color(0xFF1C2333),
+    accountBg = Color(0xFF171C28),
+    profilePickBg = Color(0x0BFFFFFF),
+    nodeBg = Color(0xFF1A202E),
+    nodeSelStart = Color(0xFF172742),
+    nodeSelEnd = Color(0xFF192234),
+    nodeSelRing = Color(0x9E3892FF),
+    rowHover = Color(0x0BFFFFFF),
+    rowActive = Color(0x203892FF),
+    ink = Color(0xFFF3F6FB),
+    mid = Color(0xFF94A0B8),
+    quiet = Color(0xFF647088),
+    accent = Color(0xFF3892FF),
+    accentTop = Color(0xFF4B9EFF),
+    accentBot = Color(0xFF247DF2),
+    accentSoft = Color(0x2E3892FF),
+    success = Color(0xFF34D399),
+    successSoft = Color(0x2834D399),
+    amber = Color(0xFFFBBF24),
+    red = Color(0xFFFB7185),
+    track = Color(0xFF262F42),
     modalScrim = Color(0x88000000),
 )
 
 val LocalDesktopColors = staticCompositionLocalOf { LightDesktopColors }
 
+object WispDesktopFonts {
+    private val winFontsDir: File = File(System.getenv("WINDIR")?.takeIf { it.isNotBlank() } ?: "C:\\Windows", "Fonts")
+
+    val ui: FontFamily by lazy { loadUiFamily() }
+    val mono: FontFamily by lazy { loadMonoFamily() }
+
+    private fun loadUiFamily(): FontFamily = runCatching {
+        val regular = File(winFontsDir, "msyh.ttc").takeIf { it.isFile }
+        val semiBold = File(winFontsDir, "msyhsb.ttc").takeIf { it.isFile }
+        val bold = File(winFontsDir, "msyhbd.ttc").takeIf { it.isFile }
+        val fonts = buildList {
+            if (regular != null) {
+                add(Font(regular, FontWeight.Normal))
+                add(Font(regular, FontWeight.Medium))
+            }
+            if (semiBold != null) {
+                add(Font(semiBold, FontWeight.SemiBold))
+            } else if (bold != null) {
+                add(Font(bold, FontWeight.SemiBold))
+            }
+            if (bold != null) {
+                add(Font(bold, FontWeight.Bold))
+                add(Font(bold, FontWeight.ExtraBold))
+            }
+        }
+        if (fonts.isNotEmpty()) FontFamily(fonts) else FontFamily.SansSerif
+    }.getOrDefault(FontFamily.SansSerif)
+
+    private fun loadMonoFamily(): FontFamily = runCatching {
+        val cascadia = File(winFontsDir, "CascadiaMono.ttf").takeIf { it.isFile }
+        val consola = File(winFontsDir, "consola.ttf").takeIf { it.isFile }
+        val consolaBold = File(winFontsDir, "consolab.ttf").takeIf { it.isFile }
+        val fonts = buildList {
+            when {
+                cascadia != null -> {
+                    add(Font(cascadia, FontWeight.Normal))
+                    add(Font(cascadia, FontWeight.Medium))
+                    add(Font(cascadia, FontWeight.SemiBold))
+                    add(Font(cascadia, FontWeight.Bold))
+                }
+                consola != null -> {
+                    add(Font(consola, FontWeight.Normal))
+                    add(Font(consola, FontWeight.Medium))
+                    add(Font(consolaBold ?: consola, FontWeight.SemiBold))
+                    add(Font(consolaBold ?: consola, FontWeight.Bold))
+                }
+            }
+        }
+        if (fonts.isNotEmpty()) FontFamily(fonts) else FontFamily.Monospace
+    }.getOrDefault(FontFamily.Monospace)
+}
+
 object WispDesktopType {
-    private val base = TextStyle(fontFamily = FontFamily.SansSerif, color = Color.Unspecified)
-    val hero = base.copy(fontSize = 26.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.6).sp, lineHeight = 31.sp)
-    val metric = base.copy(fontSize = 26.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp, fontFeatureSettings = "tnum")
-    val rate = base.copy(fontSize = 20.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp, fontFeatureSettings = "tnum")
-    val heading = base.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp)
-    val topbar = base.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp)
-    val body = base.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Normal, lineHeight = 19.sp)
-    val bodyMedium = base.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium, lineHeight = 19.sp)
-    val bodyStrong = base.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, lineHeight = 19.sp)
-    val eyebrow = base.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.25.sp)
-    val caption = base.copy(fontSize = 12.sp, fontWeight = FontWeight.Normal, fontFeatureSettings = "tnum")
-    val small = base.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum")
-    val mono = base.copy(fontSize = 12.sp, fontFamily = FontFamily.Monospace, fontFeatureSettings = "tnum")
-    val monoStrong = base.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace, fontFeatureSettings = "tnum")
+    private val base get() = TextStyle(fontFamily = WispDesktopFonts.ui, color = Color.Unspecified)
+    val hero get() = base.copy(fontSize = 25.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.55).sp, lineHeight = 31.sp)
+    val metric get() = base.copy(fontSize = 26.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.6).sp, fontFeatureSettings = "tnum")
+    val rate get() = base.copy(fontSize = 20.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.45).sp, fontFeatureSettings = "tnum")
+    val heading get() = base.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp)
+    val topbar get() = base.copy(fontSize = 15.5.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.25).sp)
+    val body get() = base.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Normal, lineHeight = 19.sp)
+    val bodyMedium get() = base.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium, lineHeight = 19.sp)
+    val bodyStrong get() = base.copy(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, lineHeight = 19.sp)
+    val eyebrow get() = base.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.1.sp)
+    val caption get() = base.copy(fontSize = 12.sp, fontWeight = FontWeight.Normal, fontFeatureSettings = "tnum")
+    val small get() = base.copy(fontSize = 11.5.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum")
+    val mono get() = TextStyle(fontFamily = WispDesktopFonts.mono, fontSize = 12.sp, fontFeatureSettings = "tnum", color = Color.Unspecified)
+    val monoStrong get() = TextStyle(fontFamily = WispDesktopFonts.mono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum", color = Color.Unspecified)
 }
 
 @Composable
@@ -128,16 +228,16 @@ fun WispDesktopTheme(
     val m3Scheme = if (isDark) {
         darkColorScheme(
             primary = colors.accent,
-            background = colors.bg,
-            surface = colors.sidebar,
+            background = colors.shell,
+            surface = colors.canvas,
             onBackground = colors.ink,
             onSurface = colors.ink,
         )
     } else {
         lightColorScheme(
             primary = colors.accent,
-            background = colors.bg,
-            surface = colors.sidebar,
+            background = colors.shell,
+            surface = colors.canvas,
             onBackground = colors.ink,
             onSurface = colors.ink,
         )
@@ -202,7 +302,6 @@ object DesktopFormat {
     /** Strips duplicated ISO country prefix (e.g. "🇯🇵 JP - 东京 01" -> "东京 01") when region code is shown beside it. */
     fun cleanNodeName(rawName: String, regionCode: String?): String {
         var name = rawName.trim()
-        // Strip leading regional indicator flag code points (U+1F1E6..U+1F1FF)
         var offset = 0
         while (offset < name.length) {
             val cp = name.codePointAt(offset)

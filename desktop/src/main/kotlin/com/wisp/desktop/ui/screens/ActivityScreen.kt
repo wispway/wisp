@@ -8,6 +8,7 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
@@ -50,10 +52,9 @@ import com.wisp.desktop.data.LiveConnection
 import com.wisp.desktop.runtime.DesktopAppGraph
 import com.wisp.desktop.ui.components.DesktopButton
 import com.wisp.desktop.ui.components.DesktopTextField
-import com.wisp.desktop.ui.components.HairlineH
-import com.wisp.desktop.ui.components.HairlineV
+import com.wisp.desktop.ui.components.SlidingSegmentedControl
+import com.wisp.desktop.ui.components.SoftSurface
 import com.wisp.desktop.ui.components.TextActionLink
-import com.wisp.desktop.ui.components.UnderlineTab
 import com.wisp.desktop.ui.theme.DesktopFormat
 import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.WispDesktopType
@@ -91,30 +92,34 @@ fun ActivityScreen(
     val selectedConn = filtered.firstOrNull { it.id == selectedConnId } ?: filtered.firstOrNull()
     val nowMs = System.currentTimeMillis()
 
-    Column(Modifier.fillMaxSize()) {
-        // Subbar: Clean underline tabs + bare text filters + search + clear
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(start = 24.dp, end = 24.dp, top = 2.dp, bottom = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        // Toolbar: macOS Sliding Tabs + Filter + Search + Clear
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 28.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(18.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(22.dp)) {
-                UnderlineTab("实时连接", tab == 0, { tab = 0 }, count = runtime.connections.size.toString())
-                UnderlineTab("历史记录", tab == 1, { tab = 1 }, count = runtime.recentHistory.size.toString())
-                UnderlineTab("内核日志", tab == 2, { tab = 2 })
-            }
+            SlidingSegmentedControl(
+                items = listOf(
+                    0 to "实时连接 · ${runtime.connections.size}",
+                    1 to "历史记录 · ${runtime.recentHistory.size}",
+                    2 to "内核日志",
+                ),
+                selected = tab,
+                onSelect = { tab = it },
+            )
 
             if (tab != 2) {
-                Box(Modifier.width(1.dp).height(16.dp).background(c.hairline))
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    listOf("全部", "代理", "直连", "拦截").forEachIndexed { idx, label ->
-                        TextActionLink(
-                            text = label,
-                            color = if (filter == idx) c.accent else c.mid,
-                            onClick = { filter = idx },
-                        )
-                    }
-                }
+                SlidingSegmentedControl(
+                    items = listOf(0 to "全部", 1 to "代理", 2 to "直连", 3 to "拦截"),
+                    selected = filter,
+                    onSelect = { filter = it },
+                )
             }
 
             Spacer(Modifier.weight(1f))
@@ -127,51 +132,52 @@ fun ActivityScreen(
                     modifier = Modifier.width(196.dp),
                     leading = { Icon(Icons.Rounded.Search, contentDescription = null, tint = c.quiet, modifier = Modifier.size(14.dp)) },
                 )
-                TextActionLink("清空", color = c.mid, onClick = { graph.controller.clearConnections() })
+                DesktopButton("清空", onClick = { graph.controller.clearConnections() })
             }
         }
-        HairlineH()
 
         if (tab == 2) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                if (runtime.logs.isEmpty()) {
-                    item {
-                        Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
-                            Text("暂无内核运行日志", style = WispDesktopType.caption, color = c.quiet)
+            SoftSurface(modifier = Modifier.weight(1f).fillMaxWidth(), padding = PaddingValues(18.dp)) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (runtime.logs.isEmpty()) {
+                        item {
+                            Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
+                                Text("暂无内核运行日志", style = WispDesktopType.caption, color = c.quiet)
+                            }
                         }
-                    }
-                } else {
-                    items(runtime.logs) { line ->
-                        Text(line, style = WispDesktopType.mono, color = c.mid)
+                    } else {
+                        items(runtime.logs) { line ->
+                            Text(line, style = WispDesktopType.mono, color = c.mid)
+                        }
                     }
                 }
             }
             return
         }
 
-        // Seamless Split: Left Connection Table + 1px Vertical Hairline + Right Surge-Style Inspector
-        Row(Modifier.weight(1f).fillMaxWidth()) {
-            Column(Modifier.weight(1f).fillMaxHeight()) {
-                // Table Header
+        // Split: Left Soft Connection Surface + Right Floating Rounded Surge Inspector
+        Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            SoftSurface(modifier = Modifier.weight(1f).fillMaxHeight(), padding = PaddingValues(14.dp)) {
+                // Header
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(36.dp)
-                        .padding(start = 28.dp, end = 22.dp),
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text("进程", style = WispDesktopType.small, color = c.quiet, modifier = Modifier.width(106.dp))
+                    Text("进程", style = WispDesktopType.small, color = c.quiet, modifier = Modifier.width(104.dp))
                     Text("目标主机", style = WispDesktopType.small, color = c.quiet, modifier = Modifier.weight(1.4f))
-                    Text("命中规则", style = WispDesktopType.small, color = c.quiet, modifier = Modifier.width(88.dp))
+                    Text("命中规则", style = WispDesktopType.small, color = c.quiet, modifier = Modifier.width(86.dp))
                     Text("出站", style = WispDesktopType.small, color = c.quiet, modifier = Modifier.width(96.dp))
-                    Text("流量", style = WispDesktopType.small, color = c.quiet, textAlign = TextAlign.End, modifier = Modifier.width(78.dp))
-                    Text("时长", style = WispDesktopType.small, color = c.quiet, textAlign = TextAlign.End, modifier = Modifier.width(56.dp))
+                    Text("流量", style = WispDesktopType.small, color = c.quiet, textAlign = TextAlign.End, modifier = Modifier.width(76.dp))
+                    Text("时长", style = WispDesktopType.small, color = c.quiet, textAlign = TextAlign.End, modifier = Modifier.width(54.dp))
                 }
-                HairlineH()
+
+                Spacer(Modifier.height(4.dp))
 
                 if (filtered.isEmpty()) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -182,7 +188,7 @@ fun ActivityScreen(
                         )
                     }
                 } else {
-                    LazyColumn(Modifier.fillMaxSize()) {
+                    LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         items(filtered, key = { it.id }) { conn ->
                             val isSel = conn.id == selectedConn?.id
                             ConnectionRowClean(
@@ -194,22 +200,13 @@ fun ActivityScreen(
                                     ruleFeedback = null
                                 },
                             )
-                            HairlineH(soft = true)
                         }
                     }
                 }
             }
 
-            HairlineV()
-
-            // Right Seamless Detail Inspector
-            Column(
-                modifier = Modifier
-                    .width(322.dp)
-                    .fillMaxHeight()
-                    .padding(horizontal = 24.dp, vertical = 22.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
-            ) {
+            // Right Floating Rounded Inspector
+            SoftSurface(modifier = Modifier.width(316.dp).fillMaxHeight(), padding = PaddingValues(20.dp)) {
                 if (selectedConn != null) {
                     Column {
                         Row(
@@ -243,14 +240,15 @@ fun ActivityScreen(
                         )
                     }
 
-                    // Naked 3-dot vertical routing stepper (zero enclosing box!)
-                    val lineCol = c.hairline
+                    Spacer(Modifier.height(18.dp))
+
+                    val lineCol = c.track
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .drawBehind {
                                 val x = 4.dp.toPx()
-                                drawLine(lineCol, Offset(x, 8.dp.toPx()), Offset(x, size.height - 8.dp.toPx()), strokeWidth = 1f)
+                                drawLine(lineCol, Offset(x, 8.dp.toPx()), Offset(x, size.height - 8.dp.toPx()), strokeWidth = 1.5f)
                             },
                         verticalArrangement = Arrangement.spacedBy(13.dp),
                     ) {
@@ -260,29 +258,26 @@ fun ActivityScreen(
                         ChainStepRow(if (selectedConn.isReject) c.red else c.success, chainText, "出站", accentText = !selectedConn.isDirect)
                     }
 
-                    // Bare typography download/upload pair (zero inner grey boxes!)
-                    Column {
-                        HairlineH(soft = true)
-                        Row(Modifier.fillMaxWidth().padding(vertical = 14.dp)) {
-                            Column(Modifier.weight(1f)) {
-                                Text("↓ 下载", style = WispDesktopType.small, color = c.quiet)
-                                Spacer(Modifier.height(3.dp))
-                                Text(DesktopFormat.bytes(selectedConn.downloadBytes), style = WispDesktopType.heading, color = c.accent)
-                            }
-                            Box(Modifier.width(1.dp).height(38.dp).background(c.hairlineSoft))
-                            Column(Modifier.weight(1f).padding(start = 16.dp)) {
-                                Text("↑ 上传", style = WispDesktopType.small, color = c.quiet)
-                                Spacer(Modifier.height(3.dp))
-                                Text(DesktopFormat.bytes(selectedConn.uploadBytes), style = WispDesktopType.heading, color = c.amber)
-                            }
+                    Spacer(Modifier.height(20.dp))
+
+                    Row(Modifier.fillMaxWidth()) {
+                        Column(Modifier.weight(1f)) {
+                            Text("↓ 下载", style = WispDesktopType.small, color = c.quiet)
+                            Spacer(Modifier.height(3.dp))
+                            Text(DesktopFormat.bytes(selectedConn.downloadBytes), style = WispDesktopType.heading, color = c.accent)
                         }
-                        HairlineH(soft = true)
+                        Column(Modifier.weight(1f)) {
+                            Text("↑ 上传", style = WispDesktopType.small, color = c.quiet)
+                            Spacer(Modifier.height(3.dp))
+                            Text(DesktopFormat.bytes(selectedConn.uploadBytes), style = WispDesktopType.heading, color = c.amber)
+                        }
                     }
 
-                    Column {
+                    Spacer(Modifier.height(16.dp))
+
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (selectedConn.destinationIp.isNotBlank()) {
                             DetailRow("目标地址", selectedConn.destinationIp, mono = true)
-                            HairlineH(soft = true)
                         }
                         if (selectedConn.rulePayload.isNotBlank()) {
                             DetailRow("匹配条件", selectedConn.rulePayload, mono = true)
@@ -292,7 +287,7 @@ fun ActivityScreen(
                     Spacer(Modifier.weight(1f))
 
                     ruleFeedback?.let { msg ->
-                        Text(msg, style = WispDesktopType.caption, color = c.success)
+                        Text(msg, style = WispDesktopType.caption, color = c.success, modifier = Modifier.padding(bottom = 8.dp))
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         DesktopButton(
@@ -333,23 +328,18 @@ private fun ConnectionRowClean(
     val hovered by interaction.collectIsHoveredAsState()
     val bg = when {
         selected -> c.rowActive
-        hovered -> c.hover
+        hovered -> c.rowHover
         else -> Color.Transparent
     }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(50.dp)
+            .clip(RoundedCornerShape(10.dp))
             .background(bg)
-            .drawBehind {
-                if (selected) {
-                    drawRect(c.accent, size = androidx.compose.ui.geometry.Size(2.5.dp.toPx(), size.height))
-                }
-            }
             .pointerHoverIcon(PointerIcon.Hand)
             .hoverable(interaction)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-            .padding(start = 28.dp, end = 22.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -359,7 +349,7 @@ private fun ConnectionRowClean(
             color = c.ink,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.width(106.dp),
+            modifier = Modifier.width(104.dp),
         )
         Column(Modifier.weight(1.4f)) {
             Text(
@@ -377,7 +367,7 @@ private fun ConnectionRowClean(
             color = c.quiet,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.width(88.dp),
+            modifier = Modifier.width(86.dp),
         )
         val outCol = when {
             conn.isReject -> c.red
@@ -402,14 +392,14 @@ private fun ConnectionRowClean(
             style = WispDesktopType.bodyStrong,
             color = if (conn.isReject) c.quiet else c.ink,
             textAlign = TextAlign.End,
-            modifier = Modifier.width(78.dp),
+            modifier = Modifier.width(76.dp),
         )
         Text(
             text = DesktopFormat.shortDuration(nowMs - conn.startEpochMs),
             style = WispDesktopType.caption,
             color = c.quiet,
             textAlign = TextAlign.End,
-            modifier = Modifier.width(56.dp),
+            modifier = Modifier.width(54.dp),
         )
     }
 }
@@ -443,7 +433,7 @@ private fun ChainStepRow(dotColor: Color, text: String, tag: String, mono: Boole
 private fun DetailRow(label: String, value: String, mono: Boolean = false) {
     val c = LocalDesktopColors.current
     Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(label, style = WispDesktopType.caption, color = c.mid)

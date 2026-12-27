@@ -127,6 +127,27 @@ private data class RollbackResp(
 private data class ErrResp(val message: String? = null, val error: String? = null)
 
 /**
+ * Built-in cloud endpoint configuration for packaged builds.
+ * Self-hosted deployments can inject `-Dwisp.cloud.url=https://...` or set `WISP_CLOUD_URL`
+ * instead of exposing a server-address form to end users.
+ */
+data class DesktopCloudConfig(
+    val officialBaseUrl: String? = defaultOfficialBaseUrl(),
+) {
+    companion object {
+        private const val BUILT_IN_SERVER_URL = ""
+
+        fun defaultOfficialBaseUrl(): String? {
+            val raw = System.getProperty("wisp.cloud.url")
+                ?.takeIf { it.isNotBlank() }
+                ?: System.getenv("WISP_CLOUD_URL")?.takeIf { it.isNotBlank() }
+                ?: BUILT_IN_SERVER_URL.takeIf { it.isNotBlank() }
+            return DesktopHttp.normalizeServerUrl(raw)
+        }
+    }
+}
+
+/**
  * Windows Desktop Cloud Sync service aligned 1:1 with `server/` and Android's hardened contract:
  * - Syncs globalRules, adSettings, windowsAppPolicies, customGroups, servicePolicies, proxyChains.
  * - Strictly preserves androidAppPolicies, scenes, and server-held E2EE vault untouched across round-trips.
@@ -135,6 +156,7 @@ private data class ErrResp(val message: String? = null, val error: String? = nul
 class DesktopCloudService(
     private val accountStore: DesktopAccountStore,
     private val policyStore: DesktopPolicyStore,
+    private val config: DesktopCloudConfig = DesktopCloudConfig(),
     private val onLocalPolicySynced: suspend () -> Unit = {},
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val deviceNameProvider: () -> String = { defaultHostName() },
@@ -151,6 +173,7 @@ class DesktopCloudService(
 
     fun effectiveBaseUrl(state: DesktopAccountState = accountStore.current()): String? =
         DesktopHttp.normalizeServerUrl(state.customServerUrl)
+            ?: DesktopHttp.normalizeServerUrl(config.officialBaseUrl)
 
     suspend fun register(
         email: String,
@@ -185,7 +208,7 @@ class DesktopCloudService(
     ): DesktopCloudResult<DesktopAccountSession> = withContext(Dispatchers.IO) {
         val snapshot = accountStore.current()
         val baseUrl = effectiveBaseUrl(snapshot)
-            ?: return@withContext DesktopCloudResult.Error("请先配置云同步服务器地址")
+            ?: return@withContext DesktopCloudResult.Error("云服务暂未开放")
         if (password.isEmpty() || (path == "/v1/auth/register" && !validNewPassword(password))) {
             return@withContext DesktopCloudResult.Error("密码长度需为 8 至 128 字节")
         }
@@ -334,7 +357,7 @@ class DesktopCloudService(
 
     private suspend fun syncLocked(state: DesktopAccountState): DesktopCloudResult<DesktopSyncOutcome> = withContext(Dispatchers.IO) {
         if (!state.isSignedIn) return@withContext DesktopCloudResult.Error("请先登录 Wisp 账号")
-        val baseUrl = effectiveBaseUrl(state) ?: return@withContext DesktopCloudResult.Error("请先配置服务器地址")
+        val baseUrl = effectiveBaseUrl(state) ?: return@withContext DesktopCloudResult.Error("云服务暂未开放")
         if (accountStore.readAuthToken(state).isNullOrBlank()) {
             return@withContext DesktopCloudResult.Error("登录凭据已失效，请重新登录")
         }

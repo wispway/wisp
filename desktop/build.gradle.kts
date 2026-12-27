@@ -52,6 +52,7 @@ tasks.matching { it.name == "prepareAppResources" }.configureEach {
 compose.desktop {
     application {
         mainClass = "com.wisp.desktop.MainKt"
+        jvmArgs("-Dfile.encoding=UTF-8", "-Dsun.jnu.encoding=UTF-8")
         nativeDistributions {
             appResourcesRootDir.set(bundledResources)
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)

@@ -52,6 +52,33 @@ class DesktopCoreAndSyncTest {
     }
 
     @Test
+    fun cloudConfig_usesBuiltInDefaultAndReportsUnavailableWhenUnset() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-desk-cfg").toFile()
+        try {
+            val paths = DesktopPaths(dir)
+            val acc = DesktopAccountStore(paths).apply { initialize() }
+            val pol = DesktopPolicyStore(paths).apply { initialize() }
+
+            val unsetSvc = DesktopCloudService(acc, pol, config = com.wisp.desktop.cloud.DesktopCloudConfig(officialBaseUrl = null))
+            assertNull(unsetSvc.effectiveBaseUrl())
+            val loginRes = unsetSvc.login("user@example.com", "StrongPass123!")
+            assertTrue(loginRes is DesktopCloudResult.Error)
+            assertEquals("云服务暂未开放", (loginRes as DesktopCloudResult.Error).message)
+
+            val builtInSvc = DesktopCloudService(acc, pol, config = com.wisp.desktop.cloud.DesktopCloudConfig(officialBaseUrl = "https://sync.example.com/"))
+            assertEquals("https://sync.example.com", builtInSvc.effectiveBaseUrl())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun desktopFonts_loadSafelyWithoutThrowing() {
+        assertTrue(com.wisp.desktop.ui.theme.WispDesktopFonts.ui.toString().isNotEmpty())
+        assertTrue(com.wisp.desktop.ui.theme.WispDesktopFonts.mono.toString().isNotEmpty())
+    }
+
+    @Test
     fun singBoxCheck_validatesCompiledDesktopConfigWhenBinaryPresent() {
         val bin = listOf(java.io.File("bin/sing-box.exe"), java.io.File("desktop/bin/sing-box.exe")).firstOrNull { it.isFile }
             ?: return
