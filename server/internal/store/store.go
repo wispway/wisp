@@ -23,7 +23,7 @@ var (
 type RegisterUserParams struct {
 	User          model.User
 	InviteCode    string
-	RequireInvite bool
+	RequireInvite bool // Fallback only until the first persisted policy update.
 	InitialDevice model.Device
 	RefreshToken  model.RefreshToken
 	Now           time.Time

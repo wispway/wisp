@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wisp.core.compile.ProxyMode
+import com.wisp.core.model.GroupType
 import com.wisp.desktop.data.ConnectivityProbe
 import com.wisp.desktop.data.DesktopProfileState
 import com.wisp.desktop.data.DesktopRuntimeState
@@ -60,6 +61,7 @@ import com.wisp.desktop.ui.components.SlidingSegmentedControl
 import com.wisp.desktop.ui.components.SoftSurface
 import com.wisp.desktop.ui.components.TextActionLink
 import com.wisp.desktop.ui.components.WindowsAppBadge
+import com.wisp.desktop.ui.components.WindowsAppIconCache
 import com.wisp.desktop.ui.components.WispBloomSealButton
 import com.wisp.desktop.ui.components.WispDesktopSwitch
 import com.wisp.desktop.ui.theme.DesktopFormat
@@ -73,6 +75,14 @@ internal fun recentProxyPercent(proxyBytes: Long, directBytes: Long): Int? {
     val total = proxy + directBytes.coerceAtLeast(0L)
     return if (total == 0.0) null else (100.0 * proxy / total).toInt()
 }
+
+// The engine aggregates the last 200 connections, including *all* rejects,
+// not just ad-block rules. Session totals are reported independently.
+internal fun DesktopRuntimeState.recentUsageStats() = listOf(
+    "近期代理" to DesktopFormat.bytes(proxyBytes),
+    "近期直连" to DesktopFormat.bytes(directBytes),
+    "近期拦截" to "$blockedCount 次",
+)
 
 @Composable
 fun OverviewScreen(
@@ -97,7 +107,7 @@ fun OverviewScreen(
     val activeGroup = activeProfile?.config?.groups?.firstOrNull { it.id == activeProfile.config.defaultProxy }
         ?: activeProfile?.config?.groups?.firstOrNull()
     val selectedId = if (activeProfile != null && activeGroup != null) {
-        activeProfile.meta.selections[activeGroup.id] ?: activeGroup.members.firstOrNull()
+        activeGroup.selectedMember(activeProfile.meta.selections)
     } else {
         activeProfile?.config?.nodes?.firstOrNull()?.id
     }
@@ -300,6 +310,8 @@ fun OverviewScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                            } else if (activeProfile != null) {
+                                TextActionLink("查看策略组 ›", onClick = { onOpenProxies(activeSubgroup?.id) })
                             } else {
                                 TextActionLink("导入订阅或节点链接 ›", onClick = onOpenImportProfile)
                             }
@@ -520,7 +532,7 @@ fun OverviewScreen(
                 ) {
                     Text(DesktopFormat.bytes(totalBytes), style = WispDesktopType.metric, color = c.ink)
                     Text(
-                        text = if (proxyShare != null) "代理 $proxyShare%" else if (runtime.isRunning) "统计中" else "待连接",
+                        text = if (proxyShare != null) "近期代理 $proxyShare%" else if (runtime.isRunning) "统计中" else "待连接",
                         style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold),
                         color = if (proxyShare != null || runtime.isRunning) c.accent else c.quiet,
                         modifier = Modifier.padding(bottom = 4.dp),
@@ -555,9 +567,10 @@ fun OverviewScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    UsageMiniStat("代理流量", DesktopFormat.bytes(runtime.proxyBytes))
-                    UsageMiniStat("直连流量", DesktopFormat.bytes(runtime.directBytes))
-                    UsageMiniStat("广告拦截", "${runtime.blockedCount} 次", alignEnd = true)
+                    val stats = runtime.recentUsageStats()
+                    stats.forEachIndexed { index, (label, value) ->
+                        UsageMiniStat(label, value, alignEnd = index == stats.lastIndex)
+                    }
                 }
             }
 
@@ -676,7 +689,7 @@ fun OverviewScreen(
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.width(128.dp),
+                                    modifier = Modifier.weight(1.2f),
                                 ) {
                                     WindowsAppBadge(
                                         processName = conn.process,
@@ -706,7 +719,7 @@ fun OverviewScreen(
                                     color = c.quiet,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.width(76.dp),
+                                    modifier = Modifier.weight(0.8f),
                                 )
                                 val outColor = when {
                                     conn.isReject -> c.red
@@ -724,13 +737,15 @@ fun OverviewScreen(
                                     color = outColor,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.width(96.dp),
+                                    modifier = Modifier.weight(0.95f),
                                 )
                                 Text(
                                     text = DesktopFormat.bytes(conn.downloadBytes + conn.uploadBytes),
                                     style = WispDesktopType.bodyStrong,
                                     color = if (conn.isReject) c.quiet else c.ink,
                                     textAlign = TextAlign.End,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.width(70.dp),
                                 )
                             }
@@ -768,12 +783,12 @@ fun OverviewScreen(
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         groups.forEach { group ->
-                            val targetId = activeProfile?.meta?.selections?.get(group.id) ?: group.members.firstOrNull()
+                            val targetId = group.selectedMember(activeProfile?.meta?.selections.orEmpty())
                             val targetLabel = targetId?.let { id ->
                                 nodesById[id]?.let { DesktopFormat.cleanNodeName(it.name, DesktopFormat.regionCode(it.name)) }
                                     ?: groupsById[id]?.name
                                     ?: DesktopFormat.resolveOutboundTag(id, emptyMap(), emptyMap())
-                            } ?: "未选择"
+                            } ?: if (group.type == GroupType.URL_TEST) "自动测速选择" else "未选择"
                             val hover = remember(group.id) { MutableInteractionSource() }
                             val hovered by hover.collectIsHoveredAsState()
                             Row(
@@ -800,7 +815,7 @@ fun OverviewScreen(
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
-                                        text = group.name.firstOrNull()?.uppercaseChar()?.toString() ?: "G",
+                                        text = WindowsAppIconCache.monogramFor(group.name.ifBlank { "G" }),
                                         style = WispDesktopType.small.copy(fontWeight = FontWeight.SemiBold),
                                         color = c.accent,
                                     )

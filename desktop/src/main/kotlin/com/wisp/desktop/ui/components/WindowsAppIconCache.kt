@@ -23,9 +23,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sun.jna.Platform
+import com.sun.jna.platform.win32.Kernel32
+import com.sun.jna.platform.win32.WinBase
 import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.WispDesktopType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.awt.Graphics2D
 import java.awt.RenderingHints
@@ -39,22 +44,16 @@ import javax.swing.filechooser.FileSystemView
  * Bounded LRU cache extracting real Windows `.exe` application icons asynchronously on `Dispatchers.IO`.
  * Strictly skips UNC/network paths and non-existent files so connection lists never stall.
  */
-object WindowsAppIconCache {
-    private const val MAX_ENTRIES = 96
+internal class AppIconLoader(private val extract: (String) -> ImageBitmap?) {
+    private val capacity = 96
+    private val lanes = Array(8) { Mutex() }
 
     private data class CachedEntry(val bitmap: ImageBitmap?)
 
     private val lock = Any()
-    private val cache = object : LinkedHashMap<String, CachedEntry>(MAX_ENTRIES, 0.75f, true) {
+    private val cache = object : LinkedHashMap<String, CachedEntry>(capacity, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedEntry>?): Boolean =
-            size > MAX_ENTRIES
-    }
-
-    internal fun isSafeLocalExecutablePath(rawPath: String): Boolean {
-        val trimmed = rawPath.trim()
-        if (trimmed.length < 4 || trimmed.startsWith("\\\\") || trimmed.startsWith("//")) return false
-        val lower = trimmed.lowercase(Locale.US)
-        return lower.endsWith(".exe") || lower.endsWith(".com") || lower.endsWith(".msc")
+            size > capacity
     }
 
     fun getCached(rawPath: String): ImageBitmap? {
@@ -65,19 +64,40 @@ object WindowsAppIconCache {
 
     suspend fun load(rawPath: String): ImageBitmap? {
         val trimmed = rawPath.trim()
-        if (!isSafeLocalExecutablePath(trimmed)) return null
+        if (!WindowsAppIconCache.isSafeLocalExecutablePath(trimmed)) return null
         val key = trimmed.lowercase(Locale.US)
-        synchronized(lock) {
-            cache[key]?.let { return it.bitmap }
+        // Rows for one process commonly appear in the same frame. Coalesce
+        // misses without holding the UI cache lock across shell I/O.
+        return lanes[key.hashCode().mod(lanes.size)].withLock {
+            synchronized(lock) { cache[key] }?.let { return@withLock it.bitmap }
+            withContext(Dispatchers.IO) {
+                val extracted = extract(trimmed)
+                synchronized(lock) { cache[key] = CachedEntry(extracted) }
+                extracted
+            }
         }
-        val extracted = withContext(Dispatchers.IO) { extractIcon(trimmed) }
-        synchronized(lock) {
-            cache[key] = CachedEntry(extracted)
-        }
-        return extracted
+    }
+}
+
+object WindowsAppIconCache {
+    private val loader = AppIconLoader(::extractIcon)
+
+    internal fun isSafeLocalExecutablePath(rawPath: String): Boolean {
+        val path = rawPath.trim().replace('/', '\\')
+        if (path.length < 8 || path[0].lowercaseChar() !in 'a'..'z' || !path.startsWith(":\\", 1)) return false
+        val parts = path.substring(3).split('\\')
+        if (parts.any { it.isEmpty() || it.endsWith('.') || it.endsWith(' ') || ':' in it || '\u0000' in it }) return false
+        return parts.last().length > 4 && parts.last().takeLast(4).lowercase(Locale.US) in setOf(".exe", ".com", ".msc")
     }
 
+    fun getCached(rawPath: String): ImageBitmap? = loader.getCached(rawPath)
+    suspend fun load(rawPath: String): ImageBitmap? = loader.load(rawPath)
+
     private fun extractIcon(path: String): ImageBitmap? = runCatching {
+        if (!Platform.isWindows()) return@runCatching null
+        // A drive-qualified path may still refer to a mapped network share.
+        val type = Kernel32.INSTANCE.GetDriveType(path.take(2) + "\\")
+        if (type != WinBase.DRIVE_FIXED && type != WinBase.DRIVE_REMOVABLE) return@runCatching null
         val file = File(path)
         if (!file.isFile) return@runCatching null
         val fsv = FileSystemView.getFileSystemView()
@@ -100,8 +120,9 @@ object WindowsAppIconCache {
 
     internal fun monogramFor(processName: String): String {
         val clean = processName.trim().substringBeforeLast('.')
-        val first = clean.firstOrNull { it.isLetterOrDigit() } ?: clean.firstOrNull()
-        return first?.uppercaseChar()?.toString() ?: "?"
+        if (clean.isEmpty()) return "?"
+        val first = clean.codePoints().filter(Character::isLetterOrDigit).findFirst().orElse(clean.codePointAt(0))
+        return Character.toString(Character.toUpperCase(first))
     }
 }
 

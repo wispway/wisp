@@ -118,10 +118,23 @@ func (s *PostgresStore) RegisterUser(ctx context.Context, params RegisterUserPar
 
 	var usedInvite *string
 	code := strings.ToUpper(strings.TrimSpace(params.InviteCode))
-	if params.RequireInvite || code != "" {
-		if code == "" {
+	if code == "" {
+		// The handler's early check predates password processing. Serialize the
+		// final decision with policy writes, including the *first* INSERT when
+		// there is no row to lock yet. Readers can still register concurrently.
+		if _, err := tx.Exec(ctx, `LOCK TABLE server_settings IN SHARE MODE`); err != nil {
+			return model.User{}, err
+		}
+		var required bool
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(
+			(SELECT require_invite FROM server_settings WHERE id = 1), $1
+		)`, params.RequireInvite).Scan(&required); err != nil {
+			return model.User{}, err
+		}
+		if required {
 			return model.User{}, ErrInvalidInvite
 		}
+	} else {
 		var maxUses, usedCount int
 		var revoked bool
 		var expiresAt *time.Time
@@ -853,14 +866,15 @@ func (s *PostgresStore) GetServerSettings(ctx context.Context, defaultRequireInv
 }
 
 func (s *PostgresStore) UpdateServerSettings(ctx context.Context, requireInvite bool, now time.Time) (model.ServerSettings, error) {
-	t := now.UTC()
-	_, err := s.pool.Exec(ctx, `
+	var t time.Time
+	err := s.pool.QueryRow(ctx, `
 		INSERT INTO server_settings (id, require_invite, updated_at)
 		VALUES (1, $1, $2)
 		ON CONFLICT (id) DO UPDATE SET
 			require_invite = EXCLUDED.require_invite,
 			updated_at = EXCLUDED.updated_at
-	`, requireInvite, t)
+		RETURNING updated_at
+	`, requireInvite, now.UTC()).Scan(&t)
 	if err != nil {
 		return model.ServerSettings{}, err
 	}

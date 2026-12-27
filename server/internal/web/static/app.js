@@ -41,6 +41,7 @@
       invites: [],
       inviteFilter: "all",
       requireInvite: null,
+      savingPolicy: false,
       users: [],
       selectedUserId: null,
       releases: [],
@@ -229,7 +230,7 @@
   }
 
   // Ignore both results and errors superseded by a newer query or selection.
-  async function latest(key, request, render) {
+  async function latest(key, request, render, onError = reportError) {
     if (!state.session) return;
     const marker = Symbol(key);
     pendingLoads.set(key, marker);
@@ -237,7 +238,7 @@
       const data = await request();
       if (pendingLoads.get(key) === marker) await render(data);
     } catch (err) {
-      if (pendingLoads.get(key) === marker) reportError(err);
+      if (pendingLoads.get(key) === marker) onError(err);
     } finally {
       if (pendingLoads.get(key) === marker) pendingLoads.delete(key);
     }
@@ -415,20 +416,40 @@
         state.invites = resp.invites || [];
         renderInvites();
       }),
-      latest("settings", () => apiFetch("/admin/settings"), (resp) => {
-        state.requireInvite = Boolean(resp.requireInvite);
-        renderRegistrationPolicy();
-      }),
+      loadRegistrationPolicy(),
     ]);
   }
 
-  function renderRegistrationPolicy() {
+  function readPolicy(resp) {
+    if (typeof resp.requireInvite !== "boolean") throw new Error("服务器返回的注册策略无效");
+    return resp.requireInvite;
+  }
+
+  function loadRegistrationPolicy() {
+    // Do not race a PATCH with a refresh or a tab switch. While reading,
+    // only the newest GET may enable the toggle, and only for a known value.
+    if (state.savingPolicy) return;
+    state.requireInvite = null;
+    renderRegistrationPolicy();
+    return latest("settings", () => apiFetch("/admin/settings"), (resp) => {
+      state.requireInvite = readPolicy(resp);
+      renderRegistrationPolicy();
+    }, (err) => {
+      renderRegistrationPolicy(true);
+      reportError(err);
+    });
+  }
+
+  function renderRegistrationPolicy(failed = false) {
     const toggle = $("reg-require-invite");
     const tag = $("reg-policy-tag");
     const desc = $("reg-policy-desc");
+    toggle.disabled = state.requireInvite === null || state.savingPolicy;
     if (state.requireInvite === null) {
+      toggle.checked = false;
       tag.className = "tag";
-      tag.textContent = "读取中";
+      tag.textContent = failed ? "读取失败" : "读取中";
+      desc.textContent = failed ? "请刷新后重试" : "正在读取注册策略…";
       return;
     }
     const req = Boolean(state.requireInvite);
@@ -908,27 +929,23 @@
     $("reg-require-invite").addEventListener("change", async (e) => {
       const toggle = e.currentTarget;
       const next = Boolean(toggle.checked);
-      const prev = state.requireInvite;
-      if (toggle.disabled) return;
+      const owner = state;
+      if (toggle.disabled || owner.requireInvite === null || owner.savingPolicy) return;
+      owner.savingPolicy = true;
       toggle.disabled = true;
       try {
         const resp = await apiFetch("/admin/settings", {
           method: "PATCH",
           body: JSON.stringify({ requireInvite: next }),
         });
-        state.requireInvite = Boolean(resp.requireInvite);
-        renderRegistrationPolicy();
-        showToast(state.requireInvite ? "已开启强制邀请码注册" : "已开放注册（邀请码选填）", "success");
+        if (state !== owner) return;
+        owner.requireInvite = readPolicy(resp);
+        showToast(owner.requireInvite ? "已开启强制邀请码注册" : "已开放注册（邀请码选填）", "success");
       } catch (err) {
-        if (prev !== null) {
-          state.requireInvite = prev;
-          renderRegistrationPolicy();
-        } else {
-          toggle.checked = !next;
-        }
-        reportError(err);
+        if (state === owner) reportError(err);
       } finally {
-        toggle.disabled = false;
+        owner.savingPolicy = false;
+        if (state === owner) renderRegistrationPolicy();
       }
     });
 

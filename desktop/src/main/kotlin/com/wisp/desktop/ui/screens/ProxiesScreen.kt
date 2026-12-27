@@ -57,6 +57,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.wisp.core.model.Group
+import com.wisp.core.model.GroupType
 import com.wisp.core.model.Node
 import com.wisp.core.parse.ShareLinkEncoder
 import com.wisp.desktop.data.DesktopProfileState
@@ -71,6 +72,11 @@ import com.wisp.desktop.ui.components.TextActionLink
 import com.wisp.desktop.ui.theme.DesktopFormat
 import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.WispDesktopType
+
+// Mirror Compiler.compileGroup: urltest has no static selection; only a
+// selector can fall back to its first member.
+internal fun Group.selectedMember(selections: Map<String, String>): String? =
+    if (type == GroupType.URL_TEST) null else selections[id]?.takeIf { it in members } ?: members.firstOrNull()
 
 internal fun proxyGroupTabs(groups: List<Group>, nodes: Set<String>): List<Pair<String, String>> =
     if (groups.isEmpty()) {
@@ -145,9 +151,7 @@ fun ProxiesScreen(
         }
     }
 
-    val selectedTarget = currentGroup?.let {
-        activeProfile.meta.selections[it.id] ?: it.members.firstOrNull()
-    } ?: config.defaultProxy
+    val selectedTarget = if (currentGroup == null) config.defaultProxy else currentGroup.selectedMember(activeProfile.meta.selections)
     val inspectedNode = groupNodes.firstOrNull { it.id == inspectedNodeId }
         ?: groupNodes.firstOrNull { it.id == selectedTarget }
         ?: groupNodes.firstOrNull()
@@ -241,7 +245,7 @@ fun ProxiesScreen(
                         inspected = isInspected,
                         onClick = {
                             inspectedNodeId = node.id
-                            if (currentGroup != null) {
+                            if (currentGroup != null && currentGroup.type != GroupType.URL_TEST) {
                                 graph.controller.selectNode(activeProfile.meta, currentGroup.id, node.id)
                             }
                         },

@@ -45,6 +45,15 @@ func (m *MemoryStore) RegisterUser(_ context.Context, params RegisterUserParams)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	code := strings.ToUpper(strings.TrimSpace(params.InviteCode))
+	requireInvite := params.RequireInvite
+	if m.settings != nil {
+		requireInvite = m.settings.RequireInvite
+	}
+	if code == "" && requireInvite {
+		return model.User{}, ErrInvalidInvite
+	}
+
 	for _, existing := range m.users {
 		if existing.Email == params.User.Email || strings.EqualFold(existing.Username, params.User.Username) {
 			return model.User{}, ErrAlreadyExists
@@ -52,11 +61,7 @@ func (m *MemoryStore) RegisterUser(_ context.Context, params RegisterUserParams)
 	}
 
 	var usedCode *string
-	code := strings.ToUpper(strings.TrimSpace(params.InviteCode))
-	if params.RequireInvite || code != "" {
-		if code == "" {
-			return model.User{}, ErrInvalidInvite
-		}
+	if code != "" {
 		inv, ok := m.invites[code]
 		if !ok || inv.Revoked || inv.UsedCount >= inv.MaxUses || (inv.ExpiresAt != nil && !params.Now.Before(*inv.ExpiresAt)) {
 			return model.User{}, ErrInvalidInvite
@@ -590,7 +595,15 @@ func (m *MemoryStore) GetServerSettings(_ context.Context, defaultRequireInvite 
 	if m.settings == nil {
 		return model.ServerSettings{RequireInvite: defaultRequireInvite}, nil
 	}
-	return *m.settings, nil
+	return m.settingsSnapshot(), nil
+}
+
+// Called with mu held. Do not expose the store's mutable timestamp to callers.
+func (m *MemoryStore) settingsSnapshot() model.ServerSettings {
+	snapshot := *m.settings
+	t := *snapshot.UpdatedAt
+	snapshot.UpdatedAt = &t
+	return snapshot
 }
 
 func (m *MemoryStore) UpdateServerSettings(_ context.Context, requireInvite bool, now time.Time) (model.ServerSettings, error) {
@@ -602,7 +615,7 @@ func (m *MemoryStore) UpdateServerSettings(_ context.Context, requireInvite bool
 		UpdatedAt:     &t,
 	}
 	m.settings = &next
-	return next, nil
+	return m.settingsSnapshot(), nil
 }
 
 func (m *MemoryStore) AppendAuditLog(_ context.Context, entry model.AuditLog) error {

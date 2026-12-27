@@ -136,11 +136,48 @@ import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import javax.imageio.ImageIO
 
-private enum class DesktopTab(val title: String, val icon: ImageVector) {
+internal enum class DesktopTab(val title: String, val icon: ImageVector) {
     OVERVIEW("概览", Icons.Outlined.Home),
     PROXIES("代理", Icons.Outlined.Language),
     RULES("分流", Icons.Outlined.Tune),
     ACTIVITY("活动", Icons.AutoMirrored.Outlined.ShowChart),
+}
+
+// A quick-view target belongs only to the current visit and source profile.
+internal class DesktopNavigation {
+    var tab by mutableStateOf(DesktopTab.OVERVIEW)
+        private set
+    private var group by mutableStateOf<Pair<String?, String?>?>(null)
+
+    fun select(next: DesktopTab) {
+        if (next != tab) group = null
+        tab = next
+    }
+
+    fun openProxies(profileId: String?, groupId: String?) {
+        select(DesktopTab.PROXIES)
+        group = profileId to groupId
+    }
+
+    fun initialGroup(profileId: String?): String? = group?.takeIf { it.first == profileId }?.second
+}
+
+// Authentication runs in the window scope across dialog disposal and session
+// changes. A late success may dismiss its own opening, never a newer one.
+internal class AccountDialogState {
+    var visible by mutableStateOf(false)
+        private set
+    var opening by mutableStateOf(0L)
+        private set
+
+    fun open() {
+        opening++
+        visible = true
+    }
+
+    fun dismiss(owner: Long) {
+        if (owner == opening) visible = false
+    }
 }
 
 // Recovery, the proxy backup and the running config belong to a single desktop instance.
@@ -431,13 +468,13 @@ internal fun WindowScope.WispDesktopApp(
     val accountState by graph.accountStore.state.collectAsState()
     val runtime by graph.controller.state.collectAsState()
 
-    var activeTab by remember { mutableStateOf(DesktopTab.OVERVIEW) }
-    var targetProxyGroupId by remember { mutableStateOf<String?>(null) }
+    val navigation = remember { DesktopNavigation() }
+    val activeTab = navigation.tab
     var showProfilesDialog by remember { mutableStateOf(false) }
-    var showAccountDialog by remember { mutableStateOf(false) }
+    val accountDialog = remember { AccountDialogState() }
     val profileProgress by graph.profileOperations.progress.collectAsState()
     val canSwitch = profileState.profiles.isNotEmpty() && profileProgress == null &&
-        !showProfilesDialog && !showAccountDialog && !lifecycle.settingsVisible
+        !showProfilesDialog && !accountDialog.visible && !lifecycle.settingsVisible
     var profileDropdownOpen by remember(activeTab, canSwitch) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
@@ -703,7 +740,7 @@ internal fun WindowScope.WispDesktopApp(
                             modifier = Modifier.alpha(navAlpha),
                             onSelectTab = { tab ->
                                 profileDropdownOpen = false
-                                activeTab = tab
+                                navigation.select(tab)
                             },
                         )
                     }
@@ -739,7 +776,7 @@ internal fun WindowScope.WispDesktopApp(
                                 .hoverable(accHover)
                                 .clickable(interactionSource = accHover, indication = null) {
                                     profileDropdownOpen = false
-                                    showAccountDialog = true
+                                    accountDialog.open()
                                 },
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -921,17 +958,16 @@ internal fun WindowScope.WispDesktopApp(
                                 profileState = profileState,
                                 runtime = runtime,
                                 onOpenProxies = { groupId ->
-                                    targetProxyGroupId = groupId
-                                    activeTab = DesktopTab.PROXIES
+                                    navigation.openProxies(profileState.activeProfileId, groupId)
                                 },
-                                onOpenActivity = { activeTab = DesktopTab.ACTIVITY },
+                                onOpenActivity = { navigation.select(DesktopTab.ACTIVITY) },
                                 onOpenImportProfile = { showProfilesDialog = true },
                             )
                             DesktopTab.PROXIES -> ProxiesScreen(
                                 graph = graph,
                                 profileState = profileState,
                                 runtime = runtime,
-                                initialGroupId = targetProxyGroupId,
+                                initialGroupId = navigation.initialGroup(profileState.activeProfileId),
                                 onOpenImportProfile = { showProfilesDialog = true },
                             )
                             DesktopTab.RULES -> RulesScreen(
@@ -955,12 +991,13 @@ internal fun WindowScope.WispDesktopApp(
                 ProfilesDialog(graph, profileState, visibilityScope = this) { showProfilesDialog = false }
             }
             AnimatedVisibility(
-                visible = showAccountDialog,
+                visible = accountDialog.visible,
                 enter = fadeIn(tween(180, easing = FastOutSlowInEasing)),
                 exit = fadeOut(tween(140)),
             ) {
-                key(accountState.sessionEpoch) {
-                    AccountCloudDialog(graph, accountState, scope, visibilityScope = this) { showAccountDialog = false }
+                val opening = accountDialog.opening
+                key(opening, accountState.sessionEpoch) {
+                    AccountCloudDialog(graph, accountState, scope, visibilityScope = this) { accountDialog.dismiss(opening) }
                 }
             }
             AnimatedVisibility(

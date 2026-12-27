@@ -48,7 +48,7 @@ data class DesktopSyncOutcome(
 
 @Serializable
 data class DesktopAuthConfig(
-    val requireInvite: Boolean = false,
+    val requireInvite: Boolean,
 )
 
 @Serializable
@@ -236,7 +236,7 @@ class DesktopCloudService(
         val baseUrl = effectiveBaseUrl(snapshot)
             ?: return@withContext DesktopCloudResult.Error("云服务暂未开放")
         if (password.isEmpty() || (path == "/v1/auth/register" && !validNewPassword(password))) {
-            return@withContext DesktopCloudResult.Error("建议设置 8 位以上密码，包含大小写字母、数字或符号")
+            return@withContext DesktopCloudResult.Error("密码长度需为 8 至 128 字节")
         }
 
         val body = WispJson.compact.encodeToString(
@@ -289,7 +289,7 @@ class DesktopCloudService(
         withContext(Dispatchers.IO) {
             val state = accountStore.current()
             val baseUrl = effectiveBaseUrl(state) ?: return@withContext DesktopCloudResult.Error("云服务暂未开放，请退出登录后重试")
-            if (!validNewPassword(newPassword)) return@withContext DesktopCloudResult.Error("建议设置 8 位以上新密码，包含大小写字母、数字或符号")
+            if (!validNewPassword(newPassword)) return@withContext DesktopCloudResult.Error("新密码长度需为 8 至 128 字节")
             val body = WispJson.compact.encodeToString(
                 ChangePasswordReq.serializer(),
                 ChangePasswordReq(currentPassword, newPassword),

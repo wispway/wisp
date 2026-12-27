@@ -166,7 +166,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	created, err := s.store.RegisterUser(r.Context(), store.RegisterUserParams{
 		User:          user,
 		InviteCode:    inviteCode,
-		RequireInvite: settings.RequireInvite,
+		RequireInvite: s.cfg.RequireInvite,
 		InitialDevice: device,
 		RefreshToken:  rt,
 		Now:           now,

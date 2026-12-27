@@ -2,6 +2,7 @@ package com.wisp.desktop.ui.dialogs
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
@@ -54,8 +55,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.LocalNetworkOptions
 import com.wisp.core.util.NetUtil
+import com.wisp.desktop.cloud.DesktopAuthConfig
 import com.wisp.desktop.cloud.DesktopCloudResult
 import com.wisp.desktop.cloud.DesktopCloudService
 import com.wisp.desktop.cloud.DesktopSnapshotItem
@@ -85,6 +91,7 @@ import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.WispDesktopType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 internal data class BatchSubscriptionEntry(
@@ -169,6 +176,18 @@ fun DesktopModalFrame(
 ) {
     val c = LocalDesktopColors.current
     val shape = RoundedCornerShape(18.dp)
+    // AnimatedVisibility keeps the entire subtree alive during fade-out. Keep
+    // the scrim blocking the window, but stop dispatching actions to the card.
+    val exiting = visibilityScope != null && visibilityScope.transition.targetState != EnterExitState.Visible
+    val inputGuard = if (exiting) {
+        val focus = LocalFocusManager.current
+        LaunchedEffect(Unit) { focus.clearFocus(force = true) }
+        Modifier.onPreviewKeyEvent { true }.pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+            }
+        }
+    } else Modifier
     val cardAnimModifier = if (visibilityScope != null) {
         with(visibilityScope) {
             Modifier.animateEnterExit(
@@ -192,6 +211,7 @@ fun DesktopModalFrame(
         modifier = Modifier
             .fillMaxSize()
             .background(c.modalScrim)
+            .then(inputGuard)
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
         contentAlignment = Alignment.Center,
     ) {
@@ -436,6 +456,34 @@ fun ProfilesDialog(
     }
 }
 
+internal enum class InvitePolicy(val placeholder: String) {
+    Loading("邀请码（读取中…）"),
+    Required("邀请码（必填）"),
+    Optional("邀请码（选填）"),
+    Unknown("邀请码"),
+    ;
+
+    // Legacy servers may not expose /auth/config. They still validate at registration.
+    fun accepts(code: String) = this != Loading && (this != Required || code.isNotBlank())
+}
+
+@Composable
+internal fun registrationPolicy(attempt: Int, fetch: suspend () -> DesktopAuthConfig?): InvitePolicy {
+    var policy by remember(attempt) { mutableStateOf(InvitePolicy.Loading) }
+    LaunchedEffect(attempt) {
+        while (true) {
+            policy = when (fetch()?.requireInvite) {
+                true -> InvitePolicy.Required
+                false -> InvitePolicy.Optional
+                null -> InvitePolicy.Unknown
+            }
+            // An open form must not stay blocked after the admin relaxes the policy.
+            delay(60_000L)
+        }
+    }
+    return policy
+}
+
 @Composable
 fun AccountCloudDialog(
     graph: DesktopAppGraph,
@@ -455,7 +503,7 @@ fun AccountCloudDialog(
     var regEmail by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var inviteCode by remember { mutableStateOf("") }
-    var requireInvite by remember { mutableStateOf(false) }
+    var registrationAttempt by remember { mutableStateOf(0) }
     var busy by remember { mutableStateOf(false) }
 
     var showChangePw by remember { mutableStateOf(false) }
@@ -464,16 +512,13 @@ fun AccountCloudDialog(
     var snapshots by remember { mutableStateOf<List<DesktopSnapshotItem>>(emptyList()) }
     var showSnapshots by remember { mutableStateOf(false) }
 
-    LaunchedEffect(session?.accountId) {
-        if (session != null) {
-            graph.cloudService.refreshDevices()
-        } else {
-            val cfg = graph.cloudService.fetchAuthConfig()
-            if (cfg != null) {
-                requireInvite = cfg.requireInvite
-            }
-        }
+    val exiting = visibilityScope != null && visibilityScope.transition.targetState != EnterExitState.Visible
+    if (session != null && !exiting) {
+        LaunchedEffect(session.accountId) { graph.cloudService.refreshDevices() }
     }
+    val policy = if (session == null && isRegister && !exiting) {
+        registrationPolicy(registrationAttempt) { graph.cloudService.fetchAuthConfig() }
+    } else InvitePolicy.Unknown
 
     DesktopModalFrame(
         title = if (session == null) (if (isRegister) "注册账号" else "账号登录") else "账号",
@@ -520,7 +565,7 @@ fun AccountCloudDialog(
                         DesktopTextField(
                             value = regUsername,
                             onValueChange = { if (!busy) regUsername = it },
-                            placeholder = "用户名（3 至 32 位）",
+                            placeholder = "用户名（3 至 32 字节）",
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -532,7 +577,7 @@ fun AccountCloudDialog(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             Text(
-                                text = "建议设置 8 位以上密码，包含大小写字母、数字或符号",
+                                text = "密码需为 8 至 128 字节，建议混合大小写字母、数字或符号",
                                 style = WispDesktopType.small,
                                 color = c.quiet,
                                 modifier = Modifier.padding(horizontal = 2.dp),
@@ -547,7 +592,7 @@ fun AccountCloudDialog(
                         DesktopTextField(
                             value = inviteCode,
                             onValueChange = { if (!busy) inviteCode = it.uppercase() },
-                            placeholder = if (requireInvite) "邀请码（必填）" else "邀请码（选填）",
+                            placeholder = policy.placeholder,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -561,7 +606,7 @@ fun AccountCloudDialog(
                     trimmedUser.none(Char::isWhitespace) &&
                     DesktopCloudService.validNewPassword(password) &&
                     regEmail.trim().contains("@") &&
-                    (!requireInvite || inviteCode.trim().isNotEmpty())
+                    policy.accepts(inviteCode)
             } else {
                 !busy && loginIdentifier.trim().isNotEmpty() && password.isNotEmpty()
             }
@@ -594,6 +639,7 @@ fun AccountCloudDialog(
                                 onDismiss()
                             }
                             is DesktopCloudResult.Error -> {
+                                if (isRegister) registrationAttempt++
                                 toast.error(res.message)
                             }
                         }
@@ -743,7 +789,7 @@ fun AccountCloudDialog(
             if (showChangePw) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     DesktopTextField(oldPw, { oldPw = it }, "当前密码", visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                    DesktopTextField(newPw, { newPw = it }, "建议设置 8 位以上新密码，含大小写字母、数字或符号", visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                    DesktopTextField(newPw, { newPw = it }, "新密码（8 至 128 字节，建议混合字母、数字或符号）", visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
                     DesktopButton("确认更新密码", primary = true, enabled = oldPw.isNotEmpty() && DesktopCloudService.validNewPassword(newPw)) {
                         scope.launch {
                             when (val r = graph.cloudService.changePassword(oldPw, newPw)) {
