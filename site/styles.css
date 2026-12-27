@@ -131,7 +131,7 @@ html[data-theme="dark"] .moon-glyph { opacity: 0; transform: rotate(90deg) scale
 
 /* Horizontal Inline Expanding Language Rail (Zero Vertical Dropdown!) */
 .lang-inline-wrap {
-  display: inline-flex; align-items: center; gap: 2px;
+  display: inline-flex; flex-direction: row-reverse; align-items: center; gap: 2px;
 }
 .lang-inline-rail {
   display: inline-flex; align-items: center; gap: 2px;
@@ -198,7 +198,7 @@ html[data-motion="off"] * { animation: none !important; transition: none !import
 }
 .hero-split {
   display: grid;
-  grid-template-columns: 332px 1fr;
+  grid-template-columns: minmax(332px, max-content) 1fr;
   gap: 34px;
   align-items: center;
   padding-bottom: 24px;
@@ -734,14 +734,12 @@ html[data-motion="off"] .marquee-group[aria-hidden] { display: none; }
 .ruler-item .tick { display: none; }
 .ruler-item.active { color: var(--accent); background: var(--accent-soft); }
 
-@media (max-width: 1080px) {
+@media (max-width: 1200px) {
   .hero-split { grid-template-columns: 1fr; gap: 44px; }
   .hero-left { text-align: center; display: flex; flex-direction: column; align-items: center; }
   .hero-title { align-items: center; }
-  .hero-sub { max-width: 520px; }
   .hardware-stage { padding-right: 0; padding-bottom: 0; }
   .android-frame { position: static; margin: 22px auto 0; }
-  .laptop-base { margin: 0 -8px; }
 }
 @media (max-width: 900px) {
   .desktop-shell { grid-template-columns: 1fr; }
@@ -753,6 +751,8 @@ html[data-motion="off"] .marquee-group[aria-hidden] { display: none; }
   .footer-inner { justify-content: center; }
 }
 @media (max-width: 600px) {
+  .topbar { padding-inline: 16px; }
+  .os-menu-left span:nth-last-child(-n+2) { display: none; }
   .scroll-ruler { display: none; }
   .dl-card { padding: 14px; }
   .dl-tabs { max-width: 100%; }
@@ -765,7 +765,13 @@ html[data-motion="off"] .marquee-group[aria-hidden] { display: none; }
   .rank-row { grid-template-columns: auto 1fr auto; }
   .pill-act { padding-inline: 6px; }
 }
+@media (max-width: 420px) {
+  .os-menu-left span:nth-last-child(-n+3) { display: none; }
+}
 @media (max-width: 380px) {
+  .lang-opt { padding-inline: 5px; }
+  .laptop-wallpaper { padding-inline: 14px; }
+  .os-menubar { margin-inline: -14px; }
   .container { padding-inline: 16px; }
   .hero-title { font-size: 32px; }
   .dl-tab { font-size: 12px; padding-inline: 5px; }

@@ -23,10 +23,12 @@ test('clean Linux builds fetch libbox before Gradle and releases use signed ABI 
 });
 
 async function loadSite({ assets = [], search = '', observers = true, android = true } = {}) {
+  const events = {};
   function element(dataset = {}) {
     const classes = new Set();
     return {
       dataset, style: {},
+      focus() { events.focused = this; },
       classList: {
         toggle(key, on) { if (on) classes.add(key); else classes.delete(key); },
         add(key) { classes.add(key); }, remove(key) { classes.delete(key); },
@@ -65,7 +67,7 @@ async function loadSite({ assets = [], search = '', observers = true, android = 
       documentElement: root,
       getElementById: id => ids[id],
       querySelectorAll: selector => selectors[selector] || [],
-      addEventListener() {},
+      addEventListener(name, fn) { events[name] = fn; },
     },
     navigator: { language: 'en', userAgent: android ? 'Android' : 'Windows',
       clipboard: { async writeText(text) { assert.equal(text, ids.dockerCmd.textContent); } } },
@@ -78,8 +80,32 @@ async function loadSite({ assets = [], search = '', observers = true, android = 
     fetch: async () => ({ ok: true, json: () => ({ tag_name: 'v2.5.0', assets }) }),
   });
   await new Promise(resolve => setImmediate(resolve));
-  return { root, ids, zh, rules, tabs, timers, ruler, window };
+  return { root, ids, zh, rules, tabs, timers, ruler, window, events };
 }
+
+test('inline language rail restores keyboard focus and exposes selection with either motion setting', async () => {
+  for (const search of ['', '?motion=off']) {
+    const { ids, root, events, zh, timers } = await loadSite({ search });
+    assert.equal(root.dataset.motion, search ? 'off' : 'on');
+    const toggle = ids.langMenuBtn;
+    const click = { stopPropagation() {} };
+    toggle.click(click);
+    assert.equal(toggle['aria-expanded'], 'true');
+    zh.focus();
+    events.keydown({ key: 'Escape' });
+    assert.equal(events.focused, toggle);
+    assert.equal(toggle['aria-expanded'], 'false');
+    assert.equal(zh['aria-pressed'], 'false');
+    toggle.click(click);
+    zh.focus();
+    zh.click(click);
+    assert.equal(events.focused, toggle);
+    assert.equal(toggle['aria-expanded'], 'false');
+    if (!search) timers[160]();
+    assert.equal(zh['aria-pressed'], 'true');
+    assert.equal(root.lang, 'zh-CN');
+  }
+});
 
 test('blocked storage does not break language, copy feedback or multi-ABI downloads', async () => {
   const assets = ['Wisp-x86_64.apk', 'Wisp-arm64-v8a.apk.sha256', 'Wisp-arm64-v8a.apk', 'SHA256SUMS.txt']

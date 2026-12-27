@@ -210,7 +210,7 @@
     }).catch(() => {});
   });
 
-  // 3. Language Dropdown (Checkmark style + smooth fade)
+  // 3. Inline language rail and page transition
   function resolveLang(p) {
     if (p === "zh" || p === "en") return p;
     return (navigator.language || "zh").toLowerCase().startsWith("zh") ? "zh" : "en";
@@ -235,7 +235,11 @@
     const pl = document.getElementById("phoneStatusLabel");
     if (dl) dl.textContent = statusText;
     if (pl) pl.textContent = statusText;
-    document.querySelectorAll(".lang-opt").forEach((b) => b.classList.toggle("active", b.dataset.lang === langPref));
+    document.querySelectorAll(".lang-opt").forEach((b) => {
+      const selected = b.dataset.lang === langPref;
+      b.classList.toggle("active", selected);
+      b.setAttribute("aria-pressed", String(selected));
+    });
     positionDlThumb();
   }
 
@@ -247,13 +251,22 @@
   }
   langBtn?.addEventListener("click", (e) => { e.stopPropagation(); setLangMenu(!langWrap?.classList.contains("open")); });
   document.addEventListener("click", () => setLangMenu(false));
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") setLangMenu(false); });
+  langWrap?.addEventListener("focusout", (e) => {
+    if (e.relatedTarget && !langWrap.contains(e.relatedTarget)) setLangMenu(false);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && langWrap?.classList.contains("open")) {
+      setLangMenu(false);
+      langBtn.focus();
+    }
+  });
 
   document.querySelectorAll(".lang-opt").forEach((opt) => {
     opt.addEventListener("click", (e) => {
       e.stopPropagation();
       const next = opt.dataset.lang || "system";
       setLangMenu(false);
+      langBtn.focus();
       if (next === langPref) return;
       langPref = next;
       prefSet("wisp_site_lang", langPref);

@@ -1,5 +1,6 @@
 package com.wisp.desktop
 
+import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import com.sun.jna.Native
@@ -43,6 +44,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.awt.GraphicsEnvironment
 import java.awt.Point
+import java.awt.Toolkit
 import java.awt.Window
 import java.awt.event.WindowEvent
 import java.awt.Insets
@@ -240,6 +242,7 @@ class DesktopShellTest {
             val dismissed = mutableListOf<TrayAnchor>()
             val popover = TrayPopoverWindow { dismissed += it }
             val window = popover.create(TrayStyle.MENU)
+            val gained = WindowEvent(window, WindowEvent.WINDOW_GAINED_FOCUS)
             val lost = WindowEvent(window, WindowEvent.WINDOW_LOST_FOCUS)
             try {
                 assertEquals(Window.Type.UTILITY, window.type)
@@ -248,24 +251,92 @@ class DesktopShellTest {
                 // Hidden window ignores focus-loss events before first show.
                 popover.windowLostFocus(lost)
                 assertEquals(0, dismissed.size)
-                window.addNotify()
-                assertTrue(window.isDisplayable)
+                window.focusableWindowState = false
                 popover.sync(window, anchor1, TrayStyle.MENU)
+                window.isVisible = true
+                popover.windowGainedFocus(gained)
                 popover.windowLostFocus(lost)
                 assertEquals(listOf(anchor1), dismissed)
-                // Hiding clears the active anchor so programmatic hide never re-dismisses.
                 popover.sync(window, null, TrayStyle.MENU)
+                window.isVisible = false
+                assertTrue(window.isDisplayable)
                 popover.windowLostFocus(lost)
                 assertEquals(1, dismissed.size)
-                // Re-showing with a different style reuses the same window and updates bounds.
+
+                // A loss queued by hide cannot dismiss the next opening before it gains focus.
                 popover.sync(window, anchor2, TrayStyle.PANEL)
-                assertTrue(window.width > 250)
+                window.isVisible = true
+                popover.windowLostFocus(lost)
+                assertEquals(listOf(anchor1), dismissed)
+                val area = workArea(gc.bounds, Toolkit.getDefaultToolkit().getScreenInsets(gc))
+                assertEquals(trayPopoverBounds(anchor2.point, TrayStyle.PANEL, area), window.bounds)
+                popover.windowGainedFocus(gained)
+                popover.sync(window, anchor2, TrayStyle.MENU)
+                assertEquals(trayPopoverBounds(anchor2.point, TrayStyle.MENU, area), window.bounds)
+                popover.windowLostFocus(lost)
+                popover.windowClosing(WindowEvent(window, WindowEvent.WINDOW_CLOSING))
+                assertEquals(listOf(anchor1, anchor2), dismissed)
             } finally {
                 popover.dispose(window)
             }
             assertFalse(window.isDisplayable)
             popover.windowLostFocus(lost)
-            assertEquals(1, dismissed.size)
+            assertEquals(2, dismissed.size)
+        }
+    }
+
+    @Test fun trayReappliesLogicalBoundsAfterPeerScaleAdjustment() {
+        org.junit.Assume.assumeFalse(GraphicsEnvironment.isHeadless())
+        val gc = GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice.defaultConfiguration
+        val anchor = TrayAnchor(Point(150, 200), gc)
+        val popover = TrayPopoverWindow {}
+        lateinit var window: ComposeWindow
+        SwingUtilities.invokeAndWait { window = popover.create(TrayStyle.PANEL) }
+        try {
+            SwingUtilities.invokeAndWait {
+                window.addNotify()
+                popover.sync(window, anchor, TrayStyle.PANEL)
+                // Simulate a peer resize and the subsequent AWT monitor notification on a single screen.
+                window.setSize(498, 696)
+                val change = java.beans.PropertyChangeEvent(window, "graphicsConfiguration", null, gc)
+                window.getPropertyChangeListeners(change.propertyName).forEach { it.propertyChange(change) }
+            }
+            SwingUtilities.invokeAndWait {
+                val area = workArea(gc.bounds, Toolkit.getDefaultToolkit().getScreenInsets(gc))
+                assertEquals(trayPopoverBounds(anchor.point, TrayStyle.PANEL, area), window.bounds)
+            }
+        } finally {
+            SwingUtilities.invokeAndWait { popover.dispose(window) }
+        }
+    }
+
+    @Test fun reusedTrayTimesOutEvenWhenComposeShowsItAfterTheUpdateTurn() {
+        org.junit.Assume.assumeFalse(GraphicsEnvironment.isHeadless())
+        val gc = GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice.defaultConfiguration
+        val first = TrayAnchor(Point(150, 200), gc)
+        val next = TrayAnchor(Point(180, 210), gc)
+        val dismissed = java.util.concurrent.LinkedBlockingQueue<TrayAnchor>()
+        val popover = TrayPopoverWindow { dismissed.add(it) }
+        lateinit var window: ComposeWindow
+        SwingUtilities.invokeAndWait {
+            window = popover.create(TrayStyle.MENU)
+            window.focusableWindowState = false // Simulate denied foreground activation.
+        }
+        try {
+            SwingUtilities.invokeAndWait {
+                popover.sync(window, first, TrayStyle.MENU)
+                window.isVisible = true
+            }
+            SwingUtilities.invokeAndWait {
+                window.isVisible = false
+                popover.sync(window, null, TrayStyle.MENU)
+                popover.sync(window, next, TrayStyle.MENU)
+            }
+            // Drain queued update callbacks before the second show. No second WINDOW_OPENED fires.
+            SwingUtilities.invokeAndWait { window.isVisible = true }
+            assertEquals(next, dismissed.poll(5, TimeUnit.SECONDS))
+        } finally {
+            SwingUtilities.invokeAndWait { popover.dispose(window) }
         }
     }
 

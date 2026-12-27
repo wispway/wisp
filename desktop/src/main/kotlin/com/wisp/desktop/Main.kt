@@ -80,8 +80,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPainter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontWeight
@@ -517,22 +519,13 @@ fun main(args: Array<String>) {
             }
         }
 
-        // Persistent pre-warmed Floating Tray Popover (Panel or Crisp Menu) with native Win11 DWM rounded corners.
-        // Reuses one HWND + Skiko GPU surface across clicks so right-click pops up instantaneously with zero lag.
-        if (graphReady) {
+        // Keep the tray peer and Compose surface alive, not the hidden panel's animations and collectors.
+        if (graphReady && trayInstalled) {
             val anchor = trayPopoverAnchor
             val settings by graph.settingsStore.state.collectAsState()
-            val profileState by graph.profileStore.state.collectAsState()
-            val runtime by graph.controller.state.collectAsState()
             val trayStyle = settings.trayStyle
             val dismissAnchor: (TrayAnchor) -> Unit = { expected ->
                 if (trayPopoverAnchor === expected) {
-                    trayPopoverAnchor = null
-                    trayPopoverClosedAt = System.nanoTime()
-                }
-            }
-            val dismissCurrent = {
-                if (trayPopoverAnchor != null) {
                     trayPopoverAnchor = null
                     trayPopoverClosedAt = System.nanoTime()
                 }
@@ -545,18 +538,20 @@ fun main(args: Array<String>) {
                 update = { popover.sync(it, anchor, trayStyle) },
                 onPreviewKeyEvent = { ev ->
                     if (ev.key == Key.Escape) {
-                        dismissCurrent()
+                        if (ev.type == KeyEventType.KeyDown) popover.dismissActive()
                         true
                     } else false
                 },
             ) {
                 WispDesktopTheme(darkOverride = settings.darkTheme, accentKey = settings.accentTheme) {
                     WindowStyle(window, LocalDesktopColors.current.dark, rounded = true, smallRadius = true)
+                    if (anchor == null) return@WispDesktopTheme
+                    val runtime by graph.controller.state.collectAsState()
                     when (trayStyle) {
                         TrayStyle.PANEL -> WispTrayPanelContent(
                             graph = graph,
                             settings = settings,
-                            profileState = profileState,
+                            profileState = graph.profileStore.state.collectAsState().value,
                             runtime = runtime,
                             onOpenMain = showMain,
                             onOpenSettings = {
@@ -573,7 +568,7 @@ fun main(args: Array<String>) {
                             settings = settings,
                             runtime = runtime,
                             onOpenMain = showMain,
-                            onDismiss = dismissCurrent,
+                            onDismiss = { dismissAnchor(anchor) },
                             onQuit = {
                                 trayPopoverAnchor = null
                                 lifecycle.quit()
