@@ -1,8 +1,8 @@
 package com.wisp.desktop.data
 
+import com.wisp.core.model.GroupType
 import com.wisp.core.model.WispConfig
 import com.wisp.core.model.WispJson
-import com.wisp.core.parse.ImportContext
 import com.wisp.core.parse.ProfileParser
 import com.wisp.core.sync.SyncPayload
 import kotlinx.coroutines.Dispatchers
@@ -16,8 +16,21 @@ import kotlinx.serialization.Serializable
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.io.IOException
+import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+
+// Missing data is a first launch. Unreadable data is not: an empty policy would
+// otherwise generate tombstones for every previously synced record.
+private inline fun <reified T> readStored(file: File): T? {
+    if (Files.notExists(file.toPath())) return null
+    return try {
+        WispJson.json.decodeFromString<T>(file.readText(Charsets.UTF_8))
+    } catch (ex: Exception) {
+        throw IOException("无法读取 ${file.name}，请修复或从备份恢复该文件。", ex)
+    }
+}
 
 class DesktopSettingsStore(private val paths: DesktopPaths) {
     private val mutex = Mutex()
@@ -28,11 +41,7 @@ class DesktopSettingsStore(private val paths: DesktopPaths) {
 
     suspend fun initialize() = withContext(Dispatchers.IO) {
         mutex.withLock {
-            val loaded = runCatching {
-                if (paths.settingsFile.isFile) {
-                    WispJson.json.decodeFromString(DesktopSettings.serializer(), paths.settingsFile.readText(Charsets.UTF_8))
-                } else null
-            }.getOrNull() ?: DesktopSettings()
+            val loaded = readStored<DesktopSettings>(paths.settingsFile) ?: DesktopSettings()
             _state.value = loaded
         }
     }
@@ -72,16 +81,12 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
 
     suspend fun initialize() = withContext(Dispatchers.IO) {
         mutex.withLock {
-            val idx = runCatching {
-                if (indexFile.isFile) {
-                    WispJson.json.decodeFromString(ProfileIndexFile.serializer(), indexFile.readText(Charsets.UTF_8))
-                } else null
-            }.getOrNull() ?: ProfileIndexFile()
+            val idx = readStored<ProfileIndexFile>(indexFile) ?: ProfileIndexFile()
             val activeId = idx.activeProfileId?.takeIf { id -> idx.profiles.any { it.id == id } }
                 ?: idx.profiles.firstOrNull()?.id
             val loaded = activeId?.let { id ->
                 val meta = idx.profiles.firstOrNull { it.id == id } ?: return@let null
-                loadConfigLocked(id)?.let { LoadedDesktopProfile(meta, it) }
+                loadConfigLocked(meta)?.let { LoadedDesktopProfile(meta, it) }
             }
             _state.value = DesktopProfileState(
                 profiles = idx.profiles,
@@ -115,24 +120,34 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
         mutex.withLock {
             val cur = _state.value
             val existing = cur.profiles.firstOrNull { it.id == id }
+            if (existingId != null && existing == null) {
+                return@withLock Result.failure(IllegalStateException("配置已删除"))
+            }
             val meta = DesktopProfileMeta(
                 id = id,
                 name = name.trim().ifBlank { config.name.ifBlank { "未命名配置" } },
                 sourceUrl = sourceUrl?.trim()?.takeIf { it.isNotEmpty() } ?: existing?.sourceUrl,
                 updatedAtMs = System.currentTimeMillis(),
                 nodeCount = config.nodes.size,
-                selections = existing?.selections.orEmpty(),
+                selections = existing?.selections.orEmpty().filter { (group, choice) ->
+                    config.groups.any { it.id == group && it.type != GroupType.URL_TEST && choice in it.members }
+                },
+                configVersion = UUID.randomUUID().toString(),
             )
-            paths.profilesDir.mkdirs()
-            writeTextAtomic(configFile(id), WispJson.compact.encodeToString(WispConfig.serializer(), config))
-            val nextList = cur.profiles.filterNot { it.id == id } + meta
-            persistIndexLocked(ProfileIndexFile(activeProfileId = id, profiles = nextList))
+            // Publish the index last. A failed refresh must leave the previous config readable.
+            val file = configFile(meta)
+            val nextList = if (existing == null) cur.profiles + meta else cur.profiles.map { if (it.id == id) meta else it }
+            val activeId = if (existing == null) id else cur.activeProfileId
+            try {
+                writeTextAtomic(file, WispJson.compact.encodeToString(WispConfig.serializer(), config))
+                persistIndexLocked(ProfileIndexFile(activeId, nextList))
+            } catch (ex: Exception) {
+                file.delete()
+                return@withLock Result.failure(ex)
+            }
             val loaded = LoadedDesktopProfile(meta, config)
-            _state.value = DesktopProfileState(
-                profiles = nextList,
-                activeProfileId = id,
-                activeProfile = loaded,
-            )
+            _state.value = DesktopProfileState(nextList, activeId, if (activeId == id) loaded else cur.activeProfile)
+            if (existing != null) configFile(existing).delete()
             Result.success(loaded)
         }
     }
@@ -154,7 +169,7 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
                 httpClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) error("订阅拉取失败（HTTP ${resp.code}）")
                     val b = resp.body ?: error("订阅返回为空")
-                    DesktopHttp.readLimitedText(b, 12L * 1024L * 1024L) ?: error("订阅文件过大（超过 12 MB）")
+                    DesktopHttp.readLimitedText(b, ProfileParser.MAX_INPUT_BYTES.toLong()) ?: error("订阅文件过大（超过 10 MB）")
                 }
             }.getOrElse { return@withContext Result.failure(it) }
 
@@ -168,8 +183,8 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
         mutex.withLock {
             val cur = _state.value
             val meta = cur.profiles.firstOrNull { it.id == profileId } ?: return@withLock false
-            val cfg = loadConfigLocked(profileId) ?: return@withLock false
-            persistIndexLocked(ProfileIndexFile(activeProfileId = profileId, profiles = cur.profiles))
+            val cfg = loadConfigLocked(meta) ?: return@withLock false
+            if (!saveIndexLocked(ProfileIndexFile(profileId, cur.profiles))) return@withLock false
             _state.value = cur.copy(activeProfileId = profileId, activeProfile = LoadedDesktopProfile(meta, cfg))
             true
         }
@@ -184,7 +199,7 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
                 m.copy(selections = m.selections + (groupTag to targetTag))
             }
             val nextList = cur.profiles.toMutableList().apply { set(idx, updated) }
-            persistIndexLocked(ProfileIndexFile(activeProfileId = cur.activeProfileId, profiles = nextList))
+            if (!saveIndexLocked(ProfileIndexFile(cur.activeProfileId, nextList))) return@withLock false
             val nextActive = cur.activeProfile?.takeIf { it.meta.id == profileId }?.copy(meta = updated) ?: cur.activeProfile
             _state.value = cur.copy(profiles = nextList, activeProfile = nextActive)
             true
@@ -195,23 +210,27 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
         mutex.withLock {
             val cur = _state.value
             val nextList = cur.profiles.filterNot { it.id == profileId }
-            configFile(profileId).delete()
+            val removed = cur.profiles.firstOrNull { it.id == profileId } ?: return@withLock false
             val nextActiveId = if (cur.activeProfileId == profileId) nextList.firstOrNull()?.id else cur.activeProfileId
             val nextActive = nextActiveId?.let { id ->
                 nextList.firstOrNull { it.id == id }?.let { meta ->
-                    loadConfigLocked(id)?.let { LoadedDesktopProfile(meta, it) }
+                    loadConfigLocked(meta)?.let { LoadedDesktopProfile(meta, it) }
                 }
             }
-            persistIndexLocked(ProfileIndexFile(activeProfileId = nextActiveId, profiles = nextList))
+            if (!saveIndexLocked(ProfileIndexFile(nextActiveId, nextList))) return@withLock false
             _state.value = DesktopProfileState(nextList, nextActiveId, nextActive)
+            configFile(removed).delete()
             true
         }
     }
 
-    private fun configFile(id: String): File = File(paths.profilesDir, "$id.wisp.json")
+    private fun saveIndexLocked(index: ProfileIndexFile) = runCatching { persistIndexLocked(index) }.isSuccess
 
-    private fun loadConfigLocked(id: String): WispConfig? = runCatching {
-        val f = configFile(id)
+    private fun configFile(meta: DesktopProfileMeta): File =
+        File(paths.profilesDir, "${meta.configVersion ?: meta.id}.wisp.json")
+
+    private fun loadConfigLocked(meta: DesktopProfileMeta): WispConfig? = runCatching {
+        val f = configFile(meta)
         if (f.isFile) WispJson.json.decodeFromString(WispConfig.serializer(), f.readText(Charsets.UTF_8)) else null
     }.getOrNull()
 
@@ -230,32 +249,40 @@ class DesktopPolicyStore(private val paths: DesktopPaths) {
 
     suspend fun initialize() = withContext(Dispatchers.IO) {
         mutex.withLock {
-            val loaded = runCatching {
-                if (paths.policyFile.isFile) {
-                    WispJson.json.decodeFromString(DesktopPolicyState.serializer(), paths.policyFile.readText(Charsets.UTF_8))
-                } else null
-            }.getOrNull() ?: DesktopPolicyState()
+            val loaded = readStored<DesktopPolicyState>(paths.policyFile) ?: DesktopPolicyState()
             _state.value = loaded
         }
     }
 
-    suspend fun replaceState(expected: DesktopPolicyState, next: DesktopPolicyState): Boolean = withContext(Dispatchers.IO) {
+    // Serialize the policy and account commits with local edits; never publish an uncommitted policy.
+    suspend fun replaceState(
+        expected: DesktopPolicyState,
+        next: DesktopPolicyState,
+        commit: suspend () -> Boolean = { true },
+    ): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             if (_state.value != expected) return@withLock false
-            val ok = runCatching {
-                writeTextAtomic(paths.policyFile, WispJson.json.encodeToString(DesktopPolicyState.serializer(), next))
-            }.isSuccess
-            if (ok) _state.value = next
-            ok
+            if (next == expected) return@withLock commit()
+            if (!persistLocked(next)) return@withLock false
+            var committed = false
+            try {
+                committed = commit()
+                if (committed) _state.value = next
+                committed
+            } finally {
+                if (!committed) persistLocked(expected)
+            }
         }
     }
+
+    private fun persistLocked(next: DesktopPolicyState): Boolean = runCatching {
+        writeTextAtomic(paths.policyFile, WispJson.json.encodeToString(DesktopPolicyState.serializer(), next))
+    }.isSuccess
 
     suspend fun update(transform: (DesktopPolicyState) -> DesktopPolicyState): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             val next = transform(_state.value)
-            val ok = runCatching {
-                writeTextAtomic(paths.policyFile, WispJson.json.encodeToString(DesktopPolicyState.serializer(), next))
-            }.isSuccess
+            val ok = persistLocked(next)
             if (ok) _state.value = next
             ok
         }
@@ -283,11 +310,7 @@ class DesktopAccountStore(private val paths: DesktopPaths) {
 
     suspend fun initialize() = withContext(Dispatchers.IO) {
         mutex.withLock {
-            val loaded = runCatching {
-                if (metaFile.isFile) {
-                    WispJson.json.decodeFromString(PersistedDesktopAccount.serializer(), metaFile.readText(Charsets.UTF_8))
-                } else null
-            }.getOrNull()
+            val loaded = readStored<PersistedDesktopAccount>(metaFile)
             val devId = loaded?.deviceId?.takeIf { it.isNotBlank() }
                 ?: "win_${UUID.randomUUID().toString().replace("-", "").take(16)}"
             val normUrl = DesktopHttp.normalizeServerUrl(loaded?.customServerUrl)
@@ -296,7 +319,7 @@ class DesktopAccountStore(private val paths: DesktopPaths) {
                 customServerUrl = normUrl,
             )
             if (loaded == null || loaded.deviceId != devId || loaded.customServerUrl != normUrl) {
-                persistLocked(persisted)
+                if (!persistLocked(persisted)) throw IOException("无法保存账号设置。")
             }
             _state.value = DesktopAccountState(
                 deviceId = persisted.deviceId,
@@ -347,8 +370,7 @@ class DesktopAccountStore(private val paths: DesktopPaths) {
             val cur = _state.value
             if (cur.sessionEpoch != expected.sessionEpoch) return@withLock false
             if (session.accountId.isBlank() || authToken.isBlank()) return@withLock false
-            val prevTok = if (tokenFile.isFile) runCatching { tokenFile.readText() }.getOrNull() else null
-            val prevRef = if (refreshFile.isFile) runCatching { refreshFile.readText() }.getOrNull() else null
+            val (prevTok, prevRef) = snapshotTokens() ?: return@withLock false
             val cleanRef = refreshToken?.trim()?.takeIf { it.isNotEmpty() }
             val tokOk = runCatching {
                 paths.accountDir.mkdirs()
@@ -385,8 +407,7 @@ class DesktopAccountStore(private val paths: DesktopPaths) {
             val sess = cur.session ?: return@withLock false
             if (expectedAccountId != null && sess.accountId != expectedAccountId) return@withLock false
             if (authToken.isBlank()) return@withLock false
-            val prevTok = if (tokenFile.isFile) runCatching { tokenFile.readText() }.getOrNull() else null
-            val prevRef = if (refreshFile.isFile) runCatching { refreshFile.readText() }.getOrNull() else null
+            val (prevTok, prevRef) = snapshotTokens() ?: return@withLock false
             val cleanRef = refreshToken?.trim()?.takeIf { it.isNotEmpty() }
             val ok = runCatching {
                 paths.accountDir.mkdirs()
@@ -443,10 +464,10 @@ class DesktopAccountStore(private val paths: DesktopPaths) {
         mutex.withLock {
             val cur = _state.value
             if (expected != null && cur.sessionEpoch != expected.sessionEpoch) return@withLock false
+            val (prevTok, prevRef) = snapshotTokens() ?: return@withLock false
             val tokDel = runCatching { !tokenFile.exists() || tokenFile.delete() }.getOrDefault(false)
             val refDel = runCatching { !refreshFile.exists() || refreshFile.delete() }.getOrDefault(false)
-            if (!tokDel || !refDel) return@withLock false
-            persistStateLocked(
+            val saved = tokDel && refDel && persistStateLocked(
                 cur.copy(
                     sessionEpoch = cur.sessionEpoch + 1,
                     session = null,
@@ -455,8 +476,15 @@ class DesktopAccountStore(private val paths: DesktopPaths) {
                     lastError = null,
                 ),
             )
+            if (!saved) rollbackTokens(prevTok, prevRef)
+            saved
         }
     }
+
+    private fun snapshotTokens(): Pair<String?, String?>? = runCatching {
+        fun read(file: File) = if (Files.notExists(file.toPath())) null else file.readText()
+        read(tokenFile) to read(refreshFile)
+    }.getOrNull()
 
     private fun rollbackTokens(prevTok: String?, prevRef: String?) {
         runCatching { if (prevTok == null) tokenFile.delete() else writeTextAtomic(tokenFile, prevTok) }

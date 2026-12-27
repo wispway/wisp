@@ -5,18 +5,23 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.InetAddress
 import java.net.URI
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
 /** Atomic write helper (temp file + atomic move fallback) matching Android's persistence discipline. */
 fun writeTextAtomic(target: File, text: String) {
     target.parentFile?.mkdirs()
-    val tmp = File(target.parentFile, "${target.name}.tmp")
-    tmp.writeText(text, Charsets.UTF_8)
+    val tmp = Files.createTempFile(target.absoluteFile.parentFile.toPath(), target.name, ".tmp")
     try {
-        Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-    } catch (_: Exception) {
-        Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        Files.writeString(tmp, text)
+        try {
+            Files.move(tmp, target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(tmp, target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+    } finally {
+        Files.deleteIfExists(tmp)
     }
 }
 

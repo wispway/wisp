@@ -39,6 +39,7 @@ data class DesktopProfileMeta(
     val updatedAtMs: Long = 0L,
     val nodeCount: Int = 0,
     val selections: Map<String, String> = emptyMap(),
+    val configVersion: String? = null,
 )
 
 data class LoadedDesktopProfile(

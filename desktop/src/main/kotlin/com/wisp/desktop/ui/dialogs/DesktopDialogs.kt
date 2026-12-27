@@ -42,6 +42,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.LocalNetworkOptions
+import com.wisp.core.util.NetUtil
+import com.wisp.desktop.cloud.DesktopCloudService
 import com.wisp.desktop.cloud.DesktopCloudResult
 import com.wisp.desktop.cloud.DesktopSnapshotItem
 import com.wisp.desktop.data.DesktopAccountState
@@ -183,7 +185,9 @@ fun ProfilesDialog(
                             }
                         }
                         TextActionLink("删除", color = c.red) {
-                            scope.launch { graph.profileStore.deleteProfile(p.id) }
+                            graph.scope.launch {
+                                if (graph.profileStore.deleteProfile(p.id)) graph.controller.reloadIfRunning()
+                            }
                         }
                     }
                 }
@@ -269,8 +273,8 @@ fun AccountCloudDialog(
     var showChangePw by remember { mutableStateOf(false) }
     var oldPw by remember { mutableStateOf("") }
     var newPw by remember { mutableStateOf("") }
-    var snapshots by remember { mutableStateOf<List<DesktopSnapshotItem>>(emptyList()) }
-    var showSnapshots by remember { mutableStateOf(false) }
+    var snapshots by remember(accountState.sessionEpoch) { mutableStateOf<List<DesktopSnapshotItem>>(emptyList()) }
+    var showSnapshots by remember(accountState.sessionEpoch) { mutableStateOf(false) }
 
     LaunchedEffect(session?.accountId) {
         if (session != null) {
@@ -315,7 +319,7 @@ fun AccountCloudDialog(
             DesktopTextField(
                 value = password,
                 onValueChange = { password = it; message = null },
-                placeholder = if (isRegister) "设置密码（至少 8 位）" else "密码",
+                placeholder = if (isRegister) "设置密码（8 至 128 字节）" else "密码",
                 visualTransformation = PasswordVisualTransformation(),
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -341,7 +345,8 @@ fun AccountCloudDialog(
             DesktopButton(
                 text = if (busy) "请稍候…" else if (isRegister) "创建账号" else "登录",
                 primary = true,
-                enabled = !busy && emailOrUser.isNotBlank() && password.length >= 8,
+                enabled = !busy && emailOrUser.isNotBlank() && password.isNotEmpty() &&
+                    (!isRegister || DesktopCloudService.validNewPassword(password)),
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
                     if (DesktopHttp.normalizeServerUrl(serverUrl) == null) {
@@ -352,7 +357,12 @@ fun AccountCloudDialog(
                     busy = true
                     message = null
                     scope.launch {
-                        graph.accountStore.setCustomServerUrl(serverUrl.trim())
+                        if (!graph.accountStore.setCustomServerUrl(serverUrl.trim())) {
+                            busy = false
+                            isError = true
+                            message = "保存服务器地址失败"
+                            return@launch
+                        }
                         val res = if (isRegister) {
                             graph.cloudService.register(emailOrUser.trim(), password, inviteCode.trim(), nickname.trim().ifBlank { null })
                         } else {
@@ -483,13 +493,18 @@ fun AccountCloudDialog(
                     showChangePw = !showChangePw
                 }
                 TextActionLink("退出登录", color = c.red) {
-                    scope.launch { graph.cloudService.logout() }
+                    scope.launch {
+                        if (!graph.cloudService.logout()) {
+                            isError = true
+                            message = "退出登录失败，请检查本地存储"
+                        }
+                    }
                 }
             }
             if (showChangePw) {
                 DesktopTextField(oldPw, { oldPw = it }, "当前密码", visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                DesktopTextField(newPw, { newPw = it }, "新密码（至少 8 位）", visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                DesktopButton("确认更新密码", primary = true, enabled = oldPw.isNotEmpty() && newPw.length >= 8) {
+                DesktopTextField(newPw, { newPw = it }, "新密码（8 至 128 字节）", visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                DesktopButton("确认更新密码", primary = true, enabled = oldPw.isNotEmpty() && DesktopCloudService.validNewPassword(newPw)) {
                     scope.launch {
                         when (val r = graph.cloudService.changePassword(oldPw, newPw)) {
                             is DesktopCloudResult.Success -> {
@@ -607,14 +622,24 @@ fun SettingsDialog(
                     feedback = "端口需在 1024–65535 且不与测速端口冲突"
                     return@DesktopButton
                 }
+                if ((directDns.isNotBlank() && !NetUtil.isValidDirectDns(directDns.trim())) ||
+                    (remoteDoh.isNotBlank() && !NetUtil.isValidHttpsUrl(remoteDoh.trim()))
+                ) {
+                    feedback = "直连 DNS 或远程 DoH 地址无效"
+                    return@DesktopButton
+                }
                 scope.launch {
-                    graph.settingsStore.update {
+                    val saved = graph.settingsStore.update {
                         it.copy(
                             mixedPort = port,
                             directDns = directDns.trim().ifBlank { "223.5.5.5" },
                             remoteDoh = remoteDoh.trim().ifBlank { "https://1.1.1.1/dns-query" },
                             singBoxPath = binPath.trim().ifBlank { null },
                         )
+                    }
+                    if (!saved) {
+                        feedback = "设置保存失败"
+                        return@launch
                     }
                     graph.controller.refreshBinaryStatus()
                     graph.controller.reloadIfRunning()

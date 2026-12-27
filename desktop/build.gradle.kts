@@ -39,10 +39,21 @@ tasks.test {
     useJUnit()
 }
 
+val bundledResources = layout.buildDirectory.dir("bundledResources")
+val stageWindowsEngine by tasks.registering(Sync::class) {
+    from("bin/sing-box.exe") { into("windows") }
+    into(bundledResources)
+}
+
+tasks.matching { it.name == "prepareAppResources" }.configureEach {
+    dependsOn(stageWindowsEngine)
+}
+
 compose.desktop {
     application {
         mainClass = "com.wisp.desktop.MainKt"
         nativeDistributions {
+            appResourcesRootDir.set(bundledResources)
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "Wisp"
             packageVersion = "2.3.0"

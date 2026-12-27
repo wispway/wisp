@@ -454,8 +454,9 @@ object Compiler {
         // Internal probe selectors: one hidden selector per concurrent probe slot so a manual
         // speed test can target a single node (or proxy chain) without changing user selection.
         val probeTargets = (config.nodes.map { it.id } + proxyChains.exitGroups.map { it.id }).distinct()
+        val probeSlots = if (settings.enableProbeSlots) ProbeSpec.SLOT_COUNT else 0
         val probeSecret = settings.probeSecret.ifBlank { "wisp-local-probe" }
-        for (slot in 0 until ProbeSpec.SLOT_COUNT) {
+        for (slot in 0 until probeSlots) {
             outbounds += buildJsonObject {
                 put("type", "selector")
                 put("tag", ProbeSpec.selectorTag(slot))
@@ -469,7 +470,7 @@ object Compiler {
 
         // Route actions. Probe traffic is matched first so no business rule can reroute it.
         val routeRules = mutableListOf<JsonObject>()
-        for (slot in 0 until ProbeSpec.SLOT_COUNT) {
+        for (slot in 0 until probeSlots) {
             routeRules += buildJsonObject {
                 putJsonArray("inbound") { add(JsonPrimitive(ProbeSpec.inboundTag(slot))) }
                 put("action", "route")
@@ -504,8 +505,6 @@ object Compiler {
             routeRules += buildJsonObject { put("action", "reject") }
         }
 
-        val tun = compileTun(settings)
-
         val root = buildJsonObject {
             put("log", buildJsonObject {
                 put("level", normalizeLogLevel(settings.logLevel))
@@ -514,7 +513,7 @@ object Compiler {
             // libbox creates a selector cache even without an explicit cache_file. Never let
             // a previous profile's g_default override the choice compiled from DataStore.
             putJsonObject("experimental") {
-                putJsonObject("cache_file") {
+                if (settings.enableSelectorCache) putJsonObject("cache_file") {
                     put("enabled", true)
                     put("path", "${resources.workDirRel}/selector.db")
                 }
@@ -533,7 +532,7 @@ object Compiler {
                     "至少需要启用 TUN 或本地混合代理入站"
                 }
                 if (settings.enableTun) {
-                    add(tun)
+                    add(compileTun(settings))
                 }
                 if (settings.allowLan || settings.enableMixedInbound) {
                     require(LocalNetworkOptions.validPort(settings.mixedPort)) { "局域网端口无效或与内核测速端口冲突" }
@@ -544,7 +543,7 @@ object Compiler {
                         put("listen_port", settings.mixedPort)
                     })
                 }
-                for (slot in 0 until ProbeSpec.SLOT_COUNT) {
+                for (slot in 0 until probeSlots) {
                     add(buildJsonObject {
                         put("type", "socks")
                         put("tag", ProbeSpec.inboundTag(slot))

@@ -1,6 +1,8 @@
 package com.wisp.desktop.runtime
 
 import com.wisp.core.compile.ProxyMode
+import com.wisp.core.compile.LocalNetworkOptions
+import com.wisp.core.model.GroupType
 import com.wisp.core.model.RuleTypes
 import com.wisp.core.policy.PersonalRule
 import com.wisp.desktop.cloud.DesktopCloudService
@@ -10,15 +12,16 @@ import com.wisp.desktop.data.DesktopPaths
 import com.wisp.desktop.data.DesktopPolicyStore
 import com.wisp.desktop.data.DesktopProfileStore
 import com.wisp.desktop.data.DesktopRuntimeState
-import com.wisp.desktop.data.DesktopSettings
 import com.wisp.desktop.data.DesktopSettingsStore
 import com.wisp.desktop.data.EgressInfo
 import com.wisp.desktop.data.EnginePhase
-import com.wisp.desktop.data.LiveConnection
 import com.wisp.desktop.data.TrafficSample
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -63,11 +66,11 @@ class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaul
         private set
 
     suspend fun initialize() {
+        val recovered = systemProxy.recoverIfNeeded()
         settingsStore.initialize()
         profileStore.initialize()
         policyStore.initialize()
         accountStore.initialize()
-        systemProxy.recoverIfNeeded()
 
         controller = DesktopEngineController(
             scope = scope,
@@ -81,17 +84,16 @@ class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaul
             accountStore = accountStore,
             policyStore = policyStore,
             onLocalPolicySynced = {
-                if (controller.state.value.isRunning) {
-                    controller.reloadIfRunning()
-                }
+                controller.reloadIfRunning()
             },
         )
         controller.refreshBinaryStatus()
+        if (!recovered) controller.reportProxyFailure()
     }
 
     fun shutdownBlocking() {
-        systemProxy.disableBlockingOnShutdown()
-        processManager.stopBlockingOnShutdown()
+        scope.cancel()
+        runBlocking { controller.shutdown() }
     }
 }
 
@@ -109,7 +111,28 @@ class DesktopEngineController(
 
     private var trafficSocket: WebSocket? = null
     private var pollJob: Job? = null
-    private val historyMap = LinkedHashMap<String, LiveConnection>()
+    private var closed = false
+    private var generation = 0L
+    @Volatile private var historyEpoch = 0L
+    private val batchMutex = Mutex()
+
+    internal fun reportProxyFailure() {
+        _state.update { it.copy(lastError = "系统代理设置或恢复失败，请检查 Windows 代理设置") }
+    }
+
+    // Dialog/window jobs can disappear mid-reload. Once admitted, finish the transition
+    // (including rollback) before allowing shutdown or another operation to proceed.
+    private suspend fun transition(block: suspend () -> Unit) = withContext(Dispatchers.IO) {
+        // Release the lock on IO, not on the Swing thread that may be waiting for shutdown.
+        opMutex.withLock {
+            if (!closed) withContext(NonCancellable) { block() }
+        }
+    }
+
+    internal suspend fun shutdown() = transition {
+        closed = true
+        stopLocked()
+    }
 
     fun refreshBinaryStatus() {
         val bin = processManager.findBinary(settingsStore.current().singBoxPath)
@@ -118,151 +141,155 @@ class DesktopEngineController(
 
     fun toggleStartStop() {
         scope.launch {
-            if (_state.value.isRunning || _state.value.phase == EnginePhase.STARTING) {
-                stop()
-            } else {
-                start()
+            transition {
+                if (_state.value.isRunning) stopLocked() else startLocked()
             }
         }
     }
 
-    suspend fun start(): Boolean = opMutex.withLock {
-        val active = profileStore.current().activeProfile
-        if (active == null) {
-            _state.update { it.copy(phase = EnginePhase.ERROR, lastError = "请先导入订阅或节点配置") }
-            return@withLock false
-        }
+    suspend fun start(): Boolean {
+        var started = false
+        transition { started = startLocked() }
+        return started
+    }
+
+    private suspend fun startLocked(): Boolean {
         val settings = settingsStore.current()
         if (settings.mode == ProxyMode.DIRECT) {
-            // Direct mode stops proxy core and clears system proxy cleanly
             stopLocked()
-            return@withLock true
+            return true
         }
+        val active = profileStore.current().activeProfile
+        if (active == null) {
+            stopLocked("请先导入订阅或节点配置")
+            return false
+        }
+        val attempt = ++generation
+        stopObservers()
         _state.update { it.copy(phase = EnginePhase.STARTING, lastError = null) }
-
-        val res = processManager.start(
-            profileId = active.meta.id,
-            config = active.config,
-            settings = settings,
-            policyState = policyStore.current(),
-            selections = active.meta.selections,
-            onLogLine = { line ->
-                _state.update { cur ->
-                    val next = (cur.logs + line).takeLast(200)
-                    cur.copy(logs = next)
-                }
-            },
-            onUnexpectedExit = { code ->
-                scope.launch {
-                    systemProxy.disable()
-                    stopObservers()
-                    _state.update {
-                        it.copy(
-                            phase = EnginePhase.ERROR,
-                            downBps = 0L,
-                            upBps = 0L,
-                            lastError = "内核异常退出（exit $code）",
-                        )
+        return try {
+            val session = processManager.start(
+                profileId = active.meta.id,
+                config = active.config,
+                settings = settings,
+                policyState = policyStore.current(),
+                selections = active.meta.selections,
+                onLogLine = { line -> _state.update { it.copy(logs = (it.logs + line).takeLast(200)) } },
+                onUnexpectedExit = { code ->
+                    scope.launch {
+                        transition {
+                            if (generation == attempt) stopLocked("内核异常退出（exit $code）")
+                        }
                     }
+                },
+            ).getOrThrow()
+            val applied = if (settings.systemProxy) systemProxy.enable(settings.mixedPort) else systemProxy.disable()
+            check(applied) { "系统代理设置失败" }
+            check(processManager.current() === session) { "内核启动后退出" }
+            _state.update {
+                it.copy(
+                    phase = EnginePhase.RUNNING,
+                    startedAtMs = System.currentTimeMillis(),
+                    lastError = null,
+                    singBoxVersion = session.version.removePrefix("sing-box "),
+                    singBoxFound = true,
+                    egress = EgressInfo(), probes = DesktopRuntimeState.defaultProbes(),
+                    trafficHistory = List(36) { TrafficSample(0L, 0L) },
+                    downBps = 0, upBps = 0, connections = emptyList(), nodeDelays = emptyMap(),
+                    recentHistory = emptyList(), proxyBytes = 0, directBytes = 0, blockedCount = 0,
+                    totalDownloadBytes = 0, totalUploadBytes = 0, coreMemoryBytes = 0,
+                )
+            }
+            startObservers(session)
+            scope.launch {
+                delay(600L)
+                if (processManager.current() === session) {
+                    refreshEgressInfo()
+                    runConnectivityProbes()
                 }
-            },
-        )
-        val session = res.getOrElse { err ->
-            _state.update { it.copy(phase = EnginePhase.ERROR, lastError = err.message ?: "启动失败") }
-            return@withLock false
+            }
+            true
+        } catch (err: Exception) {
+            stopLocked(err.message ?: "启动失败")
+            false
         }
-
-        if (settings.systemProxy) {
-            systemProxy.enable(settings.mixedPort)
-        } else {
-            systemProxy.disable()
-        }
-
-        val ver = session.apiClient.fetchVersion() ?: "1.14.10"
-        _state.update {
-            it.copy(
-                phase = EnginePhase.RUNNING,
-                startedAtMs = System.currentTimeMillis(),
-                lastError = null,
-                singBoxVersion = ver,
-                singBoxFound = true,
-                trafficHistory = List(36) { TrafficSample(0L, 0L) },
-            )
-        }
-        startObservers(session)
-        scope.launch {
-            delay(600L)
-            refreshEgressInfo()
-            runConnectivityProbes()
-        }
-        true
     }
 
-    suspend fun stop() = opMutex.withLock {
-        stopLocked()
-    }
+    suspend fun stop() = transition { stopLocked() }
 
-    private suspend fun stopLocked() {
+    private suspend fun stopLocked(error: String? = null) {
+        generation++
         _state.update { it.copy(phase = EnginePhase.STOPPING) }
         stopObservers()
-        systemProxy.disable()
-        processManager.stop()
+        val restored = try {
+            systemProxy.disable()
+        } finally {
+            processManager.stop()
+        }
         _state.update {
             it.copy(
-                phase = EnginePhase.STOPPED,
+                phase = if (error == null && restored) EnginePhase.STOPPED else EnginePhase.ERROR,
                 startedAtMs = 0L,
                 downBps = 0L,
                 upBps = 0L,
                 connections = emptyList(),
                 coreMemoryBytes = 0L,
-                lastError = null,
+                egress = EgressInfo(), probes = DesktopRuntimeState.defaultProbes(),
+                lastError = error,
             )
         }
+        if (!restored) reportProxyFailure()
     }
 
-    suspend fun reloadIfRunning() {
+    suspend fun reloadIfRunning() = transition {
         if (_state.value.isRunning) {
-            start()
+            if (profileStore.current().activeProfile == null) stopLocked() else startLocked()
         }
     }
 
     fun setMode(mode: ProxyMode) {
         scope.launch {
-            settingsStore.update { it.copy(mode = mode) }
-            if (_state.value.isRunning) {
-                if (mode == ProxyMode.DIRECT) stop() else start()
+            transition {
+                if (settingsStore.update { it.copy(mode = mode) } && _state.value.isRunning) startLocked()
             }
         }
     }
 
     fun setSystemProxy(enabled: Boolean) {
         scope.launch {
-            settingsStore.update { it.copy(systemProxy = enabled) }
-            if (_state.value.isRunning) {
-                if (enabled) systemProxy.enable(settingsStore.current().mixedPort) else systemProxy.disable()
+            transition {
+                if (!settingsStore.update { it.copy(systemProxy = enabled) }) return@transition
+                if (_state.value.isRunning) {
+                    val ok = if (enabled) systemProxy.enable(settingsStore.current().mixedPort) else systemProxy.disable()
+                    if (!ok) reportProxyFailure() else _state.update { it.copy(lastError = null) }
+                }
             }
         }
     }
 
     fun setTunEnabled(enabled: Boolean) {
         scope.launch {
-            settingsStore.update { it.copy(tunEnabled = enabled) }
-            reloadIfRunning()
+            transition {
+                if (settingsStore.update { it.copy(tunEnabled = enabled) } && _state.value.isRunning) startLocked()
+            }
         }
     }
 
     fun selectNode(groupTag: String, targetTag: String) {
         scope.launch {
-            val active = profileStore.current().activeProfile ?: return@launch
-            profileStore.updateSelection(active.meta.id, groupTag, targetTag)
-            val sess = processManager.current()
-            if (sess != null && _state.value.isRunning) {
-                val ok = sess.apiClient.selectGroupProxy(groupTag, targetTag)
-                if (!ok) {
-                    reloadIfRunning()
+            transition {
+                val active = profileStore.current().activeProfile ?: return@transition
+                val group = active.config.groups.firstOrNull { it.id == groupTag } ?: return@transition
+                if (group.type == GroupType.URL_TEST || targetTag !in group.members) return@transition
+                if (!profileStore.updateSelection(active.meta.id, groupTag, targetTag)) return@transition
+                val sess = processManager.current() ?: return@transition
+                if (!sess.apiClient.selectGroupProxy(groupTag, targetTag)) {
+                    startLocked()
                 } else {
-                    delay(350L)
-                    refreshEgressInfo()
+                    scope.launch {
+                        delay(350L)
+                        if (processManager.current() === sess) refreshEgressInfo()
+                    }
                 }
             }
         }
@@ -276,18 +303,23 @@ class DesktopEngineController(
 
     fun clearConnections() {
         scope.launch {
-            processManager.current()?.apiClient?.closeAllConnections()
-            historyMap.clear()
-            _state.update { it.copy(connections = emptyList(), recentHistory = emptyList()) }
+            transition {
+                processManager.current()?.apiClient?.closeAllConnections()
+                historyEpoch++
+                _state.update {
+                    it.copy(connections = emptyList(), recentHistory = emptyList(), proxyBytes = 0, directBytes = 0, blockedCount = 0)
+                }
+            }
         }
     }
 
     fun addQuickDomainRule(domain: String, target: String) {
         scope.launch {
-            val clean = domain.trim().lowercase().substringBefore(":")
-            if (clean.isBlank()) return@launch
+            val clean = LocalNetworkOptions.host(domain) ?: return@launch
             policyStore.update { cur ->
-                val filtered = cur.global.personalRules.filterNot { it.value.equals(clean, ignoreCase = true) }
+                val filtered = cur.global.personalRules.filterNot {
+                    it.type == RuleTypes.DOMAIN_SUFFIX && it.value.equals(clean, ignoreCase = true)
+                }
                 val nextRule = PersonalRule(
                     id = "rule_${UUID.randomUUID().toString().replace("-", "").take(10)}",
                     type = RuleTypes.DOMAIN_SUFFIX,
@@ -304,7 +336,7 @@ class DesktopEngineController(
         scope.launch {
             val sess = processManager.current() ?: return@launch
             val delayMs = sess.apiClient.testProxyDelay(nodeId) ?: -1
-            _state.update { it.copy(nodeDelays = it.nodeDelays + (nodeId to delayMs)) }
+            _state.update { if (processManager.current() !== sess) it else it.copy(nodeDelays = it.nodeDelays + (nodeId to delayMs)) }
         }
     }
 
@@ -316,37 +348,44 @@ class DesktopEngineController(
                 _state.update { it.copy(lastError = "请先启动代理后再测速") }
                 return@launch
             }
-            _state.update { it.copy(testingNodes = true, testProgress = 0.04f) }
-            val sem = Semaphore(6)
-            var completed = 0
-            val total = nodeIds.size
-            coroutineScope {
-                nodeIds.map { id ->
-                    async(Dispatchers.IO) {
-                        sem.withPermit {
-                            val delayMs = sess.apiClient.testProxyDelay(id) ?: -1
-                            synchronized(this@DesktopEngineController) {
-                                completed++
-                            }
-                            _state.update { cur ->
-                                cur.copy(
-                                    nodeDelays = cur.nodeDelays + (id to delayMs),
-                                    testProgress = (completed.toFloat() / total).coerceIn(0.05f, 1f),
-                                )
+            if (!batchMutex.tryLock()) return@launch
+            try {
+                _state.update { it.copy(testingNodes = true, testProgress = 0.04f) }
+                val sem = Semaphore(6)
+                var completed = 0
+                coroutineScope {
+                    nodeIds.map { id ->
+                        async(Dispatchers.IO) {
+                            sem.withPermit {
+                                if (processManager.current() !== sess) return@withPermit
+                                val delayMs = sess.apiClient.testProxyDelay(id) ?: -1
+                                synchronized(this@DesktopEngineController) {
+                                    completed++
+                                    _state.update { cur ->
+                                        if (processManager.current() !== sess) cur else cur.copy(
+                                            nodeDelays = cur.nodeDelays + (id to delayMs),
+                                            testProgress = (completed.toFloat() / nodeIds.size).coerceIn(0.05f, 1f),
+                                        )
+                                    }
+                                }
                             }
                         }
-                    }
-                }.awaitAll()
+                    }.awaitAll()
+                }
+            } finally {
+                _state.update { it.copy(testingNodes = false, testProgress = 0f) }
+                batchMutex.unlock()
             }
-            _state.update { it.copy(testingNodes = false, testProgress = 0f) }
         }
     }
 
     fun runConnectivityProbes() {
+        val session = processManager.current()
         scope.launch {
+            if (processManager.current() !== session) return@launch
             val probes = _state.value.probes
             _state.update { cur -> cur.copy(probes = cur.probes.map { it.copy(testing = true, failed = false) }) }
-            val client = buildProbeHttpClient()
+            val client = buildProbeHttpClient(session)
             val results = coroutineScope {
                 probes.map { p ->
                     async(Dispatchers.IO) {
@@ -362,13 +401,15 @@ class DesktopEngineController(
                     }
                 }.awaitAll()
             }
-            _state.update { it.copy(probes = results) }
+            _state.update { if (processManager.current() !== session) it else it.copy(probes = results) }
         }
     }
 
     fun refreshEgressInfo() {
+        val session = processManager.current() ?: return
         scope.launch(Dispatchers.IO) {
-            val client = buildProbeHttpClient()
+            if (processManager.current() !== session) return@launch
+            val client = buildProbeHttpClient(session)
             val info = runCatching {
                 client.newCall(Request.Builder().url("https://ipinfo.io/json").get().build()).execute().use { resp ->
                     if (!resp.isSuccessful) return@runCatching null
@@ -382,28 +423,28 @@ class DesktopEngineController(
                 }
             }.getOrNull()
             if (info != null && info.ip.isNotBlank()) {
-                _state.update { it.copy(egress = info) }
+                _state.update { if (processManager.current() !== session) it else it.copy(egress = info) }
             }
         }
     }
 
-    private fun buildProbeHttpClient(): OkHttpClient {
+    private fun buildProbeHttpClient(session: RunningCoreSession?): OkHttpClient {
         val builder = OkHttpClient.Builder()
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(6, TimeUnit.SECONDS)
             .callTimeout(8, TimeUnit.SECONDS)
-        if (_state.value.isRunning) {
-            val port = settingsStore.current().mixedPort
+        if (session != null) {
+            val port = session.mixedPort
             builder.proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", port)))
         }
         return builder.build()
     }
 
     private fun startObservers(session: RunningCoreSession) {
-        stopObservers()
         trafficSocket = session.apiClient.openTrafficStream(
             onSample = { sample ->
                 _state.update { cur ->
+                    if (processManager.current() !== session || !cur.isRunning) return@update cur
                     val nextHist = (cur.trafficHistory + sample).takeLast(42)
                     cur.copy(downBps = sample.downBps, upBps = sample.upBps, trafficHistory = nextHist)
                 }
@@ -411,9 +452,11 @@ class DesktopEngineController(
         )
         pollJob = scope.launch {
             while (isActive && _state.value.isRunning) {
+                val epoch = historyEpoch
                 val snap = session.apiClient.fetchConnections()
-                val mem = session.apiClient.fetchMemoryBytes()
-                if (snap != null) {
+                if (snap != null) opMutex.withLock {
+                    if (historyEpoch != epoch || processManager.current() !== session) return@withLock
+                    val historyMap = _state.value.recentHistory.asReversed().associateByTo(linkedMapOf()) { it.id }
                     var proxyB = 0L
                     var directB = 0L
                     var blocked = 0
@@ -441,7 +484,7 @@ class DesktopEngineController(
                             blockedCount = blocked,
                             connections = snap.connections.sortedByDescending { it.downloadBytes + it.uploadBytes },
                             recentHistory = historyMap.values.toList().reversed(),
-                            coreMemoryBytes = mem ?: cur.coreMemoryBytes,
+                            coreMemoryBytes = snap.memory,
                         )
                     }
                 }

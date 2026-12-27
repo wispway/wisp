@@ -13,6 +13,7 @@ import com.wisp.desktop.data.DesktopPolicyState
 import com.wisp.desktop.data.DesktopSettings
 import com.wisp.desktop.data.writeTextAtomic
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -21,6 +22,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
 data class RunningCoreSession(
@@ -29,6 +31,8 @@ data class RunningCoreSession(
     val clashApiSecret: String,
     val apiClient: ClashApiClient,
     val compileResult: CompileResult,
+    val version: String,
+    val mixedPort: Int,
 )
 
 /**
@@ -42,8 +46,7 @@ class SingBoxProcessManager(private val paths: DesktopPaths) {
     private val mutex = Mutex()
     private val random = SecureRandom()
 
-    @Volatile
-    private var currentSession: RunningCoreSession? = null
+    private val currentSession = AtomicReference<RunningCoreSession?>()
 
     fun findBinary(customPath: String? = null): File? {
         val candidates = buildList {
@@ -82,10 +85,9 @@ class SingBoxProcessManager(private val paths: DesktopPaths) {
                     IllegalStateException("未找到 sing-box.exe，请运行 scripts/fetch-singbox-windows.ps1 或在设置中指定内核路径"),
                 )
 
-            val apiPort = allocateLoopbackPort()
+            val apiPort = allocateLoopbackPort(settings.mixedPort)
             val apiAddr = "127.0.0.1:$apiPort"
             val apiSecret = randomHex(16)
-            val probeSecret = randomHex(12)
 
             val workRoot = paths.workDir.apply { mkdirs() }
             val sessionRel = "session"
@@ -100,7 +102,8 @@ class SingBoxProcessManager(private val paths: DesktopPaths) {
                 directDns = settings.directDns.ifBlank { "223.5.5.5" },
                 remoteDoh = settings.remoteDoh.ifBlank { "https://1.1.1.1/dns-query" },
                 logLevel = settings.logLevel,
-                probeSecret = probeSecret,
+                enableProbeSlots = false,
+                enableSelectorCache = false,
                 appRoutingSupported = true,
                 allowLan = settings.allowLan,
                 mixedPort = settings.mixedPort,
@@ -149,40 +152,50 @@ class SingBoxProcessManager(private val paths: DesktopPaths) {
                 workRoot.absolutePath,
             )
             pb.redirectErrorStream(true)
-            val proc = runCatching { pb.start() }.getOrElse { return@withLock Result.failure(it) }
             val apiClient = ClashApiClient(apiAddr, apiSecret)
-            val session = RunningCoreSession(proc, apiAddr, apiSecret, apiClient, compiled)
-            currentSession = session
+            val proc = runCatching { pb.start() }.getOrElse {
+                apiClient.close()
+                return@withLock Result.failure(it)
+            }
+            var published = false
+            try {
+                var version: String? = null
 
-            thread(isDaemon = true, name = "wisp-singbox-log") {
-                runCatching {
-                    proc.inputStream.bufferedReader(Charsets.UTF_8).useLines { lines ->
-                        lines.forEach { line -> onLogLine(sanitizeLogLine(line)) }
+                thread(isDaemon = true, name = "wisp-singbox-log") {
+                    runCatching {
+                        proc.inputStream.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                            lines.forEach { line -> onLogLine(sanitizeLogLine(line)) }
+                        }
                     }
                 }
-                val exit = runCatching { proc.waitFor() }.getOrDefault(-1)
-                if (currentSession === session) {
-                    currentSession = null
-                    onUnexpectedExit(exit)
-                }
-            }
 
-            // Wait up to 4 seconds for Clash API to respond
-            var ready = false
-            val deadline = System.currentTimeMillis() + 4_000L
-            while (System.currentTimeMillis() < deadline && proc.isAlive) {
-                if (apiClient.fetchVersion() != null) {
-                    ready = true
-                    break
+                // Wait up to 4 seconds for Clash API to respond
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4)
+                while (System.nanoTime() < deadline && proc.isAlive) {
+                    version = apiClient.fetchVersion(deadline)
+                    if (version != null) break
+                    delay(120L)
                 }
-                Thread.sleep(120L)
+                if (version == null || !proc.isAlive) {
+                    val hint = if (settings.tunEnabled) "（TUN 模式需要管理员权限）" else ""
+                    return@withLock Result.failure(IllegalStateException("sing-box 内核启动超时或失败$hint"))
+                }
+                val session = RunningCoreSession(proc, apiAddr, apiSecret, apiClient, compiled, version, settings.mixedPort)
+                currentSession.set(session)
+                proc.onExit().thenAccept {
+                    if (currentSession.compareAndSet(session, null)) {
+                        session.apiClient.close()
+                        onUnexpectedExit(it.exitValue())
+                    }
+                }
+                published = true
+                Result.success(session)
+            } finally {
+                if (!published) {
+                    proc.destroyForcibly()
+                    apiClient.close()
+                }
             }
-            if (!ready) {
-                stopLocked()
-                val hint = if (settings.tunEnabled) "（TUN 模式需要管理员权限）" else ""
-                return@withLock Result.failure(IllegalStateException("sing-box 内核启动超时或失败$hint"))
-            }
-            Result.success(session)
         }
     }
 
@@ -190,15 +203,10 @@ class SingBoxProcessManager(private val paths: DesktopPaths) {
         mutex.withLock { stopLocked() }
     }
 
-    fun stopBlockingOnShutdown() {
-        stopLocked()
-    }
-
-    fun current(): RunningCoreSession? = currentSession
+    fun current(): RunningCoreSession? = currentSession.get()
 
     private fun stopLocked() {
-        val sess = currentSession ?: return
-        currentSession = null
+        val sess = currentSession.getAndSet(null) ?: return
         runCatching { sess.apiClient.close() }
         runCatching {
             if (sess.process.isAlive) {
@@ -210,8 +218,13 @@ class SingBoxProcessManager(private val paths: DesktopPaths) {
         }
     }
 
-    private fun allocateLoopbackPort(): Int =
-        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+    private fun allocateLoopbackPort(mixedPort: Int): Int {
+        val loopback = InetAddress.getByName("127.0.0.1")
+        return ServerSocket(0, 1, loopback).use { socket ->
+            if (socket.localPort != mixedPort) socket.localPort
+            else ServerSocket(0, 1, loopback).use { it.localPort }
+        }
+    }
 
     private fun randomHex(bytes: Int): String {
         val b = ByteArray(bytes)

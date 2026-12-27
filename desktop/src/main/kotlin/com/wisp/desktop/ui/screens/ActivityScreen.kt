@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.wisp.core.compile.LocalNetworkOptions
 import com.wisp.core.model.Targets
 import com.wisp.core.policy.PolicyTargets
 import com.wisp.desktop.data.DesktopRuntimeState
@@ -296,6 +297,7 @@ fun ActivityScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         DesktopButton(
                             text = "始终直连",
+                            enabled = LocalNetworkOptions.host(selectedConn.host) != null,
                             modifier = Modifier.weight(1f),
                             onClick = {
                                 graph.controller.addQuickDomainRule(selectedConn.host, Targets.DIRECT)
@@ -304,6 +306,7 @@ fun ActivityScreen(
                         )
                         DesktopButton(
                             text = "指定代理",
+                            enabled = LocalNetworkOptions.host(selectedConn.host) != null,
                             primary = true,
                             modifier = Modifier.weight(1f),
                             onClick = {

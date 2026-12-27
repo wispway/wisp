@@ -186,7 +186,9 @@ class DesktopCloudService(
         val snapshot = accountStore.current()
         val baseUrl = effectiveBaseUrl(snapshot)
             ?: return@withContext DesktopCloudResult.Error("请先配置云同步服务器地址")
-        if (password.length < 8) return@withContext DesktopCloudResult.Error("密码至少需要 8 位")
+        if (password.isEmpty() || (path == "/v1/auth/register" && !validNewPassword(password))) {
+            return@withContext DesktopCloudResult.Error("密码长度需为 8 至 128 字节")
+        }
 
         val body = WispJson.compact.encodeToString(
             AuthReq.serializer(),
@@ -237,7 +239,7 @@ class DesktopCloudService(
         withContext(Dispatchers.IO) {
             val state = accountStore.current()
             val baseUrl = effectiveBaseUrl(state) ?: return@withContext DesktopCloudResult.Error("未配置服务器地址")
-            if (newPassword.length !in 8..128) return@withContext DesktopCloudResult.Error("新密码长度需为 8 至 128 位")
+            if (!validNewPassword(newPassword)) return@withContext DesktopCloudResult.Error("新密码长度需为 8 至 128 字节")
             val body = WispJson.compact.encodeToString(
                 ChangePasswordReq.serializer(),
                 ChangePasswordReq(currentPassword, newPassword),
@@ -294,6 +296,7 @@ class DesktopCloudService(
             val state = accountStore.current()
             if (!state.isSignedIn) return@withContext DesktopCloudResult.Error("请先登录")
             val baseUrl = effectiveBaseUrl(state) ?: return@withContext DesktopCloudResult.Error("未配置服务器地址")
+            val expected = policyStore.current()
             when (val res = executeAuthed(state, "POST", "$baseUrl/v1/sync/snapshots/$revision/rollback", "{}")) {
                 is HttpOutcome.Success -> {
                     val parsed = runCatching { WispJson.json.decodeFromString(RollbackResp.serializer(), res.body) }.getOrNull()
@@ -301,9 +304,10 @@ class DesktopCloudService(
                     if (parsed == null || payload == null || !payload.isSupported()) {
                         return@withContext DesktopCloudResult.Error("服务器返回数据无效")
                     }
-                    val rev = parsed.revision.takeIf { it > 0L } ?: payload.revision
+                    val rev = parsed.revision
+                    if (rev !in 1 until Long.MAX_VALUE) return@withContext DesktopCloudResult.Error("无效快照版本")
                     val syncedAt = parsed.updatedAtMs.takeIf { it > 0L } ?: clock()
-                    val applied = applyMergedPayload(payload, policyStore, commit = {
+                    val applied = applyMergedPayload(payload, policyStore, expected, rollback = true, commit = {
                         accountStore.recordSyncComplete(rev, syncedAt, payload.copy(revision = rev), state)
                     })
                     if (!applied) return@withContext DesktopCloudResult.Error("本地应用快照失败")
@@ -355,7 +359,10 @@ class DesktopCloudService(
         val now = clock()
         for (attempt in 0..1) {
             val expectedPolicy = policyStore.current()
+            // Desktop does not own Android policies or scenes. A server rollback may have
+            // removed records still present in our previous sync; never resurrect those.
             val localPayload = buildLocalPayload(expectedPolicy, state.lastSyncPayload, state.deviceId, now)
+                .copy(androidAppPolicies = remoteEnvelope.payload.androidAppPolicies, scenes = remoteEnvelope.payload.scenes)
             val mergedResult = try {
                 SyncMergeEngine.merge(localPayload, remoteEnvelope.payload)
             } catch (_: IllegalArgumentException) {
@@ -363,7 +370,10 @@ class DesktopCloudService(
             }
 
             currentCoroutineContext().ensureActive()
-            val pushPayload = mergedResult.merged
+            val pushPayload = mergedResult.merged.copy(
+                androidAppPolicies = remoteEnvelope.payload.androidAppPolicies,
+                scenes = remoteEnvelope.payload.scenes,
+            )
             val pushBody = WispJson.compact.encodeToString(
                 SyncPushReq.serializer(),
                 SyncPushReq(payload = pushPayload, expectedRevision = remoteEnvelope.payload.revision),
@@ -371,12 +381,12 @@ class DesktopCloudService(
             when (val push = executeAuthed(state, "PUT", "$baseUrl/v1/sync/state", pushBody)) {
                 is HttpOutcome.Success -> {
                     val resp = runCatching { WispJson.json.decodeFromString(SyncPushResp.serializer(), push.body) }.getOrNull()
-                    if (push.body.isNotBlank() && (resp == null || resp.revision !in 1 until Long.MAX_VALUE)) {
+                    if (resp == null || resp.revision !in 1 until Long.MAX_VALUE || resp.revision <= remoteEnvelope.payload.revision) {
                         return@withContext fail("服务器返回数据无效")
                     }
-                    val nextRev = resp?.revision ?: pushPayload.revision
-                    val syncedAt = resp?.updatedAtMs?.takeIf { it > 0L } ?: now
-                    val finalPayload = pushPayload.copy(revision = nextRev)
+                    val nextRev = resp.revision
+                    val syncedAt = resp.updatedAtMs.takeIf { it > 0L } ?: now
+                    val finalPayload = pushPayload.copy(revision = nextRev, updatedAtMs = syncedAt)
                     val ok = applyMergedPayload(
                         merged = finalPayload,
                         policyStore = policyStore,
@@ -492,6 +502,8 @@ class DesktopCloudService(
     }
 
     companion object {
+        internal fun validNewPassword(value: String): Boolean = value.toByteArray(Charsets.UTF_8).size in 8..128
+
         private fun defaultHostName(): String =
             runCatching { InetAddress.getLocalHost().hostName }.getOrNull()?.takeIf { it.isNotBlank() }?.take(36)
                 ?: "Windows PC"
@@ -594,6 +606,7 @@ class DesktopCloudService(
             merged: SyncPayload,
             policyStore: DesktopPolicyStore,
             expected: DesktopPolicyState = policyStore.current(),
+            rollback: Boolean = false,
             commit: suspend () -> Boolean = { true },
         ): Boolean {
             val ruleOrder = expected.global.personalRules.withIndex().associate { it.value.id to it.index }
@@ -602,7 +615,12 @@ class DesktopCloudService(
             val mergedWinApps = merged.windowsAppPolicies
                 .filter { !it.deleted && !it.value.isNullOrBlank() && PolicyTargets.isGlobalAllowed(it.value!!) }
                 .associate { it.id to it.value!! }
-            val mergedAds = if (merged.adSettings?.deleted == true) AdSettings() else merged.adSettings?.value ?: expected.adSettings
+            val mergedAds = when {
+                merged.adSettings?.deleted == true -> AdSettings()
+                merged.adSettings != null -> merged.adSettings?.value ?: AdSettings()
+                rollback -> AdSettings()
+                else -> expected.adSettings
+            }
             val mergedGroups = if (merged.schemaVersion >= 2 || merged.customGroups.isNotEmpty()) {
                 merged.customGroups.filter { !it.deleted && it.value != null }.mapNotNull { it.value }
             } else expected.customGroups
@@ -625,10 +643,7 @@ class DesktopCloudService(
             )
             currentCoroutineContext().ensureActive()
             return withContext(NonCancellable) {
-                if (next != expected && !policyStore.replaceState(expected, next)) return@withContext false
-                if (commit()) return@withContext true
-                if (next != expected) policyStore.replaceState(next, expected)
-                false
+                policyStore.replaceState(expected, next, commit)
             }
         }
     }

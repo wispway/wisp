@@ -1,4 +1,4 @@
-# Fetch pinned sing-box Windows amd64 binary (v1.14.10) into desktop/bin/sing-box.exe
+# Fetch pinned sing-box Windows amd64 binary into desktop/bin/sing-box.exe
 param(
     [string]$OutputDir = (Join-Path (Split-Path -Parent $PSScriptRoot) "desktop\bin")
 )
@@ -8,35 +8,35 @@ $Version = "1.14.10"
 $ArchiveName = "sing-box-$Version-windows-amd64.zip"
 $Url = "https://github.com/SagerNet/sing-box/releases/download/v$Version/$ArchiveName"
 
-# Respect Windows system proxy if enabled
-$reg = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
-if ($reg -and $reg.ProxyEnable -eq 1 -and $reg.ProxyServer) {
-    $p = $reg.ProxyServer
-    if ($p -notmatch '://') { $p = "http://$p" }
-    $env:HTTPS_PROXY = $p
-    $env:HTTP_PROXY = $p
+function Assert-PinnedVersion([string]$Path) {
+    $info = & $Path version
+    if ($LASTEXITCODE -ne 0 -or @($info)[0] -ne "sing-box version $Version") {
+        throw "Expected sing-box $Version at $Path. Move any old binary aside and retry."
+    }
 }
 
-New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
+$OutputDir = (New-Item -ItemType Directory -Force -Path $OutputDir).FullName
 $TargetExe = Join-Path $OutputDir "sing-box.exe"
-if (Test-Path $TargetExe) {
-    Write-Host "sing-box.exe already exists at $TargetExe"
-    & $TargetExe version
-    exit 0
+if (Test-Path -LiteralPath $TargetExe) {
+    Assert-PinnedVersion $TargetExe
+    Write-Host "sing-box $Version already exists at $TargetExe"
+    return
 }
 
-$TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("wisp-singbox-" + [System.Guid]::NewGuid().ToString("N"))
-New-Item -ItemType Directory -Force -Path $TmpDir | Out-Null
+# Stage on the destination volume so a failed copy cannot leave a partial executable.
+$TmpDir = Join-Path $OutputDir ("wisp-singbox-" + [System.Guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $TmpDir | Out-Null
 $ZipPath = Join-Path $TmpDir $ArchiveName
 try {
     Write-Host "Downloading $Url ..."
+    # Let .NET resolve Windows per-protocol proxies and bypass rules without changing the caller's environment.
     Invoke-WebRequest -Uri $Url -OutFile $ZipPath -UseBasicParsing
-    Expand-Archive -Path $ZipPath -DestinationPath $TmpDir -Force
-    $Found = Get-ChildItem -Path $TmpDir -Recurse -Filter "sing-box.exe" | Select-Object -First 1
+    Expand-Archive -LiteralPath $ZipPath -DestinationPath $TmpDir
+    $Found = Get-ChildItem -LiteralPath $TmpDir -File -Recurse -Filter 'sing-box.exe' | Select-Object -First 1
     if (-not $Found) { throw "sing-box.exe not found inside archive" }
-    Copy-Item -Path $Found.FullName -Destination $TargetExe -Force
+    Assert-PinnedVersion $Found.FullName
+    [System.IO.File]::Move($Found.FullName, $TargetExe)
     Write-Host "Installed sing-box $Version to $TargetExe"
-    & $TargetExe version
 } finally {
-    Remove-Item -Path $TmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $TmpDir -Recurse -Force -ErrorAction SilentlyContinue
 }

@@ -76,6 +76,11 @@ import com.wisp.desktop.ui.theme.WispDesktopTheme
 import com.wisp.desktop.ui.theme.WispDesktopType
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import java.nio.channels.FileChannel
+import java.nio.channels.OverlappingFileLockException
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardOpenOption
 import java.awt.Dimension
 import java.awt.image.BufferedImage
 import javax.imageio.ImageIO
@@ -88,10 +93,35 @@ private enum class DesktopTab(val title: String, val icon: ImageVector) {
     ACTIVITY("活动", Icons.AutoMirrored.Outlined.ShowChart),
 }
 
+// Recovery, the proxy backup and the running config belong to a single desktop instance.
+internal fun acquireInstance(root: Path): FileChannel? {
+    Files.createDirectories(root)
+    val channel = FileChannel.open(root.resolve("desktop.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
+    try {
+        if (channel.tryLock() != null) return channel
+    } catch (_: OverlappingFileLockException) {
+        // The same JVM already owns it.
+    } catch (ex: Exception) {
+        channel.close()
+        throw ex
+    }
+    channel.close()
+    return null
+}
+
 fun main() {
     val graph = DesktopAppGraph()
-    runBlocking { graph.initialize() }
-    Runtime.getRuntime().addShutdownHook(Thread { graph.shutdownBlocking() })
+    val instance = acquireInstance(graph.paths.rootDir.toPath()) ?: return
+    try {
+        runBlocking { graph.initialize() }
+    } catch (ex: java.io.IOException) {
+        instance.close()
+        javax.swing.JOptionPane.showMessageDialog(null, ex.message, "Wisp", javax.swing.JOptionPane.ERROR_MESSAGE)
+        return
+    }
+    Runtime.getRuntime().addShutdownHook(Thread {
+        instance.use { graph.shutdownBlocking() }
+    })
 
     application {
         var windowVisible by remember { mutableStateOf(true) }
@@ -318,6 +348,7 @@ fun WispDesktopApp(graph: DesktopAppGraph) {
                                         sess == null -> "未登录"
                                         accountState.syncStatus == DesktopSyncStatus.SYNCING -> "同步中…"
                                         accountState.syncStatus == DesktopSyncStatus.ERROR -> "同步失败"
+                                        accountState.syncStatus == DesktopSyncStatus.IDLE -> "尚未同步"
                                         else -> "已同步"
                                     }
                                     Text(sub, style = WispDesktopType.small, color = c.quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)

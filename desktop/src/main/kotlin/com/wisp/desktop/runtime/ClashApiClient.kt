@@ -17,6 +17,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import java.net.Proxy
 import java.net.URLEncoder
 import java.time.Instant
 import java.util.concurrent.TimeUnit
@@ -28,12 +29,8 @@ private data class ClashTrafficPayload(
 )
 
 @Serializable
-private data class ClashMemoryPayload(
-    val inuse: Long = 0L,
-)
-
-@Serializable
 private data class ClashConnectionsResp(
+    val memory: Long = 0L,
     val downloadTotal: Long = 0L,
     val uploadTotal: Long = 0L,
     val connections: List<ClashConnectionItem> = emptyList(),
@@ -70,6 +67,7 @@ data class ConnectionsSnapshot(
     val downloadTotal: Long,
     val uploadTotal: Long,
     val connections: List<LiveConnection>,
+    val memory: Long,
 )
 
 /**
@@ -84,11 +82,13 @@ class ClashApiClient(
     private val wsBaseUrl = "ws://$hostPort"
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val client = OkHttpClient.Builder()
+        .proxy(Proxy.NO_PROXY)
         .connectTimeout(3, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
         .callTimeout(10, TimeUnit.SECONDS)
         .build()
     private val wsClient = OkHttpClient.Builder()
+        .proxy(Proxy.NO_PROXY)
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
@@ -99,9 +99,11 @@ class ClashApiClient(
         .url(url)
         .header("Authorization", "Bearer $secret")
 
-    suspend fun fetchVersion(): String? = withContext(Dispatchers.IO) {
+    suspend fun fetchVersion(deadlineNs: Long? = null): String? = withContext(Dispatchers.IO) {
         runCatching {
-            client.newCall(reqBuilder("$baseUrl/version").get().build()).execute().use { resp ->
+            val call = client.newCall(reqBuilder("$baseUrl/version").get().build())
+            if (deadlineNs != null) call.timeout().deadlineNanoTime(deadlineNs)
+            call.execute().use { resp ->
                 if (!resp.isSuccessful) return@runCatching null
                 val text = resp.body?.let { DesktopHttp.readLimitedText(it, 64 * 1024) } ?: return@runCatching null
                 val obj = json.parseToJsonElement(text) as? JsonObject
@@ -160,7 +162,7 @@ class ClashApiClient(
                         destinationIp = c.metadata.destinationIP,
                     )
                 }
-                ConnectionsSnapshot(parsed.downloadTotal, parsed.uploadTotal, items)
+                ConnectionsSnapshot(parsed.downloadTotal, parsed.uploadTotal, items, parsed.memory)
             }
         }.getOrNull()
     }
@@ -176,16 +178,6 @@ class ClashApiClient(
         runCatching {
             client.newCall(reqBuilder("$baseUrl/connections").delete().build()).execute().use { it.isSuccessful }
         }.getOrDefault(false)
-    }
-
-    suspend fun fetchMemoryBytes(): Long? = withContext(Dispatchers.IO) {
-        runCatching {
-            client.newCall(reqBuilder("$baseUrl/memory").get().build()).execute().use { resp ->
-                if (!resp.isSuccessful) return@runCatching null
-                val text = resp.body?.let { DesktopHttp.readLimitedText(it, 64 * 1024) } ?: return@runCatching null
-                json.decodeFromString(ClashMemoryPayload.serializer(), text).inuse
-            }
-        }.getOrNull()
     }
 
     suspend fun selectGroupProxy(groupTag: String, targetTag: String): Boolean = withContext(Dispatchers.IO) {
@@ -217,7 +209,10 @@ class ClashApiClient(
     }
 
     fun close() {
-        wsClient.dispatcher.executorService.shutdown()
-        client.dispatcher.executorService.shutdown()
+        for (http in listOf(wsClient, client)) {
+            http.dispatcher.cancelAll()
+            http.connectionPool.evictAll()
+            http.dispatcher.executorService.shutdown()
+        }
     }
 }

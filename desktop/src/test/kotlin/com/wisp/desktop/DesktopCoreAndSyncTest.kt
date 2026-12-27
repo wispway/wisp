@@ -3,6 +3,7 @@ package com.wisp.desktop
 import com.wisp.core.model.RuleTypes
 import com.wisp.core.model.Targets
 import com.wisp.core.model.WispJson
+import com.wisp.core.policy.AdSettings
 import com.wisp.core.policy.PersonalRule
 import com.wisp.core.policy.PolicyTargets
 import com.wisp.core.sync.SyncPayload
@@ -227,6 +228,145 @@ class DesktopCoreAndSyncTest {
             assertEquals(listOf("com.tencent.mm"), lastPush.androidAppPolicies.map { it.id })
             assertEquals(listOf("sc1"), lastPush.scenes.map { it.id })
             assertEquals(listOf("steam.exe"), lastPush.windowsAppPolicies.map { it.id })
+        } finally {
+            server.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun failedSignOutKeepsThePreviousSessionConsistent() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-sign-out").toFile()
+        try {
+            val paths = DesktopPaths(dir)
+            val acc = DesktopAccountStore(paths).apply { initialize() }
+            assertTrue(acc.saveSession(DesktopAccountSession("test"), "auth", "refresh"))
+            val before = acc.current()
+            val meta = paths.accountDir.resolve("account.json")
+            check(meta.delete() && meta.mkdir())
+            meta.resolve("block").writeText("nonempty")
+            assertFalse(acc.signOut(before))
+            assertEquals(before, acc.current())
+            assertEquals("auth", acc.readAuthToken(before))
+            assertEquals("refresh", acc.readRefreshToken(before))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun invalidStoresAreNotResetToEmptySyncState() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-broken").toFile()
+        try {
+            val paths = DesktopPaths(dir)
+            paths.policyFile.writeText("{")
+            val account = paths.accountDir.resolve("account.json")
+            account.parentFile.mkdirs()
+            account.writeText("{")
+            assertTrue(runCatching { DesktopPolicyStore(paths).initialize() }.exceptionOrNull() is java.io.IOException)
+            assertTrue(runCatching { DesktopAccountStore(paths).initialize() }.exceptionOrNull() is java.io.IOException)
+            assertEquals("{", account.readText())
+            assertEquals("{", paths.policyFile.readText())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun newPasswordSizeUsesServerUtf8ByteLimits() {
+        assertTrue(DesktopCloudService.validNewPassword("汉字abc"))
+        assertFalse(DesktopCloudService.validNewPassword("short"))
+        assertTrue(DesktopCloudService.validNewPassword("a".repeat(128)))
+        assertFalse(DesktopCloudService.validNewPassword("汉".repeat(43)))
+    }
+
+    @Test
+    fun profileRefreshAndDeleteRequireIndexCommitAndCannotResurrectDeletedProfiles() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-index").toFile()
+        try {
+            val paths = DesktopPaths(dir)
+            val store = DesktopProfileStore(paths)
+            val link = "socks://dXNlcjpwYXNz@198.51.100.10:1080#Test"
+            val first = store.importFromText(link, "One").getOrThrow()
+            val second = store.importFromText(link, "Two").getOrThrow()
+            store.importFromText(link, "Updated", existingId = first.meta.id).getOrThrow()
+            assertEquals(second.meta.id, store.current().activeProfileId)
+            val index = paths.profilesDir.resolve("index.json")
+            val saved = index.readBytes()
+            check(index.delete() && index.mkdir())
+            index.resolve("block").writeText("nonempty")
+            assertFalse(store.deleteProfile(second.meta.id))
+            assertTrue(store.importFromText(link.replace(".10:", ".12:"), "Broken", existingId = second.meta.id).isFailure)
+            index.deleteRecursively()
+            index.writeBytes(saved)
+            val reloaded = DesktopProfileStore(paths).apply { initialize() }
+            assertEquals(second, reloaded.current().activeProfile)
+            assertTrue(reloaded.deleteProfile(second.meta.id))
+            assertTrue(reloaded.importFromText(link, "Late", existingId = second.meta.id).isFailure)
+            assertEquals(first.meta.id, reloaded.current().activeProfileId)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun syncDoesNotResurrectForeignDataOrAcceptMissingRevision() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-sync-ack").toFile()
+        val pushes = CopyOnWriteArrayList<WirePush>()
+        val server = LoopbackServer { method, _, _, body ->
+            if (method == "GET") 200 to """{"payload":{"revision":5}}""" else {
+                pushes += WispJson.json.decodeFromString(WirePush.serializer(), body)
+                200 to ""
+            }
+        }
+        try {
+            val paths = DesktopPaths(dir)
+            val acc = DesktopAccountStore(paths).apply { initialize() }
+            assertTrue(acc.setCustomServerUrl(server.baseUrl))
+            assertTrue(acc.saveSession(DesktopAccountSession("a"), "test"))
+            val previous = SyncPayload(
+                revision = 4,
+                androidAppPolicies = listOf(SyncRecord("android", 5, value = Targets.DIRECT)),
+                scenes = listOf(SyncRecord("s", 5, value = SyncSceneRecord("s", "Home", trigger = "WIFI_SSID"))),
+            )
+            assertTrue(acc.recordSyncComplete(4, 1, previous))
+            assertTrue(DesktopCloudService(acc, DesktopPolicyStore(paths)).syncNow() is DesktopCloudResult.Error)
+            assertTrue(pushes.single().payload.androidAppPolicies.isEmpty())
+            assertTrue(pushes.single().payload.scenes.isEmpty())
+            assertEquals(previous, acc.current().lastSyncPayload)
+        } finally {
+            server.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun failedPolicyCommitNeverPublishesAndRollbackRespectsConcurrentEdits() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-sync-rollback").toFile()
+        val paths = DesktopPaths(dir)
+        val policy = DesktopPolicyStore(paths)
+        val before = policy.current()
+        val enabled = AdSettings(enabled = true)
+        val server = LoopbackServer { _, _, _, _ ->
+            runBlocking { policy.update { it.copy(adSettings = enabled) } }
+            200 to """{"revision":9,"state":{"payload":{"revision":9}}}"""
+        }
+        try {
+            val remote = SyncPayload(adSettings = SyncRecord("ad_settings", 2, value = enabled))
+            assertFalse(DesktopCloudService.applyMergedPayload(remote, policy) {
+                assertEquals(before, policy.current())
+                false
+            })
+            assertEquals(before, DesktopPolicyStore(paths).apply { initialize() }.current())
+            val acc = DesktopAccountStore(paths).apply { initialize() }
+            assertTrue(acc.setCustomServerUrl(server.baseUrl))
+            assertTrue(acc.saveSession(DesktopAccountSession("a"), "test"))
+            val svc = DesktopCloudService(acc, policy)
+            assertTrue(svc.rollbackSnapshot(1) is DesktopCloudResult.Error)
+            assertEquals(enabled, policy.current().adSettings)
+            assertNull(acc.current().lastSyncPayload)
+            assertTrue(svc.rollbackSnapshot(1) is DesktopCloudResult.Success)
+            assertEquals(before, policy.current())
         } finally {
             server.close()
             dir.deleteRecursively()

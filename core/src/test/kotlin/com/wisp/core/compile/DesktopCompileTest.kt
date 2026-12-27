@@ -33,6 +33,9 @@ class DesktopCompileTest {
         )
         val settings = EffectiveSettings(
             enableTun = false,
+            perAppMode = PerAppMode.ALLOW, // inactive TUN options must not be validated
+            enableProbeSlots = false,
+            enableSelectorCache = false,
             enableMixedInbound = true,
             allowLan = false,
             mixedPort = 7890,
@@ -57,6 +60,10 @@ class DesktopCompileTest {
 
         // 2. TUN omitted, loopback mixed-in present on 127.0.0.1:7890
         val inbounds = root["inbounds"]!!.jsonArray.map { it.jsonObject }
+        assertEquals(1, inbounds.size)
+        assertFalse(root["experimental"]!!.jsonObject.containsKey("cache_file"))
+        assertFalse(res.configJson.contains(ProbeSpec.selectorTag(0)))
+        assertFalse(res.configJson.contains(ProbeSpec.inboundTag(0)))
         assertFalse(inbounds.any { it["type"]!!.jsonPrimitive.content == "tun" })
         val mixed = inbounds.firstOrNull { it["tag"]!!.jsonPrimitive.content == Compiler.MIXED_TAG }
         assertNotNull(mixed)
