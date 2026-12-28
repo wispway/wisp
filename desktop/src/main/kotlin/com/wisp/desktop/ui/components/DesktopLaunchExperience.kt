@@ -259,7 +259,7 @@ internal fun WindowScope.DesktopWelcomeOverlay(
     var authConfigAttempt by remember { mutableIntStateOf(0) }
     var bloomPivotTurns by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(kind) {
+    LaunchedEffect(kind, skipInitialBloom) {
         if (bloomActive) {
             delay(380L)
             bloomActive = false
@@ -355,7 +355,9 @@ internal fun WindowScope.DesktopWelcomeOverlay(
             modifier = Modifier
                 .fillMaxSize()
                 .alpha(rightContentAlpha),
-        ) {
+        ) content@{
+            // Do not compose clickable/focusable controls under the opaque bloom.
+            if (bloomActive || rightContentAlpha <= 0f) return@content
             Row(Modifier.fillMaxSize()) {
                 Spacer(Modifier.fillMaxWidth(0.45f))
                 Column(
@@ -438,7 +440,7 @@ internal fun WindowScope.DesktopWelcomeOverlay(
                                             CraftedAuthField(
                                                 value = password,
                                                 onValueChange = { if (!busy) password = it },
-                                                placeholder = "8位以上，建议含字母数字与符号",
+                                                placeholder = "密码（8–128 字节）",
                                                 leadingIcon = Icons.Outlined.Lock,
                                                 visualTransformation = PasswordVisualTransformation(),
                                             )

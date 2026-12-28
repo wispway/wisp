@@ -92,7 +92,6 @@ import com.wisp.app.AppGraph
 import com.wisp.app.R
 import com.wisp.app.data.SyncUiStatus
 import com.wisp.app.data.WispAccountState
-import com.wisp.app.data.WispAccountStore
 import com.wisp.app.data.WispDeviceSession
 import com.wisp.app.service.cloud.AndroidOAuthBus
 import com.wisp.app.service.cloud.CloudAuthProvider
@@ -361,6 +360,7 @@ fun AccountScreen(
     if (session == null) {
         SignedOutAccountScreen(
             graph = graph,
+            accountState = accountState,
             onBack = onBack,
         )
     } else {
@@ -379,9 +379,24 @@ fun AccountScreen(
     }
 }
 
+// Older installs can still target a self-hosted service after sign-out. Keep
+// that destination visible without exposing the server editor or a URL path.
+internal fun customServerOrigin(url: String?): String? {
+    val uri = url?.let { runCatching { URI(it) }.getOrNull() } ?: return null
+    if (uri.host == null || uri.rawUserInfo != null) return null
+    return "${uri.scheme}://${uri.rawAuthority}"
+}
+
+@Composable
+internal fun CustomServerNotice(url: String?) {
+    val origin = remember(url) { customServerOrigin(url) } ?: return
+    Text("自定义服务器：$origin", style = WispType.caption, color = LocalWispColors.current.mid)
+}
+
 @Composable
 private fun SignedOutAccountScreen(
     graph: AppGraph,
+    accountState: WispAccountState,
     onBack: () -> Unit,
 ) {
     val c = LocalWispColors.current
@@ -394,7 +409,7 @@ private fun SignedOutAccountScreen(
     var identifier by rememberSaveable { mutableStateOf("") }
     var regUsername by rememberSaveable { mutableStateOf("") }
     var regEmail by rememberSaveable { mutableStateOf("") }
-    val serverUrl = graph.cloudService.effectiveBaseUrl()
+    val serverUrl = graph.cloudService.effectiveBaseUrl(accountState)
     var password by remember(serverUrl, isRegister) { mutableStateOf("") }
     var inviteCode by remember(serverUrl, isRegister) { mutableStateOf("") }
     var requireInvite by remember(serverUrl, isRegister) { mutableStateOf(false) }
@@ -582,6 +597,7 @@ private fun SignedOutAccountScreen(
                 )
             }
 
+            CustomServerNotice(accountState.customServerUrl)
             Spacer(Modifier.height(28.dp))
 
             val fieldSurfaceShape = RoundedCornerShape(14.dp)
@@ -608,7 +624,7 @@ private fun SignedOutAccountScreen(
                     NativeInputRow(
                         value = password,
                         onValueChange = { password = it; feedback = null },
-                        placeholder = "8位以上，建议含字母数字与符号",
+                        placeholder = "密码（8–128 字节）",
                         modifier = Modifier.focusRequester(passwordFocus),
                         visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(
@@ -991,6 +1007,7 @@ private fun SignedInAccountContent(
         AccountAvatar(username = session.username, avatarUrl = session.avatarUrl, size = 64.dp)
         Spacer(Modifier.height(12.dp))
         Text(session.username, style = WispType.heroTitle, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        CustomServerNotice(accountState.customServerUrl)
         val emailText = session.email?.takeIf { it.isNotBlank() }
         if (emailText != null) {
             Spacer(Modifier.height(3.dp))
@@ -1179,7 +1196,7 @@ private fun ChangePasswordSheet(
         value = newPw,
         onValueChange = { newPw = it; error = null },
         label = "新密码",
-        placeholder = "至少 8 位",
+        placeholder = "8–128 字节",
         visualTransformation = PasswordVisualTransformation(),
     )
     Spacer(Modifier.height(10.dp))

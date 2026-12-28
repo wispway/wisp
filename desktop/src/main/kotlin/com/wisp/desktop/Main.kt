@@ -400,8 +400,7 @@ fun main(args: Array<String>) {
                 endpoint = graph.cloudService.effectiveBaseUrl(account),
                 toast = toastController,
                 fetch = { ep ->
-                    val port = if (graph.controller.state.value.isRunning) graph.settingsStore.current().mixedPort else null
-                    DesktopUpdateChecker.checkLatest(ep, localMixedPort = port)
+                    DesktopUpdateChecker.checkLatest(ep, localMixedPort = graph.controller.runningMixedPort())
                 },
             )
         } else {

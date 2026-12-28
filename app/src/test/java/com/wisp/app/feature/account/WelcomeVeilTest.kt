@@ -1,6 +1,7 @@
 package com.wisp.app.feature.account
 
 import com.wisp.app.service.cloud.AndroidOAuthBus
+import com.wisp.app.service.cloud.WispCloudService
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
 import com.wisp.app.service.cloud.CloudAuthConfig
@@ -16,6 +17,26 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WelcomeVeilTest {
+    @Test fun invisibleWelcomeSheetCannotReceiveInputDuringBloomOrFadeDelay() {
+        assertFalse(welcomeSheetVisible(true, 1f))
+        assertFalse(welcomeSheetVisible(false, 0f))
+        assertTrue(welcomeSheetVisible(false, 1f))
+    }
+
+    @Test fun legacyAccountNoticeIdentifiesCustomOriginWithoutPrivatePath() {
+        assertNull(customServerOrigin(null))
+        assertNull(customServerOrigin("https://user@example.test/"))
+        assertEquals("https://sync.test:8443", customServerOrigin("https://sync.test:8443/private/path"))
+        assertEquals("http://[::1]:8080", customServerOrigin("http://[::1]:8080/api"))
+    }
+
+    @Test fun passwordLengthIsMeasuredInUtf8BytesNotCharacters() {
+        assertTrue(WispCloudService.validNewPassword("密码测试"))
+        assertFalse(WispCloudService.validNewPassword("密".repeat(43)))
+        assertTrue(WispCloudService.validNewPassword("a".repeat(128)))
+        assertFalse(WispCloudService.validNewPassword("a".repeat(7)))
+    }
+
     @Test
     fun onlyCurrentAttemptDeliversOneCallbackAcrossOverlappingConsumers() = runBlocking {
         val bus = AndroidOAuthBus

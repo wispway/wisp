@@ -246,6 +246,11 @@ class DesktopEngineController(
     private val nextDnsId = AtomicLong(1L)
     private val batchMutex = Mutex()
 
+    // Saved settings can already contain the next port while a reload is pending.
+    internal fun runningMixedPort(): Int? = if (_state.value.isRunning) {
+        processManager.current()?.takeIf { it.process.isAlive }?.mixedPort
+    } else null
+
     internal fun reportProxyFailure() {
         _state.update { it.copy(errorSequence = it.errorSequence + 1, lastError = "系统代理设置或恢复失败，请检查 Windows 代理设置") }
     }

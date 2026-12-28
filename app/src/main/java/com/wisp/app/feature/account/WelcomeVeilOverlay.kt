@@ -102,6 +102,8 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
+internal fun welcomeSheetVisible(bloomActive: Boolean, alpha: Float) = !bloomActive && alpha > 0f
+
 internal enum class AppWelcomeKind {
     FIRST_LAUNCH,
     POST_UPDATE,
@@ -408,6 +410,9 @@ internal fun WelcomeVeilOverlay(
             }
         }
 
+        // Alpha alone does not remove focus targets or suppress clicks.
+        if (!welcomeSheetVisible(bloomActive, sheetAlpha)) return@Box
+
         // Lower Interactive Sheet
         Column(
             modifier = Modifier
@@ -467,6 +472,7 @@ internal fun WelcomeVeilOverlay(
                             )
                         }
 
+                        CustomServerNotice(graph.accountStore.current().customServerUrl)
                         val fieldShape = RoundedCornerShape(16.dp)
                         val surfaceBg = if (c.dark) Color(0xFF151821) else Color.White
                         Column(
@@ -509,7 +515,7 @@ internal fun WelcomeVeilOverlay(
                                 VeilInputField(
                                     value = password,
                                     onValueChange = { if (!busy) { password = it; feedback = null } },
-                                    placeholder = "8位以上，建议含字母数字与符号",
+                                    placeholder = "密码（8–128 字节）",
                                     isPassword = true,
                                     imeAction = ImeAction.Next,
                                 )
