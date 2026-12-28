@@ -108,7 +108,7 @@ class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaul
     suspend fun initialize(elevatedHandoff: Boolean = false) = lifecycleMutex.withLock {
         if (!scope.isActive) throw kotlinx.coroutines.CancellationException("Desktop graph closed")
         initializeStores()
-        if (elevatedHandoff && !settingsStore.update { it.copy(tunEnabled = true) }) {
+        if (elevatedHandoff && !settingsStore.update { it.copy(tunEnabled = true, systemProxy = false) }) {
             throw java.io.IOException("无法保存 TUN 设置")
         }
     }
@@ -155,7 +155,7 @@ class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaul
         }
     }
 
-    suspend fun exportSanitizedDiagnostics(targetFile: File): Result<File> = withContext(Dispatchers.IO) {
+    suspend fun exportSanitizedDiagnostics(targetFile: File, selfCheck: SelfCheckReport? = null): Result<File> = withContext(Dispatchers.IO) {
         val runtime = controller.state.value
         DesktopDiagnosticsExporter.exportZip(
             destination = targetFile,
@@ -164,6 +164,7 @@ class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaul
             policy = policyStore.current(),
             runtime = runtime,
             logs = runtime.logs,
+            selfCheck = selfCheck,
         )
     }
 
@@ -370,6 +371,7 @@ class DesktopEngineController(
                     lastError = null,
                     singBoxVersion = session.version.removePrefix("sing-box "),
                     singBoxFound = true,
+                    compileWarnings = session.compileResult.warnings.map { it.message }.distinct(),
                     egress = EgressInfo(), probes = DesktopRuntimeState.defaultProbes(),
                     connections = emptyList(), nodeDelays = emptyMap(),
                     recentHistory = emptyList(),
@@ -414,6 +416,7 @@ class DesktopEngineController(
                 upBps = 0L,
                 connections = emptyList(),
                 coreMemoryBytes = 0L,
+                compileWarnings = emptyList(),
                 egress = EgressInfo(), probes = DesktopRuntimeState.defaultProbes(),
                 lastError = error,
                 errorSequence = if (error == null) it.errorSequence else it.errorSequence + 1,
@@ -457,9 +460,32 @@ class DesktopEngineController(
     fun setTunEnabled(enabled: Boolean) {
         scope.launch {
             transition {
-                if (settingsStore.update { it.copy(tunEnabled = enabled) } && _state.value.isRunning) startLocked()
+                val updated = settingsStore.update { cur ->
+                    if (enabled) cur.copy(tunEnabled = true, systemProxy = false)
+                    else cur.copy(tunEnabled = false, systemProxy = true)
+                }
+                if (!updated) return@transition
+                if (_state.value.isRunning) {
+                    startLocked()
+                }
             }
         }
+    }
+
+    suspend fun repairSystemProxy(): Boolean {
+        var ok = false
+        transition {
+            val s = settingsStore.current()
+            if (!_state.value.isRunning) {
+                ok = systemProxy.disable()
+            } else if (s.systemProxy) {
+                ok = systemProxy.enable(s.mixedPort)
+                if (!ok) reportProxyFailure() else _state.update { it.copy(lastError = null) }
+            } else {
+                ok = systemProxy.disable()
+            }
+        }
+        return ok
     }
 
     fun selectNode(expected: DesktopProfileMeta, groupTag: String, targetTag: String) {

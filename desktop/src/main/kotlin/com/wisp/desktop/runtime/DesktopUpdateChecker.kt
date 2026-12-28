@@ -187,6 +187,22 @@ object DesktopUpdateChecker {
             (u.port == -1 || u.port in 1..65535)
     }.getOrDefault(false)
 
+    internal fun pickPreferredUpdate(
+        server: Result<DesktopUpdateInfo>?,
+        github: Result<DesktopUpdateInfo>?,
+    ): Result<DesktopUpdateInfo> {
+        val srv = server?.getOrNull()
+        val gh = github?.getOrNull()
+        return when {
+            srv != null && gh != null -> {
+                if (compareSemver(gh.versionName, srv.versionName) > 0) Result.success(gh) else Result.success(srv)
+            }
+            srv != null -> Result.success(srv)
+            gh != null -> Result.success(gh)
+            else -> github ?: server ?: Result.failure(IllegalStateException("检查更新失败"))
+        }
+    }
+
     suspend fun checkLatest(
         serverBaseUrl: String?,
         currentVersion: String = CURRENT_VERSION,
@@ -202,15 +218,16 @@ object DesktopUpdateChecker {
             }
         }
         val normServer = DesktopHttp.normalizeServerUrl(serverBaseUrl)
-        if (normServer != null) {
-            val fromServer = updateResult {
+        val fromServer = if (normServer != null) {
+            updateResult {
                 val text = fetch("$normServer/v1/releases/latest?platform=windows", "application/json")
                 parseServerRelease(text, currentVersion)
-            }
-            if (fromServer.isSuccess) return@withContext fromServer
-            ensureActive()
+            }.also { ensureActive() }
+        } else null
+        val fromGitHub = updateResult {
+            parseGitHubRelease(fetch(GITHUB_LATEST_URL, "application/vnd.github+json"), currentVersion)
         }
-        updateResult { parseGitHubRelease(fetch(GITHUB_LATEST_URL, "application/vnd.github+json"), currentVersion) }
+        pickPreferredUpdate(fromServer, fromGitHub)
     }
 
     internal fun parseServerRelease(text: String, currentVersion: String): DesktopUpdateInfo {

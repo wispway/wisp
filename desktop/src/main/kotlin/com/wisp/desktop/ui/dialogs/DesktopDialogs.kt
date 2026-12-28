@@ -1930,6 +1930,35 @@ internal fun SettingsDetailBody(
                             }
 
                             SettingsSection.NETWORK -> {
+                                SettingsGroupPanel(title = "分流策略") {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text("规则分流方案", style = WispDesktopType.bodyMedium, color = c.ink)
+                                            Text(
+                                                when (com.wisp.core.policy.Scheme.normalize(settings.routingScheme)) {
+                                                    com.wisp.core.policy.Scheme.SMART -> "国内域名、国内 IP 与局域网直连，其余走代理"
+                                                    com.wisp.core.policy.Scheme.PROXY_ONLY -> "仅个人与服务规则指定的流量走代理"
+                                                    else -> "完全按订阅自带的规则列表匹配"
+                                                },
+                                                style = WispDesktopType.small,
+                                                color = c.quiet,
+                                            )
+                                        }
+                                        SlidingSegmentedControl(
+                                            items = listOf(
+                                                com.wisp.core.policy.Scheme.SMART to "智能分流",
+                                                com.wisp.core.policy.Scheme.ORIGINAL to "原配置",
+                                                com.wisp.core.policy.Scheme.PROXY_ONLY to "仅指定",
+                                            ),
+                                            selected = com.wisp.core.policy.Scheme.normalize(settings.routingScheme),
+                                            onSelect = { scheme -> applySettings { it.copy(routingScheme = scheme) } },
+                                        )
+                                    }
+                                }
                                 SettingsGroupPanel(title = "TUN 虚拟网卡") {
                                     Row(
                                         Modifier.fillMaxWidth(),

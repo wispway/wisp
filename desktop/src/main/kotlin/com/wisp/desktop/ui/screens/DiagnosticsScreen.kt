@@ -47,15 +47,22 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.LocalNetworkOptions
+import com.wisp.core.compile.ProxyMode
 import com.wisp.core.policy.CustomGroupResolver
 import com.wisp.core.policy.PolicyQuery
 import com.wisp.core.policy.PolicyQueryInput
 import com.wisp.core.policy.ProxyChainResolver
+import com.wisp.core.policy.Scheme
 import com.wisp.desktop.data.DesktopPolicyState
 import com.wisp.desktop.data.DesktopProfileState
 import com.wisp.desktop.data.DesktopRuntimeState
 import com.wisp.desktop.data.DesktopSettings
 import com.wisp.desktop.runtime.DesktopAppGraph
+import com.wisp.desktop.runtime.DesktopDiagnosticsExporter
+import com.wisp.desktop.runtime.DesktopSelfCheck
+import com.wisp.desktop.runtime.SelfCheckFixAction
+import com.wisp.desktop.runtime.SelfCheckReport
+import com.wisp.desktop.runtime.SelfCheckSeverity
 import com.wisp.desktop.ui.components.DesktopButton
 import com.wisp.desktop.ui.components.DesktopQrCodePlate
 import com.wisp.desktop.ui.components.DesktopTextField
@@ -64,6 +71,7 @@ import com.wisp.desktop.ui.components.SlidingSegmentedControl
 import com.wisp.desktop.ui.components.SoftSurface
 import com.wisp.desktop.ui.components.TextActionLink
 import com.wisp.desktop.ui.components.WispDesktopSwitch
+import com.wisp.desktop.ui.dialogs.backupDestination
 import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.WispDesktopType
 import kotlinx.coroutines.Dispatchers
@@ -71,6 +79,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.File
+import javax.swing.JFileChooser
+import javax.swing.filechooser.FileNameExtensionFilter
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -129,7 +140,9 @@ fun DiagnosticsScreen(
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
-    var tab by remember { mutableIntStateOf(0) } // 0=内核日志, 1=全链路诊断, 2=局域网共享
+    var tab by remember { mutableIntStateOf(0) } // 0=一键体检, 1=全链路诊断, 2=内核日志, 3=局域网共享
+    var selfCheckRunning by remember { mutableStateOf(false) }
+    var selfCheckReport by remember { mutableStateOf<SelfCheckReport?>(null) }
     var logLevelFilter by remember { mutableStateOf("ALL") }
     var logSearch by remember { mutableStateOf("") }
     var logsPaused by remember { mutableStateOf(false) }
@@ -143,12 +156,29 @@ fun DiagnosticsScreen(
     var lanIps by remember { mutableStateOf<List<String>>(emptyList()) }
     var selectedLanIp by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(tab) {
-        if (tab == 2) {
+        if (tab == 3) {
             val found = withContext(Dispatchers.IO) { enumerateLanIpv4Addresses() }
             lanIps = found
             if (selectedLanIp == null || selectedLanIp !in found) {
                 selectedLanIp = found.firstOrNull()
             }
+        }
+    }
+
+    fun triggerSelfCheck() {
+        if (selfCheckRunning) return
+        selfCheckRunning = true
+        scope.launch {
+            val rep = withContext(Dispatchers.IO) {
+                DesktopSelfCheck.run(
+                    settings = settings,
+                    profiles = profileState,
+                    runtime = runtime,
+                    runningMixedPort = graph.controller.runningMixedPort(),
+                )
+            }
+            selfCheckReport = rep
+            selfCheckRunning = false
         }
     }
 
@@ -164,12 +194,53 @@ fun DiagnosticsScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             SlidingSegmentedControl(
-                items = listOf(0 to "内核日志", 1 to "全链路诊断", 2 to "局域网共享"),
+                items = listOf(0 to "一键体检", 1 to "全链路诊断", 2 to "内核日志", 3 to "局域网共享"),
                 selected = tab,
                 onSelect = { tab = it },
             )
 
             if (tab == 0) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    DesktopButton(
+                        text = if (selfCheckRunning) "体检中…" else "开始体检",
+                        primary = true,
+                        enabled = !selfCheckRunning,
+                        onClick = { triggerSelfCheck() },
+                    )
+                    DesktopButton("复制排障摘要") {
+                        val text = DesktopDiagnosticsExporter.buildShareableReport(
+                            settings = settings,
+                            profiles = profileState,
+                            runtime = runtime,
+                            selfCheck = selfCheckReport,
+                            logs = runtime.logs,
+                        )
+                        runCatching { clipboard.setText(AnnotatedString(text)) }
+                            .onSuccess { toast.success("已复制脱敏排障摘要，可直接发送排查") }
+                            .onFailure { toast.warning("剪贴板暂不可用") }
+                    }
+                    DesktopButton("导出诊断包") {
+                        scope.launch {
+                            val chosen = withContext(Dispatchers.Main) {
+                                val chooser = JFileChooser().apply {
+                                    dialogTitle = "导出脱敏诊断包"
+                                    selectedFile = File("wisp-diagnostics.zip")
+                                    fileFilter = FileNameExtensionFilter("ZIP 诊断包 (*.zip)", "zip")
+                                }
+                                if (chooser.showSaveDialog(null) == JFileChooser.APPROVE_OPTION) {
+                                    backupDestination(chooser.selectedFile, ".zip") { true }
+                                } else null
+                            } ?: return@launch
+                            graph.exportSanitizedDiagnostics(chosen, selfCheckReport)
+                                .onSuccess { toast.success("已导出 ${it.name}") }
+                                .onFailure { toast.error(it.message ?: "导出诊断包失败") }
+                        }
+                    }
+                }
+            } else if (tab == 2) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -210,6 +281,111 @@ fun DiagnosticsScreen(
 
         when (tab) {
             0 -> {
+                SoftSurface(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    padding = PaddingValues(22.dp),
+                ) {
+                    val rep = selfCheckReport
+                    if (rep == null) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text("遇到连接异常不知道如何描述？", style = WispDesktopType.heading, color = c.ink)
+                                Text(
+                                    "点击右上角「开始体检」，自动排查核心状态、系统接管、节点连通性与 0 字节卡死连接；支持一键复制脱敏摘要发给开发者",
+                                    style = WispDesktopType.caption,
+                                    color = c.mid,
+                                )
+                            }
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = when {
+                                        rep.hasError -> "发现连接异常，请按下方提示处理"
+                                        rep.hasWarning -> "存在可优化项"
+                                        else -> "全部 5 项检测正常"
+                                    },
+                                    style = WispDesktopType.heading,
+                                    color = when {
+                                        rep.hasError -> c.red
+                                        rep.hasWarning -> c.amber
+                                        else -> c.success
+                                    },
+                                )
+                                Text(
+                                    text = "不会描述问题时，点「复制排障摘要」即可",
+                                    style = WispDesktopType.small,
+                                    color = c.quiet,
+                                )
+                            }
+                            rep.items.forEachIndexed { idx, item ->
+                                if (idx > 0) Box(Modifier.fillMaxWidth().height(0.75.dp).background(c.surfaceBorder))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                ) {
+                                    val dotColor = when (item.severity) {
+                                        SelfCheckSeverity.OK -> c.success
+                                        SelfCheckSeverity.WARN -> c.amber
+                                        SelfCheckSeverity.ERROR -> c.red
+                                    }
+                                    Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
+                                    Text(
+                                        text = item.title,
+                                        style = WispDesktopType.caption.copy(fontWeight = FontWeight.Medium),
+                                        color = c.mid,
+                                        modifier = Modifier.width(116.dp),
+                                    )
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(item.summary, style = WispDesktopType.bodyStrong, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        if (item.advice.isNotBlank()) {
+                                            Text(item.advice, style = WispDesktopType.small, color = c.quiet, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    if (item.fixAction != SelfCheckFixAction.NONE && item.fixLabel.isNotBlank()) {
+                                        DesktopButton(item.fixLabel, accentSoft = true) {
+                                            scope.launch {
+                                                when (item.fixAction) {
+                                                    SelfCheckFixAction.START_PROXY -> graph.controller.setRunning(true).join()
+                                                    SelfCheckFixAction.SWITCH_SMART_RULE -> {
+                                                        graph.controller.saveAndReload {
+                                                            graph.settingsStore.update { it.copy(mode = ProxyMode.RULE, routingScheme = Scheme.SMART) }
+                                                        }.await()
+                                                    }
+                                                    SelfCheckFixAction.REPAIR_SYSTEM_PROXY -> {
+                                                        graph.settingsStore.update { it.copy(systemProxy = true) }
+                                                        graph.controller.repairSystemProxy()
+                                                    }
+                                                    SelfCheckFixAction.DISABLE_CONFLICTING_SYSTEM_PROXY -> {
+                                                        graph.controller.setSystemProxy(false)
+                                                    }
+                                                    SelfCheckFixAction.NONE -> Unit
+                                                }
+                                                toast.info("已执行：${item.fixLabel}")
+                                                triggerSelfCheck()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            2 -> {
                 val sourceLogs = if (logsPaused) pausedSnapshot else runtime.logs
                 val q = logSearch.trim()
                 val visibleLogs = remember(sourceLogs, logLevelFilter, q) {
@@ -543,7 +719,7 @@ private fun runChainDiagnostic(
         val res = PolicyQuery.evaluate(
             config = cfg,
             mode = settings.mode,
-            scheme = null,
+            scheme = Scheme.normalize(settings.routingScheme),
             policy = com.wisp.core.policy.ProfilePolicy(),
             adSettings = policy.adSettings,
             settings = EffectiveSettings(fakeIp = settings.fakeIp, appRoutingSupported = true),

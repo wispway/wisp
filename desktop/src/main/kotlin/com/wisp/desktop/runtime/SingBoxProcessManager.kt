@@ -11,6 +11,7 @@ import com.wisp.core.policy.CustomGroupResolution
 import com.wisp.core.policy.CustomGroupResolver
 import com.wisp.core.policy.ProxyChainResolution
 import com.wisp.core.policy.ProxyChainResolver
+import com.wisp.core.policy.Scheme
 import com.wisp.desktop.data.DesktopPaths
 import com.wisp.desktop.data.DesktopPolicyState
 import com.wisp.desktop.data.DesktopSettings
@@ -167,6 +168,7 @@ class SingBoxProcessManager(
                     selections = selections,
                     resources = resources,
                     adSettings = policyState.adSettings,
+                    scheme = Scheme.normalize(settings.routingScheme),
                     globalPolicy = policyState.global,
                     customRuleSets = policyState.customRuleSets,
                     customGroups = customGroupsRes,

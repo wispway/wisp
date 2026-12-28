@@ -1,5 +1,6 @@
 package com.wisp.desktop.data
 
+import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.model.GroupType
 import com.wisp.core.model.WispConfig
 import com.wisp.core.model.WispJson
@@ -58,7 +59,18 @@ class DesktopSettingsStore(private val paths: DesktopPaths) {
     suspend fun initialize() = withContext(Dispatchers.IO) {
         mutex.withLock {
             val loaded = readStored<DesktopSettings>(paths.settingsFile) ?: DesktopSettings()
-            _state.value = loaded
+            val migrated = if (!loaded.tunStackMigratedV291 && loaded.tunStack == EffectiveSettings.TUN_STACK_MIXED) {
+                loaded.copy(tunStack = EffectiveSettings.TUN_STACK_GVISOR, tunStackMigratedV291 = true).also { next ->
+                    runCatching {
+                        writeTextAtomic(paths.settingsFile, WispJson.json.encodeToString(DesktopSettings.serializer(), next))
+                    }
+                }
+            } else if (!loaded.tunStackMigratedV291) {
+                loaded.copy(tunStackMigratedV291 = true)
+            } else {
+                loaded
+            }
+            _state.value = migrated
         }
     }
 

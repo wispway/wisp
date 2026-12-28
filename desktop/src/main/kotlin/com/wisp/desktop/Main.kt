@@ -112,6 +112,7 @@ import com.wisp.desktop.ui.TrayAnchor
 import com.wisp.desktop.ui.TrayPopoverWindow
 import com.wisp.desktop.ui.WindowsDwmStyler
 import com.wisp.desktop.ui.WindowsTrayController
+import com.wisp.desktop.ui.WispTrayIconRenderer
 import com.wisp.desktop.ui.WispTrayMenuContent
 import com.wisp.desktop.ui.WispTrayPanelContent
 import com.wisp.desktop.ui.components.DesktopAccountAvatar
@@ -386,7 +387,7 @@ fun main(args: Array<String>) {
         }
         val windowState = rememberWindowState(size = initialWindowSize(initialArea))
         val windowIconImage = remember { loadWispIcon("icons/wisp-256.png") }
-        val trayIconImage = remember { loadWispIcon("icons/wisp-64.png") }
+        val trayIconImage = remember { WispTrayIconRenderer.iconFor(running = false, mode = initialSettings.mode, tunEnabled = false) }
         val windowIconPainter = remember(windowIconImage) { windowIconImage.toPainter() }
         val toastController = remember { DesktopToastController() }
         var trayPopoverAnchor by remember { mutableStateOf<TrayAnchor?>(null) }
@@ -475,8 +476,10 @@ fun main(args: Array<String>) {
                     trayController.dispose()
                 }
             }
-            LaunchedEffect(runtime.isRunning) {
-                trayController.updateTooltip(runtime.isRunning)
+            LaunchedEffect(runtime.isRunning, settings.mode, settings.tunEnabled, trayInstalled) {
+                if (trayInstalled) {
+                    trayController.updateVisualState(runtime.isRunning, settings.mode, settings.tunEnabled)
+                }
             }
             LaunchedEffect(settings.autoRefreshHours) {
                 val hours = settings.autoRefreshHours

@@ -941,7 +941,7 @@ fun RulesScreen(
                         PolicyQuery.evaluate(
                             config = cfg,
                             mode = settings.mode,
-                            scheme = null,
+                            scheme = com.wisp.core.policy.Scheme.normalize(settings.routingScheme),
                             policy = ProfilePolicy(),
                             adSettings = policy.adSettings,
                             settings = effectiveSettings,

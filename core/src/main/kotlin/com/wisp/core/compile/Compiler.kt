@@ -497,7 +497,16 @@ object Compiler {
                 put("action", "reject")
             }
         }
-        routeRules += buildJsonObject { put("action", "sniff") }
+        routeRules += buildJsonObject {
+            put("action", "sniff")
+            putJsonArray("sniffer") {
+                add(JsonPrimitive("http"))
+                add(JsonPrimitive("tls"))
+                add(JsonPrimitive("quic"))
+                add(JsonPrimitive("dns"))
+            }
+            put("timeout", "100ms")
+        }
         routeRules += buildJsonObject {
             put("protocol", "dns")
             put("action", "hijack-dns")
