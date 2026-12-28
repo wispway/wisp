@@ -120,9 +120,12 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [build-android, build-windows, verify-server-docker]
+    needs: [resolve-tag, build-android, build-windows, verify-server-docker]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-tag.outputs.commit }}
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -130,9 +133,27 @@ jobs:
       - name: Generate SHA256SUMS
         working-directory: dist
         run: sha256sum * > SHA256SUMS.txt
+      - name: Extract Release Notes from CHANGELOG.md
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os, re
+          tag = os.environ["TAG"]
+          ver = tag.lstrip("vV")
+          text = open("CHANGELOG.md", encoding="utf-8").read()
+          m = re.search(rf'^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^---|\Z)', text, re.M | re.S)
+          if m and m.group(1).strip():
+              open("release-notes.md", "w", encoding="utf-8").write(m.group(1).strip() + "\n")
+              print(f"Extracted CHANGELOG section for {ver}")
+          else:
+              print(f"No CHANGELOG section found for {ver}, will use GitHub auto notes")
+          PY
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.inputs.tag || github.ref_name }}
-          generate_release_notes: true
+          name: Wisp ${{ github.event.inputs.tag || github.ref_name }}
+          body_path: ${{ hashFiles('release-notes.md') != '' && 'release-notes.md' || '' }}
+          generate_release_notes: ${{ hashFiles('release-notes.md') == '' }}
           files: dist/*
