@@ -32,7 +32,7 @@ func TestAnnouncementFeedLimitDoesNotHideAdminEntries(t *testing.T) {
 	ctx := context.Background()
 	st := NewMemory()
 	for i := 0; i < 102; i++ {
-		if _, err := st.UpsertAnnouncement(ctx, model.Announcement{ID: fmt.Sprintf("ann_%03d", i), Active: i != 101}); err != nil {
+		if _, err := st.UpsertAnnouncement(ctx, model.Announcement{ID: fmt.Sprintf("ann_%03d", i), Active: i != 101}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

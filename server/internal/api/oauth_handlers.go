@@ -360,7 +360,8 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		user = created
-	} else if avatarURL != "" && user.AvatarURL != avatarURL {
+	}
+	if !user.Disabled && avatarURL != "" && user.AvatarURL != avatarURL {
 		if updated, uErr := s.store.UpdateUser(r.Context(), user.ID, store.UserPatch{AvatarURL: &avatarURL}, now); uErr == nil {
 			user = updated
 		}
@@ -467,13 +468,18 @@ func (s *Server) handleOAuthExchange(w http.ResponseWriter, r *http.Request) {
 		ExpiresAt: now.Add(s.cfg.RefreshTTL),
 		CreatedAt: now,
 	}
-	if err := s.store.UpsertDeviceAndIssueRefresh(r.Context(), device, rt); err != nil {
+	generation, err := s.store.UpsertDeviceAndIssueRefresh(r.Context(), device, rt, user.PasswordHash)
+	if errors.Is(err, store.ErrTokenInvalid) {
+		writeError(w, http.StatusUnauthorized, "账号状态已变更，请重新登录")
+		return
+	}
+	if err != nil {
 		s.logger.Error("oauth exchange upsert device failed", "err", err)
 		writeError(w, http.StatusInternalServerError, "登录失败，请稍后重试")
 		return
 	}
 
-	accessToken, exp, err := crypto.SignAccessToken(s.cfg.JWTSecret, user.ID, devID, user.Role, now, s.cfg.AccessTTL)
+	accessToken, exp, err := crypto.SignAccessToken(s.cfg.JWTSecret, user.ID, devID, user.Role, generation, now, s.cfg.AccessTTL)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "无法签发访问凭证")
 		return

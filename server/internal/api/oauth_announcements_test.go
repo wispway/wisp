@@ -31,6 +31,7 @@ func pkceS256(verifier string) string {
 func TestOAuthEndToEndAndInviteEnforcement(t *testing.T) {
 	// Mock GitHub OAuth endpoints
 	mockEmail := "newuser@example.com"
+	const avatar = "https://avatars.githubusercontent.com/u/123"
 	mockGitHub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/token":
@@ -38,7 +39,7 @@ func TestOAuthEndToEndAndInviteEnforcement(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"access_token": "gho_test_token"})
 		case "/user":
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]string{"login": "octocat", "email": "display@example.org"})
+			_ = json.NewEncoder(w).Encode(map[string]string{"login": "octocat", "avatar_url": avatar, "email": "display@example.org"})
 		case "/emails":
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode([]map[string]any{
@@ -211,13 +212,44 @@ func TestOAuthEndToEndAndInviteEnforcement(t *testing.T) {
 		t.Fatalf("expected 200 from oauth exchange, got %d", okResp.StatusCode)
 	}
 	var authOut struct {
+		AvatarURL    string `json:"avatarUrl"`
 		Email        string `json:"email"`
 		Token        string `json:"token"`
 		RefreshToken string `json:"refreshToken"`
 	}
 	_ = json.NewDecoder(okResp.Body).Decode(&authOut)
-	if authOut.Email != mockEmail || authOut.Token == "" || authOut.RefreshToken == "" {
+	if authOut.AvatarURL != avatar || authOut.Email != mockEmail || authOut.Token == "" || authOut.RefreshToken == "" {
 		t.Fatalf("unexpected oauth auth response: %+v", authOut)
+	}
+
+	// A rejected callback must not mutate a disabled account's photo.
+	user, err := st.FindUserByEmail(t.Context(), mockEmail)
+	if err != nil || user.AvatarURL != avatar {
+		t.Fatalf("expected persisted avatar, got %q, %v", user.AvatarURL, err)
+	}
+	other := avatar + "?v=2"
+	if _, err := st.UpdateUser(t.Context(), user.ID, store.UserPatch{AvatarURL: &other}, now); err != nil {
+		t.Fatal(err)
+	}
+	disabled := true
+	if _, err := st.UpdateUser(t.Context(), user.ID, store.UserPatch{Disabled: &disabled}, now); err != nil {
+		t.Fatal(err)
+	}
+	start, err := noRedirect.Get(startResp3.Request.URL.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	start.Body.Close()
+	redirect, _ := start.Location()
+	cb, err := noRedirect.Get(ts.URL + "/v1/auth/oauth/github/callback?state=" + url.QueryEscape(redirect.Query().Get("state")) + "&code=gh_code_4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cb.Body.Close()
+	denied, _ := cb.Location()
+	user, err = st.FindUserByEmail(t.Context(), mockEmail)
+	if err != nil || denied.Query().Get("error") != "account_disabled" || user.AvatarURL != other {
+		t.Fatalf("unexpected disabled callback result: %v, %q, %v", denied, user.AvatarURL, err)
 	}
 
 	// Replaying wispCode3 must fail with 401

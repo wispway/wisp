@@ -12,13 +12,14 @@ import (
 
 // Claims defines the signed Access JWT payload.
 type Claims struct {
-	Issuer   string `json:"iss"`
-	Subject  string `json:"sub"` // user ID
-	DeviceID string `json:"did"`
-	Role     string `json:"role"`
-	TokenID  string `json:"jti"`
-	IssuedAt int64  `json:"iat"`
-	Expires  int64  `json:"exp"`
+	Generation int64  `json:"gen,omitempty"`
+	Issuer     string `json:"iss"`
+	Subject    string `json:"sub"` // user ID
+	DeviceID   string `json:"did"`
+	Role       string `json:"role"`
+	TokenID    string `json:"jti"`
+	IssuedAt   int64  `json:"iat"`
+	Expires    int64  `json:"exp"`
 }
 
 type jwtHeader struct {
@@ -32,7 +33,7 @@ var (
 )
 
 // SignAccessToken signs a compact HS256 JWT access token.
-func SignAccessToken(secret []byte, userID, deviceID, role string, now time.Time, ttl time.Duration) (string, time.Time, error) {
+func SignAccessToken(secret []byte, userID, deviceID, role string, generation int64, now time.Time, ttl time.Duration) (string, time.Time, error) {
 	jti, err := RandomHex(12)
 	if err != nil {
 		return "", time.Time{}, err
@@ -43,13 +44,14 @@ func SignAccessToken(secret []byte, userID, deviceID, role string, now time.Time
 		return "", time.Time{}, err
 	}
 	claimsBytes, err := json.Marshal(Claims{
-		Issuer:   "wisp-server",
-		Subject:  userID,
-		DeviceID: deviceID,
-		Role:     role,
-		TokenID:  jti,
-		IssuedAt: now.Unix(),
-		Expires:  exp.Unix(),
+		Generation: generation,
+		Issuer:     "wisp-server",
+		Subject:    userID,
+		DeviceID:   deviceID,
+		Role:       role,
+		TokenID:    jti,
+		IssuedAt:   now.Unix(),
+		Expires:    exp.Unix(),
 	})
 	if err != nil {
 		return "", time.Time{}, err

@@ -125,6 +125,7 @@ import com.wisp.app.ui.WispTextField
 import com.wisp.app.ui.WispType
 import com.wisp.app.ui.relativeTime
 import com.wisp.app.ui.rowPressFeedback
+import com.wisp.core.util.AvatarPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -133,7 +134,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
 import java.net.URI
-import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
@@ -195,22 +195,14 @@ private object AndroidAvatarCache {
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .callTimeout(15, TimeUnit.SECONDS)
-            .followSslRedirects(false)
+            .followRedirects(false)
             .build()
-    }
-
-    fun isTrustedUrl(raw: String?): Boolean {
-        val trimmed = raw?.trim()?.takeIf { it.length in 1..512 } ?: return false
-        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
-        if (!uri.scheme.equals("https", ignoreCase = true) || uri.userInfo != null) return false
-        val host = uri.host?.lowercase(Locale.US) ?: return false
-        return host == "avatars.githubusercontent.com" || host == "googleusercontent.com" || host.endsWith(".googleusercontent.com")
     }
 
     fun get(url: String): ImageBitmap? = synchronized(cache) { cache.get(url) }
 
     suspend fun load(url: String): ImageBitmap? = withContext(Dispatchers.IO) {
-        if (!isTrustedUrl(url)) return@withContext null
+        if (AvatarPolicy.trustedUrl(url) == null) return@withContext null
         get(url)?.let { return@withContext it }
         val bytes = runCatching {
             val req = Request.Builder().url(url).get().build()
@@ -230,8 +222,17 @@ private object AndroidAvatarCache {
                 out.toByteArray()
             }
         }.getOrNull() ?: return@withContext null
-        val bmp = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
-            ?: return@withContext null
+        val bmp = runCatching {
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+            if (!AvatarPolicy.canDecode(options.outWidth, options.outHeight)) return@runCatching null
+            options.inJustDecodeBounds = false
+            options.inSampleSize = 1
+            while (maxOf(options.outWidth, options.outHeight) > 256 * options.inSampleSize) {
+                options.inSampleSize *= 2
+            }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
+        }.getOrNull() ?: return@withContext null
         synchronized(cache) { cache.put(url, bmp) }
         bmp
     }
@@ -273,7 +274,7 @@ private fun AccountAvatar(username: String?, avatarUrl: String? = null, size: Dp
             }
         }
     } else {
-        val cleanUrl = avatarUrl?.trim()?.takeIf { AndroidAvatarCache.isTrustedUrl(it) }
+        val cleanUrl = AvatarPolicy.trustedUrl(avatarUrl)
         var bitmap by remember(cleanUrl) { mutableStateOf(cleanUrl?.let(AndroidAvatarCache::get)) }
         LaunchedEffect(cleanUrl) {
             if (cleanUrl != null && bitmap == null) {

@@ -32,6 +32,7 @@ import com.wisp.core.sync.VaultMergeEngine
 import com.wisp.core.sync.VaultPayload
 import com.wisp.core.sync.VaultProfileEntry
 import com.wisp.core.sync.importVaultProfiles
+import com.wisp.core.util.AvatarPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -186,7 +187,7 @@ private data class AccountMeResponseBody(
     val username: String = "",
     val email: String? = null,
     val avatarUrl: String? = null,
-    val role: String = "user",
+    val role: String? = null,
 )
 
 @Serializable
@@ -258,6 +259,7 @@ class WispCloudService(
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val deviceNameProvider: () -> String = { defaultDeviceName() },
 ) {
+    private val profileMutex = Mutex()
     private val syncMutex = Mutex()
     private val refreshMutex = Mutex()
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
@@ -381,7 +383,7 @@ class WispCloudService(
                     accountId = parsed.accountId,
                     username = parsed.username.ifBlank { parsed.email?.substringBefore("@").orEmpty().ifBlank { "Wisp" } },
                     email = parsed.email,
-                    avatarUrl = parsed.avatarUrl?.takeIf { it.isNotBlank() },
+                    avatarUrl = AvatarPolicy.trustedUrl(parsed.avatarUrl),
                     role = parsed.role.ifBlank { "user" },
                     createdAtMs = parsed.createdAtMs.takeIf { it > 0L } ?: clock(),
                     syncEnabled = true,
@@ -469,7 +471,7 @@ class WispCloudService(
                     accountId = parsed.accountId,
                     username = parsed.username.ifBlank { fallbackName },
                     email = parsed.email ?: cleanEmail,
-                    avatarUrl = parsed.avatarUrl?.takeIf { it.isNotBlank() },
+                    avatarUrl = AvatarPolicy.trustedUrl(parsed.avatarUrl),
                     role = parsed.role.ifBlank { "user" },
                     createdAtMs = parsed.createdAtMs.takeIf { it > 0L } ?: clock(),
                     syncEnabled = true,
@@ -489,21 +491,26 @@ class WispCloudService(
         val state = accountStore.current()
         val baseUrl = effectiveBaseUrl(state) ?: return@withContext CloudResult.Unavailable("云端服务未配置")
         if (!state.isSignedIn) return@withContext CloudResult.Error("未登录")
-        when (val res = executeAuthedRequest(state, "GET", "$baseUrl/v1/account/me", bodyJson = null)) {
-            is HttpOutcome.Success -> {
-                val parsed = runCatching { WispJson.json.decodeFromString(AccountMeResponseBody.serializer(), res.body) }.getOrNull()
-                    ?: return@withContext CloudResult.Error("无法解析账号信息")
-                if (parsed.accountId == state.session?.accountId) {
-                    accountStore.updateProfile(
+        profileMutex.withLock {
+            when (val res = executeAuthedRequest(state, "GET", "$baseUrl/v1/account/me", bodyJson = null)) {
+                is HttpOutcome.Success -> {
+                    val parsed = runCatching { WispJson.json.decodeFromString(AccountMeResponseBody.serializer(), res.body) }.getOrNull()
+                        ?: return@withContext CloudResult.Error("无法解析账号信息")
+                    if (parsed.accountId.isBlank() || parsed.accountId != state.session?.accountId) {
+                        return@withContext CloudResult.Error("账号信息不匹配")
+                    }
+                    val saved = accountStore.updateProfile(
                         username = parsed.username.takeIf { it.isNotBlank() },
                         email = parsed.email?.takeIf { it.isNotBlank() },
-                        avatarUrl = parsed.avatarUrl?.takeIf { it.isNotBlank() },
+                        avatarUrl = parsed.avatarUrl?.let { AvatarPolicy.trustedUrl(it).orEmpty() },
+                        role = parsed.role?.takeIf { it == "user" || it == "admin" },
                         expected = state,
                     )
+                    if (!saved) return@withContext CloudResult.Error("无法保存账号信息")
+                    CloudResult.Success(Unit)
                 }
-                CloudResult.Success(Unit)
+                is HttpOutcome.Failure -> CloudResult.Error(res.message)
             }
-            is HttpOutcome.Failure -> CloudResult.Error(res.message)
         }
     }
 

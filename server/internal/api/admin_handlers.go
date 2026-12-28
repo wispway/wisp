@@ -51,11 +51,12 @@ type patchServerSettingsRequest struct {
 }
 
 type upsertAnnouncementRequest struct {
-	ID     string `json:"id"`
-	Title  string `json:"title"`
-	Body   string `json:"body"`
-	Level  string `json:"level"`
-	Active *bool  `json:"active"`
+	ExpectedUpdatedAt *time.Time `json:"expectedUpdatedAt"`
+	ID                string     `json:"id"`
+	Title             string     `json:"title"`
+	Body              string     `json:"body"`
+	Level             string     `json:"level"`
+	Active            *bool      `json:"active"`
 }
 
 func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
@@ -174,7 +175,11 @@ func (s *Server) handleAdminUpsertAnnouncement(w http.ResponseWriter, r *http.Re
 		Active:    active,
 		CreatedAt: now,
 		UpdatedAt: now,
-	})
+	}, req.ExpectedUpdatedAt)
+	if errors.Is(err, store.ErrRevisionConflict) {
+		writeError(w, http.StatusConflict, "公告已变更或删除，请刷新后重试")
+		return
+	}
 	if err != nil {
 		s.logger.Error("admin upsert announcement failed", "err", err)
 		writeError(w, http.StatusInternalServerError, "保存公告失败")
@@ -196,7 +201,20 @@ func (s *Server) handleAdminDeleteAnnouncement(w http.ResponseWriter, r *http.Re
 		writeError(w, http.StatusBadRequest, "缺少公告标识")
 		return
 	}
-	if err := s.store.DeleteAnnouncement(r.Context(), id); err != nil {
+	var expected *time.Time
+	if raw := r.URL.Query().Get("expectedUpdatedAt"); raw != "" {
+		version, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "无效公告更新时间")
+			return
+		}
+		expected = &version
+	}
+	if err := s.store.DeleteAnnouncement(r.Context(), id, expected); err != nil {
+		if errors.Is(err, store.ErrRevisionConflict) {
+			writeError(w, http.StatusConflict, "公告已变更或删除，请刷新后重试")
+			return
+		}
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "公告不存在")
 			return

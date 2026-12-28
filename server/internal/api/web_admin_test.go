@@ -195,3 +195,48 @@ func TestDynamicRegistrationPolicyEndToEnd(t *testing.T) {
 		t.Fatalf("expected 403 after re-enabling invite requirement, got %d", code)
 	}
 }
+
+func TestAdminResetRevokesAccessAcrossDeviceRelogin(t *testing.T) {
+	h := newHarness(t, false)
+	admin := h.loginAdmin()
+	login := map[string]any{"email": "member@example.com", "password": "original-password", "deviceId": "phone"}
+	code, reg := h.doJSON("POST", "/v1/auth/register", "", login)
+	if code != http.StatusCreated {
+		t.Fatal(code)
+	}
+	path := "/admin/users/" + reg["accountId"].(string)
+	old := reg["token"].(string)
+	login["password"] = "replacement-password"
+	if code, _ := h.doJSON("PATCH", path, admin, map[string]any{"newPassword": login["password"]}); code != http.StatusOK {
+		t.Fatal(code)
+	}
+	checkRevoked := func() {
+		t.Helper()
+		if code, _ := h.doJSON("GET", "/v1/account/me", old, nil); code != http.StatusUnauthorized {
+			t.Fatalf("revoked access returned %d", code)
+		}
+	}
+	checkRevoked()
+	code, next := h.doJSON("POST", "/v1/auth/login", "", login)
+	if code != http.StatusOK {
+		t.Fatal(code)
+	}
+	checkRevoked()
+	if code, _ := h.doJSON("GET", "/v1/account/me", next["token"].(string), nil); code != http.StatusOK {
+		t.Fatal(code)
+	}
+	code, refreshed := h.doJSON("POST", "/v1/auth/refresh", "", map[string]any{"refreshToken": next["refreshToken"]})
+	if code != http.StatusOK {
+		t.Fatal(code)
+	}
+	old = refreshed["token"].(string)
+	if code, _ := h.doJSON("GET", "/v1/account/me", old, nil); code != http.StatusOK {
+		t.Fatal(code)
+	}
+	for _, disabled := range []bool{true, false} {
+		if code, _ := h.doJSON("PATCH", path, admin, map[string]any{"disabled": disabled}); code != http.StatusOK {
+			t.Fatal(code)
+		}
+	}
+	checkRevoked()
+}

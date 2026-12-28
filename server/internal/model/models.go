@@ -59,6 +59,7 @@ type InviteCode struct {
 }
 
 type Device struct {
+	Generation int64     `json:"-"` // Access tokens from before device revocation must stay invalid after re-login.
 	UserID     string    `json:"-"`
 	DeviceID   string    `json:"deviceId"`
 	Name       string    `json:"name"`
@@ -239,7 +240,18 @@ func NormalizeAvatarURL(raw string) string {
 	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "" || u.User != nil {
 		return ""
 	}
-	return u.String()
+	host := strings.ToLower(u.Hostname())
+	if u.Port() != "" && u.Port() != "443" || strings.HasSuffix(u.Host, ":") {
+		return ""
+	}
+	if host != "avatars.githubusercontent.com" && host != "googleusercontent.com" && !strings.HasSuffix(host, ".googleusercontent.com") {
+		return ""
+	}
+	normalized := u.String()
+	if len(normalized) > 512 {
+		return ""
+	}
+	return normalized
 }
 
 // ValidPlatform checks whether platform is an accepted Wisp client platform.

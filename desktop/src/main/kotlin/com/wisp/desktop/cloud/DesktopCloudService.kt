@@ -24,6 +24,7 @@ import com.wisp.desktop.data.DesktopHttp
 import com.wisp.desktop.data.DesktopPolicyState
 import com.wisp.desktop.data.DesktopPolicyStore
 import com.wisp.desktop.data.DesktopSyncStatus
+import com.wisp.core.util.AvatarPolicy
 import kotlinx.coroutines.CancellationException
 import com.wisp.desktop.runtime.DesktopUpdateChecker
 import kotlinx.coroutines.Dispatchers
@@ -140,7 +141,7 @@ private data class AccountMeResp(
     val username: String = "",
     val email: String? = null,
     val avatarUrl: String? = null,
-    val role: String = "user",
+    val role: String? = null,
 )
 
 @Serializable
@@ -238,6 +239,7 @@ class DesktopCloudService(
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val deviceNameProvider: () -> String = { defaultHostName() },
 ) {
+    private val profileMutex = Mutex()
     private val syncMutex = Mutex()
     private val refreshMutex = Mutex()
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
@@ -353,7 +355,7 @@ class DesktopCloudService(
                     serverUrl = baseUrl,
                     username = parsed.username.ifBlank { parsed.email?.substringBefore("@").orEmpty().ifBlank { "Wisp" } },
                     email = parsed.email,
-                    avatarUrl = parsed.avatarUrl?.takeIf { it.isNotBlank() },
+                    avatarUrl = AvatarPolicy.trustedUrl(parsed.avatarUrl),
                     role = parsed.role.ifBlank { "user" },
                     createdAtMs = parsed.createdAtMs.takeIf { it > 0L } ?: clock(),
                     devices = devices,
@@ -404,7 +406,7 @@ class DesktopCloudService(
                     serverUrl = baseUrl,
                     username = parsed.username.ifBlank { username ?: email?.substringBefore("@").orEmpty().ifBlank { "Wisp" } },
                     email = parsed.email ?: email,
-                    avatarUrl = parsed.avatarUrl?.takeIf { it.isNotBlank() },
+                    avatarUrl = AvatarPolicy.trustedUrl(parsed.avatarUrl),
                     role = parsed.role.ifBlank { "user" },
                     createdAtMs = parsed.createdAtMs.takeIf { it > 0L } ?: clock(),
                     devices = devices,
@@ -446,21 +448,26 @@ class DesktopCloudService(
     suspend fun refreshProfile(): DesktopCloudResult<Unit> = withContext(Dispatchers.IO) {
         val state = accountStore.current()
         val baseUrl = effectiveBaseUrl(state) ?: return@withContext DesktopCloudResult.Error("云服务暂未开放")
-        when (val res = executeAuthed(state, "GET", "$baseUrl/v1/account/me", null)) {
-            is HttpOutcome.Success -> {
-                val parsed = runCatching { WispJson.json.decodeFromString(AccountMeResp.serializer(), res.body) }.getOrNull()
-                    ?: return@withContext DesktopCloudResult.Error("无法解析账号信息")
-                if (parsed.accountId == state.session?.accountId) {
-                    accountStore.updateProfile(
+        profileMutex.withLock {
+            when (val res = executeAuthed(state, "GET", "$baseUrl/v1/account/me", null)) {
+                is HttpOutcome.Success -> {
+                    val parsed = runCatching { WispJson.json.decodeFromString(AccountMeResp.serializer(), res.body) }.getOrNull()
+                        ?: return@withContext DesktopCloudResult.Error("无法解析账号信息")
+                    if (parsed.accountId.isBlank() || parsed.accountId != state.session?.accountId) {
+                        return@withContext DesktopCloudResult.Error("账号信息不匹配")
+                    }
+                    val saved = accountStore.updateProfile(
                         username = parsed.username.takeIf { it.isNotBlank() },
                         email = parsed.email?.takeIf { it.isNotBlank() },
-                        avatarUrl = parsed.avatarUrl?.takeIf { it.isNotBlank() },
+                        avatarUrl = parsed.avatarUrl?.let { AvatarPolicy.trustedUrl(it).orEmpty() },
+                        role = parsed.role?.takeIf { it == "user" || it == "admin" },
                         expected = state,
                     )
+                    if (!saved) return@withContext DesktopCloudResult.Error("无法保存账号信息")
+                    DesktopCloudResult.Success(Unit)
                 }
-                DesktopCloudResult.Success(Unit)
+                is HttpOutcome.Failure -> DesktopCloudResult.Error(res.message)
             }
-            is HttpOutcome.Failure -> DesktopCloudResult.Error(res.message)
         }
     }
 

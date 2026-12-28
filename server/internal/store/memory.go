@@ -174,9 +174,18 @@ func (m *MemoryStore) ChangePassword(_ context.Context, userID, newPasswordHash,
 	return nil
 }
 
-func (m *MemoryStore) UpsertDeviceAndIssueRefresh(_ context.Context, device model.Device, token model.RefreshToken) error {
+func (m *MemoryStore) UpsertDeviceAndIssueRefresh(_ context.Context, device model.Device, token model.RefreshToken, expectedPasswordHash string) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	user, ok := m.users[device.UserID]
+	if !ok || user.Disabled || user.PasswordHash != expectedPasswordHash {
+		return 0, ErrTokenInvalid
+	}
+	previous := m.devices[device.UserID][device.DeviceID]
+	device.Generation = previous.Generation
+	if previous.Revoked {
+		device.Generation++
+	}
 	if m.devices[device.UserID] == nil {
 		m.devices[device.UserID] = make(map[string]model.Device)
 	}
@@ -184,7 +193,7 @@ func (m *MemoryStore) UpsertDeviceAndIssueRefresh(_ context.Context, device mode
 	device.LastSeenMs = device.LastSeenAt.UnixMilli()
 	m.devices[device.UserID][device.DeviceID] = device
 	m.refreshTokens[token.TokenHash] = token
-	return nil
+	return device.Generation, nil
 }
 
 func (m *MemoryStore) GetDevice(_ context.Context, userID, deviceID string) (model.Device, error) {
@@ -560,12 +569,16 @@ func (m *MemoryStore) UpdateUser(_ context.Context, userID string, patch UserPat
 		u.PasswordHash = *patch.PasswordHash
 		revoke = true
 	}
-	if patch.AvatarURL != nil {
+	if patch.AvatarURL != nil && !u.Disabled {
 		u.AvatarURL = *patch.AvatarURL
 	}
 	u.UpdatedAt = now
 	m.users[userID] = u
 	if revoke {
+		for id, device := range m.devices[userID] {
+			device.Revoked = true
+			m.devices[userID][id] = device
+		}
 		for hash, rt := range m.refreshTokens {
 			if rt.UserID == userID && rt.RevokedAt == nil {
 				t := now
@@ -659,20 +672,31 @@ func (m *MemoryStore) ListAnnouncements(_ context.Context, activeOnly bool) ([]m
 	return out, nil
 }
 
-func (m *MemoryStore) UpsertAnnouncement(_ context.Context, item model.Announcement) (model.Announcement, error) {
+func (m *MemoryStore) UpsertAnnouncement(_ context.Context, item model.Announcement, expected *time.Time) (model.Announcement, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if existing, ok := m.announcements[item.ID]; ok {
+	existing, ok := m.announcements[item.ID]
+	if expected != nil && (!ok || !existing.UpdatedAt.Equal(*expected)) {
+		return model.Announcement{}, ErrRevisionConflict
+	}
+	if ok {
 		item.CreatedAt = existing.CreatedAt
+		if !item.UpdatedAt.After(existing.UpdatedAt) {
+			item.UpdatedAt = existing.UpdatedAt.Add(time.Microsecond)
+		}
 	}
 	m.announcements[item.ID] = item
 	return item, nil
 }
 
-func (m *MemoryStore) DeleteAnnouncement(_ context.Context, id string) error {
+func (m *MemoryStore) DeleteAnnouncement(_ context.Context, id string, expected *time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, ok := m.announcements[id]; !ok {
+	item, ok := m.announcements[id]
+	if expected != nil && (!ok || !item.UpdatedAt.Equal(*expected)) {
+		return ErrRevisionConflict
+	}
+	if !ok {
 		return ErrNotFound
 	}
 	delete(m.announcements, id)

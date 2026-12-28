@@ -43,13 +43,13 @@ import com.wisp.core.model.Group
 import com.wisp.core.model.GroupType
 import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.WispDesktopType
+import com.wisp.core.util.AvatarPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.net.URI
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
+import java.util.Collections
 import java.util.concurrent.TimeUnit
 
 /** Official 24x24 GitHub Octocat vector silhouette. */
@@ -280,28 +280,22 @@ fun OAuthProviderIcon(
 
 internal object DesktopAvatarCache {
     private const val MAX_BYTES = 2 * 1024 * 1024
-    private val cache = ConcurrentHashMap<String, ImageBitmap>()
+    private val cache = Collections.synchronizedMap(object : LinkedHashMap<String, ImageBitmap>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?) = size > 8
+    })
     private val client by lazy {
         OkHttpClient.Builder()
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .callTimeout(15, TimeUnit.SECONDS)
-            .followSslRedirects(false)
+            .followRedirects(false)
             .build()
-    }
-
-    internal fun isTrustedAvatarUrl(raw: String?): Boolean {
-        val trimmed = raw?.trim()?.takeIf { it.length in 1..512 } ?: return false
-        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
-        if (!uri.scheme.equals("https", ignoreCase = true) || uri.userInfo != null) return false
-        val host = uri.host?.lowercase(Locale.US) ?: return false
-        return host == "avatars.githubusercontent.com" || host == "googleusercontent.com" || host.endsWith(".googleusercontent.com")
     }
 
     fun get(url: String): ImageBitmap? = cache[url]
 
     suspend fun load(url: String): ImageBitmap? = withContext(Dispatchers.IO) {
-        if (!isTrustedAvatarUrl(url)) return@withContext null
+        if (AvatarPolicy.trustedUrl(url) == null) return@withContext null
         cache[url]?.let { return@withContext it }
         val bytes = runCatching {
             val req = Request.Builder().url(url).get().build()
@@ -323,9 +317,10 @@ internal object DesktopAvatarCache {
             }
         }.getOrNull() ?: return@withContext null
         val bitmap = runCatching {
-            org.jetbrains.skia.Image.makeFromEncoded(bytes).toComposeImageBitmap()
+            org.jetbrains.skia.Image.makeFromEncoded(bytes).use { image ->
+                if (AvatarPolicy.canDecode(image.width, image.height)) image.toComposeImageBitmap() else null
+            }
         }.getOrNull() ?: return@withContext null
-        if (cache.size >= 32) cache.clear()
         cache[url] = bitmap
         bitmap
     }
@@ -343,7 +338,7 @@ fun DesktopAccountAvatar(
     modifier: Modifier = Modifier,
 ) {
     val c = LocalDesktopColors.current
-    val cleanUrl = avatarUrl?.trim()?.takeIf { DesktopAvatarCache.isTrustedAvatarUrl(it) }
+    val cleanUrl = AvatarPolicy.trustedUrl(avatarUrl)
     var bitmap by remember(cleanUrl) { mutableStateOf(cleanUrl?.let(DesktopAvatarCache::get)) }
     LaunchedEffect(cleanUrl) {
         if (cleanUrl != null && bitmap == null) {

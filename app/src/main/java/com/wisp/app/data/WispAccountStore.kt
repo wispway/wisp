@@ -228,6 +228,7 @@ class WispAccountStore(filesDir: File) {
         email: String?,
         avatarUrl: String?,
         expected: WispAccountState = current(),
+        role: String? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             val cur = _state.value
@@ -236,7 +237,9 @@ class WispAccountStore(filesDir: File) {
             val updated = sess.copy(
                 username = username ?: sess.username,
                 email = email ?: sess.email,
-                avatarUrl = avatarUrl ?: sess.avatarUrl,
+                // Omission from older servers preserves the photo; an explicit empty value clears it.
+                avatarUrl = (avatarUrl ?: sess.avatarUrl)?.takeIf { it.isNotBlank() },
+                role = role ?: sess.role,
             )
             if (updated == sess) return@withLock true
             persistStateLocked(cur.copy(session = updated))

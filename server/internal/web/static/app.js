@@ -22,6 +22,7 @@
     "auth.logout": { label: "退出登录", cls: "" },
     "auth.refresh_reuse_detected": { label: "凭证异常复用", cls: "danger" },
     "auth.change_password": { label: "修改密码", cls: "warn" },
+    "sync.rollback": { label: "回滚同步数据", cls: "warn" },
     "device.revoke": { label: "设备下线", cls: "warn" },
     "admin.invite.create": { label: "生成邀请码", cls: "accent" },
     "admin.invite.revoke": { label: "撤销邀请码", cls: "danger" },
@@ -64,6 +65,8 @@
       session,
       tab: "overview",
       openDrawer: null,
+      drawerGeneration: 0,
+      announcementDraft: null,
       invites: [],
       inviteFilter: "all",
       requireInvite: null,
@@ -117,7 +120,7 @@
     if (!trimmed || trimmed.length > 512) return "";
     try {
       const u = new URL(trimmed);
-      if (u.protocol !== "https:") return "";
+      if (u.protocol !== "https:" || u.username || u.password || u.port) return "";
       const host = u.hostname.toLowerCase();
       if (host === "avatars.githubusercontent.com" || host === "googleusercontent.com" || host.endsWith(".googleusercontent.com")) {
         return u.toString();
@@ -141,12 +144,13 @@
     const img = document.createElement("img");
     img.alt = username || "avatar";
     img.referrerPolicy = "no-referrer";
-    img.src = safeUrl;
     img.addEventListener("error", () => {
+      if (el.firstChild !== img) return;
       clearEl(el);
       el.textContent = fallback;
     });
     el.append(img);
+    img.src = safeUrl;
   }
 
   function loadSession() {
@@ -202,34 +206,27 @@
   const DRAWER_IDS = ["drawer-user", "drawer-invite", "drawer-release", "drawer-policy", "drawer-announcement", "drawer-audit"];
 
   function openDrawer(id) {
+    state.drawerGeneration++;
+    state.openDrawer = id;
+    // Pointer-events and aria-hidden alone don't remove controls from tab order.
+    document.querySelectorAll("#shell-view > .sidebar, #shell-view > .workspace").forEach((el) => {
+      el.inert = Boolean(id);
+    });
     DRAWER_IDS.forEach((did) => {
       const el = $(did);
-      if (!el) return;
       const on = did === id;
+      el.inert = !on;
       el.classList.toggle("open", on);
-      if (el.setAttribute) el.setAttribute("aria-hidden", on ? "false" : "true");
+      el.setAttribute("aria-hidden", String(!on));
     });
     const backdrop = $("drawer-backdrop");
-    if (backdrop) {
-      backdrop.classList.remove("hidden");
-      backdrop.classList.add("open");
-    }
-    state.openDrawer = id;
+    backdrop.classList.toggle("hidden", !id);
+    backdrop.classList.toggle("open", Boolean(id));
+    if (id) $(id).querySelector("[data-close-drawer]").focus();
   }
 
   function closeDrawers() {
-    DRAWER_IDS.forEach((did) => {
-      const el = $(did);
-      if (!el) return;
-      el.classList.remove("open");
-      if (el.setAttribute) el.setAttribute("aria-hidden", "true");
-    });
-    const backdrop = $("drawer-backdrop");
-    if (backdrop) {
-      backdrop.classList.remove("open");
-      backdrop.classList.add("hidden");
-    }
-    state.openDrawer = null;
+    openDrawer(null);
   }
 
   // ---- Global Bottom-Right Toast ----
@@ -293,7 +290,10 @@
         throw Object.assign(new Error("登录会话已失效，请重新登录"), { status: 401 });
       }
       Object.assign(session, next);
-      if (session === state.session) saveSession(session);
+      if (session === state.session) {
+        saveSession(session);
+        renderAdminProfile();
+      }
     }).finally(() => refreshes.delete(session));
     refreshes.set(session, pending);
     return pending;
@@ -403,6 +403,8 @@
 
   function formatAuditTarget(log) {
     const detail = parseDetail(log.detail);
+    // A later rename must not change the title recorded at event time.
+    if (log.targetType === "announcement" && detail.title) return "公告「" + detail.title + "」";
     if (log.targetLabel) {
       if (log.targetType === "user") return "用户 " + log.targetLabel;
       if (log.targetType === "announcement") return "公告「" + log.targetLabel + "」";
@@ -423,13 +425,15 @@
       case "invite":
         return log.targetId ? "邀请码 " + log.targetId : "邀请码";
       case "announcement":
-        return detail.title ? "公告「" + detail.title + "」" : "服务公告";
+        return "服务公告";
       case "user":
         return log.targetId ? "账号 " + String(log.targetId).slice(-6) : "用户账号";
       case "release": {
         const [plat, ver] = String(log.targetId || "").split(":");
         return ver ? formatPlatform(plat) + " v" + ver : "客户端版本";
       }
+      case "sync_state":
+        return "云端同步配置";
       case "policy_bundle":
         return log.targetId ? "策略包 v" + log.targetId : "策略数据包";
       default:
@@ -461,6 +465,8 @@
         if (d.reason === "disabled") return "账号已被停用";
         return "账号不存在或凭证无效";
       }
+      case "sync.rollback":
+        return "回滚至修订版 " + d.targetRevision + "，新修订版 " + d.newRevision;
       case "auth.logout":
         return "主动退出当前设备会话";
       case "auth.change_password":
@@ -531,15 +537,19 @@
   }
 
   // ---- Auth & Navigation ----
+  function renderAdminProfile() {
+    const name = state.session.username || "Admin";
+    $("admin-name").textContent = name;
+    $("admin-email").textContent = state.session.email || "";
+    renderAvatar($("admin-avatar"), name, state.session.avatarUrl);
+  }
+
   function renderAuthState() {
     const signedIn = Boolean(state.session && state.session.role === "admin");
     $("login-view").classList.toggle("hidden", signedIn);
     $("shell-view").classList.toggle("hidden", !signedIn);
     if (signedIn) {
-      const name = state.session.username || "Admin";
-      $("admin-name").textContent = name;
-      $("admin-email").textContent = state.session.email || "";
-      renderAvatar($("admin-avatar"), name, state.session.avatarUrl);
+      renderAdminProfile();
       switchTab(state.tab);
       checkHealth();
     }
@@ -1111,6 +1121,7 @@
   }
 
   function openAnnouncementDrawer(existing = null) {
+    state.announcementDraft = { expectedUpdatedAt: existing?.updatedAt };
     $("ann-id").value = existing ? existing.id : "";
     $("ann-title").value = existing ? existing.title : "";
     $("ann-level").value = existing ? (existing.level || "info") : "info";
@@ -1171,6 +1182,7 @@
             method: "POST",
             body: JSON.stringify({
               id: ann.id,
+              expectedUpdatedAt: ann.updatedAt,
               title: ann.title,
               body: ann.body,
               level: ann.level || "info",
@@ -1196,7 +1208,8 @@
       delBtn.textContent = "删除";
       delBtn.addEventListener("click", async () => {
         try {
-          await apiFetch("/admin/announcements/" + encodeURIComponent(ann.id), { method: "DELETE" });
+          const version = ann.updatedAt ? "?expectedUpdatedAt=" + encodeURIComponent(ann.updatedAt) : "";
+          await apiFetch("/admin/announcements/" + encodeURIComponent(ann.id) + version, { method: "DELETE" });
           showToast("已删除公告", "success");
           await loadAnnouncements();
         } catch (err) {
@@ -1359,17 +1372,24 @@
     });
   }
 
-  function bindPublishForm(id, publish, reload = loadReleases, closeOnSuccess = true) {
+  function bindPublishForm(id, publish, reload = loadReleases) {
     const form = $(id);
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const controls = Array.from(form.elements);
       if (controls.some((control) => control.disabled)) return;
       controls.forEach((control) => { control.disabled = true; });
+      const owner = state;
+      const generation = owner.drawerGeneration;
+      const draft = owner.announcementDraft;
       try {
         await publish();
-        form.reset();
-        if (closeOnSuccess) closeDrawers();
+        if (state !== owner) return;
+        if (id !== "announcement-form" || draft === owner.announcementDraft) {
+          form.reset();
+          if (id === "announcement-form") $("ann-id").value = "";
+        }
+        if (generation === owner.drawerGeneration) closeDrawers();
         reload();
       } catch (err) {
         reportError(err);
@@ -1448,6 +1468,7 @@
         });
         if (state !== owner) return;
         owner.requireInvite = readPolicy(resp);
+        owner.oauthProviders = Array.isArray(resp.oauthProviders) ? resp.oauthProviders : [];
         showToast(owner.requireInvite ? "已开启强制邀请码注册" : "已开放注册", "success");
       } catch (err) {
         if (state === owner) reportError(err);
@@ -1633,12 +1654,14 @@
       const active = $("ann-active").checked;
       if (!title || !body) throw new Error("请输入公告标题和正文");
       const payload = { title, body, level, active };
-      if (id) payload.id = id;
+      if (id) {
+        payload.id = id;
+        payload.expectedUpdatedAt = state.announcementDraft?.expectedUpdatedAt;
+      }
       await apiFetch("/admin/announcements", {
         method: "POST",
         body: JSON.stringify(payload),
       });
-      $("ann-id").value = "";
       showToast(id ? "公告已更新" : (active ? "公告已发布" : "公告已保存"), "success");
     }, loadAnnouncements);
 

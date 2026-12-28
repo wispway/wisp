@@ -16,7 +16,7 @@ class Element {
   events = {};
   value = '';
   textContent = '';
-  elements = [ { disabled: false } ];
+  elements = [ { disabled: false, focus() {} } ];
   classList = {
     toggle: (name, on) => { this[name] = on; },
     contains: (name) => !!this[name],
@@ -26,6 +26,7 @@ class Element {
   get firstChild() { return this.children[0]; }
   append(...children) { this.children.push(...children); }
   removeChild(child) { this.children.splice(this.children.indexOf(child), 1); }
+  setAttribute(name, value) { this[name] = value; }
   querySelector() { return this.elements[0]; }
   addEventListener(type, handler) { this.events[type] = handler; }
   emit(type) { return this.events[type]({ currentTarget: this, preventDefault() {} }); }
@@ -68,7 +69,7 @@ function consoleApp(session = admin, blocked = false) {
     get sessionStorage() { if (blocked) throw Error('blocked'); return sessionStorage; },
   };
   vm.runInNewContext(source, {
-    window, TextEncoder, AbortSignal, crypto: require('node:crypto').webcrypto,
+    window, URL, TextEncoder, AbortSignal, crypto: require('node:crypto').webcrypto,
     document: { body: new Element(), getElementById: $, createElement: () => new Element(), querySelectorAll: selector => groups.get(selector) || [] },
     fetch: (path, options) => new Promise(resolve => {
       const req = { path, ...options, reply(status, data = {}) { resolve(Response.json(data, { status })); } };
@@ -134,7 +135,7 @@ test('parallel and late 401s share one rotation and retry with the new access to
 
 test('logout detaches pending rotation, clears drafts and retries remote logout only', async () => {
   const { $, requests, stored } = consoleApp();
-  const [stats, logs, releases] = requests.splice(0);
+  const [stats, logs, releases, settings] = requests.splice(0);
   stats.reply(401);
   await tick();
   const refresh = requests.shift();
@@ -160,6 +161,7 @@ test('logout detaches pending rotation, clears drafts and retries remote logout 
   await login;
   logs.reply(401);
   releases.reply(403);
+  settings.reply(200, { requireInvite: true });
   await tick();
   assert.equal(requests.length, 4);
   assert.deepEqual(stored(), { ...next, avatarUrl: '' });
@@ -449,4 +451,96 @@ test('audit logs render human-readable actor, target and summary without raw JSO
   assert.equal(rows[1].children[3].textContent, '注册策略');
   assert.equal(rows[1].children[5].textContent, '关闭强制邀请码，开放注册');
   assert.ok(!rows[0].children[5].textContent.includes('{'));
+});
+
+test('avatar rendering rejects untrusted origins and late errors cannot replace a refreshed profile', async () => {
+  for (const avatarUrl of ['javascript:alert(1)', 'https://googleusercontent.com.example.org/p',
+    'https://user@avatars.githubusercontent.com/u', 'https://lh3.googleusercontent.com:8443/p']) {
+    const { $ } = consoleApp({ ...admin, avatarUrl });
+    assert.equal($('admin-avatar').textContent, 'A');
+    assert.equal($('admin-avatar').children.length, 0);
+  }
+  const { $, requests } = consoleApp({ ...admin, avatarUrl: 'https://avatars.githubusercontent.com/u/1' });
+  const avatar = $('admin-avatar');
+  const old = avatar.firstChild;
+  assert.equal(old.referrerPolicy, 'no-referrer');
+  requests[0].reply(401);
+  await tick();
+  const next = { ...rotated, username: 'bob', avatarUrl: 'https://lh3.googleusercontent.com/p' };
+  requests.at(-1).reply(200, next);
+  await tick();
+  assert.equal($('admin-name').textContent, 'bob');
+  old.emit('error');
+  assert.equal(avatar.firstChild.src, next.avatarUrl);
+  avatar.firstChild.emit('error');
+  assert.equal(avatar.textContent, 'B');
+});
+
+test('a completed publish cannot close a different drawer or reset a later announcement edit', async () => {
+  const { $, requests, click } = await ready();
+  click('announcements');
+  const original = { id: 'ann', updatedAt: '2026-12-28T01:02:03.456789Z', title: 'Title', body: 'Body', active: true };
+  requests.shift().reply(200, { announcements: [original] });
+  await tick();
+  assert.equal($('drawer-announcement').inert, true);
+  $('btn-open-ann-drawer').emit('click');
+  assert.equal($('drawer-announcement').inert, false);
+  $('ann-title').value = 'First';
+  $('ann-body').value = 'First draft';
+  const form = $('announcement-form');
+  const first = form.emit('submit');
+  const publish = requests.shift();
+  $('drawer-backdrop').emit('click');
+  assert.equal($('drawer-announcement').inert, true);
+  const actions = $('announcements-list').firstChild.children[1];
+  actions.children[2].emit('click');
+  publish.reply(201);
+  await first;
+  assert.ok(!form.wasReset);
+  assert.equal($('ann-id').value, 'ann');
+  assert.equal($('drawer-announcement').open, true);
+  requests.shift().reply(200, { announcements: [{ ...original, updatedAt: '2026-12-29T00:00:00Z' }] });
+  await tick();
+  const edit = form.emit('submit');
+  const req = requests.shift();
+  assert.equal(JSON.parse(req.body).expectedUpdatedAt, original.updatedAt);
+  $('drawer-backdrop').emit('click');
+  $('btn-open-release-drawer').emit('click');
+  req.reply(201);
+  await edit;
+  assert.equal($('drawer-release').open, true);
+  assert.equal($('drawer-announcement').inert, true);
+});
+
+test('announcement toggles and deletes carry the exact displayed revision', async () => {
+  const { $, requests, click } = await ready();
+  click('announcements');
+  const ann = { id: 'ann', updatedAt: '2026-12-28T01:02:03.456789Z', title: 'Title', body: 'Body', active: true };
+  requests.shift().reply(200, { announcements: [ann] });
+  await tick();
+  const actions = $('announcements-list').firstChild.children[1];
+  const toggle = actions.children[1].emit('click');
+  const post = requests.shift();
+  assert.equal(JSON.parse(post.body).expectedUpdatedAt, ann.updatedAt);
+  post.reply(409);
+  await toggle;
+  const remove = actions.children[3].emit('click');
+  const del = requests.shift();
+  assert.equal(new URL(del.path, 'https://example.test').searchParams.get('expectedUpdatedAt'), ann.updatedAt);
+  del.reply(409);
+  await remove;
+  assert.equal($('toast-host').children.length, 2);
+});
+
+test('audit targets prefer the recorded title and rollback details render as text', async () => {
+  const { $, requests, click } = await ready();
+  click('audit');
+  requests.shift().reply(200, { logs: [
+    { action: 'admin.announcement.upsert', targetType: 'announcement', targetLabel: 'renamed', detail: { title: '<b>original</b>' } },
+    { action: 'sync.rollback', targetType: 'sync_state', detail: { targetRevision: 3, newRevision: 7 } },
+  ] });
+  await tick();
+  const rows = $('audit-tbody').children;
+  assert.equal(rows[0].children[3].textContent, '公告「<b>original</b>」');
+  assert.equal(rows[1].children[5].textContent, '回滚至修订版 3，新修订版 7');
 });
