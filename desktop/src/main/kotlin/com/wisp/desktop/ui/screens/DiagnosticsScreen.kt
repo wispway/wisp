@@ -47,7 +47,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.LocalNetworkOptions
-import com.wisp.core.compile.ProxyMode
 import com.wisp.core.policy.CustomGroupResolver
 import com.wisp.core.policy.PolicyQuery
 import com.wisp.core.policy.PolicyQueryInput
@@ -61,6 +60,7 @@ import com.wisp.desktop.runtime.DesktopAppGraph
 import com.wisp.desktop.runtime.DesktopDiagnosticsExporter
 import com.wisp.desktop.runtime.DesktopSelfCheck
 import com.wisp.desktop.runtime.SelfCheckFixAction
+import com.wisp.desktop.runtime.SelfCheckItem
 import com.wisp.desktop.runtime.SelfCheckReport
 import com.wisp.desktop.runtime.SelfCheckSeverity
 import com.wisp.desktop.ui.components.DesktopButton
@@ -81,6 +81,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import javax.swing.JFileChooser
+import javax.swing.JOptionPane
 import javax.swing.filechooser.FileNameExtensionFilter
 import java.net.Inet4Address
 import java.net.InetAddress
@@ -165,20 +166,27 @@ fun DiagnosticsScreen(
         }
     }
 
-    fun triggerSelfCheck() {
+    fun triggerSelfCheck(fix: SelfCheckItem? = null) {
         if (selfCheckRunning) return
         selfCheckRunning = true
         scope.launch {
-            val rep = withContext(Dispatchers.IO) {
-                DesktopSelfCheck.run(
-                    settings = settings,
-                    profiles = profileState,
-                    runtime = runtime,
-                    runningMixedPort = graph.controller.runningMixedPort(),
-                )
+            try {
+                if (fix != null) {
+                    if (graph.controller.applySelfCheckFix(fix.fixAction)) toast.info("已执行：${fix.fixLabel}")
+                    else toast.warning("修复失败或状态已变化，正在重新体检")
+                }
+                // The composition that received the click still has the pre-fix values.
+                selfCheckReport = withContext(Dispatchers.IO) {
+                    DesktopSelfCheck.run(
+                        settings = graph.settingsStore.current(),
+                        profiles = graph.profileStore.current(),
+                        runtime = graph.controller.state.value,
+                        runningMixedPort = graph.controller.runningMixedPort(),
+                    )
+                }
+            } finally {
+                selfCheckRunning = false
             }
-            selfCheckReport = rep
-            selfCheckRunning = false
         }
     }
 
@@ -231,7 +239,11 @@ fun DiagnosticsScreen(
                                     fileFilter = FileNameExtensionFilter("ZIP 诊断包 (*.zip)", "zip")
                                 }
                                 if (chooser.showSaveDialog(null) == JFileChooser.APPROVE_OPTION) {
-                                    backupDestination(chooser.selectedFile, ".zip") { true }
+                                    backupDestination(chooser.selectedFile, ".zip", exactPathConfirmed = false) { file ->
+                                        JOptionPane.showConfirmDialog(
+                                            null, "覆盖 ${file.name}？", chooser.dialogTitle, JOptionPane.YES_NO_OPTION,
+                                        ) == JOptionPane.YES_OPTION
+                                    }
                                 } else null
                             } ?: return@launch
                             graph.exportSanitizedDiagnostics(chosen, selfCheckReport)
@@ -294,7 +306,7 @@ fun DiagnosticsScreen(
                             ) {
                                 Text("遇到连接异常不知道如何描述？", style = WispDesktopType.heading, color = c.ink)
                                 Text(
-                                    "点击右上角「开始体检」，自动排查核心状态、系统接管、节点连通性与 0 字节卡死连接；支持一键复制脱敏摘要发给开发者",
+                                    "点击右上角「开始体检」，自动排查核心状态、系统接管、分流链路连通性与 0 字节卡死连接；支持一键复制脱敏摘要发给开发者",
                                     style = WispDesktopType.caption,
                                     color = c.mid,
                                 )
@@ -355,27 +367,8 @@ fun DiagnosticsScreen(
                                         }
                                     }
                                     if (item.fixAction != SelfCheckFixAction.NONE && item.fixLabel.isNotBlank()) {
-                                        DesktopButton(item.fixLabel, accentSoft = true) {
-                                            scope.launch {
-                                                when (item.fixAction) {
-                                                    SelfCheckFixAction.START_PROXY -> graph.controller.setRunning(true).join()
-                                                    SelfCheckFixAction.SWITCH_SMART_RULE -> {
-                                                        graph.controller.saveAndReload {
-                                                            graph.settingsStore.update { it.copy(mode = ProxyMode.RULE, routingScheme = Scheme.SMART) }
-                                                        }.await()
-                                                    }
-                                                    SelfCheckFixAction.REPAIR_SYSTEM_PROXY -> {
-                                                        graph.settingsStore.update { it.copy(systemProxy = true) }
-                                                        graph.controller.repairSystemProxy()
-                                                    }
-                                                    SelfCheckFixAction.DISABLE_CONFLICTING_SYSTEM_PROXY -> {
-                                                        graph.controller.setSystemProxy(false)
-                                                    }
-                                                    SelfCheckFixAction.NONE -> Unit
-                                                }
-                                                toast.info("已执行：${item.fixLabel}")
-                                                triggerSelfCheck()
-                                            }
+                                        DesktopButton(item.fixLabel, accentSoft = true, enabled = !selfCheckRunning) {
+                                            triggerSelfCheck(item)
                                         }
                                     }
                                 }

@@ -9,6 +9,8 @@ import com.wisp.core.model.NodeTypes
 import com.wisp.core.model.WispConfig
 import com.wisp.core.policy.Scheme
 import com.wisp.desktop.data.DesktopPaths
+import com.wisp.desktop.data.DesktopPolicyStore
+import com.wisp.desktop.data.DesktopProfileStore
 import com.wisp.desktop.data.DesktopProfileMeta
 import com.wisp.desktop.data.DesktopProfileState
 import com.wisp.desktop.data.DesktopRuntimeState
@@ -23,7 +25,16 @@ import com.wisp.desktop.runtime.DesktopUpdateChecker
 import com.wisp.desktop.runtime.DesktopUpdateInfo
 import com.wisp.desktop.runtime.SelfCheckFixAction
 import com.wisp.desktop.runtime.SelfCheckSeverity
+import com.wisp.desktop.runtime.DesktopEngineController
+import com.wisp.desktop.runtime.SingBoxProcessManager
 import com.wisp.desktop.runtime.SystemProxySnapshot
+import com.wisp.desktop.runtime.WindowsSystemProxy
+import com.wisp.desktop.ui.dialogs.backupDestination
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.StandardTestDispatcher
+import org.junit.Assume.assumeTrue
+import java.net.ServerSocket
 import com.wisp.desktop.ui.TrayVisualState
 import com.wisp.desktop.ui.WispTrayIconRenderer
 import kotlinx.coroutines.runBlocking
@@ -198,6 +209,99 @@ class DesktopV291RoutingTrayDiagTest {
             val sc = zf.getInputStream(zf.getEntry("self-check.txt")).bufferedReader().readText()
             assertTrue(sc.contains("AyuGram.exe"))
             assertFalse(sc.contains("SecretSubName"))
+        }
+    }
+
+    @Test
+    fun swingExportConfirmsExactAndImplicitZipNames() {
+        val target = tmp.newFile("diag.ZIP").apply { writeText("keep") }
+        for (chosen in listOf(target, File(tmp.root, "diag"))) {
+            var prompted: File? = null
+            val result = backupDestination(chosen, ".ZIP", exactPathConfirmed = false) {
+                prompted = it
+                false
+            }
+            assertEquals(target, prompted)
+            assertEquals(null, result)
+            assertEquals(target, backupDestination(chosen, ".ZIP", exactPathConfirmed = false) { true })
+        }
+        assertEquals("keep", target.readText())
+    }
+
+    @Test
+    fun selfCheckNeverProbesSavedPortOrReportsItAsLive() {
+        val probed = mutableListOf<Int>()
+        fun checkPort(port: Int?) = DesktopSelfCheck.run(
+            DesktopSettings(mixedPort = 7890, routingScheme = Scheme.PROXY_ONLY), DesktopProfileState(),
+            DesktopRuntimeState(phase = EnginePhase.RUNNING), port,
+            systemProxyReader = { SystemProxySnapshot(1, "127.0.0.1:7890", null) },
+            connectivityProbe = { probed += it; true to 10L },
+        )
+        for (port in listOf(null, 0, 65536)) {
+            val report = checkPort(port)
+            assertEquals("other", report.systemProxyActual)
+            assertEquals(SelfCheckFixAction.NONE, report.items.single { it.id == "takeover" }.fixAction)
+            assertEquals(null, report.probeLatencyMs)
+        }
+        val live = checkPort(7891)
+        assertEquals(listOf(7891), probed)
+        assertEquals(10L, live.probeLatencyMs)
+        assertFalse(live.items.single { it.id == "node" }.summary.contains("节点"))
+    }
+
+    @Test
+    fun shareableCheckUsesStructuredSignalsNotRawUiFields() {
+        val settings = DesktopSettings()
+        val profiles = DesktopProfileState()
+        val runtime = DesktopRuntimeState()
+        val report = DesktopSelfCheck.run(settings, profiles, runtime, null, systemProxyReader = { null })
+        val untrusted = report.copy(
+            systemProxyActual = "secret.example:1234",
+            stalledProcesses = listOf("203.0.113.7", "203.0.113.7.exe", "Browser.exe"),
+            items = report.items.map { it.copy(title = "secret", summary = "https://secret.example/203.0.113.7") },
+        )
+        val text = DesktopDiagnosticsExporter.buildShareableReport(
+            settings, profiles, runtime, untrusted, listOf("WARN timeout http://localhost:7890"),
+        )
+        assertFalse(text.contains("secret"))
+        assertFalse(text.contains("203.0.113.7"))
+        assertFalse(text.contains("://"))
+        assertTrue(text.contains("warn timeout"))
+        assertTrue(text.contains("Browser.exe"))
+        assertTrue(text.contains("[ERR]"))
+    }
+
+    @Test
+    fun repairUsesLivePortAndRejectsStaleActions() = runBlocking {
+        assumeTrue(File("bin/sing-box.exe").isFile || File("desktop/bin/sing-box.exe").isFile)
+        val paths = DesktopPaths(tmp.root)
+        val settings = DesktopSettingsStore(paths)
+        val port = ServerSocket(0).use { it.localPort }
+        assertTrue(settings.update { it.copy(mixedPort = port, systemProxy = false) })
+        val profiles = DesktopProfileStore(paths)
+        profiles.importFromText("socks://dXNlcjpwYXNz@198.51.100.10:1080#Test", "Test").getOrThrow()
+        val writes = mutableListOf<String>()
+        val proxy = WindowsSystemProxy(paths, true) { _, env ->
+            env["WISP_PROXY_SNAPSHOT"]?.let { writes += it }
+            0 to """{"proxyEnable":0,"proxyServer":null,"proxyOverride":null}"""
+        }
+        // Park observers and network probes. Registry writes only hit the fake above.
+        val scope = CoroutineScope(StandardTestDispatcher())
+        val controller = DesktopEngineController(scope, settings, profiles, DesktopPolicyStore(paths), proxy, SingBoxProcessManager(paths))
+        try {
+            assertFalse(controller.applySelfCheckFix(SelfCheckFixAction.REPAIR_SYSTEM_PROXY))
+            assertFalse(settings.current().systemProxy)
+            assertTrue(controller.applySelfCheckFix(SelfCheckFixAction.START_PROXY))
+            assertTrue(settings.update { it.copy(mixedPort = if (port == 7890) 7891 else 7890) })
+            assertTrue(controller.applySelfCheckFix(SelfCheckFixAction.REPAIR_SYSTEM_PROXY))
+            assertTrue(settings.current().systemProxy)
+            assertTrue(writes.single().contains("127.0.0.1:$port"))
+            assertFalse(controller.applySelfCheckFix(SelfCheckFixAction.DISABLE_CONFLICTING_SYSTEM_PROXY))
+            assertTrue(settings.current().systemProxy)
+            assertEquals(1, writes.size)
+        } finally {
+            scope.cancel()
+            controller.shutdown()
         }
     }
 

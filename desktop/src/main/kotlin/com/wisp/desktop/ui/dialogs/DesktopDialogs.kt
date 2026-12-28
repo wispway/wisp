@@ -2527,10 +2527,16 @@ private fun SettingsInsetDivider() {
     Box(Modifier.fillMaxWidth().height(0.8.dp).background(c.surfaceBorder))
 }
 
-// The native dialog only confirms overwrites for the exact path the user selected.
-internal fun backupDestination(chosen: File, extension: String = ".wisp", confirm: (File) -> Boolean): File? {
-    if (chosen.name.endsWith(extension, ignoreCase = true)) return chosen
-    val target = File(chosen.parentFile, "${chosen.name}$extension")
+// Native FileDialog confirms the exact path; Swing JFileChooser does not.
+internal fun backupDestination(
+    chosen: File,
+    extension: String = ".wisp",
+    exactPathConfirmed: Boolean = true,
+    confirm: (File) -> Boolean,
+): File? {
+    val exact = chosen.name.endsWith(extension, ignoreCase = true)
+    if (exact && exactPathConfirmed) return chosen
+    val target = if (exact) chosen else File(chosen.parentFile, "${chosen.name}$extension")
     return target.takeIf { !it.exists() || confirm(it) }
 }
 

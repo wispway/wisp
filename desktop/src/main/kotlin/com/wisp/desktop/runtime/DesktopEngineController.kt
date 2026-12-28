@@ -7,6 +7,7 @@ import com.wisp.core.model.GroupType
 import com.wisp.core.model.RuleTypes
 import com.wisp.core.policy.PersonalRule
 import com.wisp.core.policy.PolicyTargets
+import com.wisp.core.policy.Scheme
 import com.wisp.core.sync.PolicyAutoSync
 import com.wisp.core.sync.WispOfflineBackupEnvelope
 import com.wisp.desktop.data.writeTextAtomic
@@ -446,15 +447,17 @@ class DesktopEngineController(
     }
 
     fun setSystemProxy(enabled: Boolean) {
-        scope.launch {
-            transition {
-                if (!settingsStore.update { it.copy(systemProxy = enabled) }) return@transition
-                if (_state.value.isRunning) {
-                    val ok = if (enabled) systemProxy.enable(settingsStore.current().mixedPort) else systemProxy.disable()
-                    if (!ok) reportProxyFailure() else _state.update { it.copy(lastError = null) }
-                }
-            }
-        }
+        scope.launch { transition { setSystemProxyLocked(enabled) } }
+    }
+
+    private suspend fun setSystemProxyLocked(enabled: Boolean): Boolean {
+        if (settingsStore.current().systemProxy != enabled &&
+            !settingsStore.update { it.copy(systemProxy = enabled) }
+        ) return false
+        if (!_state.value.isRunning) return true
+        val ok = if (enabled) runningMixedPort()?.let { systemProxy.enable(it) } == true else systemProxy.disable()
+        if (!ok) reportProxyFailure() else _state.update { it.copy(lastError = null) }
+        return ok
     }
 
     fun setTunEnabled(enabled: Boolean) {
@@ -472,17 +475,24 @@ class DesktopEngineController(
         }
     }
 
-    suspend fun repairSystemProxy(): Boolean {
+    // The report may predate a stop, mode change or TUN toggle. Revalidate and
+    // finish the requested operation under the same lock before rechecking.
+    internal suspend fun applySelfCheckFix(action: SelfCheckFixAction): Boolean {
         var ok = false
         transition {
             val s = settingsStore.current()
-            if (!_state.value.isRunning) {
-                ok = systemProxy.disable()
-            } else if (s.systemProxy) {
-                ok = systemProxy.enable(s.mixedPort)
-                if (!ok) reportProxyFailure() else _state.update { it.copy(lastError = null) }
-            } else {
-                ok = systemProxy.disable()
+            ok = when (action) {
+                SelfCheckFixAction.START_PROXY ->
+                    s.mode != ProxyMode.DIRECT && !_state.value.isRunning && startLocked()
+                SelfCheckFixAction.SWITCH_SMART_RULE ->
+                    s.mode == ProxyMode.DIRECT &&
+                        settingsStore.update { it.copy(mode = ProxyMode.RULE, routingScheme = Scheme.SMART) } &&
+                        (!_state.value.isRunning || startLocked())
+                SelfCheckFixAction.REPAIR_SYSTEM_PROXY ->
+                    !s.tunEnabled && runningMixedPort() != null && setSystemProxyLocked(true)
+                SelfCheckFixAction.DISABLE_CONFLICTING_SYSTEM_PROXY ->
+                    s.tunEnabled && s.systemProxy && runningMixedPort() != null && setSystemProxyLocked(false)
+                SelfCheckFixAction.NONE -> false
             }
         }
         return ok

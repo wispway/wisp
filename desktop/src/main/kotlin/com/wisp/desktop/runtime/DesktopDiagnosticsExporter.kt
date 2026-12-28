@@ -25,10 +25,16 @@ object DesktopDiagnosticsExporter {
     private val localOrigin = Regex("""(?:^|\s)(http://(?:127\.0\.0\.1|localhost):[0-9]{1,5})(?=\s|$)""")
     private val version = Regex("""[0-9]{1,6}(?:[.-][0-9]{1,6}){1,4}""")
 
-    fun sanitizeLogLine(line: String): String {
+    private val proxyStatus = Regex("""off|other|wisp\(127\.0\.0\.1:[0-9]{1,5}\)""")
+    private val executable = Regex("""(?i)[a-z0-9_-][a-z0-9._-]{0,59}\.exe""")
+    private val ipv4 = Regex("""[0-9]{1,3}(?:\.[0-9]{1,3}){3}""")
+
+    fun sanitizeLogLine(line: String): String = sanitizeLogLine(line, includeLocalOrigin = true)
+
+    private fun sanitizeLogLine(line: String, includeLocalOrigin: Boolean): String {
         val text = line.take(8192)
         val fields = signals.findAll(text).map { it.value.lowercase() }.distinct().take(12).toMutableList()
-        localOrigin.find(text)?.let { fields.add(it.groupValues[1]) }
+        if (includeLocalOrigin) localOrigin.find(text)?.let { fields.add(it.groupValues[1]) }
         return fields.joinToString(" ").ifEmpty { "[REDACTED]" }
     }
 
@@ -85,19 +91,32 @@ object DesktopDiagnosticsExporter {
         appendLine("接管: systemProxy=${settings.systemProxy} | tun=${settings.tunEnabled} ($stack, svc=${runtime.tunServiceInstalled}) | port=${settings.mixedPort} | fakeIp=${settings.fakeIp}")
         appendLine("概况: 配置数=${profiles.profiles.size} | 活跃连接=${runtime.connections.size} | 出口=${runtime.egress.countryCode.takeIf { it.matches(Regex("[A-Z]{2}")) } ?: "unknown"} | 警告=${runtime.compileWarnings.size}")
         if (selfCheck != null) {
-            appendLine("体检: sysProxyActual=${selfCheck.systemProxyActual} | 0B停滞=${selfCheck.stalledZeroByteCount}" +
-                (if (selfCheck.stalledProcesses.isNotEmpty()) " (${selfCheck.stalledProcesses.joinToString(",")})" else "") +
-                (selfCheck.probeLatencyMs?.let { " | 节点延迟=${it}ms" } ?: ""))
+            // UI summaries can embed raw process names and policy metadata. Export
+            // structured results only, even when the report came from a prior check.
+            val actual = selfCheck.systemProxyActual.takeIf(proxyStatus::matches) ?: "unknown"
+            val processes = selfCheck.stalledProcesses.filter { executable.matches(it) && !ipv4.containsMatchIn(it) }.take(6)
+            appendLine("体检: sysProxyActual=$actual | 0B停滞=${selfCheck.stalledZeroByteCount}" +
+                (if (processes.isNotEmpty()) " (${processes.joinToString(",")})" else "") +
+                (selfCheck.probeLatencyMs?.let { " | 链路延迟=${it}ms" } ?: ""))
             for (item in selfCheck.items) {
+                val title = when (item.id) {
+                    "core" -> "代理核心与模式"
+                    "takeover" -> "系统流量接管"
+                    "node" -> "分流链路连通性"
+                    "connections" -> "实时连接健康度"
+                    "policy" -> "分流规则库与 DNS"
+                    else -> continue
+                }
                 val badge = when (item.severity) {
                     SelfCheckSeverity.OK -> "OK"
                     SelfCheckSeverity.WARN -> "WARN"
                     SelfCheckSeverity.ERROR -> "ERR"
                 }
-                appendLine("  [$badge] ${item.title}: ${item.summary}")
+                appendLine("  [$badge] $title")
             }
         }
-        val logSignals = logs.takeLast(30).map(::sanitizeLogLine).filter { it != "[REDACTED]" }.takeLast(8)
+        val logSignals = logs.takeLast(30).map { sanitizeLogLine(it, includeLocalOrigin = false) }
+            .filter { it != "[REDACTED]" }.takeLast(8)
         if (logSignals.isNotEmpty()) {
             appendLine("近期日志信号:")
             logSignals.forEach { appendLine("  - $it") }

@@ -1,6 +1,7 @@
 package com.wisp.desktop.runtime
 
 import com.wisp.core.compile.EffectiveSettings
+import com.wisp.core.compile.LocalNetworkOptions
 import com.wisp.core.compile.ProxyMode
 import com.wisp.core.policy.BundledPolicyData
 import com.wisp.core.policy.Scheme
@@ -59,11 +60,12 @@ object DesktopSelfCheck {
         runtime: DesktopRuntimeState,
         runningMixedPort: Int?,
         systemProxyReader: () -> SystemProxySnapshot? = DesktopUpdateChecker::readWindowsSystemProxy,
-        connectivityProbe: (Int?) -> Pair<Boolean, Long> = ::defaultConnectivityProbe,
+        connectivityProbe: (Int) -> Pair<Boolean, Long> = { probeViaMixedPort(it) },
         nowMs: Long = System.currentTimeMillis(),
     ): SelfCheckReport {
         val items = mutableListOf<SelfCheckItem>()
         val scheme = Scheme.normalize(settings.routingScheme)
+        val activePort = runningMixedPort?.takeIf { runtime.isRunning && LocalNetworkOptions.validPort(it) }
 
         // 1. Core status & routing mode
         items += when {
@@ -92,6 +94,12 @@ object DesktopSelfCheck {
                 fixAction = SelfCheckFixAction.START_PROXY,
                 fixLabel = "立即启动代理",
             )
+            activePort == null -> SelfCheckItem(
+                id = "core",
+                title = "代理核心与模式",
+                severity = SelfCheckSeverity.ERROR,
+                summary = "运行中的代理端口不可用，请重新启动代理",
+            )
             runtime.compileWarnings.isNotEmpty() -> SelfCheckItem(
                 id = "core",
                 title = "代理核心与模式",
@@ -104,16 +112,16 @@ object DesktopSelfCheck {
                 title = "代理核心与模式",
                 severity = SelfCheckSeverity.OK,
                 summary = "核心运行正常 · ${modeLabel(settings.mode)}（${Scheme.label(scheme)}）",
-                advice = "sing-box ${runtime.singBoxVersion} · 端口 127.0.0.1:${runningMixedPort ?: settings.mixedPort}",
+                advice = "sing-box ${runtime.singBoxVersion} · 端口 127.0.0.1:$activePort",
             )
         }
 
         // 2. Traffic takeover consistency (System Proxy registry vs TUN)
         val sysSnap = runCatching { systemProxyReader() }.getOrNull()
-        val expectedServer = "127.0.0.1:${runningMixedPort ?: settings.mixedPort}"
+        val expectedServer = activePort?.let { "127.0.0.1:$it" }
         val actualDesc = when {
             sysSnap == null || sysSnap.proxyEnable != 1 -> "off"
-            sysSnap.proxyServer.equals(expectedServer, ignoreCase = true) -> "wisp($expectedServer)"
+            expectedServer != null && sysSnap.proxyServer.equals(expectedServer, ignoreCase = true) -> "wisp($expectedServer)"
             else -> "other"
         }
 
@@ -124,6 +132,12 @@ object DesktopSelfCheck {
                 severity = SelfCheckSeverity.OK,
                 summary = if (actualDesc == "off") "未启动代理，系统代理保持关闭" else "检测到其他程序正在接管系统代理",
                 advice = if (actualDesc == "off") "启动代理后将自动按设置接管流量" else "若未开启其他代理工具，启动 Wisp 时将自动覆盖接管",
+            )
+            activePort == null -> SelfCheckItem(
+                id = "takeover",
+                title = "系统流量接管",
+                severity = SelfCheckSeverity.WARN,
+                summary = "代理端口不可用，无法确认接管状态",
             )
             settings.tunEnabled && settings.systemProxy -> SelfCheckItem(
                 id = "takeover",
@@ -168,7 +182,7 @@ object DesktopSelfCheck {
                 title = "系统流量接管",
                 severity = SelfCheckSeverity.ERROR,
                 summary = "Windows 系统代理已被外部程序修改或关闭",
-                advice = "当前系统代理未指向 Wisp（127.0.0.1:${runningMixedPort ?: settings.mixedPort}），点击右侧一键恢复",
+                advice = "当前系统代理未指向 Wisp（127.0.0.1:$activePort），点击右侧一键恢复",
                 fixAction = SelfCheckFixAction.REPAIR_SYSTEM_PROXY,
                 fixLabel = "一键恢复接管",
             )
@@ -181,33 +195,33 @@ object DesktopSelfCheck {
             )
         }
 
-        // 3. Active node / proxy outbound connectivity
-        val (probeOk, probeMs) = if (runtime.isRunning) {
-            runCatching { connectivityProbe(runningMixedPort ?: settings.mixedPort) }.getOrDefault(false to 0L)
+        // 3. The mixed inbound obeys routing rules; the test may go direct.
+        val (probeOk, probeMs) = if (activePort != null) {
+            runCatching { connectivityProbe(activePort) }.getOrDefault(false to 0L)
         } else {
             false to 0L
         }
         items += when {
             !runtime.isRunning -> SelfCheckItem(
                 id = "node",
-                title = "当前节点连通性",
+                title = "分流链路连通性",
                 severity = SelfCheckSeverity.WARN,
-                summary = "代理未运行，跳过节点连通测试",
-                advice = "启动代理后重新体检即可实测当前节点是否可用",
+                summary = "代理未运行，跳过链路连通测试",
+                advice = "启动代理后重新体检即可测试当前分流链路",
             )
             probeOk -> SelfCheckItem(
                 id = "node",
-                title = "当前节点连通性",
+                title = "分流链路连通性",
                 severity = if (probeMs > 2500L) SelfCheckSeverity.WARN else SelfCheckSeverity.OK,
-                summary = if (probeMs > 2500L) "代理节点可达但延迟偏高（${probeMs} ms）" else "代理节点连通正常（${probeMs} ms）",
-                advice = if (probeMs > 2500L) "当前节点响应较慢，建议在「代理」页测速并切换更快节点" else "海外测试链路握手正常",
+                summary = if (probeMs > 2500L) "测试链路可达但延迟偏高（${probeMs} ms）" else "测试链路连通正常（${probeMs} ms）",
+                advice = "测试遵循当前分流规则，可能直连；节点测速请前往「代理」页",
             )
             else -> SelfCheckItem(
                 id = "node",
-                title = "当前节点连通性",
+                title = "分流链路连通性",
                 severity = SelfCheckSeverity.ERROR,
-                summary = "当前选中节点无法连通测试目标",
-                advice = "请到「代理」页点击测速并切换可用节点，或检查订阅是否已过期",
+                summary = "测试链路未收到预期响应",
+                advice = "请检查网络和分流规则，或前往「代理」页单独测速",
             )
         }
 
@@ -284,21 +298,19 @@ object DesktopSelfCheck {
         ProxyMode.DIRECT -> "直连模式"
     }
 
-    private fun defaultConnectivityProbe(mixedPort: Int?): Pair<Boolean, Long> {
+    private fun probeViaMixedPort(mixedPort: Int): Pair<Boolean, Long> {
         val builder = OkHttpClient.Builder()
             .connectTimeout(4, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)
             .callTimeout(6, TimeUnit.SECONDS)
             .followRedirects(false)
-        if (mixedPort != null && mixedPort in 1..65535) {
-            builder.proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", mixedPort)))
-        }
+            .proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", mixedPort)))
         val t0 = System.nanoTime()
         val ok = runCatching {
             builder.build()
                 .newCall(Request.Builder().url("https://www.gstatic.com/generate_204").head().build())
                 .execute()
-                .use { it.code in 200..499 }
+                .use { it.code == 204 }
         }.getOrDefault(false)
         val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
         return ok to ms
