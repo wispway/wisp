@@ -4,6 +4,7 @@ import com.wisp.core.compile.CompileResult
 import com.wisp.core.compile.Compiler
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.ProxyMode
+import com.wisp.core.compile.PerAppMode
 import com.wisp.core.compile.ResourceSnapshot
 import com.wisp.core.model.WispConfig
 import com.wisp.core.policy.CustomGroupResolution
@@ -113,6 +114,10 @@ class SingBoxProcessManager(private val paths: DesktopPaths) {
             val customGroupsRes = CustomGroupResolver.resolve(profileId, config, policyState.customGroups, sourceConfigs)
             val chainsRes = ProxyChainResolver.resolve(profileId, config, policyState.proxyChains, customGroupsRes, sourceConfigs)
 
+            val allowed = settings.processScope(PerAppMode.ALLOW)
+            if (settings.processProxyMode == PerAppMode.ALLOW && allowed.isEmpty()) {
+                return@withLock Result.failure(IllegalArgumentException("E-APP-001: 没有可用的所选进程"))
+            }
             val effectiveSettings = EffectiveSettings(
                 fakeIp = settings.fakeIp,
                 directDns = settings.directDns.ifBlank { "223.5.5.5" },
@@ -132,8 +137,8 @@ class SingBoxProcessManager(private val paths: DesktopPaths) {
                 clashApiSecret = apiSecret,
                 useProcessNameForApps = true,
                 perAppMode = settings.processProxyMode,
-                allowPackages = settings.allowProcesses.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
-                disallowPackages = settings.disallowProcesses.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+                allowPackages = allowed,
+                disallowPackages = settings.processScope(PerAppMode.DISALLOW),
             )
 
             val compileMode = if (settings.mode == ProxyMode.DIRECT) ProxyMode.RULE else settings.mode

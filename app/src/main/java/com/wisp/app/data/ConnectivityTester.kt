@@ -166,7 +166,7 @@ class ConnectivityTester(
             activeJob = task
             _ui.value = prev.copy(
                 running = true, runId = id, lastRunCancelled = false, probeError = null,
-                preparing = true,
+                preparing = true, runKeys = emptySet(),
                 testingOne = request is RunRequest.ByProfile && request.nodeIds?.size == 1,
                 results = if (request == RunRequest.All) emptyMap() else prev.results,
                 addresses = if (request == RunRequest.All) emptyMap() else prev.addresses,
@@ -207,7 +207,7 @@ class ConnectivityTester(
                 is RunRequest.ByProfile, is RunRequest.ByTargets -> emptyList()
             }
             _ui.value = prev.copy(
-                preparing = false,
+                preparing = false, runKeys = entries.mapTo(hashSetOf()) { it.key },
                 results = prev.results + entries.associate { it.key to SpeedState.Testing },
                 addresses = prev.addresses + sources.associate { it.profileId to AddressCheckState.Checking },
             )
@@ -241,7 +241,7 @@ class ConnectivityTester(
     }
 
     private fun ConnectivityUiState.finished(cancelled: Boolean) = copy(
-        running = false, preparing = false, testingOne = false, lastRunCancelled = cancelled,
+        running = false, preparing = false, testingOne = false, runKeys = emptySet(), lastRunCancelled = cancelled,
         lastFinishedAtMs = if (!cancelled && probeError == null) clock() else lastFinishedAtMs,
         results = results.mapValues { (_, st) -> if (st is SpeedState.Testing) SpeedState.Cancelled else st },
         addresses = addresses.mapValues { (_, st) -> if (st is AddressCheckState.Checking) AddressCheckState.Cancelled else st },

@@ -4,8 +4,8 @@ import com.wisp.core.model.WispJson
 import com.wisp.core.policy.BundledPolicyData
 import com.wisp.core.policy.BundledServiceCatalog
 import com.wisp.core.util.Hashing
-import com.wisp.desktop.data.DesktopHttp
-import com.wisp.desktop.data.writeTextAtomic
+import com.wisp.core.policy.PolicyUpdates
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -43,6 +43,7 @@ private data class DesktopInstalledPolicyMeta(
     val version: String = "",
     val updatedAtMs: Long = 0L,
     val hashes: Map<String, String> = emptyMap(),
+    val generation: String = "",
     val minServices: Int = 5,
 )
 
@@ -75,6 +76,7 @@ class DesktopPolicyDataUpdater(
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .callTimeout(45, TimeUnit.SECONDS)
+        .followRedirects(false)
         .followSslRedirects(false)
         .build(),
     private val clock: () -> Long = { System.currentTimeMillis() },
@@ -82,6 +84,13 @@ class DesktopPolicyDataUpdater(
     private val dir = File(rootDir, "policy_data")
     private val metaFile = File(dir, "meta.json")
     private val mutex = Mutex()
+    private var activationPending = false
+
+    private suspend fun activate(message: String): Boolean = withContext(NonCancellable) {
+        activationPending = runCatching { onDataApplied() }.isFailure
+        _state.value = snapshot(if (activationPending) ACTIVATION_FAILED else message, activationPending)
+        !activationPending
+    }
 
     private val _state = MutableStateFlow(snapshot())
     val state: StateFlow<DesktopPolicyDataState> = _state.asStateFlow()
@@ -110,23 +119,18 @@ class DesktopPolicyDataUpdater(
     suspend fun resetToBundled(): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             if (metaFile.exists() && !metaFile.delete()) return@withLock false
+            PolicyUpdates.prune(dir)
             listOf(FILE_DOMESTIC_DOMAINS, FILE_DOMESTIC_IPS, FILE_AD_DOMAINS, FILE_SERVICES).forEach { File(dir, it).delete() }
             BundledPolicyData.clearOverride()
             BundledServiceCatalog.clearOverride()
-            runCatching { onDataApplied() }
-            _state.value = snapshot(statusMessage = "已恢复随包版本")
-            true
+            activate("已恢复随包版本")
         }
     }
 
     private suspend fun updateLocked(): DesktopPolicyUpdateResult {
         val cloud = runCatching { cloudManifestResolver?.invoke() }.getOrNull()
-        val sources = buildList<Pair<String, String?>> {
-            if (cloud != null && isAllowedUrl(cloud.first)) {
-                add(cloud.first to cloud.second.takeIf { sha256Regex.matches(it) })
-            }
-            manifestUrls.forEach { add(it to null) }
-        }
+        currentCoroutineContext().ensureActive()
+        val sources = PolicyUpdates.sources(cloud, manifestUrls)
         var lastErr = "无法获取最新策略规则库"
         for ((url, expectedSha) in sources) {
             val raw = fetchBytes(url) ?: continue
@@ -141,6 +145,7 @@ class DesktopPolicyDataUpdater(
             }
             val currentVer = BundledPolicyData.data.version
             if (!isNewerVersion(manifest.version, currentVer)) {
+                if (activationPending && !activate("已应用当前版本")) return DesktopPolicyUpdateResult.Error(ACTIVATION_FAILED)
                 _state.value = snapshot(statusMessage = "已是最新版本")
                 return DesktopPolicyUpdateResult.UpToDate(currentVer)
             }
@@ -185,6 +190,9 @@ class DesktopPolicyDataUpdater(
                 lastErr = "服务目录内容异常"
                 continue
             }
+            currentCoroutineContext().ensureActive()
+            val now = clock()
+            var saveFailed = false
             val applied = BundledPolicyData.installOverride(
                 version = manifest.version,
                 domesticDomainsText = domText,
@@ -193,25 +201,21 @@ class DesktopPolicyDataUpdater(
                 minDomesticDomains = byName[FILE_DOMESTIC_DOMAINS]!!.minEntries.coerceAtLeast(1),
                 minDomesticIps = byName[FILE_DOMESTIC_IPS]!!.minEntries.coerceAtLeast(1),
                 minAdDomains = byName[FILE_AD_DOMAINS]!!.minEntries.coerceAtLeast(1),
+                beforePublish = {
+                    saveFailed = !PolicyUpdates.save(dir, downloaded) { generation ->
+                        val meta = DesktopInstalledPolicyMeta(manifest.version, now, hashes, generation, minServices)
+                        WispJson.json.encodeToString(DesktopInstalledPolicyMeta.serializer(), meta)
+                    }
+                    !saveFailed
+                },
             )
             if (applied == null) {
-                lastErr = "规则库内容无效"
+                lastErr = if (saveFailed) "规则数据写入本机失败" else "规则数据内容异常，已保留当前版本"
                 continue
             }
             if (svcText == null) BundledServiceCatalog.clearOverride()
             else BundledServiceCatalog.installOverride(svcText, minServices)
-
-            val saved = persistLocked(manifest.version, clock(), downloaded, hashes, minServices)
-            if (!saved) {
-                if (!loadVerifiedFromDiskLocked()) {
-                    BundledPolicyData.clearOverride()
-                    BundledServiceCatalog.clearOverride()
-                }
-                lastErr = "规则库保存失败"
-                continue
-            }
-            runCatching { onDataApplied() }
-            _state.value = snapshot(statusMessage = "已更新至 ${manifest.version}")
+            if (!activate("已更新至 ${manifest.version}")) return DesktopPolicyUpdateResult.Error(ACTIVATION_FAILED)
             return DesktopPolicyUpdateResult.Updated(manifest.version)
         }
         _state.value = snapshot(statusMessage = lastErr, isError = true)
@@ -223,11 +227,12 @@ class DesktopPolicyDataUpdater(
             if (!metaFile.isFile) return false
             WispJson.json.decodeFromString(DesktopInstalledPolicyMeta.serializer(), metaFile.readText(Charsets.UTF_8))
         }.getOrNull() ?: return false
-        if (meta.version.isBlank()) return false
+        if (!PolicyUpdates.newer(meta.version, BundledPolicyData.VERSION)) return false
+        val bundle = PolicyUpdates.directory(dir, meta.generation) ?: return false
         fun readFile(name: String): String? {
             val expected = meta.hashes[name]?.takeIf { sha256Regex.matches(it) } ?: return null
-            val f = File(dir, name)
-            if (!f.isFile) return null
+            val f = File(bundle, name)
+            if (!f.isFile || f.length() > MAX_DATASET_BYTES) return null
             val bytes = runCatching { f.readBytes() }.getOrNull() ?: return null
             if (!Hashing.sha256Hex(bytes).equals(expected, ignoreCase = true)) return null
             return bytes.toString(Charsets.UTF_8)
@@ -236,6 +241,7 @@ class DesktopPolicyDataUpdater(
         val ips = readFile(FILE_DOMESTIC_IPS) ?: return false
         val ads = readFile(FILE_AD_DOMAINS) ?: return false
         val svc = if (FILE_SERVICES in meta.hashes) readFile(FILE_SERVICES) ?: return false else null
+        if (svc != null && (BundledServiceCatalog.parseJson(svc)?.services?.size ?: 0) < meta.minServices.coerceAtLeast(1)) return false
         val ok = BundledPolicyData.installOverride(meta.version, dom, ips, ads, 1, 1, 1) != null
         if (ok) {
             if (svc == null) BundledServiceCatalog.clearOverride()
@@ -243,28 +249,6 @@ class DesktopPolicyDataUpdater(
         }
         return ok
     }
-
-    private fun persistLocked(
-        version: String,
-        updatedAtMs: Long,
-        files: Map<String, ByteArray>,
-        hashes: Map<String, String>,
-        minServices: Int,
-    ): Boolean = runCatching {
-        dir.mkdirs()
-        files.forEach { (name, bytes) ->
-            val target = File(dir, name)
-            val tmp = File(dir, "$name.tmp")
-            tmp.writeBytes(bytes)
-            if (target.exists()) target.delete()
-            if (!tmp.renameTo(target)) {
-                target.writeBytes(bytes)
-                tmp.delete()
-            }
-        }
-        val meta = DesktopInstalledPolicyMeta(version, updatedAtMs, hashes, minServices)
-        writeTextAtomic(metaFile, WispJson.json.encodeToString(DesktopInstalledPolicyMeta.serializer(), meta))
-    }.isSuccess
 
     private suspend fun fetchBytes(url: String): ByteArray? {
         currentCoroutineContext().ensureActive()
@@ -277,7 +261,9 @@ class DesktopPolicyDataUpdater(
                 .build()
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
-                resp.body?.let { DesktopHttp.readLimitedText(it, MAX_DATASET_BYTES.toLong()) }?.toByteArray(Charsets.UTF_8)
+                val body = resp.body ?: return@use null
+                if (body.contentLength() > MAX_DATASET_BYTES) return@use null
+                body.byteStream().readNBytes(MAX_DATASET_BYTES + 1).takeIf { it.size in 1..MAX_DATASET_BYTES }
             }
         }.getOrNull()
     }
@@ -300,30 +286,22 @@ class DesktopPolicyDataUpdater(
         const val FILE_DOMESTIC_IPS = "domestic_ips.txt"
         const val FILE_AD_DOMAINS = "ad_domains.txt"
         const val FILE_SERVICES = "services.json"
+        private const val ACTIVATION_FAILED = "规则数据已保存，当前连接未应用，请重新检查或重连"
         private const val MAX_DATASET_BYTES = 16 * 1024 * 1024
         private val sha256Regex = Regex("""^[0-9a-fA-F]{64}$""")
 
         fun isAllowedUrl(url: String): Boolean =
-            url.startsWith("https://") || url.startsWith("http://127.0.0.1") || url.startsWith("http://localhost")
+            PolicyUpdates.allowedUrl(url)
 
         fun parseManifest(raw: String): DesktopPolicyManifest? {
             val m = runCatching { WispJson.json.decodeFromString(DesktopPolicyManifest.serializer(), raw) }.getOrNull()
                 ?: return null
-            if (m.version.isBlank() || m.files.isEmpty()) return null
+            if (!PolicyUpdates.validVersion(m.version) || m.files.isEmpty() ||
+                m.files.distinctBy { it.name }.size != m.files.size) return null
             return if (m.files.all { it.name.isNotBlank() && isAllowedUrl(it.url) && sha256Regex.matches(it.sha256) }) m else null
         }
 
-        fun isNewerVersion(candidate: String, current: String): Boolean {
-            val a = candidate.trim().split('-', '.', '_').mapNotNull { it.toIntOrNull() }
-            val b = current.trim().split('-', '.', '_').mapNotNull { it.toIntOrNull() }
-            if (a.isEmpty() || b.isEmpty()) return candidate.trim() != current.trim()
-            val len = maxOf(a.size, b.size)
-            for (i in 0 until len) {
-                val av = a.getOrElse(i) { 0 }
-                val bv = b.getOrElse(i) { 0 }
-                if (av != bv) return av > bv
-            }
-            return false
-        }
+        fun isNewerVersion(candidate: String, current: String): Boolean =
+            PolicyUpdates.newer(candidate, current)
     }
 }

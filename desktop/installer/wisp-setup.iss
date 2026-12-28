@@ -2,7 +2,7 @@
 ; Automatically matches Windows OS language (Simplified Chinese / English) and supports seamless in-place upgrades.
 
 #ifndef AppVersion
-  #define AppVersion "2.6.0"
+  #define AppVersion "2.7.0"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\build\compose\binaries\main\app\Wisp"
@@ -40,7 +40,7 @@ Compression=lzma2/max
 SolidCompression=yes
 ShowLanguageDialog=auto
 UsePreviousLanguage=no
-CloseApplications=force
+CloseApplications=yes
 CloseApplicationsFilter=Wisp.exe,sing-box.exe
 RestartApplications=no
 
@@ -65,4 +65,40 @@ Name: "{autodesktop}\Wisp"; Filename: "{app}\Wisp.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\Wisp.exe"; Description: "{cm:LaunchAfterInstall}"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\Wisp.exe"; Flags: nowait skipifnotsilent
+Filename: "{app}\Wisp.exe"; Flags: nowait skipifnotsilent runasoriginaluser; Check: IsWispUpdate
+
+[Code]
+function OpenProcess(Access: LongWord; Inherit: Boolean; PID: LongWord): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+function WaitForSingleObject(Handle: THandle; Milliseconds: LongWord): LongWord;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function CloseHandle(Handle: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function UpdatePID: Integer;
+begin
+  Result := StrToIntDef(ExpandConstant('{param:WISPUPDATEPID|0}'), 0);
+end;
+
+function IsWispUpdate: Boolean;
+begin
+  Result := WizardSilent and (UpdatePID > 0);
+end;
+
+// Give the app time to restore system proxy settings and stop its engine. A
+// generic unattended installation must not launch the GUI in a service session.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Parent: THandle;
+begin
+  Result := '';
+  if not IsWispUpdate then Exit;
+  Parent := OpenProcess($00100000, False, UpdatePID); // SYNCHRONIZE
+  if Parent = 0 then Exit; // already exited
+  try
+    if WaitForSingleObject(Parent, 60000) <> 0 then
+      Result := 'Wisp is still shutting down. Please retry the update.';
+  finally
+    CloseHandle(Parent);
+  end;
+end;

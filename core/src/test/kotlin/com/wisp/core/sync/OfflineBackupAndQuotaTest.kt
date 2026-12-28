@@ -57,6 +57,13 @@ class OfflineBackupAndQuotaTest {
         }
     }
 
+    @Test fun offlineRestorePreservesScenePriorityOverIdentifierOrder() {
+        fun scene(id: String) = SyncRecord(id, 1L, value = SyncSceneRecord(id, id, trigger = "WIFI"))
+        val snapshot = WispOfflineSnapshot(syncPayload = SyncPayload(scenes = listOf(scene("z"), scene("a"))))
+        val merged = snapshot.mergePolicyInto(SyncPayload(scenes = listOf(scene("local"))))
+        assertEquals(listOf("local", "z", "a"), merged.scenes.map { it.id })
+    }
+
     @Test fun restorePreservesFirstMatchRuleOrderAfterMergingById() {
         fun rule(id: String) = SyncRecord(id, 1L, value = PersonalRule(id, RuleTypes.DOMAIN_SUFFIX, "$id.org", Targets.DIRECT))
         val snapshot = WispOfflineSnapshot(syncPayload = SyncPayload(globalRules = listOf(rule("z"), rule("a"))))

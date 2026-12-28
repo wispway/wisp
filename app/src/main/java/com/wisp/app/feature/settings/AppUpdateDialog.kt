@@ -27,6 +27,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import com.wisp.app.service.update.AppInstallEvent
+import com.wisp.app.service.update.AppInstallBus
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableFloatStateOf
@@ -86,15 +88,14 @@ fun AppUpdateDialog(
     var readyFile by remember(release.tag) { mutableStateOf<File?>(null) }
     var canInstall by remember { mutableStateOf(graph.updater.canRequestInstall()) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { canInstall = graph.updater.canRequestInstall() }
-    val installEvent by com.wisp.app.service.update.AppInstallBus.event.collectAsStateWithLifecycle()
+    val installEvent by AppInstallBus.event.collectAsStateWithLifecycle()
     var errorMsg by remember(release.tag) { mutableStateOf<String?>(null) }
     var downloadViaProxy by remember(release.tag) { mutableStateOf<String?>(null) }
-    LaunchedEffect(release.tag) {
-        com.wisp.app.service.update.AppInstallBus.clear()
-    }
+    val installing = installEvent is AppInstallEvent.Installing
+    val pending = installEvent as? AppInstallEvent.PendingUserAction
     LaunchedEffect(installEvent) {
-        if (installEvent is com.wisp.app.service.update.AppInstallEvent.Failed) {
-            errorMsg = (installEvent as com.wisp.app.service.update.AppInstallEvent.Failed).message
+        if (installEvent is AppInstallEvent.Failed) {
+            errorMsg = (installEvent as AppInstallEvent.Failed).message
         }
     }
 
@@ -277,9 +278,9 @@ fun AppUpdateDialog(
             } else if (readyFile != null) {
                 Spacer(Modifier.height(12.dp))
                 val readyLabel = when (installEvent) {
-                    is com.wisp.app.service.update.AppInstallEvent.Installing -> "正在提交系统安装，请稍候…"
-                    is com.wisp.app.service.update.AppInstallEvent.PendingUserAction -> "请在系统弹窗中确认安装"
-                    is com.wisp.app.service.update.AppInstallEvent.Success -> "更新安装完成"
+                    is AppInstallEvent.Installing -> "正在提交系统安装，请稍候…"
+                    is AppInstallEvent.PendingUserAction -> "请在系统弹窗中确认安装"
+                    is AppInstallEvent.Success -> "更新安装完成"
                     else -> "已校验签名与完整性，可覆盖安装"
                 }
                 Row(
@@ -369,6 +370,8 @@ fun AppUpdateDialog(
                         }
                     }
                     val primaryLabel = when {
+                        installing -> "正在安装…"
+                        pending != null -> "确认安装"
                         readyFile != null && canInstall -> "立即安装"
                         readyFile != null -> "允许安装"
                         errorMsg != null -> "重试更新"
@@ -381,15 +384,25 @@ fun AppUpdateDialog(
                             .height(44.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(c.accent)
-                            .clickable {
+                            .clickable(enabled = !installing) {
                                 val file = readyFile
-                                if (file != null) {
+                                errorMsg = null
+                                if (pending != null) {
+                                    runCatching { context.startActivity(pending.confirmation) }.onFailure {
+                                        AppInstallBus.failConfirmation(pending)?.let { id ->
+                                            runCatching { context.packageManager.packageInstaller.abandonSession(id) }
+                                        }
+                                    }
+                                } else if (file != null) {
                                     if (!graph.updater.canRequestInstall()) {
                                         if (!graph.updater.openInstallPermissionSettings()) {
                                             Toast.makeText(context, "请在系统设置中允许 Wisp 安装应用", Toast.LENGTH_SHORT).show()
                                         }
-                                    } else if (!graph.updater.launchInstall(file)) {
-                                        Toast.makeText(context, "无法拉起系统安装器", Toast.LENGTH_SHORT).show()
+                                    } else scope.launch {
+                                        if (!graph.updater.launchInstall(file)) {
+                                            readyFile = null
+                                            errorMsg = "无法拉起系统安装器，请重新下载"
+                                        }
                                     }
                                 } else {
                                     startDownload()

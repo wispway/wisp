@@ -50,8 +50,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Cloud service endpoint configuration.
- * Keep [officialBaseUrl] null until official cloud hosting goes live; setting it or configuring a
- * custom self-hosted URL in Account settings activates the full REST auth + sync pipeline immediately.
+ * Account settings can override the built-in endpoint with a self-hosted server.
  */
 data class WispCloudConfig(
     val officialBaseUrl: String? = DEFAULT_OFFICIAL_BASE_URL,
@@ -70,7 +69,7 @@ data class CloudAnnouncement(
     val active: Boolean = true,
     val updatedAt: String = "",
 ) {
-    val dismissKey: String get() = "$id|$updatedAt"
+    fun dismissKey(endpoint: String): String = com.wisp.core.util.Hashing.sha256Hex("$endpoint\u0000$id\u0000$updatedAt".toByteArray())
 }
 
 @Serializable
@@ -262,7 +261,7 @@ class WispCloudService(
 
     fun effectiveBaseUrl(): String? = effectiveBaseUrl(accountStore.current())
 
-    private fun effectiveBaseUrl(state: WispAccountState): String? =
+    internal fun effectiveBaseUrl(state: WispAccountState): String? =
         WispAccountStore.normalizeBaseUrl(state.customServerUrl)
             ?: WispAccountStore.normalizeBaseUrl(config.officialBaseUrl)
 
@@ -279,8 +278,8 @@ class WispCloudService(
         }
     }
 
-    suspend fun fetchAnnouncements(): List<CloudAnnouncement> = withContext(Dispatchers.IO) {
-        val baseUrl = effectiveBaseUrl(accountStore.current()) ?: return@withContext emptyList()
+    suspend fun fetchAnnouncements(endpoint: String? = effectiveBaseUrl()): List<CloudAnnouncement> = withContext(Dispatchers.IO) {
+        val baseUrl = endpoint?.takeIf { it == effectiveBaseUrl() } ?: return@withContext emptyList()
         when (val res = executeRequest("GET", "$baseUrl/v1/announcements", bodyJson = null, token = null)) {
             is HttpOutcome.Success -> runCatching {
                 WispJson.json.decodeFromString(AnnouncementsResponseBody.serializer(), res.body)
@@ -792,7 +791,7 @@ class WispCloudService(
         fail("云端配置存在并发冲突，请稍后重试")
     }
 
-    private fun hasUnknownSceneTrigger(payload: SyncPayload): Boolean =
+    internal fun hasUnknownSceneTrigger(payload: SyncPayload): Boolean =
         payload.scenes.any { rec -> !rec.deleted && SceneTrigger.entries.none { it.name == rec.value?.trigger } }
 
     /**

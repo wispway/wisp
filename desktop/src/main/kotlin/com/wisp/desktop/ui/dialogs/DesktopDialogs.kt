@@ -1059,7 +1059,10 @@ fun SettingsDialog(
     var detectedNet by remember { mutableStateOf(DesktopNetworkInfo()) }
     var newWifiSsid by remember { mutableStateOf("") }
     var newWifiMode by remember { mutableStateOf(ProxyMode.DIRECT) }
-    var newProcessName by remember { mutableStateOf("") }
+    // Selecting an empty allowlist opens the editor; it is not a runnable setting.
+    var draftAllow by remember(settings.processProxyMode, settings.allowProcesses) { mutableStateOf(false) }
+    val processMode = if (draftAllow) PerAppMode.ALLOW else settings.processProxyMode
+    var newProcessName by remember(processMode) { mutableStateOf("") }
     val policyDataState by graph.policyDataUpdater.state.collectAsState()
     LaunchedEffect(section) {
         if (section == SettingsSection.NETWORK) {
@@ -1756,19 +1759,20 @@ fun SettingsDialog(
                                                 PerAppMode.ALLOW to "仅代理指定",
                                                 PerAppMode.DISALLOW to "绕过指定",
                                             ),
-                                            selected = settings.processProxyMode,
+                                            selected = processMode,
                                             onSelect = { nextMode ->
-                                                if (nextMode == PerAppMode.ALLOW && settings.allowProcesses.isEmpty()) {
+                                                if (nextMode == PerAppMode.ALLOW && settings.processScope(nextMode).isEmpty()) {
                                                     toast.info("请先添加至少一个要代理的进程名")
-                                                    scope.launch { graph.settingsStore.update { it.copy(processProxyMode = nextMode) } }
+                                                    draftAllow = true
                                                 } else {
-                                                    applySettings { it.copy(processProxyMode = nextMode) }
+                                                    draftAllow = false
+                                                    if (settings.processProxyMode != nextMode) applySettings { it.copy(processProxyMode = nextMode) }
                                                 }
                                             },
                                         )
                                     }
-                                    if (settings.processProxyMode != PerAppMode.ALL) {
-                                        val isAllow = settings.processProxyMode == PerAppMode.ALLOW
+                                    if (processMode != PerAppMode.ALL) {
+                                        val isAllow = processMode == PerAppMode.ALLOW
                                         val currentList = if (isAllow) settings.allowProcesses else settings.disallowProcesses
                                         SettingsInsetDivider()
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1784,9 +1788,13 @@ fun SettingsDialog(
                                                     toast.warning("进程名格式无效")
                                                     return@DesktopButton
                                                 }
+                                                if (clean in currentList) {
+                                                    toast.info("该进程已在列表中")
+                                                    return@DesktopButton
+                                                }
                                                 newProcessName = ""
                                                 applySettings { cur ->
-                                                    if (isAllow) cur.copy(allowProcesses = (cur.allowProcesses + clean).distinct())
+                                                    if (isAllow) cur.copy(processProxyMode = PerAppMode.ALLOW, allowProcesses = (cur.allowProcesses + clean).distinct())
                                                     else cur.copy(disallowProcesses = (cur.disallowProcesses + clean).distinct())
                                                 }
                                             }
@@ -1800,7 +1808,7 @@ fun SettingsDialog(
                                         } else {
                                             currentList.forEach { proc ->
                                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                                    Text(proc, style = WispDesktopType.monoStrong, color = c.ink)
+                                                    Text(proc, style = WispDesktopType.monoStrong, color = c.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                     TextActionLink("移除", color = c.red) {
                                                         applySettings { cur ->
                                                             if (isAllow) {
@@ -1835,6 +1843,7 @@ fun SettingsDialog(
                                                 TextActionLink("恢复随包", color = c.mid) {
                                                     scope.launch {
                                                         if (graph.policyDataUpdater.resetToBundled()) toast.info("已恢复随包规则库")
+                                                        else toast.warning("恢复或应用规则库失败")
                                                     }
                                                 }
                                             }
@@ -2061,8 +2070,11 @@ fun SettingsDialog(
                                                         dialog.dispose()
                                                     }
                                                 } ?: return@launch
-                                                val target = if (chosen.name.endsWith(".zip", ignoreCase = true)) chosen
-                                                else File(chosen.parentFile, "${chosen.name}.zip")
+                                                val target = backupDestination(chosen, ".zip") { file ->
+                                                    javax.swing.JOptionPane.showConfirmDialog(
+                                                        null, "覆盖 ${file.name}？", "导出脱敏诊断包", javax.swing.JOptionPane.YES_NO_OPTION,
+                                                    ) == javax.swing.JOptionPane.YES_OPTION
+                                                } ?: return@launch
                                                 graph.exportSanitizedDiagnostics(target)
                                                     .onSuccess { toast.success("已导出脱敏诊断包") }
                                                     .onFailure { toast.error(it.message ?: "导出诊断包失败") }
@@ -2128,9 +2140,9 @@ private fun SettingsInsetDivider() {
 }
 
 // The native dialog only confirms overwrites for the exact path the user selected.
-internal fun backupDestination(chosen: File, confirm: (File) -> Boolean): File? {
-    if (chosen.name.endsWith(".wisp", ignoreCase = true)) return chosen
-    val target = File(chosen.parentFile, "${chosen.name}.wisp")
+internal fun backupDestination(chosen: File, extension: String = ".wisp", confirm: (File) -> Boolean): File? {
+    if (chosen.name.endsWith(extension, ignoreCase = true)) return chosen
+    val target = File(chosen.parentFile, "${chosen.name}$extension")
     return target.takeIf { !it.exists() || confirm(it) }
 }
 

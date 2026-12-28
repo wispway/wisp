@@ -93,7 +93,7 @@ data class DesktopAnnouncement(
     val active: Boolean = true,
     val updatedAt: String = "",
 ) {
-    val dismissKey: String get() = "$id|$updatedAt"
+    fun dismissKey(endpoint: String): String = com.wisp.core.util.Hashing.sha256Hex("$endpoint\u0000$id\u0000$updatedAt".toByteArray())
 }
 
 @Serializable
@@ -263,8 +263,8 @@ class DesktopCloudService(
         }
     }
 
-    suspend fun fetchAnnouncements(): List<DesktopAnnouncement> = withContext(Dispatchers.IO) {
-        val baseUrl = effectiveBaseUrl(accountStore.current()) ?: return@withContext emptyList()
+    suspend fun fetchAnnouncements(endpoint: String? = effectiveBaseUrl()): List<DesktopAnnouncement> = withContext(Dispatchers.IO) {
+        val baseUrl = endpoint?.takeIf { it == effectiveBaseUrl() } ?: return@withContext emptyList()
         when (val res = executeRequest("GET", "$baseUrl/v1/announcements", null, token = null)) {
             is HttpOutcome.Success -> runCatching {
                 WispJson.json.decodeFromString(AnnouncementsResp.serializer(), res.body)

@@ -500,33 +500,19 @@ object Compiler {
             put("protocol", "dns")
             put("action", "hijack-dns")
         }
-        if (settings.useProcessNameForApps) {
-            when (settings.perAppMode) {
-                PerAppMode.ALLOW -> {
-                    val procs = settings.allowPackages.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
-                    if (settings.enableTun) {
-                        require(procs.isNotEmpty()) { "E-APP-001: 没有可用的所选进程" }
-                    }
-                    if (procs.isNotEmpty()) {
-                        routeRules += buildJsonObject {
-                            putJsonArray("process_name") { procs.forEach { add(JsonPrimitive(it)) } }
-                            put("invert", true)
-                            put("action", "route")
-                            put("outbound", tagFor(Targets.DIRECT))
-                        }
-                    }
+        if (settings.useProcessNameForApps && settings.perAppMode != PerAppMode.ALL) {
+            val allow = settings.perAppMode == PerAppMode.ALLOW
+            val processes = (if (allow) settings.allowPackages else settings.disallowPackages)
+                .map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
+            // Legacy mixed-only callers can leave inactive TUN options unset.
+            require(!allow || !settings.enableTun || processes.isNotEmpty()) { "E-APP-001: 没有可用的所选进程" }
+            if (processes.isNotEmpty()) {
+                routeRules += buildJsonObject {
+                    putJsonArray("process_name") { processes.forEach { add(JsonPrimitive(it)) } }
+                    if (allow) put("invert", true)
+                    put("action", "route")
+                    put("outbound", tagFor(Targets.DIRECT))
                 }
-                PerAppMode.DISALLOW -> {
-                    val procs = settings.disallowPackages.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
-                    if (procs.isNotEmpty()) {
-                        routeRules += buildJsonObject {
-                            putJsonArray("process_name") { procs.forEach { add(JsonPrimitive(it)) } }
-                            put("action", "route")
-                            put("outbound", tagFor(Targets.DIRECT))
-                        }
-                    }
-                }
-                PerAppMode.ALL -> Unit
             }
         }
         routeRules += businessRules

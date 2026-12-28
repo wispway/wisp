@@ -55,6 +55,11 @@ data class DesktopSettings(
     val disallowProcesses: List<String> = emptyList(),
     val dismissedAnnouncementKeys: Set<String> = emptySet(),
 ) {
+    internal fun processScope(mode: PerAppMode): List<String> {
+        val names = if (mode == PerAppMode.ALLOW) allowProcesses else disallowProcesses
+        return names.mapNotNull(::windowsProcessName).distinct()
+    }
+
     companion object {
         const val ACCENT_BLUE = "blue"
         const val ACCENT_CYAN = "cyan"

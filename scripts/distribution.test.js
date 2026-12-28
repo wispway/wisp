@@ -188,3 +188,11 @@ test('official website maintains zero middle-dot separators and typographic prot
   assert.doesNotMatch(html, /·/);
   assert.match(css, /\.proto-tag\s*\{[\s\S]*border-radius:\s*0/);
 });
+
+test('only updater-initiated silent upgrades relaunch after the parent exits', () => {
+  const setup = read('desktop/installer/wisp-setup.iss');
+  assert.match(setup, /skipifnotsilent runasoriginaluser; Check: IsWispUpdate/);
+  assert.match(setup, /WizardSilent and \(UpdatePID > 0\)/);
+  assert.match(setup, /WaitForSingleObject\(Parent, 60000\)/);
+  assert.doesNotMatch(setup, /CloseApplications=force/);
+});

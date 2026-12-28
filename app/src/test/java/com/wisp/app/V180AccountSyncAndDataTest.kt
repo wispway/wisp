@@ -176,6 +176,28 @@ class V180AccountSyncAndDataTest {
         }
     }
 
+    @Test fun publicAnnouncementsRespectServerSwitchAndActiveFlag() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-news").toFile()
+        val calls = CopyOnWriteArrayList<String>()
+        val server = LoopbackHttpServer { _, path, headers, _ ->
+            calls += "$path:${headers["authorization"]}"
+            200 to """{"announcements":[{"id":"ok","title":"News"},{"id":"old","title":"Old","active":false}]}"""
+        }
+        try {
+            val account = WispAccountStore(dir).apply { initialize() }
+            val service = WispCloudService(account, PolicyStore(dir), NetworkSceneStore(dir))
+            assertEquals("https://wisp.papicure.de", service.effectiveBaseUrl())
+            assertTrue(account.setCustomServerUrl(server.baseUrl))
+            assertEquals("ok", service.fetchAnnouncements().single().id)
+            assertTrue(account.setCustomServerUrl(null))
+            assertTrue(service.fetchAnnouncements(server.baseUrl).isEmpty())
+            assertEquals(listOf("/v1/announcements:null"), calls.toList())
+        } finally {
+            server.close()
+            dir.deleteRecursively()
+        }
+    }
+
     @Test
     fun cloudService_unconfiguredReturnsUnavailableCalmly() = runBlocking {
         val dir = Files.createTempDirectory("wisp-v180-unconf").toFile()

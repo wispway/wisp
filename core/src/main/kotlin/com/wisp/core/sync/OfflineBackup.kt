@@ -28,6 +28,7 @@ data class WispOfflineSnapshot(
             return (current + saved).distinctBy { it.id }.map { byId.getValue(it.id) }
         }
         return merged.copy(
+            scenes = ordered(local.scenes, syncPayload.scenes, merged.scenes),
             globalRules = ordered(local.globalRules, syncPayload.globalRules, merged.globalRules),
             customGroups = ordered(local.customGroups, syncPayload.customGroups, merged.customGroups),
             proxyChains = ordered(local.proxyChains, syncPayload.proxyChains, merged.proxyChains),
@@ -102,6 +103,9 @@ object WispOfflineBackupCrypto {
             WispJson.json.decodeFromString(WispOfflineSnapshot.serializer(), plaintext)
         }.getOrElse { error("备份内容损坏") }
         if (!snapshot.isSupported()) error("备份版本高于当前客户端")
+        require(snapshot.vault.profiles.all { it.deleted || !it.sourceUrl.isNullOrBlank() || !it.rawContent.isNullOrBlank() }) {
+            "备份中缺少配置内容"
+        }
         snapshot
     }
 }

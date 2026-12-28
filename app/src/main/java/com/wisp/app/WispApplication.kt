@@ -40,6 +40,11 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.NonCancellable
 
 class AppGraph(val app: Application) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -149,14 +154,17 @@ class AppGraph(val app: Application) {
                 repository.exportVaultPayload(),
             )
         },
-        vaultImportHandler = ::importVaultEntries,
+        vaultImportHandler = { importVaultEntries(it) },
         onLocalPolicySynced = {
             controller.reapplySettings()
         },
     )
 
-    suspend fun importVaultEntries(entries: List<com.wisp.core.sync.VaultProfileEntry>): Int {
+    private val backupMutex = Mutex()
+
+    private suspend fun importVaultEntries(entries: List<com.wisp.core.sync.VaultProfileEntry>, reportFailures: Boolean = false): Int {
         var imported = 0
+        var failed = 0
         for (entry in entries) {
             if (entry.deleted) continue
             val existing = repository.index.value.profiles
@@ -187,48 +195,66 @@ class AppGraph(val app: Application) {
             } else if (!entry.rawContent.isNullOrBlank()) {
                 controller.importProfile(text = entry.rawContent!!, name = entry.name, sourceUrl = null, vaultEntry = entry).ok
             } else false
-            if (ok) imported++
+            if (ok) imported++ else failed++
         }
+        check(!reportFailures || failed == 0) { "规则已恢复，已导入 $imported 个配置，另有 $failed 个配置导入失败" }
         return imported
     }
 
-    suspend fun exportOfflineWispBackup(passphrase: String): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
-            val now = System.currentTimeMillis()
-            val deviceId = accountStore.current().deviceId.ifBlank { "android-local" }
-            val syncPayload = com.wisp.app.service.cloud.WispCloudService.buildLocalPayload(
-                policyState = policyStore.current(),
-                sceneState = networkSceneStore.current(),
-                previous = null,
-                deviceId = deviceId,
-                nowMs = now,
-            )
-            val vault = repository.exportVaultPayload()
-            val snapshot = com.wisp.core.sync.WispOfflineSnapshot(
-                exportedAtMs = now,
-                platform = "android",
-                syncPayload = syncPayload,
-                vault = vault,
-            )
-            com.wisp.core.sync.WispOfflineBackupCrypto.seal(snapshot, passphrase)
+    private suspend fun <T> backupOperation(block: suspend () -> T): Result<T> = withContext(Dispatchers.IO) {
+        ready.await()
+        backupMutex.withLock {
+            try {
+                Result.success(block())
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
         }
     }
 
-    suspend fun importOfflineWispBackup(rawText: String, passphrase: String): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
-            val snapshot = com.wisp.core.sync.WispOfflineBackupCrypto.open(rawText, passphrase).getOrThrow()
-            val now = System.currentTimeMillis()
-            val deviceId = accountStore.current().deviceId.ifBlank { "android-local" }
-            val expectedPolicy = policyStore.current()
-            val expectedScenes = networkSceneStore.current()
-            val localPayload = com.wisp.app.service.cloud.WispCloudService.buildLocalPayload(
-                policyState = expectedPolicy,
-                sceneState = expectedScenes,
-                previous = null,
-                deviceId = deviceId,
-                nowMs = now,
-            )
-            val merged = snapshot.mergePolicyInto(localPayload)
+    suspend fun exportOfflineWispBackup(passphrase: String): Result<String> = backupOperation {
+        val now = System.currentTimeMillis()
+        val deviceId = accountStore.current().deviceId.ifBlank { "android-local" }
+        val syncPayload = com.wisp.app.service.cloud.WispCloudService.buildLocalPayload(
+            policyState = policyStore.current(),
+            sceneState = networkSceneStore.current(),
+            previous = null,
+            deviceId = deviceId,
+            nowMs = now,
+        )
+        val vault = repository.exportVaultPayload()
+        val snapshot = com.wisp.core.sync.WispOfflineSnapshot(
+            exportedAtMs = now,
+            platform = "android",
+            syncPayload = syncPayload,
+            vault = vault,
+        )
+        com.wisp.core.sync.WispOfflineBackupCrypto.seal(snapshot, passphrase)
+    }
+
+    suspend fun importOfflineWispBackup(rawText: String, passphrase: String): Result<Int> = backupOperation {
+        val snapshot = com.wisp.core.sync.WispOfflineBackupCrypto.open(rawText, passphrase).getOrThrow()
+        require(!cloudService.hasUnknownSceneTrigger(snapshot.syncPayload)) { "备份包含不支持的网络场景" }
+        val now = System.currentTimeMillis()
+        val deviceId = accountStore.current().deviceId.ifBlank { "android-local" }
+        val expectedPolicy = policyStore.current()
+        val expectedScenes = networkSceneStore.current()
+        val localPayload = com.wisp.app.service.cloud.WispCloudService.buildLocalPayload(
+            policyState = expectedPolicy,
+            sceneState = expectedScenes,
+            previous = null,
+            deviceId = deviceId,
+            nowMs = now,
+        )
+        val merged = snapshot.mergePolicyInto(localPayload)
+        val localVault = repository.exportVaultPayload()
+        val mergedVault = com.wisp.core.sync.VaultMergeEngine.merge(localVault, snapshot.vault)
+        currentCoroutineContext().ensureActive()
+        // All reads and validation precede the first write. Like desktop, finish an
+        // admitted restore even if navigation cancels the originating screen.
+        withContext(NonCancellable) {
             check(
                 com.wisp.app.service.cloud.WispCloudService.applyMergedPayload(
                     merged = merged,
@@ -238,15 +264,14 @@ class AppGraph(val app: Application) {
                     curSceneState = expectedScenes,
                 ),
             ) { "本地规则写入失败" }
-            val localVault = repository.exportVaultPayload()
-            val mergedVault = com.wisp.core.sync.VaultMergeEngine.merge(localVault, snapshot.vault)
             try {
-                importVaultEntries(mergedVault.profiles)
+                importVaultEntries(mergedVault.profiles, reportFailures = true)
             } finally {
-                runCatching { controller.reapplySettings() }
+                controller.reapplySettings()
             }
         }
     }
+
     val updateCoordinator = com.wisp.app.service.update.AppUpdateCoordinator(
         scope = scope,
         client = updater,

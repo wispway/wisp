@@ -351,6 +351,10 @@ class SettingsStore(context: Context) : SettingsPort {
         it[Keys.accentTheme] = theme
     }
 
+    suspend fun toggleCompactNodeList() = appContext.wispDataStore.edit {
+        it[Keys.compactNodeList] = !(it[Keys.compactNodeList] ?: false)
+    }
+
     suspend fun setCompactNodeList(compact: Boolean) = appContext.wispDataStore.edit {
         it[Keys.compactNodeList] = compact
     }

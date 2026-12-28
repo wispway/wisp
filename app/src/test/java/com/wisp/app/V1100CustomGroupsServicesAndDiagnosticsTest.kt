@@ -508,7 +508,7 @@ class V1100CustomGroupsServicesAndDiagnosticsTest {
             BundledServiceCatalog.clearOverride()
             updater.initialize()
             assertEquals(5, BundledServiceCatalog.data.services.size)
-            dir.resolve("policy_data/services.json").writeText("{}")
+            dir.resolve("policy_data").walkTopDown().single { it.name == "services.json" }.writeText("{}")
             updater.initialize()
             assertFalse(BundledPolicyData.isOverridden)
             assertEquals(18, BundledServiceCatalog.data.services.size)

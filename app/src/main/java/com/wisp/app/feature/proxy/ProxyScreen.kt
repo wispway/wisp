@@ -165,7 +165,7 @@ fun ProxyScreen(
     val view: DefaultProxyView = remember(config, state.groups, settings.savedSelections) {
         DefaultProxyResolver.view(config, state.groups, settings.savedSelections[config.id].orEmpty())
     }
-    val speed = remember(connectivity, config.nodes) { connectivity.statesByNodeId(config.id, config.nodes) }
+    val speed = remember(connectivity, config.id, config.nodes) { connectivity.statesByNodeId(config.id, config.nodes) }
     val ranking = remember(config.id) { com.wisp.app.data.ProbeRanking() }.results(connectivity)
     val prefMap = nodePrefs.profiles[config.id].orEmpty()
     val qualityById = remember(qualityState, config.id) { graph.nodeQualityStore.summariesFor(config.id) }
@@ -249,8 +249,8 @@ fun ProxyScreen(
         })
     }
 
-    val measuredCount = remember(speed) { speed.values.count { it is SpeedState.Success || it is SpeedState.Failed } }
-    val totalCount = config.nodes.size.coerceAtLeast(1)
+    val measuredCount = remember(connectivity) { connectivity.measuredInRun }
+    val totalCount = connectivity.runKeys.size
 
     WispLazyPage(
         title = "代理",
@@ -292,7 +292,7 @@ fun ProxyScreen(
                     contentDescription = if (compactList) "切换为双列卡片" else "切换为紧凑列表",
                     active = compactList,
                     tint = c.mid,
-                    onClick = { scope.launch { graph.settingsStore.setCompactNodeList(!compactList) } },
+                    onClick = { graph.scope.launch { graph.settingsStore.toggleCompactNodeList() } },
                 )
             }
         },
@@ -310,7 +310,7 @@ fun ProxyScreen(
 
         if (connectivity.running) {
             item(key = "proxy-speedtest-progress") {
-                val frac = (measuredCount.toFloat() / totalCount.toFloat()).coerceIn(0.06f, 1f)
+                val frac = (measuredCount.toFloat() / totalCount.coerceAtLeast(1)).coerceIn(0.06f, 1f)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -323,7 +323,7 @@ fun ProxyScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = if (connectivity.preparing) "准备测速中…" else "正在测速  $measuredCount / ${config.nodes.size}",
+                            text = if (connectivity.preparing || totalCount == 0) "准备测速中…" else "正在测速  $measuredCount / $totalCount",
                             style = WispType.caption.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
                             color = c.accent,
                         )
@@ -817,16 +817,14 @@ private fun GroupsSection(
     val c = LocalWispColors.current
     val anims = LocalWispAnimationsEnabled.current
     val connectivity by graph.connectivityTester.ui.collectAsStateWithLifecycle()
-    val speed = remember(connectivity, config.nodes) { connectivity.statesByNodeId(config.id, config.nodes) }
+    val speed = remember(connectivity, config.id, config.nodes) { connectivity.statesByNodeId(config.id, config.nodes) }
     val strategies by graph.groupStrategyStore.flow.collectAsStateWithLifecycle(initialValue = emptyMap())
     val groupSelectionUi by remember {
         graph.controller.groupSelectionCoordinator?.uiStates ?: kotlinx.coroutines.flow.flowOf(emptyMap())
     }.collectAsStateWithLifecycle(initialValue = emptyMap())
-    val index by graph.repository.index.collectAsStateWithLifecycle()
     val settings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = AppSettings())
-    val currentId = index.currentId
-    val saved = currentId?.let { settings.savedSelections[it] }.orEmpty()
-    val connected = state.phase == ConnPhase.CONNECTED
+    val saved = settings.savedSelections[config.id].orEmpty()
+    val connected = state.phase == ConnPhase.CONNECTED && state.runningProfileId == config.id
     val groups = remember(config.groups, config.defaultProxy) { displayGroups(config) }
     val policyState by graph.policyStore.state.collectAsStateWithLifecycle()
 
@@ -836,7 +834,7 @@ private fun GroupsSection(
     val hasChains = policyState.proxyChains.isNotEmpty()
     val hasNative = groups.isNotEmpty()
     val showCategoryStrip = listOf(hasCustom, hasChains, hasNative).count { it } >= 2
-    val effectiveCat = if (showCategoryStrip) category else 0
+    val effectiveCat = groupCategory(category, hasCustom, hasChains, hasNative)
 
     if (showCategoryStrip) {
         LazyRow(
@@ -925,7 +923,7 @@ private fun GroupsSection(
                 )
             } else if (compactList) {
                 val group = rowGroups.first()
-                val kernelGroup = state.groups.firstOrNull { it.tag == group.id }
+                val kernelGroup = state.groups.firstOrNull { connected && it.tag == group.id }
                 val actual = if (connected) resolveFromGroup(config, state.groups, group.id) else null
                 val effectiveSelected = kernelGroup?.selected?.takeIf { it.isNotBlank() }
                     ?: saved[group.id]
@@ -949,7 +947,7 @@ private fun GroupsSection(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     rowGroups.forEach { group ->
-                        val kernelGroup = state.groups.firstOrNull { it.tag == group.id }
+                        val kernelGroup = state.groups.firstOrNull { connected && it.tag == group.id }
                         val actual = if (connected) resolveFromGroup(config, state.groups, group.id) else null
                         val effectiveSelected = kernelGroup?.selected?.takeIf { it.isNotBlank() }
                             ?: saved[group.id]
@@ -976,6 +974,11 @@ private fun GroupsSection(
             }
         }
     }
+}
+
+internal fun groupCategory(selected: Int, custom: Boolean, chains: Boolean, native: Boolean): Int {
+    val available = listOf(custom, chains, native)
+    return if (available.count { it } >= 2 && available.getOrNull(selected - 1) == true) selected else 0
 }
 
 internal fun displayGroups(config: WispConfig): List<Group> {
@@ -1212,7 +1215,7 @@ private fun ExpandedPolicyGroupCard(
     onCollapse: () -> Unit,
 ) {
     val c = LocalWispColors.current
-    val kernelGroup = state.groups.firstOrNull { it.tag == group.id }
+    val kernelGroup = state.groups.firstOrNull { connected && it.tag == group.id }
     val actual = if (connected) resolveFromGroup(config, state.groups, group.id) else null
     val savedMember = saved[group.id]
     val kernelSelected = kernelGroup?.selected

@@ -249,9 +249,13 @@ fun PolicyTransferScreen(
     val saveWispLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val sealed = pendingSaveWisp
         pendingSaveWisp = null
+        if (uri != null && sealed == null) errorMsg = "备份已过期，请重新导出"
         if (uri != null && sealed != null) {
+            wispBusy = true
             scope.launch {
-                if (writeTextToUri(context, uri, sealed)) {
+                val saved = withContext(kotlinx.coroutines.NonCancellable) { writeTextToUri(context, uri, sealed) }
+                wispBusy = false
+                if (saved) {
                     wispMode = null
                     wispPassphrase = ""
                     statusNotice = "已导出离线加密备份（.wisp）" to "可与 Windows 桌面端直接互通恢复"
@@ -264,8 +268,10 @@ fun PolicyTransferScreen(
 
     val openWispLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
+            wispBusy = true
             scope.launch {
                 val raw = readTextFromUri(context, uri, com.wisp.core.sync.WispOfflineBackupEnvelope.MAX_BACKUP_BYTES)
+                wispBusy = false
                 if (raw == null) {
                     errorMsg = "无法读取所选 .wisp 备份文件，或文件超过 4 MB 上限"
                 } else {
@@ -319,6 +325,8 @@ fun PolicyTransferScreen(
                 subtitle = "与 Windows 桌面端完全互通，使用 AES-256-GCM 加密",
                 leading = { RowIconBadge(WispIcons.Lock, tint = c.accent, containerColor = c.focus) },
                 onClick = {
+                    if (wispBusy) return@WispRow
+                    statusNotice = null
                     errorMsg = null
                     pendingImportWispRaw = null
                     wispPassphrase = ""
@@ -330,6 +338,8 @@ fun PolicyTransferScreen(
                 title = "从 .wisp 文件恢复",
                 leading = { RowIconBadge(WispIcons.FolderOutline, tint = c.mid, containerColor = c.neutralBg) },
                 onClick = {
+                    if (wispBusy) return@WispRow
+                    statusNotice = null
                     errorMsg = null
                     runCatching { openWispLauncher.launch(arrayOf("*/*")) }.onFailure {
                         errorMsg = "无法打开系统文件选择器"
@@ -353,6 +363,8 @@ fun PolicyTransferScreen(
                             text = if (wispBusy) "处理中…" else if (wispMode == "export") "加密并保存" else "解密并恢复",
                             enabled = !wispBusy && (if (wispMode == "export") wispPassphrase.length >= 6 else wispPassphrase.isNotEmpty()),
                             onClick = {
+                                if (wispBusy) return@PrimaryButton
+                                statusNotice = null
                                 errorMsg = null
                                 wispBusy = true
                                 scope.launch {
@@ -360,6 +372,7 @@ fun PolicyTransferScreen(
                                         val res = graph.exportOfflineWispBackup(wispPassphrase)
                                         wispBusy = false
                                         res.onSuccess { sealed ->
+                                            wispPassphrase = ""
                                             pendingSaveWisp = sealed
                                             val stamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
                                             runCatching { saveWispLauncher.launch("wisp-backup-$stamp.wisp") }.onFailure {

@@ -316,6 +316,7 @@ object DesktopUpdateChecker {
                 "/SUPPRESSMSGBOXES",
                 "/NORESTART",
                 "/CLOSEAPPLICATIONS",
+                "/WISPUPDATEPID=${ProcessHandle.current().pid()}",
             )
             name.endsWith(".exe") -> listOf(file.absolutePath)
             else -> error("不支持的安装包类型")
@@ -324,7 +325,12 @@ object DesktopUpdateChecker {
 
     fun launchInstaller(file: File, silent: Boolean = true): Result<Unit> = runCatching {
         require(file.isFile) { "安装包不存在" }
-        ProcessBuilder(installerCommand(file, silent)).start()
+        val command = installerCommand(file, silent).toMutableList()
+        if (command.first() == "msiexec") {
+            val windows = requireNotNull(System.getenv("SystemRoot"))
+            command[0] = File(windows, "System32/msiexec.exe").absolutePath
+        }
+        ProcessBuilder(command).start()
         Unit
     }
 }

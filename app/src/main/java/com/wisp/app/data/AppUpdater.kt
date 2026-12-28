@@ -11,6 +11,8 @@ import androidx.core.content.pm.PackageInfoCompat
 import com.wisp.app.BuildConfig
 import com.wisp.core.compile.LocalNetworkOptions
 import com.wisp.core.policy.parseIpAddress
+import com.wisp.app.service.update.AppInstallBus
+import com.wisp.app.service.update.AppInstallReceiver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -837,14 +839,20 @@ class AppUpdater(
         true
     }.getOrDefault(false)
 
-    fun launchInstall(apkFile: File): Boolean {
-        if (launchPackageInstallerSession(apkFile)) return true
-        return launchLegacyInstallIntent(apkFile)
+    suspend fun launchInstall(apkFile: File): Boolean {
+        if (!AppInstallBus.begin()) return false
+        return withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+            if (!apkFile.isFile || apkFile.length() <= 0L) {
+                AppInstallBus.fallback()
+                return@withContext false
+            }
+            if (launchPackageInstallerSession(apkFile)) return@withContext true
+            AppInstallBus.fallback()
+            launchLegacyInstallIntent(apkFile)
+        }
     }
 
     private fun launchPackageInstallerSession(apkFile: File): Boolean = runCatching {
-        if (!apkFile.isFile || apkFile.length() <= 0L) return false
-        com.wisp.app.service.update.AppInstallBus.post(com.wisp.app.service.update.AppInstallEvent.Installing)
         val installer = context.packageManager.packageInstaller
         val params = android.content.pm.PackageInstaller.SessionParams(
             android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL,
@@ -856,6 +864,7 @@ class AppUpdater(
             }
         }
         val sessionId = installer.createSession(params)
+        AppInstallBus.bind(sessionId)
         var committed = false
         try {
             installer.openSession(sessionId).use { session ->
@@ -865,8 +874,11 @@ class AppUpdater(
                         session.fsync(out)
                     }
                 }
-                val callbackIntent = Intent(context, com.wisp.app.service.update.AppInstallReceiver::class.java)
+                val callbackIntent = Intent(context, AppInstallReceiver::class.java)
                     .setPackage(context.packageName)
+                    .setAction(AppInstallReceiver.ACTION)
+                    .putExtra(AppInstallReceiver.SESSION, sessionId)
+                // The system fills status extras and may deliver both pending and terminal results.
                 val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_MUTABLE
                 } else {
@@ -876,14 +888,13 @@ class AppUpdater(
                 session.commit(pi.intentSender)
                 committed = true
             }
+        } catch (e: Exception) {
+            if (!committed) throw e // A close failure after commit must not launch another installer.
         } finally {
             if (!committed) runCatching { installer.abandonSession(sessionId) }
         }
         true
-    }.getOrElse {
-        com.wisp.app.service.update.AppInstallBus.clear()
-        false
-    }
+    }.getOrDefault(false)
 
     private fun launchLegacyInstallIntent(apkFile: File): Boolean = runCatching {
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.exports", apkFile)

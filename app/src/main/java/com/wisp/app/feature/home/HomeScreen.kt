@@ -35,7 +35,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
@@ -251,13 +250,14 @@ fun HomeScreen(
                 }
             }
 
-            var announcements by remember { mutableStateOf<List<com.wisp.app.service.cloud.CloudAnnouncement>>(emptyList()) }
-            val announcementScope = rememberCoroutineScope()
-            LaunchedEffect(Unit) {
-                announcements = graph.cloudService.fetchAnnouncements()
+            val account by graph.accountStore.state.collectAsStateWithLifecycle()
+            val endpoint = if (account.deviceId.isBlank()) null else graph.cloudService.effectiveBaseUrl(account)
+            var announcements by remember(endpoint) { mutableStateOf<List<com.wisp.app.service.cloud.CloudAnnouncement>>(emptyList()) }
+            LaunchedEffect(endpoint) {
+                if (endpoint != null) announcements = graph.cloudService.fetchAnnouncements(endpoint)
             }
-            val activeAnnouncement = remember(announcements, settings.dismissedAnnouncementKeys) {
-                announcements.firstOrNull { it.dismissKey !in settings.dismissedAnnouncementKeys }
+            val activeAnnouncement = remember(endpoint, announcements, settings.dismissedAnnouncementKeys) {
+                announcements.firstOrNull { it.dismissKey(endpoint.orEmpty()) !in settings.dismissedAnnouncementKeys }
             }
             if (activeAnnouncement != null) {
                 val tone = when (activeAnnouncement.level.lowercase()) {
@@ -280,8 +280,8 @@ fun HomeScreen(
                         }
                         Spacer(Modifier.width(8.dp))
                         RowAction("知道了", onClick = {
-                            val key = activeAnnouncement.dismissKey
-                            announcementScope.launch { graph.settingsStore.dismissAnnouncement(key) }
+                            val key = activeAnnouncement.dismissKey(endpoint.orEmpty())
+                            graph.scope.launch { runCatching { graph.settingsStore.dismissAnnouncement(key) } }
                         })
                     }
                 }

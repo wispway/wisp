@@ -129,7 +129,7 @@ class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaul
             cloudManifestResolver = {
                 cloudService.fetchPolicyBundleMeta()?.let { it.downloadUrl to it.sha256 }
             },
-            onDataApplied = { controller.reloadIfRunning() },
+            onDataApplied = { check(controller.reloadPolicyIfRunning()) },
         )
         policyDataUpdater.initialize()
         controller.refreshBinaryStatus()
@@ -142,13 +142,14 @@ class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaul
     }
 
     suspend fun exportSanitizedDiagnostics(targetFile: File): Result<File> = withContext(Dispatchers.IO) {
+        val runtime = controller.state.value
         DesktopDiagnosticsExporter.exportZip(
             destination = targetFile,
             settings = settingsStore.current(),
             profiles = profileStore.current(),
             policy = policyStore.current(),
-            runtime = controller.state.value,
-            logs = controller.state.value.logs,
+            runtime = runtime,
+            logs = runtime.logs,
         )
     }
 
@@ -382,10 +383,16 @@ class DesktopEngineController(
         if (!restored) reportProxyFailure()
     }
 
-    suspend fun reloadIfRunning() = transition {
-        if (_state.value.isRunning) {
-            if (profileStore.current().activeProfile == null) stopLocked() else startLocked()
+    suspend fun reloadIfRunning() { reloadPolicyIfRunning() }
+
+    internal suspend fun reloadPolicyIfRunning(): Boolean {
+        var ok = true
+        transition {
+            if (_state.value.isRunning) {
+                if (profileStore.current().activeProfile == null) stopLocked() else ok = startLocked()
+            }
         }
+        return ok
     }
 
     fun setMode(mode: ProxyMode) {

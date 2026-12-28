@@ -63,6 +63,21 @@ class WindowsProcessScopeCompileTest {
         assertEquals(listOf("steam.exe"), procRule["process_name"]!!.jsonArray.map { it.jsonPrimitive.content })
     }
 
+    @Test fun mixedOnlyGlobalScopeNormalizesNamesAndKeepsProbeRoutesFirst() {
+        val settings = EffectiveSettings(
+            enableTun = false, enableMixedInbound = true, useProcessNameForApps = true,
+            perAppMode = PerAppMode.ALLOW, allowPackages = listOf(" Code.exe ", "Code.exe", ""),
+        )
+        val compiled = Compiler.compile(sampleConfig, ProxyMode.GLOBAL, settings)
+        val route = Json.parseToJsonElement(compiled.configJson).jsonObject.getValue("route").jsonObject
+        val rules = route.getValue("rules").jsonArray.map { it.jsonObject }
+        val process = rules.single { "process_name" in it }
+        assertEquals(listOf("Code.exe"), process.getValue("process_name").jsonArray.map { it.jsonPrimitive.content })
+        assertEquals("true", process.getValue("invert").jsonPrimitive.content)
+        assertTrue(rules.indexOf(process) > rules.indexOfFirst { it["action"]?.jsonPrimitive?.content == "hijack-dns" })
+        assertEquals("true", route.getValue("find_process").jsonPrimitive.content)
+    }
+
     @Test
     fun windowsAllowModeWithEmptyProcessesFailsFast() {
         val settings = EffectiveSettings(

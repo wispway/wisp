@@ -32,7 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
@@ -104,10 +104,11 @@ fun OverviewScreen(
     val c = LocalDesktopColors.current
     val s = LocalDesktopStrings.current
     val toast = LocalDesktopToast.current
-    val scope = rememberCoroutineScope()
-    var announcements by remember { mutableStateOf<List<com.wisp.desktop.cloud.DesktopAnnouncement>>(emptyList()) }
-    LaunchedEffect(Unit) {
-        announcements = graph.cloudService.fetchAnnouncements()
+    val account by graph.accountStore.state.collectAsState()
+    val endpoint = graph.cloudService.effectiveBaseUrl(account)
+    var announcements by remember(endpoint) { mutableStateOf<List<com.wisp.desktop.cloud.DesktopAnnouncement>>(emptyList()) }
+    LaunchedEffect(endpoint) {
+        if (endpoint != null) announcements = graph.cloudService.fetchAnnouncements(endpoint)
     }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(runtime.isRunning) {
@@ -141,8 +142,8 @@ fun OverviewScreen(
             .padding(start = 24.dp, end = 24.dp, top = 2.dp, bottom = 22.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        val activeAnnouncement = remember(announcements, settings.dismissedAnnouncementKeys) {
-            announcements.firstOrNull { it.dismissKey !in settings.dismissedAnnouncementKeys }
+        val activeAnnouncement = remember(endpoint, announcements, settings.dismissedAnnouncementKeys) {
+            announcements.firstOrNull { it.dismissKey(endpoint.orEmpty()) !in settings.dismissedAnnouncementKeys }
         }
         if (activeAnnouncement != null) {
             val toneColor = when (activeAnnouncement.level.lowercase()) {
@@ -169,8 +170,8 @@ fun OverviewScreen(
                     }
                 }
                 TextActionLink("关闭", color = c.mid) {
-                    val key = activeAnnouncement.dismissKey
-                    scope.launch {
+                    val key = activeAnnouncement.dismissKey(endpoint.orEmpty())
+                    graph.scope.launch {
                         graph.settingsStore.update { cur ->
                             val next = cur.dismissedAnnouncementKeys + key
                             cur.copy(dismissedAnnouncementKeys = if (next.size > 64) next.toList().takeLast(64).toSet() else next)

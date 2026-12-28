@@ -1,6 +1,10 @@
 package com.wisp.desktop
 
 import com.wisp.desktop.cloud.DesktopCloudConfig
+import com.wisp.desktop.cloud.DesktopAnnouncement
+import com.wisp.core.compile.PerAppMode
+import com.wisp.desktop.data.EgressInfo
+import com.wisp.desktop.ui.dialogs.backupDestination
 import com.wisp.desktop.data.DesktopPolicyState
 import com.wisp.desktop.data.DesktopProfileState
 import com.wisp.desktop.data.DesktopRuntimeState
@@ -8,6 +12,14 @@ import com.wisp.desktop.data.DesktopSettings
 import com.wisp.desktop.runtime.DesktopDiagnosticsExporter
 import com.wisp.desktop.runtime.DesktopPolicyDataUpdater
 import com.wisp.desktop.runtime.DesktopUpdateChecker
+import com.wisp.core.policy.BundledPolicyData
+import com.wisp.core.util.Hashing
+import com.wisp.desktop.runtime.DesktopPolicyUpdateResult
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -30,6 +42,8 @@ class DesktopV270FeaturesTest {
         assertEquals(exe.absolutePath, silentCmd.first())
         assertTrue(silentCmd.contains("/SILENT"))
         assertTrue(silentCmd.contains("/CLOSEAPPLICATIONS"))
+        assertTrue(silentCmd.contains("/WISPUPDATEPID=${ProcessHandle.current().pid()}"))
+        assertEquals(listOf(exe.absolutePath), DesktopUpdateChecker.installerCommand(exe, silent = false))
 
         val msi = File(tmp.root, "Wisp-2.7.0.msi")
         val msiCmd = DesktopUpdateChecker.installerCommand(msi, silent = true)
@@ -77,5 +91,81 @@ class DesktopV270FeaturesTest {
         )
         assertTrue(DesktopPolicyDataUpdater.isNewerVersion("2027-01-02", "2026-12-28"))
         assertFalse(DesktopPolicyDataUpdater.isNewerVersion("2026-12-28", "2026-12-28"))
+    }
+
+    @Test fun zipUsesConfirmedDestinationAndCannotClobberSiblingTemporaryFiles() {
+        val chosen = File(tmp.root, "diag")
+        val target = tmp.newFile("diag.zip")
+        val unrelated = tmp.newFile("diag.zip.tmp").apply { writeText("keep") }
+        assertNull(backupDestination(chosen, ".zip") { false })
+        assertEquals(target, backupDestination(chosen, ".zip") { it == target })
+        val runtime = DesktopRuntimeState(singBoxVersion = "1.0\nsecret", egress = EgressInfo(org = "private org"))
+        val logs = listOf(
+            "WARN dns timeout {\"password\":\"private value\"} Authorization: Basic Zm9vOmJhcg==",
+            "ss://private@host vless://private@host HTTP://LOCALHOST/private http://127.0.0.1.evil/token",
+            "http://localhost:9090/?token=private 123e4567-e89b-12d3-a456-426614174000",
+        )
+        DesktopDiagnosticsExporter.exportZip(target, DesktopSettings(), DesktopProfileState(), DesktopPolicyState(), runtime, logs).getOrThrow()
+        assertEquals("keep", unrelated.readText())
+        ZipFile(target).use { zip ->
+            fun text(name: String) = zip.getInputStream(zip.getEntry(name)).bufferedReader().readText()
+            assertFalse(text("summary.txt").contains("private"))
+            assertFalse(text("summary.txt").contains("secret"))
+            assertEquals("warn dns timeout\n[REDACTED]\n[REDACTED]", text("runtime-logs.txt"))
+        }
+    }
+
+    @Test fun desktopDismissalAndProcessListsAreScoped() {
+        val item = DesktopAnnouncement(id = "one", updatedAt = "now")
+        assertNotEquals(item.dismissKey("https://a"), item.dismissKey("https://b"))
+        assertNotEquals(item.dismissKey("https://a"), item.copy(updatedAt = "later").dismissKey("https://a"))
+        val settings = DesktopSettings(allowProcesses = listOf(" foo.exe ", "foo.exe", "../bad", ""), disallowProcesses = listOf("bar.exe"))
+        assertEquals(listOf("foo.exe"), settings.processScope(PerAppMode.ALLOW))
+        assertEquals(listOf("bar.exe"), settings.processScope(PerAppMode.DISALLOW))
+    }
+
+    @Test fun cloudPolicyChecksDigestBeforeFilesAndRetriesFailedRuntimeActivation() = runBlocking {
+        val files = mapOf(
+            "domestic_domains.txt" to "suffix:example.cn\n",
+            "domestic_ips.txt" to "1.2.3.0/24\n",
+            "ad_domains.txt" to "suffix:ad.example.org\n",
+        )
+        val specs = files.entries.joinToString(",") { (name, text) ->
+            """{"name":"$name","url":"https://policy.example/$name","sha256":"${Hashing.sha256Hex(text)}","minEntries":1}"""
+        }
+        val manifest = """{"version":"2099-01-01","files":[$specs]}"""
+        var digest = "bad"
+        var attempts = 0
+        val paths = mutableListOf<String>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val name = chain.request().url.pathSegments.last()
+            paths += name
+            val body = if (name == "manifest") manifest else files.getValue(name)
+            Response.Builder().request(chain.request()).message("test").protocol(Protocol.HTTP_1_1)
+                .code(200).body(body.toResponseBody()).build()
+        }.build()
+        val updater = DesktopPolicyDataUpdater(tmp.root, manifestUrls = emptyList(), httpClient = client,
+            cloudManifestResolver = { "https://policy.example/manifest" to digest },
+            onDataApplied = { check(++attempts > 1) },
+        )
+        try {
+            updater.initialize()
+            assertTrue(updater.checkAndUpdate() is DesktopPolicyUpdateResult.Error)
+            assertTrue(paths.isEmpty())
+            digest = "0".repeat(64)
+            assertTrue(updater.checkAndUpdate() is DesktopPolicyUpdateResult.Error)
+            assertEquals(listOf("manifest"), paths)
+            digest = Hashing.sha256Hex(manifest)
+            assertTrue(updater.checkAndUpdate() is DesktopPolicyUpdateResult.Error)
+            assertEquals(1, attempts)
+            assertTrue(updater.state.value.isError)
+            assertTrue(updater.checkAndUpdate() is DesktopPolicyUpdateResult.UpToDate)
+            assertEquals(2, attempts)
+            BundledPolicyData.clearOverride()
+            updater.initialize()
+            assertEquals("2099-01-01", updater.state.value.version)
+        } finally {
+            updater.resetToBundled()
+        }
     }
 }

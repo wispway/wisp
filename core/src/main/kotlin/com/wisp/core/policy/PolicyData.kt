@@ -183,6 +183,7 @@ object BundledPolicyData {
         minDomesticDomains: Int = 500,
         minDomesticIps: Int = 500,
         minAdDomains: Int = 100,
+        beforePublish: () -> Boolean = { true },
     ): PolicyData? {
         val cleanVersion = version.trim()
         if (cleanVersion.isEmpty()) return null
@@ -204,6 +205,7 @@ object BundledPolicyData {
             version = cleanVersion,
             datasetInfo = metadata,
         )
+        if (!beforePublish()) return null
         overrideData = next
         return next
     }
