@@ -50,6 +50,14 @@ type patchServerSettingsRequest struct {
 	RequireInvite *bool `json:"requireInvite"`
 }
 
+type upsertAnnouncementRequest struct {
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	Body   string `json:"body"`
+	Level  string `json:"level"`
+	Active *bool  `json:"active"`
+}
+
 func (s *Server) handleAdminStats(w http.ResponseWriter, r *http.Request) {
 	stats, err := s.store.GetAdminStats(r.Context())
 	if err != nil {
@@ -67,6 +75,7 @@ func (s *Server) handleAdminGetSettings(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, "加载系统设置失败")
 		return
 	}
+	settings.OAuthProviders = s.cfg.EnabledOAuthProviders()
 	writeJSON(w, http.StatusOK, settings)
 }
 
@@ -87,11 +96,117 @@ func (s *Server) handleAdminPatchSettings(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, "更新系统设置失败")
 		return
 	}
+	updated.OAuthProviders = s.cfg.EnabledOAuthProviders()
 	actorID := auth.User.ID
 	s.recordAudit(r, &actorID, auth.User.Role, "admin.settings.update", "settings", "registration", map[string]any{
 		"requireInvite": updated.RequireInvite,
 	})
 	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handlePublicAnnouncements(w http.ResponseWriter, r *http.Request) {
+	items, err := s.store.ListAnnouncements(r.Context(), true)
+	if err != nil {
+		s.logger.Error("public list announcements failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "加载公告失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"announcements": items})
+}
+
+func (s *Server) handleAdminListAnnouncements(w http.ResponseWriter, r *http.Request) {
+	items, err := s.store.ListAnnouncements(r.Context(), false)
+	if err != nil {
+		s.logger.Error("admin list announcements failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "加载公告失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"announcements": items})
+}
+
+func (s *Server) handleAdminUpsertAnnouncement(w http.ResponseWriter, r *http.Request) {
+	auth, _ := middleware.AuthFromContext(r.Context())
+	var req upsertAnnouncementRequest
+	if err := decodeJSON(w, r, defaultJSONBodyLimit, &req); err != nil {
+		handleDecodeErr(w, err)
+		return
+	}
+	title := strings.TrimSpace(req.Title)
+	body := strings.TrimSpace(req.Body)
+	if title == "" || utf8.RuneCountInString(title) > 120 {
+		writeError(w, http.StatusBadRequest, "公告标题需为 1 至 120 字")
+		return
+	}
+	if body == "" || utf8.RuneCountInString(body) > 2000 {
+		writeError(w, http.StatusBadRequest, "公告正文需为 1 至 2000 字")
+		return
+	}
+	level := strings.ToLower(strings.TrimSpace(req.Level))
+	if level == "" {
+		level = "info"
+	}
+	if !model.ValidAnnouncementLevel(level) {
+		writeError(w, http.StatusBadRequest, "无效公告级别")
+		return
+	}
+	id := strings.TrimSpace(req.ID)
+	if id == "" {
+		var err error
+		id, err = crypto.PrefixedID("ann")
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "无法生成公告标识")
+			return
+		}
+	} else if len(id) > 64 {
+		writeError(w, http.StatusBadRequest, "公告标识过长")
+		return
+	}
+	active := true
+	if req.Active != nil {
+		active = *req.Active
+	}
+	now := s.nowFn().UTC()
+	saved, err := s.store.UpsertAnnouncement(r.Context(), model.Announcement{
+		ID:        id,
+		Title:     title,
+		Body:      body,
+		Level:     level,
+		Active:    active,
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	if err != nil {
+		s.logger.Error("admin upsert announcement failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "保存公告失败")
+		return
+	}
+	actorID := auth.User.ID
+	s.recordAudit(r, &actorID, auth.User.Role, "admin.announcement.upsert", "announcement", saved.ID, map[string]any{
+		"level":  saved.Level,
+		"active": saved.Active,
+	})
+	writeJSON(w, http.StatusCreated, saved)
+}
+
+func (s *Server) handleAdminDeleteAnnouncement(w http.ResponseWriter, r *http.Request) {
+	auth, _ := middleware.AuthFromContext(r.Context())
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "缺少公告标识")
+		return
+	}
+	if err := s.store.DeleteAnnouncement(r.Context(), id); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "公告不存在")
+			return
+		}
+		s.logger.Error("admin delete announcement failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "删除公告失败")
+		return
+	}
+	actorID := auth.User.ID
+	s.recordAudit(r, &actorID, auth.User.Role, "admin.announcement.delete", "announcement", id, nil)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleAdminListInvites(w http.ResponseWriter, r *http.Request) {

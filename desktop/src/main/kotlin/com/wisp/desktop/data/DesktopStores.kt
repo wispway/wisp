@@ -4,6 +4,7 @@ import com.wisp.core.model.GroupType
 import com.wisp.core.model.WispConfig
 import com.wisp.core.model.WispJson
 import com.wisp.core.parse.ProfileParser
+import com.wisp.core.parse.SubscriptionIntelligence
 import com.wisp.core.parse.SubscriptionQuota
 import com.wisp.core.sync.SyncPayload
 import com.wisp.core.sync.VaultPayload
@@ -44,6 +45,12 @@ class DesktopSettingsStore(private val paths: DesktopPaths) {
     val state: StateFlow<DesktopSettings> = _state.asStateFlow()
 
     fun current(): DesktopSettings = _state.value
+
+    /** Fast synchronous peek (<1ms) used on cold launch to avoid white-to-dark or white-to-cobalt frame-0 flashes. */
+    fun peekInitial(): DesktopSettings = runCatching {
+        if (Files.notExists(paths.settingsFile.toPath())) DesktopSettings()
+        else WispJson.json.decodeFromString<DesktopSettings>(paths.settingsFile.readText(Charsets.UTF_8))
+    }.getOrDefault(DesktopSettings())
 
     suspend fun initialize() = withContext(Dispatchers.IO) {
         mutex.withLock {
@@ -119,10 +126,10 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
             updatedAt = java.time.Instant.now().toString(),
             sourceUrl = sourceUrl,
         )
-        val config = parsed.config ?: return@withContext Result.failure(
+        val rawConfig = parsed.config ?: return@withContext Result.failure(
             IllegalArgumentException(parsed.errors.firstOrNull()?.message ?: "无法解析该配置内容"),
         )
-        if (config.nodes.isEmpty()) {
+        if (rawConfig.nodes.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("配置中未包含可用节点"))
         }
 
@@ -137,10 +144,16 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
             if (existingId != null && existing == null) {
                 return@withLock Result.failure(IllegalStateException("配置已删除"))
             }
+            val effectiveOverride = existing?.override ?: DesktopProfileOverride()
+            val effectiveSourceUrl = sourceUrl?.trim()?.takeIf { it.isNotEmpty() } ?: existing?.sourceUrl
+            val config = applyProfileOverride(rawConfig, effectiveSourceUrl, effectiveOverride)
+            if (config.nodes.isEmpty()) {
+                return@withLock Result.failure(IllegalArgumentException("覆写规则过滤后无可用节点，请放宽排除条件"))
+            }
             val meta = DesktopProfileMeta(
                 id = id,
                 name = name.trim().ifBlank { config.name.ifBlank { "未命名配置" } },
-                sourceUrl = sourceUrl?.trim()?.takeIf { it.isNotEmpty() } ?: existing?.sourceUrl,
+                sourceUrl = effectiveSourceUrl,
                 updatedAtMs = vaultEntry?.updatedAtMs ?: System.currentTimeMillis(),
                 vaultId = vaultEntry?.id?.takeUnless { it == id } ?: existing?.vaultId,
                 nodeCount = config.nodes.size,
@@ -149,6 +162,7 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
                 },
                 configVersion = UUID.randomUUID().toString(),
                 quota = quota ?: existing?.quota?.takeIf { sourceUrl.isNullOrBlank() },
+                override = effectiveOverride,
             )
             // Publish the index last. A failed refresh must leave the previous config readable.
             val file = configFile(meta)
@@ -156,6 +170,7 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
             val shouldActivate = if (vaultEntry == null) activate else cur.profiles.isEmpty()
             val activeId = if (existing == null && shouldActivate) id else cur.activeProfileId
             try {
+                writeTextAtomic(rawSourceFile(id), rawText)
                 writeTextAtomic(file, WispJson.compact.encodeToString(WispConfig.serializer(), config))
                 persistIndexLocked(ProfileIndexFile(activeId, nextList))
             } catch (ex: Exception) {
@@ -165,6 +180,88 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
             val loaded = LoadedDesktopProfile(meta, config)
             _state.value = DesktopProfileState(nextList, activeId, if (activeId == id) loaded else cur.activeProfile)
             if (existing != null) configFile(existing).delete()
+            Result.success(loaded)
+        }
+    }
+
+    private fun rawSourceFile(profileId: String): File = File(paths.profilesDir, "$profileId.raw.txt")
+
+    internal fun applyProfileOverride(
+        config: WispConfig,
+        sourceUrl: String?,
+        override: DesktopProfileOverride,
+    ): WispConfig {
+        if (!override.isActive) return config
+        val filtered = SubscriptionIntelligence.extractPlaceholderNodesAndFilter(
+            nodes = config.nodes,
+            groups = config.groups,
+            sourceUrl = sourceUrl ?: "https://override.local",
+            excludeKeywords = override.excludeKeywords,
+            stripInfoNodes = override.filterInfoNodes,
+            excludeRegex = override.excludeRegex.takeIf { it.isNotBlank() },
+            renameRules = override.renameRules,
+        )
+        val validGroupIds = filtered.groups.map { it.id }.toSet()
+        val nextDefault = config.defaultProxy.takeIf { it in validGroupIds }
+            ?: filtered.groups.firstOrNull()?.id
+            ?: config.defaultProxy
+        return config.copy(
+            nodes = filtered.nodes,
+            groups = filtered.groups,
+            defaultProxy = nextDefault,
+        )
+    }
+
+    suspend fun updateProfileOverride(
+        profileId: String,
+        override: DesktopProfileOverride,
+    ): Result<LoadedDesktopProfile> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val cur = _state.value
+            val existing = cur.profiles.firstOrNull { it.id == profileId }
+                ?: return@withLock Result.failure(IllegalStateException("配置不存在"))
+            val rawFile = rawSourceFile(profileId)
+            val baseConfig = if (rawFile.isFile) {
+                val rawText = rawFile.readText(Charsets.UTF_8)
+                ProfileParser.parse(
+                    text = rawText,
+                    profileId = existing.id,
+                    name = existing.name,
+                    updatedAt = java.time.Instant.now().toString(),
+                    sourceUrl = existing.sourceUrl,
+                ).config ?: loadConfigLocked(existing)
+            } else {
+                loadConfigLocked(existing)
+            } ?: return@withLock Result.failure(IllegalStateException("无法读取配置内容"))
+
+            val updatedConfig = applyProfileOverride(baseConfig, existing.sourceUrl, override)
+            if (updatedConfig.nodes.isEmpty()) {
+                return@withLock Result.failure(IllegalArgumentException("覆写规则过滤后无可用节点，请放宽排除条件"))
+            }
+            val nextMeta = existing.copy(
+                nodeCount = updatedConfig.nodes.size,
+                selections = existing.selections.filter { (group, choice) ->
+                    updatedConfig.groups.any { it.id == group && it.type != GroupType.URL_TEST && choice in it.members }
+                },
+                configVersion = UUID.randomUUID().toString(),
+                override = override,
+            )
+            val nextFile = configFile(nextMeta)
+            val nextList = cur.profiles.map { if (it.id == profileId) nextMeta else it }
+            try {
+                writeTextAtomic(nextFile, WispJson.compact.encodeToString(WispConfig.serializer(), updatedConfig))
+                persistIndexLocked(ProfileIndexFile(cur.activeProfileId, nextList))
+            } catch (ex: Exception) {
+                nextFile.delete()
+                return@withLock Result.failure(ex)
+            }
+            val loaded = LoadedDesktopProfile(nextMeta, updatedConfig)
+            _state.value = DesktopProfileState(
+                profiles = nextList,
+                activeProfileId = cur.activeProfileId,
+                activeProfile = if (cur.activeProfileId == profileId) loaded else cur.activeProfile,
+            )
+            configFile(existing).delete()
             Result.success(loaded)
         }
     }

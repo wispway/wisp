@@ -72,7 +72,7 @@ jobs:
 
   build-windows:
     needs: resolve-tag
-    name: Build Windows MSI & Portable
+    name: Build Windows Setup & Portable
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -87,16 +87,13 @@ jobs:
         shell: pwsh
         run: |
           & ./scripts/fetch-singbox-windows.ps1
-      - name: Package MSI and portable distribution
+      - name: Package multi-language EXE setup and portable distribution
         shell: pwsh
         run: |
-          .\gradlew.bat :desktop:createDistributable :desktop:packageMsi --console=plain
+          .\gradlew.bat :desktop:createDistributable --console=plain
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $ver = (Get-Content desktop\src\main\resources\desktop-version.txt -Raw).Trim()
-          New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
-          $msi = Get-ChildItem desktop\build\compose\binaries\main\msi\*.msi | Select-Object -First 1
-          Copy-Item $msi.FullName "release-artifacts\Wisp-$ver-windows-x64.msi"
-          Compress-Archive -Path "desktop\build\compose\binaries\main\app\Wisp\*" -DestinationPath "release-artifacts\Wisp-$ver-windows-x64-portable.zip" -Force
+          & ./scripts/build-windows-setup.ps1 -Version $ver -OutputDir "release-artifacts"
       - uses: actions/upload-artifact@v4
         with:
           name: windows-binaries

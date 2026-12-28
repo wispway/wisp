@@ -7,6 +7,9 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -24,19 +27,22 @@ const (
 
 // Server wires HTTP routes, middleware, rate limiting, and persistence.
 type Server struct {
-	cfg            config.Config
-	store          store.Store
-	logger         *slog.Logger
-	nowFn          func() time.Time
-	authLimiter    *middleware.RateLimiter
-	generalLimiter *middleware.RateLimiter
+	cfg             config.Config
+	store           store.Store
+	logger          *slog.Logger
+	nowFn           func() time.Time
+	authLimiter     *middleware.RateLimiter
+	generalLimiter  *middleware.RateLimiter
+	oauth           *oauthMemStore
+	oauthHTTPClient *http.Client
 }
 
-// Options allows tests to override clock or rate limits.
+// Options allows tests to override clock, rate limits, or outbound OAuth HTTP client.
 type Options struct {
-	NowFn          func() time.Time
-	AuthLimiter    *middleware.RateLimiter
-	GeneralLimiter *middleware.RateLimiter
+	NowFn           func() time.Time
+	AuthLimiter     *middleware.RateLimiter
+	GeneralLimiter  *middleware.RateLimiter
+	OAuthHTTPClient *http.Client
 }
 
 // NewServer constructs an API server ready to serve traffic.
@@ -59,13 +65,19 @@ func NewServer(cfg config.Config, st store.Store, logger *slog.Logger, opts ...O
 		// 180 API requests per minute per IP (burst 60)
 		opt.GeneralLimiter = middleware.NewRateLimiter(180, time.Minute, 60)
 	}
+	oauthClient := opt.OAuthHTTPClient
+	if oauthClient == nil {
+		oauthClient = &http.Client{Timeout: 15 * time.Second}
+	}
 	return &Server{
-		cfg:            cfg,
-		store:          st,
-		logger:         logger,
-		nowFn:          opt.NowFn,
-		authLimiter:    opt.AuthLimiter,
-		generalLimiter: opt.GeneralLimiter,
+		cfg:             cfg,
+		store:           st,
+		logger:          logger,
+		nowFn:           opt.NowFn,
+		authLimiter:     opt.AuthLimiter,
+		generalLimiter:  opt.GeneralLimiter,
+		oauth:           newOAuthMemStore(),
+		oauthHTTPClient: oauthClient,
 	}
 }
 
@@ -89,11 +101,16 @@ func (s *Server) Handler() http.Handler {
 		return s.generalLimiter.LimitByIP("admin", adminMW(fn))
 	}
 
-	// Embedded Single-Container Web Admin Console
+	// Embedded Single-Container Web Admin Console & Optional Static Site Hosting
 	webHandler := web.Handler()
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/admin/", http.StatusFound)
-	})
+	if siteHandler := buildStaticSiteHandler(s.cfg.SiteDir); siteHandler != nil {
+		// In Go 1.22+ ServeMux, "GET /" automatically serves both GET and HEAD.
+		mux.Handle("GET /", siteHandler)
+	} else {
+		mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/admin/", http.StatusFound)
+		})
+	}
 	mux.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/admin/", http.StatusFound)
 	})
@@ -108,6 +125,9 @@ func (s *Server) Handler() http.Handler {
 
 	// Authentication (public, strictly rate-limited)
 	mux.Handle("GET /v1/auth/config", rateGeneral(s.handleAuthConfig))
+	mux.Handle("GET /v1/auth/oauth/{provider}/start", rateAuth("oauth_start", s.handleOAuthStart))
+	mux.Handle("GET /v1/auth/oauth/{provider}/callback", rateAuth("oauth_callback", s.handleOAuthCallback))
+	mux.Handle("POST /v1/auth/oauth/exchange", rateAuth("oauth_exchange", s.handleOAuthExchange))
 	mux.Handle("POST /v1/auth/register", rateAuth("auth_register", s.handleRegister))
 	mux.Handle("POST /v1/auth/login", rateAuth("auth_login", s.handleLogin))
 	mux.Handle("POST /v1/auth/refresh", rateAuth("auth_refresh", s.handleRefresh))
@@ -125,9 +145,10 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /v1/sync/snapshots", authed(s.handleListSyncSnapshots))
 	mux.Handle("POST /v1/sync/snapshots/{revision}/rollback", authed(s.handleRollbackSyncSnapshot))
 
-	// Public Distribution Feeds (Client Updates & Policy Bundles)
+	// Public Distribution & Announcements Feeds
 	mux.Handle("GET /v1/releases/latest", rateGeneral(s.handleLatestRelease))
 	mux.Handle("GET /v1/policy-data/latest", rateGeneral(s.handleLatestPolicyData))
+	mux.Handle("GET /v1/announcements", rateGeneral(s.handlePublicAnnouncements))
 
 	// Admin Control Plane
 	mux.Handle("GET /admin/stats", adminOnly(s.handleAdminStats))
@@ -143,9 +164,46 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /admin/releases", adminOnly(s.handleAdminListReleases))
 	mux.Handle("POST /admin/releases", adminOnly(s.handleAdminUpsertRelease))
 	mux.Handle("POST /admin/policy-data", adminOnly(s.handleAdminCreatePolicyData))
+	mux.Handle("GET /admin/announcements", adminOnly(s.handleAdminListAnnouncements))
+	mux.Handle("POST /admin/announcements", adminOnly(s.handleAdminUpsertAnnouncement))
+	mux.Handle("DELETE /admin/announcements/{id}", adminOnly(s.handleAdminDeleteAnnouncement))
 	mux.Handle("GET /admin/audit-logs", adminOnly(s.handleAdminAuditLogs))
 
 	return middleware.Base(s.logger, s.cfg.TrustProxy, s.cfg.CORSOrigins, mux)
+}
+
+func buildStaticSiteHandler(siteDir string) http.Handler {
+	dir := strings.TrimSpace(siteDir)
+	if dir == "" {
+		return nil
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil
+	}
+	indexInfo, err := os.Stat(filepath.Join(absDir, "index.html"))
+	if err != nil || indexInfo.IsDir() {
+		return nil
+	}
+	fs := http.FileServer(http.Dir(absDir))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		clean := path.Clean("/" + r.URL.Path)
+		if strings.HasPrefix(clean, "/v1/") || clean == "/v1" || strings.HasPrefix(clean, "/admin/") || clean == "/admin" {
+			http.NotFound(w, r)
+			return
+		}
+		if clean != "/" {
+			rel := strings.TrimPrefix(clean, "/")
+			target := filepath.Join(absDir, filepath.FromSlash(rel))
+			info, statErr := os.Stat(target)
+			if statErr != nil || info.IsDir() {
+				http.NotFound(w, r)
+				return
+			}
+		}
+		w.Header().Set("Cache-Control", "public, max-age=300")
+		fs.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {

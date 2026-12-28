@@ -46,11 +46,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.NewReleases
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -91,6 +95,8 @@ import androidx.compose.ui.unit.sp
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.LocalNetworkOptions
 import com.wisp.core.compile.ProbeSpec
+import com.wisp.core.compile.ProxyMode
+import com.wisp.core.parse.NodeRenameRule
 import com.wisp.core.util.NetUtil
 import com.wisp.desktop.cloud.DesktopAuthConfig
 import com.wisp.desktop.cloud.DesktopAuthProvider
@@ -98,6 +104,7 @@ import com.wisp.desktop.cloud.DesktopCloudResult
 import com.wisp.desktop.cloud.DesktopCloudService
 import com.wisp.desktop.cloud.DesktopSnapshotItem
 import com.wisp.desktop.data.DesktopAccountState
+import com.wisp.desktop.data.DesktopProfileOverride
 import com.wisp.desktop.data.DesktopProfileState
 import com.wisp.desktop.data.DesktopProfileStore
 import com.wisp.desktop.data.DesktopRuntimeState
@@ -105,9 +112,14 @@ import com.wisp.desktop.data.DesktopSettings
 import com.wisp.desktop.data.DesktopSyncStatus
 import com.wisp.desktop.data.TrayStyle
 import com.wisp.desktop.runtime.DesktopAppGraph
+import com.wisp.desktop.runtime.DesktopNetworkInfo
+import com.wisp.desktop.runtime.DesktopNetworkSceneMonitor
 import com.wisp.desktop.runtime.DesktopUpdateChecker
 import com.wisp.desktop.runtime.DesktopUpdateInfo
+import com.wisp.desktop.runtime.HotkeySpec
 import com.wisp.desktop.runtime.WindowsStartupManager
+import com.wisp.desktop.ui.components.CraftedAuthButton
+import com.wisp.desktop.ui.components.CraftedAuthField
 import com.wisp.desktop.ui.components.DesktopButton
 import com.wisp.desktop.ui.components.DesktopTextField
 import com.wisp.desktop.ui.components.GitHubBrandVector
@@ -315,6 +327,11 @@ fun ProfilesDialog(
     val scope = rememberCoroutineScope()
     var draft by remember { mutableStateOf(ImportDraft()) }
     val (tab, name, url, batchText, rawText) = draft
+    var editingOverrideId by remember { mutableStateOf<String?>(null) }
+    var ovFilterInfo by remember { mutableStateOf(false) }
+    var ovKeywords by remember { mutableStateOf("") }
+    var ovRegex by remember { mutableStateOf("") }
+    var ovRenames by remember { mutableStateOf("") }
     val operations = graph.profileOperations
     val progress by operations.progress.collectAsState()
     val batchEntries = remember(batchText) { parseBatchSubscriptions(batchText) }
@@ -361,6 +378,17 @@ fun ProfilesDialog(
                             )
                             Text("${p.nodeCount} 个节点", style = WispDesktopType.small, color = c.quiet)
                         }
+                        TextActionLink(if (p.override.isActive) "覆写*" else "覆写") {
+                            if (editingOverrideId == p.id) {
+                                editingOverrideId = null
+                            } else {
+                                editingOverrideId = p.id
+                                ovFilterInfo = p.override.filterInfoNodes
+                                ovKeywords = p.override.excludeKeywords.joinToString(", ")
+                                ovRegex = p.override.excludeRegex
+                                ovRenames = NodeRenameRule.formatLines(p.override.renameRules)
+                            }
+                        }
                         if (!p.sourceUrl.isNullOrBlank()) {
                             TextActionLink("更新") {
                                 val refresh = operations.submit {
@@ -378,7 +406,71 @@ fun ProfilesDialog(
                             }
                         }
                         TextActionLink("删除", color = c.red) {
+                            if (editingOverrideId == p.id) editingOverrideId = null
                             editProfile("已删除「${p.name}」", "删除配置失败") { graph.profileStore.deleteProfile(p.id) }
+                        }
+                    }
+                    if (editingOverrideId == p.id) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(c.surfaceSubtle)
+                                .border(0.8.dp, c.surfaceBorder, RoundedCornerShape(12.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(9.dp),
+                        ) {
+                            SettingSwitchRow("过滤套餐流量 / 到期提示节点", ovFilterInfo) { ovFilterInfo = it }
+                            DesktopTextField(
+                                value = ovKeywords,
+                                onValueChange = { ovKeywords = it },
+                                placeholder = "排除关键词（逗号分隔，如 官网, 倍率0.1）",
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            DesktopTextField(
+                                value = ovRegex,
+                                onValueChange = { ovRegex = it },
+                                placeholder = "排除正则（选填，如 (?i)expire|traffic）",
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            DesktopTextField(
+                                value = ovRenames,
+                                onValueChange = { ovRenames = it },
+                                placeholder = "批量重命名（每行：原文本 => 替换文本，支持 re: 前缀）",
+                                singleLine = false,
+                                modifier = Modifier.fillMaxWidth().height(72.dp),
+                            )
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                            ) {
+                                DesktopButton("取消") { editingOverrideId = null }
+                                DesktopButton("保存覆写", primary = true, enabled = progress == null) {
+                                    val regexTrim = ovRegex.trim()
+                                    if (regexTrim.isNotEmpty() && runCatching { Regex(regexTrim) }.isFailure) {
+                                        toast.warning("排除正则表达式无效")
+                                        return@DesktopButton
+                                    }
+                                    val nextOverride = DesktopProfileOverride(
+                                        filterInfoNodes = ovFilterInfo,
+                                        excludeKeywords = ovKeywords.split(',', '，').map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+                                        excludeRegex = regexTrim,
+                                        renameRules = NodeRenameRule.parseLines(ovRenames),
+                                    )
+                                    val pending = operations.submit {
+                                        graph.profileStore.updateProfileOverride(p.id, nextOverride)
+                                            .onSuccess { graph.controller.reloadIfRunning() }
+                                    } ?: return@DesktopButton
+                                    scope.launch {
+                                        pending.await().onSuccess {
+                                            editingOverrideId = null
+                                            toast.success("已应用覆写（剩余 ${it.meta.nodeCount} 节点）")
+                                        }.onFailure { err ->
+                                            toast.error(err.message ?: "应用覆写失败")
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -598,46 +690,46 @@ fun AccountCloudDialog(
                 },
                 label = "auth_mode_switch",
             ) { registering ->
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
                     if (!registering) {
-                        DesktopTextField(
+                        CraftedAuthField(
                             value = loginIdentifier,
                             onValueChange = { if (!busy) loginIdentifier = it },
                             placeholder = "邮箱或用户名",
-                            modifier = Modifier.fillMaxWidth(),
+                            leadingIcon = Icons.Outlined.PersonOutline,
                         )
-                        DesktopTextField(
+                        CraftedAuthField(
                             value = password,
                             onValueChange = { if (!busy) password = it },
                             placeholder = "密码",
+                            leadingIcon = Icons.Outlined.Lock,
                             visualTransformation = PasswordVisualTransformation(),
-                            modifier = Modifier.fillMaxWidth(),
                         )
                     } else {
-                        DesktopTextField(
+                        CraftedAuthField(
                             value = regUsername,
                             onValueChange = { if (!busy) regUsername = it },
                             placeholder = "用户名（3 至 32 位）",
-                            modifier = Modifier.fillMaxWidth(),
+                            leadingIcon = Icons.Outlined.PersonOutline,
                         )
-                        DesktopTextField(
+                        CraftedAuthField(
                             value = password,
                             onValueChange = { if (!busy) password = it },
-                            placeholder = "设置密码（建议 8 位以上，含大小写字母、数字或符号）",
+                            placeholder = "设置密码（建议 8 位以上，含字母数字或符号）",
+                            leadingIcon = Icons.Outlined.Lock,
                             visualTransformation = PasswordVisualTransformation(),
-                            modifier = Modifier.fillMaxWidth(),
                         )
-                        DesktopTextField(
+                        CraftedAuthField(
                             value = regEmail,
                             onValueChange = { if (!busy) regEmail = it },
                             placeholder = "邮箱地址",
-                            modifier = Modifier.fillMaxWidth(),
+                            leadingIcon = Icons.Outlined.Email,
                         )
-                        DesktopTextField(
+                        CraftedAuthField(
                             value = inviteCode,
                             onValueChange = { if (!busy) inviteCode = it.uppercase() },
                             placeholder = policy.placeholder,
-                            modifier = Modifier.fillMaxWidth(),
+                            leadingIcon = Icons.Outlined.Key,
                         )
                     }
                 }
@@ -655,13 +747,11 @@ fun AccountCloudDialog(
                 !busy && loginIdentifier.trim().isNotEmpty() && password.isNotEmpty()
             }
 
-            DesktopButton(
-                text = if (busy) "请稍候…" else if (isRegister) "创建账号" else "登录",
-                primary = true,
+            CraftedAuthButton(
+                text = if (busy) "请稍候…" else if (isRegister) s.createAccount else s.signInAction,
                 enabled = canSubmit,
-                modifier = Modifier.fillMaxWidth(),
                 onClick = {
-                    if (busy) return@DesktopButton
+                    if (busy) return@CraftedAuthButton
                     busy = true
                     authScope.launch {
                         val res = if (isRegister) {
@@ -696,7 +786,26 @@ fun AccountCloudDialog(
             )
 
             if (config.providers.isNotEmpty()) {
-                ThirdPartyProviderSlot(s.orContinueWith, config.providers, enabled = !busy)
+                ThirdPartyProviderSlot(
+                    label = s.orContinueWith,
+                    providers = config.providers,
+                    enabled = !busy,
+                    onSelect = { provider ->
+                        if (busy) return@ThirdPartyProviderSlot
+                        busy = true
+                        authScope.launch {
+                            val res = com.wisp.desktop.cloud.DesktopOAuthFlow.signIn(provider, graph.cloudService)
+                            busy = false
+                            when (res) {
+                                is DesktopCloudResult.Success -> {
+                                    toast.success("已通过 ${provider.label} 登录")
+                                    onDismiss()
+                                }
+                                is DesktopCloudResult.Error -> toast.error(res.message)
+                            }
+                        }
+                    },
+                )
             }
         } else {
             // Signed in clean profile header
@@ -938,6 +1047,17 @@ fun SettingsDialog(
     var directDns by remember(settings.directDns) { mutableStateOf(settings.directDns) }
     var remoteDoh by remember(settings.remoteDoh) { mutableStateOf(settings.remoteDoh) }
     var binPath by remember(settings.singBoxPath) { mutableStateOf(settings.singBoxPath.orEmpty()) }
+    var hkProxy by remember(settings.hotkeyToggleProxy) { mutableStateOf(settings.hotkeyToggleProxy) }
+    var hkMode by remember(settings.hotkeyCycleMode) { mutableStateOf(settings.hotkeyCycleMode) }
+    var hkWindow by remember(settings.hotkeyToggleWindow) { mutableStateOf(settings.hotkeyToggleWindow) }
+    var detectedNet by remember { mutableStateOf(DesktopNetworkInfo()) }
+    var newWifiSsid by remember { mutableStateOf("") }
+    var newWifiMode by remember { mutableStateOf(ProxyMode.DIRECT) }
+    LaunchedEffect(section) {
+        if (section == SettingsSection.NETWORK) {
+            detectedNet = DesktopNetworkSceneMonitor.detectCurrentNetwork()
+        }
+    }
 
     fun openExternalUrl(url: String) {
         runCatching {
@@ -1401,6 +1521,49 @@ fun SettingsDialog(
                                             .padding(horizontal = 10.dp, vertical = 8.dp),
                                     )
                                 }
+
+                                SettingsGroupPanel(title = "全局快捷键") {
+                                    SettingSwitchRow("启用全局快捷键", settings.hotkeysEnabled) { on ->
+                                        scope.launch {
+                                            if (!graph.settingsStore.update { it.copy(hotkeysEnabled = on) }) {
+                                                toast.error("未能保存快捷键开关")
+                                            }
+                                        }
+                                    }
+                                    if (settings.hotkeysEnabled) {
+                                        SettingsInsetDivider()
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            DesktopTextField(hkProxy, { hkProxy = it }, "启停（Ctrl+Alt+P）", modifier = Modifier.weight(1f))
+                                            DesktopTextField(hkMode, { hkMode = it }, "模式（Ctrl+Alt+M）", modifier = Modifier.weight(1f))
+                                            DesktopTextField(hkWindow, { hkWindow = it }, "主窗（Ctrl+Alt+W）", modifier = Modifier.weight(1f))
+                                        }
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                            DesktopButton("保存快捷键", accentSoft = true) {
+                                                val p1 = HotkeySpec.parse(hkProxy)?.normalized
+                                                val p2 = HotkeySpec.parse(hkMode)?.normalized
+                                                val p3 = HotkeySpec.parse(hkWindow)?.normalized
+                                                if (p1 == null || p2 == null || p3 == null) {
+                                                    toast.warning("格式需含修饰键，如 Ctrl+Alt+P")
+                                                    return@DesktopButton
+                                                }
+                                                if (setOf(p1, p2, p3).size < 3) {
+                                                    toast.warning("快捷键不能重复")
+                                                    return@DesktopButton
+                                                }
+                                                scope.launch {
+                                                    if (graph.settingsStore.update {
+                                                            it.copy(hotkeyToggleProxy = p1, hotkeyCycleMode = p2, hotkeyToggleWindow = p3)
+                                                        }
+                                                    ) {
+                                                        toast.success("全局快捷键已更新")
+                                                    } else {
+                                                        toast.error("保存快捷键失败")
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 SettingsGroupPanel(title = s.offlineBackup) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -1501,6 +1664,74 @@ fun SettingsDialog(
                                             selected = settings.tunStack,
                                             onSelect = { st -> applySettings { it.copy(tunStack = st) } },
                                         )
+                                    }
+                                }
+
+                                SettingsGroupPanel(title = "网络场景") {
+                                    SettingSwitchRow("按网络自动切换模式", settings.networkScenesEnabled) { on ->
+                                        scope.launch {
+                                            if (!graph.settingsStore.update { it.copy(networkScenesEnabled = on) }) {
+                                                toast.error("保存网络场景失败")
+                                            }
+                                        }
+                                    }
+                                    if (settings.networkScenesEnabled) {
+                                        SettingsInsetDivider()
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Text("当前网络", style = WispDesktopType.caption, color = c.mid)
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                Text(detectedNet.label, style = WispDesktopType.monoStrong, color = c.ink)
+                                                val curSsid = detectedNet.wifiSsid
+                                                if (!curSsid.isNullOrBlank() && curSsid !in settings.wifiModeRules) {
+                                                    TextActionLink("填入") { newWifiSsid = curSsid }
+                                                }
+                                            }
+                                        }
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Text("有线网络默认", style = WispDesktopType.caption, color = c.mid)
+                                            SlidingSegmentedControl(
+                                                items = listOf(null to "不切换", ProxyMode.RULE to "智能", ProxyMode.DIRECT to "直连", ProxyMode.GLOBAL to "全局"),
+                                                selected = settings.ethernetMode,
+                                                onSelect = { m ->
+                                                    scope.launch { graph.settingsStore.update { it.copy(ethernetMode = m) } }
+                                                },
+                                            )
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            DesktopTextField(newWifiSsid, { newWifiSsid = it }, "Wi-Fi 名称（SSID）", modifier = Modifier.weight(1f))
+                                            SlidingSegmentedControl(
+                                                items = listOf(ProxyMode.RULE to "智能", ProxyMode.DIRECT to "直连", ProxyMode.GLOBAL to "全局"),
+                                                selected = newWifiMode,
+                                                onSelect = { newWifiMode = it },
+                                            )
+                                            DesktopButton("添加", accentSoft = true, enabled = newWifiSsid.trim().isNotEmpty()) {
+                                                val ssid = newWifiSsid.trim()
+                                                scope.launch {
+                                                    if (graph.settingsStore.update { it.copy(wifiModeRules = it.wifiModeRules + (ssid to newWifiMode)) }) {
+                                                        newWifiSsid = ""
+                                                        toast.success("已添加 Wi-Fi 场景「$ssid」")
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        settings.wifiModeRules.forEach { (ssid, mode) ->
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                                Text(ssid, style = WispDesktopType.bodyMedium, color = c.ink)
+                                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                    val modeLbl = when (mode) {
+                                                        ProxyMode.RULE -> "智能"
+                                                        ProxyMode.GLOBAL -> "全局"
+                                                        ProxyMode.DIRECT -> "直连"
+                                                    }
+                                                    Text(modeLbl, style = WispDesktopType.small, color = c.accent)
+                                                    TextActionLink("移除", color = c.red) {
+                                                        scope.launch {
+                                                            graph.settingsStore.update { it.copy(wifiModeRules = it.wifiModeRules - ssid) }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
 

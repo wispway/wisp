@@ -219,6 +219,24 @@ fun WispApp(graph: AppGraph) {
     val appStrings = remember(settings.language, locale) { appStringsFor(settings.language, locale) }
     CompositionLocalProvider(LocalRouteNavigator provides navigator, LocalAppStrings provides appStrings) {
         AppLaunchHost(graph, loadedSettings) {
+            val pendingOAuth by com.wisp.app.service.cloud.AndroidOAuthBus.pending.collectAsStateWithLifecycle()
+            LaunchedEffect(pendingOAuth?.id) {
+                val cb = pendingOAuth ?: return@LaunchedEffect
+                com.wisp.app.service.cloud.AndroidOAuthBus.consume(cb.id)
+                if (!cb.error.isNullOrBlank()) {
+                    runCatching { snackbar.showSnackbar(com.wisp.app.service.cloud.AndroidOAuthBus.friendlyErrorMessage(cb.error)) }
+                    return@LaunchedEffect
+                }
+                val code = cb.code ?: return@LaunchedEffect
+                when (val res = graph.cloudService.exchangeOAuthCode(code, cb.codeVerifier, cb.redirectUri)) {
+                    is com.wisp.app.service.cloud.CloudResult.Success ->
+                        runCatching { snackbar.showSnackbar("已通过第三方账号登录") }
+                    is com.wisp.app.service.cloud.CloudResult.Error ->
+                        runCatching { snackbar.showSnackbar(res.message) }
+                    is com.wisp.app.service.cloud.CloudResult.Unavailable ->
+                        runCatching { snackbar.showSnackbar(res.message) }
+                }
+            }
             BackHandler(enabled = navigator.isInSubRoute && sheetStack.isEmpty()) {
                 navigator.pop()
             }

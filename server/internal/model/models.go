@@ -156,8 +156,34 @@ type AdminStats struct {
 }
 
 type ServerSettings struct {
-	RequireInvite bool       `json:"requireInvite"`
-	UpdatedAt     *time.Time `json:"updatedAt,omitempty"`
+	RequireInvite  bool       `json:"requireInvite"`
+	OAuthProviders []string   `json:"oauthProviders,omitempty"`
+	UpdatedAt      *time.Time `json:"updatedAt,omitempty"`
+}
+
+type OAuthProviderInfo struct {
+	ID      string `json:"id"`
+	Label   string `json:"label"`
+	AuthURL string `json:"authUrl"`
+}
+
+type Announcement struct {
+	ID        string    `json:"id"`
+	Title     string    `json:"title"`
+	Body      string    `json:"body"`
+	Level     string    `json:"level"`
+	Active    bool      `json:"active"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+func ValidAnnouncementLevel(level string) bool {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "info", "warn", "critical":
+		return true
+	default:
+		return false
+	}
 }
 
 // NormalizeEmail validates and canonicalizes an email address.

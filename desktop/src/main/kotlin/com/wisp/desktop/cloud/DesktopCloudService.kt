@@ -112,6 +112,17 @@ private data class AuthResp(
 private data class RefreshReq(val refreshToken: String)
 
 @Serializable
+private data class OAuthExchangeReq(
+    val code: String,
+    val codeVerifier: String,
+    val redirectUri: String,
+    val deviceId: String,
+    val deviceName: String,
+    val platform: String = "windows",
+    val appVersion: String = DesktopUpdateChecker.CURRENT_VERSION,
+)
+
+@Serializable
 private data class ChangePasswordReq(val currentPassword: String, val newPassword: String)
 
 @Serializable
@@ -249,6 +260,49 @@ class DesktopCloudService(
             password = password,
             inviteCode = null,
         )
+    }
+
+    suspend fun exchangeOAuthCode(
+        code: String,
+        codeVerifier: String,
+        redirectUri: String,
+    ): DesktopCloudResult<DesktopAccountSession> = withContext(Dispatchers.IO) {
+        val snapshot = accountStore.current()
+        val baseUrl = effectiveBaseUrl(snapshot)
+            ?: return@withContext DesktopCloudResult.Error("云服务暂未开放")
+        val body = WispJson.compact.encodeToString(
+            OAuthExchangeReq.serializer(),
+            OAuthExchangeReq(
+                code = code.trim(),
+                codeVerifier = codeVerifier.trim(),
+                redirectUri = redirectUri.trim(),
+                deviceId = snapshot.deviceId.ifBlank { "win_local" },
+                deviceName = deviceNameProvider(),
+            ),
+        )
+        when (val res = executeRequest("POST", "$baseUrl/v1/auth/oauth/exchange", body, token = null)) {
+            is HttpOutcome.Success -> {
+                val parsed = runCatching { WispJson.json.decodeFromString(AuthResp.serializer(), res.body) }.getOrNull()
+                if (parsed == null || parsed.accountId.isBlank() || parsed.token.isBlank()) {
+                    return@withContext DesktopCloudResult.Error("服务器返回数据无效")
+                }
+                val devices = parsed.devices.map { it.copy(current = it.deviceId == snapshot.deviceId) }
+                val sess = DesktopAccountSession(
+                    accountId = parsed.accountId,
+                    serverUrl = baseUrl,
+                    username = parsed.username.ifBlank { parsed.email?.substringBefore("@").orEmpty().ifBlank { "Wisp" } },
+                    email = parsed.email,
+                    role = parsed.role.ifBlank { "user" },
+                    createdAtMs = parsed.createdAtMs.takeIf { it > 0L } ?: clock(),
+                    devices = devices,
+                )
+                if (!accountStore.saveSession(sess, parsed.token, parsed.refreshToken, snapshot)) {
+                    return@withContext DesktopCloudResult.Error("保存会话失败")
+                }
+                DesktopCloudResult.Success(sess)
+            }
+            is HttpOutcome.Failure -> DesktopCloudResult.Error(res.message)
+        }
     }
 
     private suspend fun authenticate(

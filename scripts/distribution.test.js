@@ -125,12 +125,13 @@ test('blocked storage does not break language, copy feedback or multi-ABI downlo
 
 test('malformed release entries do not displace valid assets or the fallback release page', async () => {
   const { ids } = await loadSite({ assets: [
-    null, { name: 123 }, { name: 'old.msi', browser_download_url: '/missing' },
-    { name: 'Wisp-windows-x64.msi', browser_download_url: 'https://example.org/win.msi' },
-    { name: 'Wisp-windows-x64-portable.zip', browser_download_url: 'https://example.org/win.zip' },
+    null, { name: 123 }, { name: 'old.exe', browser_download_url: '/missing' },
+    { name: 'Wisp-2.6.0-windows-x64-setup.exe', browser_download_url: 'https://example.org/win-setup.exe' },
+    { name: 'Wisp-2.6.0-windows-x64.msi', browser_download_url: 'https://example.org/win.msi' },
+    { name: 'Wisp-2.6.0-windows-x64-portable.zip', browser_download_url: 'https://example.org/win.zip' },
     { name: 'Wisp-arm64.apk', browser_download_url: 'http://example.org/wisp.apk' },
   ] });
-  assert.equal(ids.winMsiLink.href, 'https://example.org/win.msi');
+  assert.equal(ids.winSetupLink.href, 'https://example.org/win-setup.exe');
   assert.equal(ids.winZipLink.href, 'https://example.org/win.zip');
   assert.equal(ids.androidApkLink.href, undefined);
 });

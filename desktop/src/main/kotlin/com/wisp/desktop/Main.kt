@@ -96,10 +96,14 @@ import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowScope
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import com.wisp.core.compile.ProxyMode
 import com.wisp.desktop.data.TrayStyle
 import com.wisp.desktop.runtime.DesktopAppGraph
+import com.wisp.desktop.runtime.DesktopHotkeyAction
+import com.wisp.desktop.runtime.DesktopNetworkSceneMonitor
 import com.wisp.desktop.runtime.DesktopUpdateChecker
 import com.wisp.desktop.runtime.DesktopUpdateInfo
+import com.wisp.desktop.runtime.WindowsGlobalHotkeyManager
 import com.wisp.desktop.runtime.WindowsPrivilege
 import com.wisp.desktop.ui.TrayAnchor
 import com.wisp.desktop.ui.TrayPopoverWindow
@@ -107,6 +111,7 @@ import com.wisp.desktop.ui.WindowsDwmStyler
 import com.wisp.desktop.ui.WindowsTrayController
 import com.wisp.desktop.ui.WispTrayMenuContent
 import com.wisp.desktop.ui.WispTrayPanelContent
+import com.wisp.desktop.ui.components.DesktopCobaltPreloadStage
 import com.wisp.desktop.ui.components.DesktopLaunchCurtain
 import com.wisp.desktop.ui.components.DesktopToastController
 import com.wisp.desktop.ui.components.DesktopToastHost
@@ -310,9 +315,11 @@ fun main(args: Array<String>) {
     })
 
     application {
+        val initialSettings = remember { graph.settingsStore.peekInitial() }
+        val expectWelcome = remember { initialSettings.lastSeenWelcomeVersion != DesktopUpdateChecker.CURRENT_VERSION }
         val lifecycle = remember { DesktopWindowLifecycle(initialVisible = !startMinimized) }
         var graphReady by remember { mutableStateOf(false) }
-        var curtainVisible by remember { mutableStateOf(!startMinimized) }
+        var curtainVisible by remember { mutableStateOf(!startMinimized && !expectWelcome) }
         var initError by remember { mutableStateOf<String?>(null) }
 
         LaunchedEffect(Unit) {
@@ -334,7 +341,7 @@ fun main(args: Array<String>) {
             graphReady = true
             if (curtainVisible) {
                 val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
-                val remaining = (240L - elapsedMs).coerceAtLeast(0L)
+                val remaining = (220L - elapsedMs).coerceAtLeast(0L)
                 if (remaining > 0L) delay(remaining)
                 curtainVisible = false
             }
@@ -465,6 +472,87 @@ fun main(args: Array<String>) {
                     toastController.error(msg)
                 }
             }
+
+            // Windows Native Global Hotkeys (zero-polling JNA RegisterHotKey)
+            val hotkeyManager = remember {
+                WindowsGlobalHotkeyManager { action ->
+                    javax.swing.SwingUtilities.invokeLater {
+                        when (action) {
+                            DesktopHotkeyAction.TOGGLE_PROXY -> {
+                                val rt = graph.controller.state.value
+                                if (!rt.isBusy && graph.profileStore.current().activeProfile != null) {
+                                    graph.controller.setRunning(!rt.isRunning)
+                                }
+                            }
+                            DesktopHotkeyAction.CYCLE_MODE -> {
+                                val next = when (graph.settingsStore.current().mode) {
+                                    ProxyMode.RULE -> ProxyMode.GLOBAL
+                                    ProxyMode.GLOBAL -> ProxyMode.DIRECT
+                                    ProxyMode.DIRECT -> ProxyMode.RULE
+                                }
+                                graph.controller.setMode(next)
+                                val label = when (next) {
+                                    ProxyMode.RULE -> "智能分流"
+                                    ProxyMode.GLOBAL -> "全局代理"
+                                    ProxyMode.DIRECT -> "直连模式"
+                                }
+                                toastController.info("已切换为$label")
+                            }
+                            DesktopHotkeyAction.TOGGLE_WINDOW -> {
+                                if (lifecycle.visible && !windowState.isMinimized) {
+                                    requestClose()
+                                } else {
+                                    showMain()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            DisposableEffect(hotkeyManager) {
+                onDispose { hotkeyManager.close() }
+            }
+            LaunchedEffect(
+                settings.hotkeysEnabled,
+                settings.hotkeyToggleProxy,
+                settings.hotkeyCycleMode,
+                settings.hotkeyToggleWindow,
+            ) {
+                withContext(Dispatchers.IO) {
+                    hotkeyManager.applyBindings(
+                        enabled = settings.hotkeysEnabled,
+                        bindings = mapOf(
+                            DesktopHotkeyAction.TOGGLE_PROXY to settings.hotkeyToggleProxy,
+                            DesktopHotkeyAction.CYCLE_MODE to settings.hotkeyCycleMode,
+                            DesktopHotkeyAction.TOGGLE_WINDOW to settings.hotkeyToggleWindow,
+                        ),
+                    )
+                }
+            }
+
+            // Desktop Network Scenes Monitor (only active when enabled; 0% overhead when disabled)
+            LaunchedEffect(settings.networkScenesEnabled, settings.wifiModeRules, settings.ethernetMode) {
+                if (!settings.networkScenesEnabled) return@LaunchedEffect
+                var lastAppliedNetKey: String? = null
+                while (true) {
+                    val info = DesktopNetworkSceneMonitor.detectCurrentNetwork()
+                    val netKey = "${info.wifiSsid.orEmpty()}|${info.hasEthernet}"
+                    if (netKey != lastAppliedNetKey) {
+                        lastAppliedNetKey = netKey
+                        val match = DesktopNetworkSceneMonitor.resolveSceneMode(info, settings.wifiModeRules, settings.ethernetMode)
+                        if (match != null && graph.settingsStore.current().mode != match.second) {
+                            graph.controller.setMode(match.second)
+                            val modeName = when (match.second) {
+                                ProxyMode.RULE -> "智能分流"
+                                ProxyMode.GLOBAL -> "全局代理"
+                                ProxyMode.DIRECT -> "直连模式"
+                            }
+                            toastController.info("已按网络「${match.first}」切换为$modeName")
+                        }
+                    }
+                    kotlinx.coroutines.delay(8000L)
+                }
+            }
         }
 
         // Single Persistent Main Window — opaque HWND + native Windows 11 DWM rounded corners (DWMWCP_ROUND):
@@ -497,9 +585,9 @@ fun main(args: Array<String>) {
                 }
 
                 if (!graphReady) {
-                    WispDesktopTheme {
-                        WindowStyle(window, LocalDesktopColors.current.dark, rounded = !isMaximized)
-                        DesktopLaunchCurtain()
+                    WispDesktopTheme(darkOverride = initialSettings.darkTheme, accentKey = initialSettings.accentTheme) {
+                        WindowStyle(window, if (expectWelcome) true else LocalDesktopColors.current.dark, rounded = !isMaximized)
+                        if (expectWelcome) DesktopCobaltPreloadStage() else DesktopLaunchCurtain()
                     }
                 } else {
                     CompositionLocalProvider(LocalDesktopToast provides toastController) {

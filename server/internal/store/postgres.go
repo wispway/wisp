@@ -884,6 +884,57 @@ func (s *PostgresStore) UpdateServerSettings(ctx context.Context, requireInvite 
 	}, nil
 }
 
+func (s *PostgresStore) ListAnnouncements(ctx context.Context, activeOnly bool) ([]model.Announcement, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, title, body, level, active, created_at, updated_at
+		FROM announcements
+		WHERE ($1 = FALSE OR active = TRUE)
+		ORDER BY updated_at DESC, id DESC
+		LIMIT 100
+	`, activeOnly)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.Announcement, 0)
+	for rows.Next() {
+		var a model.Announcement
+		if err := rows.Scan(&a.ID, &a.Title, &a.Body, &a.Level, &a.Active, &a.CreatedAt, &a.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (s *PostgresStore) UpsertAnnouncement(ctx context.Context, item model.Announcement) (model.Announcement, error) {
+	var out model.Announcement
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO announcements (id, title, body, level, active, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (id) DO UPDATE SET
+			title = EXCLUDED.title,
+			body = EXCLUDED.body,
+			level = EXCLUDED.level,
+			active = EXCLUDED.active,
+			updated_at = EXCLUDED.updated_at
+		RETURNING id, title, body, level, active, created_at, updated_at
+	`, item.ID, item.Title, item.Body, item.Level, item.Active, item.CreatedAt, item.UpdatedAt).
+		Scan(&out.ID, &out.Title, &out.Body, &out.Level, &out.Active, &out.CreatedAt, &out.UpdatedAt)
+	return out, err
+}
+
+func (s *PostgresStore) DeleteAnnouncement(ctx context.Context, id string) error {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM announcements WHERE id = $1`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *PostgresStore) AppendAuditLog(ctx context.Context, entry model.AuditLog) error {
 	detail := "{}"
 	if len(entry.Detail) > 0 {

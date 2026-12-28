@@ -97,6 +97,11 @@ type Store interface {
 	GetServerSettings(ctx context.Context, defaultRequireInvite bool) (model.ServerSettings, error)
 	UpdateServerSettings(ctx context.Context, requireInvite bool, now time.Time) (model.ServerSettings, error)
 
+	// Announcements
+	ListAnnouncements(ctx context.Context, activeOnly bool) ([]model.Announcement, error)
+	UpsertAnnouncement(ctx context.Context, item model.Announcement) (model.Announcement, error)
+	DeleteAnnouncement(ctx context.Context, id string) error
+
 	// Audit Logs
 	AppendAuditLog(ctx context.Context, entry model.AuditLog) error
 	ListAuditLogs(ctx context.Context, filter AuditFilter) ([]model.AuditLog, error)

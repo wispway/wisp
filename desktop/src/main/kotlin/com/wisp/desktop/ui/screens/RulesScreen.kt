@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +46,7 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.model.Node
 import com.wisp.core.model.RuleTypes
 import com.wisp.core.model.Targets
@@ -53,12 +55,18 @@ import com.wisp.core.policy.BundledServiceCatalog
 import com.wisp.core.policy.ChainHop
 import com.wisp.core.policy.ChainHopKind
 import com.wisp.core.policy.CustomGroupDef
+import com.wisp.core.policy.CustomGroupResolver
 import com.wisp.core.policy.CustomGroupStrategy
 import com.wisp.core.policy.CustomNodeFilter
 import com.wisp.core.policy.CustomNodeRef
 import com.wisp.core.policy.PersonalRule
+import com.wisp.core.policy.PolicyQuery
+import com.wisp.core.policy.PolicyQueryInput
+import com.wisp.core.policy.PolicyTargetKind
 import com.wisp.core.policy.PolicyTargets
+import com.wisp.core.policy.ProfilePolicy
 import com.wisp.core.policy.ProxyChainDef
+import com.wisp.core.policy.ProxyChainResolver
 import com.wisp.core.policy.SERVICE_FOLLOW
 import com.wisp.desktop.data.DesktopProfileMeta
 import com.wisp.desktop.data.DesktopPolicyState
@@ -87,8 +95,11 @@ fun RulesScreen(
     val c = LocalDesktopColors.current
     val toast = LocalDesktopToast.current
     val scope = rememberCoroutineScope()
-    var tab by remember { mutableIntStateOf(0) } // 0=个人规则, 1=常用服务, 2=Windows应用, 3=广告拦截, 4=策略组, 5=链式代理
+    var tab by remember { mutableIntStateOf(0) } // 0=个人规则, 1=常用服务, 2=Windows应用, 3=广告拦截, 4=策略组, 5=链式代理, 6=命中测试
     var query by remember { mutableStateOf("") }
+    var testHost by remember { mutableStateOf("") }
+    var testProcess by remember { mutableStateOf("") }
+    val settings by graph.settingsStore.state.collectAsState()
 
     var newDomain by remember { mutableStateOf("") }
     var newRuleTarget by remember { mutableStateOf(PolicyTargets.PROXY) }
@@ -145,6 +156,7 @@ fun RulesScreen(
                         3 to "广告拦截",
                         4 to "策略组 ${policy.customGroups.size}",
                         5 to "链式代理 ${policy.proxyChains.size}",
+                        6 to "命中测试",
                     ),
                     selected = tab,
                     onSelect = { tab = it },
@@ -587,7 +599,7 @@ fun RulesScreen(
                 }
             }
 
-            else -> {
+            5 -> {
                 val filteredChains = remember(policy.proxyChains, cleanQuery) {
                     if (cleanQuery.isEmpty()) policy.proxyChains
                     else policy.proxyChains.filter {
@@ -703,6 +715,145 @@ fun RulesScreen(
                                         }
                                     },
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                // Rule Match Inspector — directly backed by :core PolicyQuery
+                val evalResult = remember(testHost, testProcess, activeProfile, policy, settings.mode, settings.fakeIp) {
+                    val hostTrim = testHost.trim()
+                    if (hostTrim.isEmpty()) null
+                    else {
+                        val cfg = activeProfile?.config
+                        val effectiveSettings = EffectiveSettings(
+                            fakeIp = settings.fakeIp,
+                            appRoutingSupported = true,
+                        )
+                        val groupsRes = if (cfg != null) {
+                            CustomGroupResolver.resolve(
+                                hostProfileId = cfg.id,
+                                hostConfig = cfg,
+                                customGroups = policy.customGroups,
+                                sourceConfigs = mapOf(cfg.id to cfg),
+                            )
+                        } else com.wisp.core.policy.CustomGroupResolution()
+                        val chainsRes = if (cfg != null) {
+                            ProxyChainResolver.resolve(
+                                hostProfileId = cfg.id,
+                                hostConfig = cfg,
+                                chains = policy.proxyChains,
+                                customGroups = groupsRes,
+                                sourceConfigs = mapOf(cfg.id to cfg),
+                            )
+                        } else com.wisp.core.policy.ProxyChainResolution()
+                        PolicyQuery.evaluate(
+                            config = cfg,
+                            mode = settings.mode,
+                            scheme = "smart",
+                            policy = ProfilePolicy(),
+                            adSettings = policy.adSettings,
+                            settings = effectiveSettings,
+                            input = PolicyQueryInput(
+                                host = hostTrim,
+                                appPackage = testProcess.trim().takeIf { it.isNotEmpty() },
+                            ),
+                            globalPolicy = policy.global,
+                            customGroups = groupsRes,
+                            servicePolicies = policy.servicePolicies.values.toList(),
+                            proxyChains = chainsRes,
+                        )
+                    }
+                }
+
+                // Resolve active exit node when target is proxy / custom group
+                val resolvedExitNode = remember(evalResult, activeProfile) {
+                    val cfg = activeProfile?.config ?: return@remember null
+                    val target = evalResult?.target ?: return@remember null
+                    if (target.kind == PolicyTargetKind.DIRECT || target.kind == PolicyTargetKind.REJECT) return@remember null
+                    val groupId = target.tag?.takeIf { it.isNotBlank() } ?: cfg.defaultProxy ?: cfg.groups.firstOrNull()?.id
+                    val grp = cfg.groups.firstOrNull { it.id == groupId }
+                    val nodeId = grp?.selectedMember(activeProfile.meta.selections) ?: cfg.nodes.firstOrNull()?.id
+                    cfg.nodes.firstOrNull { it.id == nodeId }?.let { n ->
+                        DesktopFormat.cleanNodeName(n.name, DesktopFormat.regionCode(n.name)?.ifBlank { null })
+                    }
+                }
+
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    SoftSurface(modifier = Modifier.width(340.dp).fillMaxHeight(), padding = PaddingValues(18.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("规则命中测试", style = WispDesktopType.bodyStrong, color = c.ink)
+                            DesktopTextField(
+                                value = testHost,
+                                onValueChange = { testHost = it },
+                                placeholder = "输入域名或 IP（如 openai.com / 1.1.1.1）",
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            DesktopTextField(
+                                value = testProcess,
+                                onValueChange = { testProcess = it },
+                                placeholder = "进程名（选填，如 chrome.exe / Code.exe）",
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf("openai.com", "github.com", "bilibili.com").forEach { sample ->
+                                    TextActionLink(sample, color = c.mid) { testHost = sample }
+                                }
+                            }
+                        }
+                    }
+
+                    SoftSurface(modifier = Modifier.weight(1f).fillMaxHeight(), padding = PaddingValues(20.dp)) {
+                        if (evalResult == null) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text("在左侧输入域名、IP 或进程名，即时查看规则命中路径", style = WispDesktopType.caption, color = c.quiet)
+                            }
+                        } else if (!evalResult.ok) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(evalResult.error ?: "无法评估", style = WispDesktopType.bodyMedium, color = c.red)
+                            }
+                        } else {
+                            val badgeColor = when (evalResult.target?.kind) {
+                                PolicyTargetKind.DIRECT -> c.mid
+                                PolicyTargetKind.REJECT -> c.red
+                                else -> c.accent
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Text("匹配去向", style = WispDesktopType.caption, color = c.mid)
+                                    Text(
+                                        text = evalResult.targetLabel.ifBlank { "代理" },
+                                        style = WispDesktopType.bodyStrong,
+                                        color = badgeColor,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(badgeColor.copy(alpha = 0.12f))
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    )
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("命中规则", style = WispDesktopType.caption, color = c.mid)
+                                    Text(evalResult.source.ifBlank { "默认路由" }, style = WispDesktopType.bodyMedium, color = c.ink)
+                                }
+                                if (!resolvedExitNode.isNullOrBlank()) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text("当前出口节点", style = WispDesktopType.caption, color = c.mid)
+                                        Text(resolvedExitNode, style = WispDesktopType.bodyStrong, color = c.accent)
+                                    }
+                                }
+                                if (evalResult.conditions.isNotEmpty()) {
+                                    Box(Modifier.fillMaxWidth().height(0.8.dp).background(c.surfaceBorder))
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        evalResult.conditions.forEach { note ->
+                                            Text("• $note", style = WispDesktopType.small, color = c.quiet)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
