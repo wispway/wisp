@@ -92,7 +92,6 @@ import com.wisp.app.AppGraph
 import com.wisp.app.R
 import com.wisp.app.data.SyncUiStatus
 import com.wisp.app.data.WispAccountState
-import com.wisp.app.data.WispAccountStore
 import com.wisp.app.data.WispDeviceSession
 import com.wisp.app.service.cloud.AndroidOAuthBus
 import com.wisp.app.service.cloud.CloudAuthProvider
@@ -362,7 +361,6 @@ fun AccountScreen(
         SignedOutAccountScreen(
             graph = graph,
             accountState = accountState,
-            sheets = sheets,
             onBack = onBack,
         )
     } else {
@@ -381,11 +379,24 @@ fun AccountScreen(
     }
 }
 
+// Older installs can still target a self-hosted service after sign-out. Keep
+// that destination visible without exposing the server editor or a URL path.
+internal fun customServerOrigin(url: String?): String? {
+    val uri = url?.let { runCatching { URI(it) }.getOrNull() } ?: return null
+    if (uri.host == null || uri.rawUserInfo != null) return null
+    return "${uri.scheme}://${uri.rawAuthority}"
+}
+
+@Composable
+internal fun CustomServerNotice(url: String?) {
+    val origin = remember(url) { customServerOrigin(url) } ?: return
+    Text("自定义服务器：$origin", style = WispType.caption, color = LocalWispColors.current.mid)
+}
+
 @Composable
 private fun SignedOutAccountScreen(
     graph: AppGraph,
     accountState: WispAccountState,
-    sheets: SheetController,
     onBack: () -> Unit,
 ) {
     val c = LocalWispColors.current
@@ -398,7 +409,7 @@ private fun SignedOutAccountScreen(
     var identifier by rememberSaveable { mutableStateOf("") }
     var regUsername by rememberSaveable { mutableStateOf("") }
     var regEmail by rememberSaveable { mutableStateOf("") }
-    val serverUrl = graph.cloudService.effectiveBaseUrl()
+    val serverUrl = graph.cloudService.effectiveBaseUrl(accountState)
     var password by remember(serverUrl, isRegister) { mutableStateOf("") }
     var inviteCode by remember(serverUrl, isRegister) { mutableStateOf("") }
     var requireInvite by remember(serverUrl, isRegister) { mutableStateOf(false) }
@@ -413,10 +424,6 @@ private fun SignedOutAccountScreen(
     val emailFocus = remember { FocusRequester() }
     val inviteFocus = remember { FocusRequester() }
 
-    val serverHost = remember(serverUrl) {
-        serverUrl?.let { runCatching { URI(it).host }.getOrNull() }
-    }
-
     LaunchedEffect(isRegister, serverUrl, registrationAttempt) {
         if (serverUrl != null) {
             val cfg = graph.cloudService.fetchAuthConfig()
@@ -425,25 +432,6 @@ private fun SignedOutAccountScreen(
                 oauthProviders = cfg.browserProviders
             }
         }
-    }
-
-    fun openServerSheet() {
-        if (busy) return
-        sheets.open(SheetSpec("cloud-server-url") { ctl ->
-            ServerUrlSheet(
-                initialUrl = accountState.customServerUrl.orEmpty(),
-                controller = ctl,
-                onSave = { raw ->
-                    scope.launch {
-                        val ok = graph.accountStore.setCustomServerUrl(raw)
-                        if (ok) {
-                            feedback = null
-                            ctl.close()
-                        }
-                    }
-                },
-            )
-        })
     }
 
     BackHandler {
@@ -521,7 +509,8 @@ private fun SignedOutAccountScreen(
             }
         }
         if (serverUrl == null) {
-            openServerSheet()
+            feedback = "云端服务暂未开放"
+            feedbackIsError = false
             return
         }
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -578,12 +567,6 @@ private fun SignedOutAccountScreen(
                     onBack()
                 }
             },
-            actions = {
-                RowAction(
-                    text = if (serverHost != null) "服务器" else "配置服务器",
-                    onClick = { openServerSheet() },
-                )
-            },
         )
 
         Column(
@@ -614,6 +597,7 @@ private fun SignedOutAccountScreen(
                 )
             }
 
+            CustomServerNotice(accountState.customServerUrl)
             Spacer(Modifier.height(28.dp))
 
             val fieldSurfaceShape = RoundedCornerShape(14.dp)
@@ -640,7 +624,7 @@ private fun SignedOutAccountScreen(
                     NativeInputRow(
                         value = password,
                         onValueChange = { password = it; feedback = null },
-                        placeholder = "设置密码（建议 8 位以上，含大小写字母、数字或符号）",
+                        placeholder = "密码（8–128 字节）",
                         modifier = Modifier.focusRequester(passwordFocus),
                         visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(
@@ -929,7 +913,7 @@ private fun NativeInputRow(
             contentAlignment = Alignment.CenterStart,
         ) {
             if (value.isEmpty()) {
-                Text(placeholder, style = WispType.body.copy(fontSize = 16.sp), color = c.quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(placeholder, style = WispType.body.copy(fontSize = 15.sp), color = c.quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             BasicTextField(
                 value = value,
@@ -1000,10 +984,6 @@ private fun SignedInAccountContent(
     var confirmSignOut by remember { mutableStateOf(false) }
     var revokingId by remember { mutableStateOf<String?>(null) }
 
-    val serverHost = remember(accountState.customServerUrl) {
-        graph.cloudService.effectiveBaseUrl()?.let { runCatching { URI(it).host }.getOrNull() }
-    }
-
     LaunchedEffect(session.accountId) {
         launch { graph.cloudService.refreshProfile() }
         launch { graph.cloudService.refreshDevices() }
@@ -1027,13 +1007,11 @@ private fun SignedInAccountContent(
         AccountAvatar(username = session.username, avatarUrl = session.avatarUrl, size = 64.dp)
         Spacer(Modifier.height(12.dp))
         Text(session.username, style = WispType.heroTitle, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        val subLine = listOfNotNull(
-            session.email?.takeIf { it.isNotBlank() },
-            serverHost,
-        ).joinToString("  ")
-        if (subLine.isNotBlank()) {
+        CustomServerNotice(accountState.customServerUrl)
+        val emailText = session.email?.takeIf { it.isNotBlank() }
+        if (emailText != null) {
             Spacer(Modifier.height(3.dp))
-            Text(subLine, style = WispType.caption, color = c.mid, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(emailText, style = WispType.caption, color = c.mid, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 
@@ -1192,48 +1170,6 @@ private fun SignedInAccountContent(
 }
 
 @Composable
-private fun ServerUrlSheet(
-    initialUrl: String,
-    controller: SheetController,
-    onSave: (String?) -> Unit,
-) {
-    val c = LocalWispColors.current
-    var urlText by remember(initialUrl) { mutableStateOf(initialUrl) }
-    var error by remember { mutableStateOf<String?>(null) }
-
-    SheetHeader(title = "服务器地址", controller = controller)
-    WispTextField(
-        value = urlText,
-        onValueChange = { urlText = it; error = null },
-        label = "云端同步地址",
-        placeholder = "https://sync.yourdomain.com",
-    )
-    if (error != null) {
-        Text(error!!, style = WispType.caption, color = c.warn, modifier = Modifier.padding(start = 2.dp, top = 6.dp))
-    }
-    PrimaryButton(
-        text = "保存",
-        onClick = {
-            val trimmed = urlText.trim()
-            if (trimmed.isEmpty()) {
-                onSave(null)
-            } else if (WispAccountStore.normalizeBaseUrl(trimmed) == null) {
-                error = "请输入有效的 HTTPS 地址"
-            } else {
-                onSave(trimmed)
-            }
-        },
-        modifier = Modifier.padding(top = 14.dp),
-    )
-    if (initialUrl.isNotBlank()) {
-        LaterButton(
-            text = "清除服务器地址",
-            onClick = { onSave(null) },
-        )
-    }
-}
-
-@Composable
 private fun ChangePasswordSheet(
     graph: AppGraph,
     controller: SheetController,
@@ -1260,7 +1196,7 @@ private fun ChangePasswordSheet(
         value = newPw,
         onValueChange = { newPw = it; error = null },
         label = "新密码",
-        placeholder = "至少 8 位",
+        placeholder = "8–128 字节",
         visualTransformation = PasswordVisualTransformation(),
     )
     Spacer(Modifier.height(10.dp))

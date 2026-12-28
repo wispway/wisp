@@ -247,7 +247,7 @@ internal fun WindowScope.DesktopWelcomeOverlay(
     val scope = rememberCoroutineScope()
 
     var bloomActive by remember(kind, skipInitialBloom) {
-        mutableStateOf(kind == DesktopWelcomeKind.FIRST_LAUNCH && !skipInitialBloom)
+        mutableStateOf(!skipInitialBloom)
     }
     var isRegister by remember { mutableStateOf(false) }
     var loginIdentifier by remember { mutableStateOf("") }
@@ -259,9 +259,9 @@ internal fun WindowScope.DesktopWelcomeOverlay(
     var authConfigAttempt by remember { mutableIntStateOf(0) }
     var bloomPivotTurns by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(kind) {
-        if (kind == DesktopWelcomeKind.FIRST_LAUNCH && bloomActive) {
-            delay(360L)
+    LaunchedEffect(kind, skipInitialBloom) {
+        if (bloomActive) {
+            delay(380L)
             bloomActive = false
         }
     }
@@ -355,7 +355,9 @@ internal fun WindowScope.DesktopWelcomeOverlay(
             modifier = Modifier
                 .fillMaxSize()
                 .alpha(rightContentAlpha),
-        ) {
+        ) content@{
+            // Do not compose clickable/focusable controls under the opaque bloom.
+            if (bloomActive || rightContentAlpha <= 0f) return@content
             Row(Modifier.fillMaxSize()) {
                 Spacer(Modifier.fillMaxWidth(0.45f))
                 Column(
@@ -438,7 +440,7 @@ internal fun WindowScope.DesktopWelcomeOverlay(
                                             CraftedAuthField(
                                                 value = password,
                                                 onValueChange = { if (!busy) password = it },
-                                                placeholder = "设置密码（建议 8 位以上，含字母数字或符号）",
+                                                placeholder = "密码（8–128 字节）",
                                                 leadingIcon = Icons.Outlined.Lock,
                                                 visualTransformation = PasswordVisualTransformation(),
                                             )
@@ -571,15 +573,7 @@ internal fun WindowScope.DesktopWelcomeOverlay(
                             )
                         }
                     } else {
-                        // Post-update screen: frameless Apple-style editorial list (no card-on-card, zero awkward wraps)
-                        val highlightIcons = remember {
-                            listOf(
-                                Icons.AutoMirrored.Outlined.AltRoute,
-                                Icons.Outlined.Keyboard,
-                                Icons.Outlined.VerifiedUser,
-                                Icons.Outlined.Language,
-                            )
-                        }
+                        // Post-update screen: pure Apple-grade editorial typography (zero icons, zero cards)
                         val highlights = s.whatsNewHighlights
                         Column(
                             modifier = Modifier
@@ -591,9 +585,9 @@ internal fun WindowScope.DesktopWelcomeOverlay(
                         ) {
                             Column(
                                 modifier = Modifier
-                                    .widthIn(max = 420.dp)
+                                    .widthIn(max = 412.dp)
                                     .fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(26.dp),
+                                verticalArrangement = Arrangement.spacedBy(24.dp),
                             ) {
                                 Text(
                                     text = s.whatsNewTitle,
@@ -605,10 +599,17 @@ internal fun WindowScope.DesktopWelcomeOverlay(
                                     color = c.ink,
                                 )
 
-                                Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
                                     highlights.forEachIndexed { idx, (title, subtitle) ->
+                                        if (idx > 0) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(0.75.dp)
+                                                    .background(c.surfaceBorder),
+                                            )
+                                        }
                                         UpdateEditorialRow(
-                                            icon = highlightIcons[idx % highlightIcons.size],
                                             title = title,
                                             subtitle = subtitle,
                                         )
@@ -986,50 +987,31 @@ private fun SkipForNowPill(
 
 @Composable
 private fun UpdateEditorialRow(
-    icon: ImageVector,
     title: String,
     subtitle: String,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalDesktopColors.current
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(15.dp),
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 13.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .clip(RoundedCornerShape(11.dp))
-                .background(c.accentSoft),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = c.accent,
-                modifier = Modifier.size(19.dp),
-            )
-        }
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = title,
-                style = WispDesktopType.bodyStrong.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
-                color = c.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = subtitle,
-                style = WispDesktopType.caption.copy(fontSize = 12.5.sp),
-                color = c.mid,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        Text(
+            text = title,
+            style = WispDesktopType.bodyStrong.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+            color = c.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = subtitle,
+            style = WispDesktopType.caption.copy(fontSize = 13.sp),
+            color = c.mid,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

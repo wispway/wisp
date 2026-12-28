@@ -395,7 +395,14 @@ fun main(args: Array<String>) {
 
         val updates = if (graphReady) {
             val account by graph.accountStore.state.collectAsState()
-            rememberDesktopUpdates(lifecycle, graph.cloudService.effectiveBaseUrl(account), toastController)
+            rememberDesktopUpdates(
+                lifecycle = lifecycle,
+                endpoint = graph.cloudService.effectiveBaseUrl(account),
+                toast = toastController,
+                fetch = { ep ->
+                    DesktopUpdateChecker.checkLatest(ep, localMixedPort = graph.controller.runningMixedPort())
+                },
+            )
         } else {
             DesktopUpdates(available = null, checking = false, refresh = {})
         }

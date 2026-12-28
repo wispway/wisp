@@ -37,6 +37,8 @@ import com.wisp.desktop.data.LiveConnection
 import com.wisp.desktop.data.DesktopPaths
 import com.wisp.desktop.runtime.DesktopAppGraph
 import com.wisp.desktop.runtime.DesktopUpdateInfo
+import com.wisp.desktop.ui.components.DesktopWelcomeKind
+import com.wisp.desktop.ui.components.DesktopWelcomeOverlay
 import com.wisp.desktop.ui.components.DesktopSmoothSparkline
 import com.wisp.desktop.ui.components.DesktopSpeedSparkTile
 import com.wisp.desktop.ui.components.DesktopToastController
@@ -47,7 +49,9 @@ import com.wisp.desktop.ui.components.StackedDualSpeedStream
 import com.wisp.desktop.ui.components.ToastKind
 import com.wisp.desktop.ui.components.WispBloomSealButton
 import com.wisp.desktop.ui.dialogs.DesktopModalFrame
+import com.wisp.desktop.ui.dialogs.InstallerDownload
 import com.wisp.desktop.ui.dialogs.InvitePolicy
+import com.wisp.desktop.ui.dialogs.rememberInstallerDownload
 import com.wisp.desktop.ui.dialogs.SettingsDialog
 import com.wisp.desktop.ui.dialogs.registrationConfig
 import com.wisp.desktop.ui.screens.ActivityScreen
@@ -306,6 +310,46 @@ class DesktopInteractionTest {
         }
     }
 
+    @Test fun installerDownloadIsSingleFlightAndStopsOnReplacementOrDialogExit() {
+        val update = mutableStateOf(DesktopUpdateInfo("3", "", "https://example.org/setup.exe", isNewer = true))
+        val exiting = mutableStateOf(false)
+        lateinit var download: InstallerDownload
+        val scene = ImageComposeScene(100, 100) {
+            download = rememberInstallerDownload(update.value, exiting.value)
+        }
+        try {
+            var time = 0L
+            fun settle() = repeat(4) { scene.render(time).close(); time += 100_000_000L }
+            settle()
+            repeat(2) { attempt ->
+                val gate = CompletableDeferred<Unit>()
+                var starts = 0
+                var stopped = false
+                var launched = false
+                repeat(2) {
+                    download.start(fetch = { report ->
+                        starts++
+                        report(.5f)
+                        try { gate.await() } finally { stopped = true }
+                        Result.success(tmp.root)
+                    }) { launched = true }
+                }
+                settle()
+                assertEquals(1, starts)
+                assertEquals(.5f, download.progress)
+                if (attempt == 0) update.value = update.value.copy(versionName = "4") else exiting.value = true
+                settle()
+                assertTrue(stopped)
+                gate.complete(Unit)
+                settle()
+                assertFalse(launched)
+                assertNull(download.progress)
+            }
+        } finally {
+            scene.close()
+        }
+    }
+
     @Test fun updateChecksSurviveTrayRestoreAndDoNotPublishFromAnOldSource() {
         val lifecycle = DesktopWindowLifecycle(initialVisible = false)
         val toast = DesktopToastController()
@@ -353,6 +397,47 @@ class DesktopInteractionTest {
             assertEquals("当前已是最新版本", toast.items.value.single().message)
         } finally {
             scene.close()
+        }
+    }
+
+    @Test fun postUpdateContinueIsNotClickableUnderTheBloom() {
+        assumeFalse(GraphicsEnvironment.isHeadless())
+        val graph = DesktopAppGraph(DesktopPaths(tmp.root))
+        try {
+            SwingUtilities.invokeAndWait {
+                val scope = object : WindowScope { override val window = Frame() }
+                val skip = mutableStateOf(false)
+                var finished = false
+                val toast = DesktopToastController()
+                val scene = ImageComposeScene(1000, 760) {
+                    CompositionLocalProvider(LocalDesktopToast provides toast) {
+                        scope.DesktopWelcomeOverlay(
+                            DesktopWelcomeKind.POST_UPDATE, graph, androidx.compose.runtime.rememberCoroutineScope(),
+                            exiting = false, skipInitialBloom = skip.value, onMinimize = {}, onClose = {},
+                            onFinish = { finished = true },
+                        )
+                    }
+                }
+                try {
+                    var time = 0L
+                    fun settle() = repeat(8) { scene.render(time).close(); time += 100_000_000L }
+                    fun clickContinue() {
+                        for (y in 500..720 step 16) scene.click(720f, y.toFloat())
+                    }
+                    scene.render(time).close() // First, fully opaque bloom frame.
+                    clickContinue()
+                    assertFalse(finished)
+                    skip.value = true
+                    settle()
+                    clickContinue()
+                    assertTrue(finished)
+                } finally {
+                    scene.close()
+                    scope.window.dispose()
+                }
+            }
+        } finally {
+            graph.shutdownBlocking()
         }
     }
 

@@ -72,7 +72,7 @@ class DesktopV270FeaturesTest {
         ZipFile(exported).use { zf ->
             val summary = zf.getInputStream(zf.getEntry("summary.txt")).bufferedReader().readText()
             val logs = zf.getInputStream(zf.getEntry("runtime-logs.txt")).bufferedReader().readText()
-            assertTrue(summary.contains("appVersion=2.7.0"))
+            assertTrue(summary.contains("appVersion=${DesktopUpdateChecker.CURRENT_VERSION}"))
             assertFalse(logs.contains("secret_jwt_123"))
         }
     }
@@ -167,5 +167,35 @@ class DesktopV270FeaturesTest {
         } finally {
             updater.resetToBundled()
         }
+    }
+
+    @Test fun parseWindowsProxyServerHandlesCommonFormats() {
+        val bare = DesktopUpdateChecker.parseWindowsProxyServer("127.0.0.1:10809")
+        assertEquals(java.net.Proxy.Type.HTTP, bare?.type())
+        assertEquals(10809, (bare?.address() as java.net.InetSocketAddress).port)
+
+        val mapPrefersHttps = DesktopUpdateChecker.parseWindowsProxyServer("http=127.0.0.1:8080;https=127.0.0.1:10809;socks=127.0.0.1:10808")
+        assertEquals(java.net.Proxy.Type.HTTP, mapPrefersHttps?.type())
+        assertEquals(10809, (mapPrefersHttps?.address() as java.net.InetSocketAddress).port)
+
+        val socksOnly = DesktopUpdateChecker.parseWindowsProxyServer("socks=127.0.0.1:10808")
+        assertEquals(java.net.Proxy.Type.SOCKS, socksOnly?.type())
+        assertEquals(10808, (socksOnly?.address() as java.net.InetSocketAddress).port)
+
+        val socksScheme = DesktopUpdateChecker.parseWindowsProxyServer("socks5://127.0.0.1:7891")
+        assertEquals(java.net.Proxy.Type.SOCKS, socksScheme?.type())
+        assertEquals(7891, (socksScheme?.address() as java.net.InetSocketAddress).port)
+
+        val ipv6 = DesktopUpdateChecker.parseWindowsProxyServer("[::1]:7890")
+        assertEquals("::1", (ipv6?.address() as java.net.InetSocketAddress).hostString)
+        assertEquals(7890, (ipv6.address() as java.net.InetSocketAddress).port)
+
+        assertNull(DesktopUpdateChecker.parseWindowsProxyServer(""))
+        assertNull(DesktopUpdateChecker.parseWindowsProxyServer("not-a-proxy"))
+        assertNull(DesktopUpdateChecker.parseWindowsProxyServer("127.0.0.1:99999"))
+
+        val local = DesktopUpdateChecker.resolveEffectiveProxy(7890)
+        assertEquals(java.net.Proxy.Type.HTTP, local?.type())
+        assertEquals(7890, (local?.address() as java.net.InetSocketAddress).port)
     }
 }
