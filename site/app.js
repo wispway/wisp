@@ -67,8 +67,8 @@
       "dl.meta": "选择适合你设备的版本，即刻开启清晰、稳定的网络体验。",
       "dl.historyReleases": "查看历史版本 ›",
       "dl.serverTab": "自建部署",
-      "dl.winMsiTitle": "标准安装版",
-      "dl.winMsiSub": "Windows 10 / 11 64 位安装程序，推荐日常使用",
+      "dl.winSetupTitle": "标准安装版",
+      "dl.winSetupSub": "Windows 10 / 11 64 位多语言安装程序，推荐日常使用",
       "dl.winZipTitle": "绿色便携版",
       "dl.winZipSub": "Windows 64 位压缩包，解压即可运行",
       "dl.androidTitle": "Android 安装包",
@@ -145,8 +145,8 @@
       "dl.meta": "Choose the build for your device and start right away.",
       "dl.historyReleases": "Release history ›",
       "dl.serverTab": "Self-Hosted",
-      "dl.winMsiTitle": "Windows Installer",
-      "dl.winMsiSub": "Windows 10 / 11 64-bit setup, recommended for daily use",
+      "dl.winSetupTitle": "Windows Installer",
+      "dl.winSetupSub": "Multi-language 64-bit setup for Windows 10 / 11",
       "dl.winZipTitle": "Portable Archive",
       "dl.winZipSub": "Windows 64-bit ZIP package, extract and run",
       "dl.androidTitle": "Android Package",
@@ -448,10 +448,10 @@
           } catch { /* Keep looking; preserve the release page fallback. */ }
         }
       };
-      const msi = findUrl((n) => n.endsWith(".msi"));
+      const setup = findUrl((n) => n.startsWith("wisp-") && n.endsWith("-windows-x64-setup.exe"));
       const zip = findUrl((n) => n.includes("windows") && n.endsWith(".zip"));
       const apk = findUrl((n) => /(?:^|[-_.])(?:arm64(?:-v8a)?|aarch64)\.apk$/.test(n) && !n.includes("debug"));
-      if (msi) document.getElementById("winMsiLink")?.setAttribute("href", msi);
+      if (setup) document.getElementById("winSetupLink")?.setAttribute("href", setup);
       if (zip) document.getElementById("winZipLink")?.setAttribute("href", zip);
       if (apk) document.getElementById("androidApkLink")?.setAttribute("href", apk);
     })

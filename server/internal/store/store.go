@@ -24,6 +24,7 @@ type RegisterUserParams struct {
 	User          model.User
 	InviteCode    string
 	RequireInvite bool // Fallback only until the first persisted policy update.
+	DeferSession  bool // OAuth clients supply the real device at exchange time.
 	InitialDevice model.Device
 	RefreshToken  model.RefreshToken
 	Now           time.Time
@@ -62,6 +63,7 @@ type Store interface {
 	// Auth & Users
 	RegisterUser(ctx context.Context, params RegisterUserParams) (model.User, error)
 	EnsureBootstrapAdmin(ctx context.Context, user model.User) (created bool, err error)
+	FindUserByEmail(ctx context.Context, email string) (model.User, error)
 	FindUserByEmailOrUsername(ctx context.Context, identifier string) (model.User, error)
 	GetUserByID(ctx context.Context, userID string) (model.User, error)
 	ChangePassword(ctx context.Context, userID, newPasswordHash, keepDeviceID string, now time.Time) error
@@ -96,6 +98,11 @@ type Store interface {
 	GetAdminStats(ctx context.Context) (model.AdminStats, error)
 	GetServerSettings(ctx context.Context, defaultRequireInvite bool) (model.ServerSettings, error)
 	UpdateServerSettings(ctx context.Context, requireInvite bool, now time.Time) (model.ServerSettings, error)
+
+	// Announcements
+	ListAnnouncements(ctx context.Context, activeOnly bool) ([]model.Announcement, error)
+	UpsertAnnouncement(ctx context.Context, item model.Announcement) (model.Announcement, error)
+	DeleteAnnouncement(ctx context.Context, id string) error
 
 	// Audit Logs
 	AppendAuditLog(ctx context.Context, entry model.AuditLog) error

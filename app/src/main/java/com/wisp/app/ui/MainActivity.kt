@@ -48,6 +48,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleExternalIntent(incoming: Intent?) {
+        if (com.wisp.app.service.cloud.AndroidOAuthBus.handleIntent(incoming)) {
+            incoming?.action = null
+            incoming?.data = null
+            return
+        }
         val shortcutAction = incoming?.getStringExtra(com.wisp.app.shortcut.ShortcutCommandBus.EXTRA_SHORTCUT_ACTION)
         if (!shortcutAction.isNullOrBlank()) {
             com.wisp.app.shortcut.ShortcutCommandBus.submit(shortcutAction)

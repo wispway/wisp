@@ -10,11 +10,13 @@
     invites: "邀请码管理",
     users: "用户与设备",
     releases: "版本与策略分发",
+    announcements: "服务公告",
     audit: "审计日志",
   };
 
   const ACTION_LABELS = {
     "auth.login": "账号登录",
+    "auth.oauth_login": "第三方登录",
     "auth.register": "账号注册",
     "auth.login_failed": "登录失败",
     "auth.logout": "退出登录",
@@ -26,6 +28,8 @@
     "admin.device.revoke": "强制下线设备",
     "admin.release.upsert": "发布客户端版本",
     "admin.policy_data.create": "发布策略数据包",
+    "admin.announcement.upsert": "发布服务公告",
+    "admin.announcement.delete": "删除服务公告",
     "admin.settings.update": "更新注册策略",
   };
 
@@ -41,12 +45,14 @@
       invites: [],
       inviteFilter: "all",
       requireInvite: null,
+      oauthProviders: [],
       savingPolicy: false,
       users: [],
       selectedUserId: null,
       releases: [],
       releasePlatform: "",
       policyBundle: null,
+      announcements: [],
       auditLogs: [],
     };
   }
@@ -333,6 +339,7 @@
       case "invites": return loadInvites();
       case "users": return loadUsers();
       case "releases": return loadReleases();
+      case "announcements": return loadAnnouncements();
       case "audit": return loadAuditLogs();
     }
   }
@@ -433,6 +440,7 @@
     renderRegistrationPolicy();
     return latest("settings", () => apiFetch("/admin/settings"), (resp) => {
       state.requireInvite = readPolicy(resp);
+      state.oauthProviders = Array.isArray(resp.oauthProviders) ? resp.oauthProviders : [];
       renderRegistrationPolicy();
     }, (err) => {
       renderRegistrationPolicy(true);
@@ -444,7 +452,14 @@
     const toggle = $("reg-require-invite");
     const tag = $("reg-policy-tag");
     const desc = $("reg-policy-desc");
+    const oauthEl = $("reg-oauth-status");
     toggle.disabled = state.requireInvite === null || state.savingPolicy;
+    if (oauthEl) {
+      const list = state.oauthProviders || [];
+      oauthEl.textContent = list.length > 0
+        ? list.map((p) => (p === "github" ? "GitHub" : p === "google" ? "Google" : p)).join(" / ")
+        : "未配置";
+    }
     if (state.requireInvite === null) {
       toggle.checked = false;
       tag.className = "tag";
@@ -781,6 +796,63 @@
     });
   }
 
+  // ---- Announcements ----
+  function loadAnnouncements() {
+    return latest("announcements", () => apiFetch("/admin/announcements"), (resp) => {
+      state.announcements = resp.announcements || [];
+      $("ann-count").textContent = state.announcements.length + " 条";
+      renderAnnouncements();
+    });
+  }
+
+  function renderAnnouncements() {
+    const wrap = $("announcements-list");
+    clearEl(wrap);
+    if (state.announcements.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "暂无服务公告";
+      wrap.append(empty);
+      return;
+    }
+    const levelLabel = { info: "通知", warn: "提醒", critical: "紧急" };
+    const levelCls = { info: "accent", warn: "warn", critical: "danger" };
+    state.announcements.forEach((ann) => {
+      const row = document.createElement("div");
+      row.className = "list-row";
+      const main = document.createElement("div");
+      main.className = "list-row-main";
+      const title = document.createElement("div");
+      title.className = "list-row-title";
+      title.textContent = ann.title;
+      const sub = document.createElement("div");
+      sub.className = "list-row-sub";
+      sub.textContent = ann.body + " · " + fmtTime(ann.updatedAt);
+      main.append(title, sub);
+
+      const tag = document.createElement("span");
+      tag.className = "tag " + (ann.active ? (levelCls[ann.level] || "accent") : "");
+      tag.textContent = ann.active ? (levelLabel[ann.level] || "通知") : "已停用";
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "link-btn danger";
+      delBtn.textContent = "删除";
+      delBtn.addEventListener("click", async () => {
+        try {
+          await apiFetch("/admin/announcements/" + encodeURIComponent(ann.id), { method: "DELETE" });
+          showToast("已删除公告", "success");
+          await loadAnnouncements();
+        } catch (err) {
+          reportError(err);
+        }
+      });
+
+      row.append(main, tag, delBtn);
+      wrap.append(row);
+    });
+  }
+
   // ---- Audit Logs ----
   function loadAuditLogs() {
     const act = ($("audit-action-input").value || "").trim();
@@ -876,7 +948,7 @@
     });
   }
 
-  function bindPublishForm(id, publish) {
+  function bindPublishForm(id, publish, reload = loadReleases) {
     const form = $(id);
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -886,7 +958,7 @@
       try {
         await publish();
         form.reset();
-        loadReleases();
+        reload();
       } catch (err) {
         reportError(err);
       } finally {
@@ -1115,6 +1187,20 @@
       await apiFetch("/admin/policy-data", { method: "POST", body: JSON.stringify(payload) });
       showToast("已发布策略数据包 v" + payload.version, "success");
     });
+
+    // Announcements form
+    bindPublishForm("announcement-form", async () => {
+      const title = $("ann-title").value.trim();
+      const body = $("ann-body").value.trim();
+      const level = $("ann-level").value || "info";
+      const active = $("ann-active").checked;
+      if (!title || !body) throw new Error("请输入公告标题和正文");
+      await apiFetch("/admin/announcements", {
+        method: "POST",
+        body: JSON.stringify({ title, body, level, active }),
+      });
+      showToast(active ? "公告已发布" : "公告已保存", "success");
+    }, loadAnnouncements);
 
     // Audit filter
     $("audit-filter-form").addEventListener("submit", (e) => {

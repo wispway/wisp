@@ -3,6 +3,7 @@ package com.wisp.desktop.data
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.ProxyMode
 import com.wisp.core.model.WispConfig
+import com.wisp.core.parse.NodeRenameRule
 import com.wisp.core.parse.SubscriptionQuota
 import com.wisp.core.policy.AdSettings
 import com.wisp.core.policy.ChainHopKind
@@ -41,6 +42,13 @@ data class DesktopSettings(
     val autoRefreshHours: Int = 0,
     val singBoxPath: String? = null,
     val lastSeenWelcomeVersion: String? = null,
+    val hotkeysEnabled: Boolean = false,
+    val hotkeyToggleProxy: String = "Ctrl+Alt+P",
+    val hotkeyCycleMode: String = "Ctrl+Alt+M",
+    val hotkeyToggleWindow: String = "Ctrl+Alt+W",
+    val networkScenesEnabled: Boolean = false,
+    val wifiModeRules: Map<String, ProxyMode> = emptyMap(),
+    val ethernetMode: ProxyMode? = null,
 ) {
     companion object {
         const val ACCENT_BLUE = "blue"
@@ -62,6 +70,17 @@ data class DesktopSettings(
 }
 
 @Serializable
+data class DesktopProfileOverride(
+    val filterInfoNodes: Boolean = false,
+    val excludeKeywords: List<String> = emptyList(),
+    val excludeRegex: String = "",
+    val renameRules: List<NodeRenameRule> = emptyList(),
+) {
+    val isActive: Boolean
+        get() = filterInfoNodes || excludeKeywords.isNotEmpty() || excludeRegex.isNotBlank() || renameRules.isNotEmpty()
+}
+
+@Serializable
 data class DesktopProfileMeta(
     val id: String,
     val name: String,
@@ -72,6 +91,7 @@ data class DesktopProfileMeta(
     val configVersion: String? = null,
     val vaultId: String? = null,
     val quota: SubscriptionQuota? = null,
+    val override: DesktopProfileOverride = DesktopProfileOverride(),
 )
 
 data class LoadedDesktopProfile(

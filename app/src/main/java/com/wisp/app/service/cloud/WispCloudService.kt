@@ -118,6 +118,17 @@ private data class RefreshRequestBody(
 )
 
 @Serializable
+private data class OAuthExchangeRequestBody(
+    val code: String,
+    val codeVerifier: String,
+    val redirectUri: String,
+    val deviceId: String,
+    val deviceName: String,
+    val platform: String = "android",
+    val appVersion: String = BuildConfig.VERSION_NAME,
+)
+
+@Serializable
 private data class LogoutRequestBody(
     val refreshToken: String? = null,
 )
@@ -264,6 +275,66 @@ class WispCloudService(
         inviteCode = null,
         isRegister = false,
     )
+
+    suspend fun exchangeOAuthCode(
+        code: String,
+        codeVerifier: String,
+        redirectUri: String,
+        expectedEpoch: Long,
+    ): CloudResult<WispAccountSession> = withContext(Dispatchers.IO) {
+        val state = accountStore.current()
+        if (state.sessionEpoch != expectedEpoch) return@withContext CloudResult.Error("账号或服务器已变更，请重新登录")
+        val baseUrl = effectiveBaseUrl(state)
+            ?: return@withContext CloudResult.Unavailable("云端服务筹备中，开放或配置自建服务器后即可登录")
+        val deviceId = state.deviceId.ifBlank { "and_local" }
+        val bodyJson = WispJson.json.encodeToString(
+            OAuthExchangeRequestBody.serializer(),
+            OAuthExchangeRequestBody(
+                code = code.trim(),
+                codeVerifier = codeVerifier.trim(),
+                redirectUri = redirectUri.trim(),
+                deviceId = deviceId,
+                deviceName = deviceNameProvider(),
+                platform = "android",
+            ),
+        )
+        when (val res = executeRequest("POST", "$baseUrl/v1/auth/oauth/exchange", bodyJson, token = null)) {
+            is HttpOutcome.Success -> {
+                val parsed = runCatching {
+                    WispJson.json.decodeFromString(AuthResponseBody.serializer(), res.body)
+                }.getOrNull()
+                if (parsed == null || parsed.accountId.isBlank() || parsed.token.isBlank()) {
+                    return@withContext CloudResult.Error("服务器返回数据无效")
+                }
+                val devices = parsed.devices.ifEmpty {
+                    listOf(
+                        WispDeviceSession(
+                            deviceId = deviceId,
+                            name = deviceNameProvider(),
+                            platform = "android",
+                            lastSeenAtMs = clock(),
+                            current = true,
+                        ),
+                    )
+                }.map { it.copy(current = it.deviceId == deviceId) }
+                val session = WispAccountSession(
+                    accountId = parsed.accountId,
+                    username = parsed.username.ifBlank { parsed.email?.substringBefore("@").orEmpty().ifBlank { "Wisp" } },
+                    email = parsed.email,
+                    role = parsed.role.ifBlank { "user" },
+                    createdAtMs = parsed.createdAtMs.takeIf { it > 0L } ?: clock(),
+                    syncEnabled = true,
+                    vaultEnabled = false,
+                    devices = devices,
+                )
+                if (!accountStore.saveSession(session, parsed.token, parsed.refreshToken, state)) {
+                    return@withContext CloudResult.Error("本机保存登录状态失败")
+                }
+                CloudResult.Success(session)
+            }
+            is HttpOutcome.Failure -> CloudResult.Error(res.message)
+        }
+    }
 
     private suspend fun authenticate(
         path: String,

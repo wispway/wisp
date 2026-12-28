@@ -61,8 +61,13 @@ func (s *Server) handleAuthConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "无法读取注册策略")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{
+	providers := s.configuredOAuthProviders(r)
+	if providers == nil {
+		providers = []model.OAuthProviderInfo{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
 		"requireInvite": settings.RequireInvite,
+		"providers":     providers,
 	})
 }
 

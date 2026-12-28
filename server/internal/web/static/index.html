@@ -57,6 +57,9 @@
           <button type="button" class="nav-item" data-tab="releases">
             <span class="nav-dot"></span><span>版本与策略分发</span>
           </button>
+          <button type="button" class="nav-item" data-tab="announcements">
+            <span class="nav-dot"></span><span>服务公告</span>
+          </button>
           <button type="button" class="nav-item" data-tab="audit">
             <span class="nav-dot"></span><span>审计日志</span>
           </button>
@@ -185,6 +188,10 @@
                     </span>
                     <input id="reg-require-invite" type="checkbox" class="switch-input" disabled />
                   </label>
+                  <div class="kv-row" style="margin-top:10px">
+                    <span class="small muted">第三方登录</span>
+                    <span id="reg-oauth-status" class="small muted">未配置</span>
+                  </div>
                 </article>
 
                 <article class="surface side-panel">
@@ -396,6 +403,46 @@
                   </form>
                 </article>
               </div>
+            </div>
+          </section>
+
+          <!-- Tab: Announcements -->
+          <section id="tab-announcements" class="tab-panel hidden">
+            <div class="split-aside">
+              <article class="surface">
+                <div class="section-head">
+                  <h3>公告列表</h3>
+                  <span id="ann-count" class="small muted"></span>
+                </div>
+                <div id="announcements-list" class="list-stack"></div>
+              </article>
+
+              <article class="surface side-panel">
+                <h3>发布公告</h3>
+                <form id="announcement-form" class="form-stack">
+                  <label class="field">
+                    <span>标题</span>
+                    <input id="ann-title" type="text" maxlength="120" placeholder="例如 服务维护通知" required />
+                  </label>
+                  <label class="field">
+                    <span>级别</span>
+                    <select id="ann-level">
+                      <option value="info">普通通知</option>
+                      <option value="warn">重要提醒</option>
+                      <option value="critical">紧急公告</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>内容</span>
+                    <textarea id="ann-body" rows="4" maxlength="2000" placeholder="输入面向客户端展示的公告正文" required></textarea>
+                  </label>
+                  <label class="check-row">
+                    <input id="ann-active" type="checkbox" checked />
+                    <span>立即生效</span>
+                  </label>
+                  <button type="submit" class="btn btn-primary btn-full">发布公告</button>
+                </form>
+              </article>
             </div>
           </section>
 

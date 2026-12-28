@@ -7,11 +7,17 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -19,6 +25,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,10 +41,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -53,11 +61,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -74,7 +85,9 @@ import androidx.compose.ui.unit.sp
 import com.wisp.app.AppGraph
 import com.wisp.app.BuildConfig
 import com.wisp.app.R
+import com.wisp.app.service.cloud.AndroidOAuthBus
 import com.wisp.app.service.cloud.CloudAuthConfig
+import com.wisp.app.service.cloud.CloudAuthProvider
 import com.wisp.app.service.cloud.CloudResult
 import com.wisp.app.service.cloud.WispCloudService
 import com.wisp.app.ui.InsetDivider
@@ -85,6 +98,9 @@ import com.wisp.app.ui.WispType
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 internal enum class AppWelcomeKind {
     FIRST_LAUNCH,
@@ -114,16 +130,17 @@ internal suspend fun initialWelcomeKind(
 }
 
 /**
- * First-launch & post-update Vertical Fluid Veil experience:
- * - First launch: Brand Bloom -> vertical organic Bezier veil + Login/Register (zero subtitle, "稍后再说" bottom-right).
- * - Post-update: compact Cobalt veil with top-left brand + version badge -> "更新内容" non-scrolling editorial list.
- * - Extensible third-party OAuth provider slot (hidden when empty).
+ * Wisp-Original 3-Layer Parallax Vertical Fluid Silk Veil + Rotating 8-Petal Bloom Onboarding:
+ * - First launch: Cobalt Brand Bloom -> 3-layer liquid tide veil + Login/Register
+ *   (zero subtitle, centered mode switch below primary CTA, refined bottom-right "稍后再说 ›" pill).
+ * - Post-update: Same 3-layer fluid silk veil + top-left brand & version badge -> "更新内容" non-scrolling list.
  */
 @Composable
 internal fun WelcomeVeilOverlay(
     kind: AppWelcomeKind,
     graph: AppGraph,
     exiting: Boolean,
+    onOAuthLogin: ((CloudAuthProvider) -> Unit)? = null,
     onFinish: () -> Unit,
 ) {
     val c = LocalWispColors.current
@@ -143,10 +160,11 @@ internal fun WelcomeVeilOverlay(
     var configAttempt by remember { mutableIntStateOf(0) }
     var authConfig by remember(isRegister, configAttempt) { mutableStateOf<CloudAuthConfig?>(null) }
     var loadingConfig by remember(isRegister, configAttempt) { mutableStateOf(true) }
+    var bloomPivotTurns by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(kind) {
         if (kind == AppWelcomeKind.FIRST_LAUNCH) {
-            delay(560L)
+            delay(500L)
             bloomActive = false
         }
     }
@@ -158,52 +176,105 @@ internal fun WelcomeVeilOverlay(
         }
     }
 
-    BackHandler {
-        if (busy || exiting) return@BackHandler
-        if (kind == AppWelcomeKind.FIRST_LAUNCH && isRegister) {
-            isRegister = false
+    LaunchedEffect(graph, exiting) {
+        if (exiting) return@LaunchedEffect
+        AndroidOAuthBus.pending.collect { cb ->
+            if (!cb.error.isNullOrBlank()) {
+                feedback = AndroidOAuthBus.friendlyErrorMessage(cb.error)
+                return@collect
+            }
+            val code = cb.code
+            if (code.isNullOrBlank()) {
+                feedback = "第三方登录授权未完成"
+                return@collect
+            }
+            busy = true
             feedback = null
+            try {
+                when (val res = graph.cloudService.exchangeOAuthCode(code, cb.codeVerifier, cb.redirectUri, cb.sessionEpoch)) {
+                    is CloudResult.Success -> onFinish()
+                    is CloudResult.Unavailable -> feedback = res.message
+                    is CloudResult.Error -> feedback = res.message
+                }
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun toggleMode() {
+        if (busy) return
+        isRegister = !isRegister
+        feedback = null
+        bloomPivotTurns++
+    }
+
+    BackHandler(enabled = !exiting && !busy) {
+        if (kind == AppWelcomeKind.FIRST_LAUNCH && isRegister) {
+            toggleMode()
         } else {
             onFinish()
         }
     }
 
+    // Emotional color palette morph: Midnight Cobalt (Login) <-> Aurora Cyan-Blue (Register)
     val skyTop by animateColorAsState(
         targetValue = when {
-            kind == AppWelcomeKind.POST_UPDATE -> Color(0xFF0A2463)
-            isRegister -> Color(0xFF0A43C6)
-            else -> Color(0xFF07193D)
+            kind == AppWelcomeKind.POST_UPDATE -> Color(0xFF071B45)
+            isRegister -> Color(0xFF052E61)
+            else -> Color(0xFF06132E)
         },
-        animationSpec = tween(460, easing = FastOutSlowInEasing),
+        animationSpec = tween(560, easing = FastOutSlowInEasing),
         label = "veilSkyTop",
+    )
+    val skyMid by animateColorAsState(
+        targetValue = when {
+            kind == AppWelcomeKind.POST_UPDATE -> Color(0xFF0A49C4)
+            isRegister -> Color(0xFF006EE6)
+            else -> Color(0xFF0B3FA8)
+        },
+        animationSpec = tween(560, easing = FastOutSlowInEasing),
+        label = "veilSkyMid",
     )
     val skyBot by animateColorAsState(
         targetValue = when {
-            kind == AppWelcomeKind.POST_UPDATE -> Color(0xFF0066FF)
-            isRegister -> Color(0xFF2891FF)
-            else -> Color(0xFF0056DF)
+            kind == AppWelcomeKind.POST_UPDATE -> Color(0xFF288EFF)
+            isRegister -> Color(0xFF1CC2E6)
+            else -> Color(0xFF1A74F6)
         },
-        animationSpec = tween(460, easing = FastOutSlowInEasing),
+        animationSpec = tween(560, easing = FastOutSlowInEasing),
         label = "veilSkyBot",
     )
     val veilRatio by animateFloatAsState(
         targetValue = when {
             bloomActive -> 1.04f
-            kind == AppWelcomeKind.POST_UPDATE -> 0.27f
-            isRegister -> 0.25f
-            else -> 0.31f
+            kind == AppWelcomeKind.POST_UPDATE -> 0.25f
+            isRegister -> 0.21f
+            else -> 0.28f
         },
         animationSpec = tween(540, easing = FastOutSlowInEasing),
         label = "veilRatio",
     )
-    val waveMorph by animateFloatAsState(
-        targetValue = if (isRegister) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = 260f),
-        label = "veilWaveMorph",
+    val waveTarget = if (isRegister) 1f else 0f
+    val waveBack by animateFloatAsState(waveTarget, spring(dampingRatio = 0.72f, stiffness = 210f), label = "wBack")
+    val waveMid by animateFloatAsState(waveTarget, spring(dampingRatio = 0.68f, stiffness = 155f), label = "wMid")
+    val waveFront by animateFloatAsState(waveTarget, spring(dampingRatio = 0.76f, stiffness = 120f), label = "wFront")
+
+    val bloomPivotDeg by animateFloatAsState(
+        targetValue = bloomPivotTurns * 45f,
+        animationSpec = spring(dampingRatio = 0.66f, stiffness = 160f),
+        label = "bloomPivot",
+    )
+    val inf = rememberInfiniteTransition(label = "veilDrift")
+    val slowDriftDeg by inf.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(48000, easing = LinearEasing)),
+        label = "slowDrift",
     )
     val sheetAlpha by animateFloatAsState(
         targetValue = if (bloomActive) 0f else 1f,
-        animationSpec = tween(360, delayMillis = if (bloomActive) 0 else 160, easing = FastOutSlowInEasing),
+        animationSpec = tween(360, delayMillis = if (bloomActive) 0 else 150, easing = FastOutSlowInEasing),
         label = "veilSheetAlpha",
     )
 
@@ -211,53 +282,100 @@ internal fun WelcomeVeilOverlay(
         BuildConfig.VERSION_NAME.split('.').take(2).joinToString(".")
     }
 
+    val inputGuard = if (exiting) {
+        Modifier.onPreviewKeyEvent { true }.pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+            }
+        }
+    } else Modifier
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(c.paper)
-            .onPreviewKeyEvent { exiting || bloomActive }
-            .pointerInput(exiting, bloomActive) {
-                if (exiting || bloomActive) awaitPointerEventScope {
-                    while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
-                }
-            },
+            .then(inputGuard),
     ) {
-        // Upper Organic Bezier Fluid Veil
+        // Upper 3-Layer Parallax Organic Bezier Silk Veil + Rotating 8-Petal Bloom Watermark
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
             val baseY = h * veilRatio
-            val amp = if (veilRatio >= 0.99f) 0f else h * 0.045f
-            val c1Y = baseY + amp * (1f - 1.55f * waveMorph)
-            val c2Y = baseY - amp * (1f - 1.55f * waveMorph)
+            val isFull = veilRatio >= 0.99f
 
-            val veilPath = Path().apply {
-                moveTo(0f, 0f)
-                lineTo(w, 0f)
-                lineTo(w, baseY)
-                cubicTo(w * 0.68f, c2Y, w * 0.32f, c1Y, 0f, baseY)
-                close()
+            fun drawVeilRibbon(yOffset: Float, phase: Float, ampFactor: Float, brush: Brush) {
+                val y = baseY + yOffset
+                val amp = if (isFull) 0f else h * ampFactor
+                val dir = 1f - 2f * phase
+                val c1y = y + amp * dir
+                val c2y = y - amp * dir
+                val path = Path().apply {
+                    moveTo(0f, 0f)
+                    lineTo(w, 0f)
+                    lineTo(w, y)
+                    cubicTo(w * 0.68f, c2y, w * 0.32f, c1y, 0f, y)
+                    close()
+                }
+                drawPath(path = path, brush = brush)
             }
-            drawPath(
-                path = veilPath,
+
+            if (!isFull) {
+                drawVeilRibbon(
+                    yOffset = h * 0.026f,
+                    phase = waveFront,
+                    ampFactor = 0.058f,
+                    brush = Brush.linearGradient(
+                        colors = listOf(skyBot.copy(alpha = 0.16f), skyMid.copy(alpha = 0.10f)),
+                        start = Offset(0f, 0f),
+                        end = Offset(w, baseY + h * 0.04f),
+                    ),
+                )
+                drawVeilRibbon(
+                    yOffset = h * 0.013f,
+                    phase = waveMid,
+                    ampFactor = 0.046f,
+                    brush = Brush.linearGradient(
+                        colors = listOf(skyMid.copy(alpha = 0.30f), skyBot.copy(alpha = 0.24f)),
+                        start = Offset(0f, 0f),
+                        end = Offset(w, baseY + h * 0.02f),
+                    ),
+                )
+            }
+
+            drawVeilRibbon(
+                yOffset = 0f,
+                phase = waveBack,
+                ampFactor = 0.040f,
                 brush = Brush.linearGradient(
-                    colors = listOf(skyTop, skyBot),
+                    colors = listOf(skyTop, skyMid, skyBot),
                     start = Offset(0f, 0f),
                     end = Offset(w, baseY),
                 ),
             )
+
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(Color.White.copy(alpha = 0.16f), Color.Transparent),
-                    center = Offset(w * 0.24f, baseY * 0.42f),
-                    radius = w * 0.62f,
+                    colors = listOf(Color.White.copy(alpha = 0.18f), Color.Transparent),
+                    center = Offset(w * 0.24f, baseY * 0.38f),
+                    radius = w * 0.65f,
                 ),
-                center = Offset(w * 0.24f, baseY * 0.42f),
-                radius = w * 0.62f,
+                center = Offset(w * 0.24f, baseY * 0.38f),
+                radius = w * 0.65f,
+            )
+
+            val bloomCx = if (isFull) w * 0.5f else w * 0.84f
+            val bloomCy = if (isFull) h * 0.5f else baseY * 0.52f
+            val bloomR = if (isFull) w * 0.38f else w * 0.28f
+            drawAndroidBloomWatermark(
+                cx = bloomCx,
+                cy = bloomCy,
+                radius = bloomR,
+                rotDeg = slowDriftDeg + bloomPivotDeg,
+                alpha = if (isFull) 0.09f else 0.11f,
             )
         }
 
-        // Top Brand Emblem (Centered during Brand Bloom -> Top-Left in Fluid Veil)
+        // Top Brand Emblem
         if (bloomActive) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 WelcomeBrandGlyph(size = 76.dp)
@@ -281,10 +399,11 @@ internal fun WelcomeVeilOverlay(
                     Text(
                         text = "v$versionShort",
                         style = WispType.caption.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                        color = Color.White.copy(alpha = 0.92f),
+                        color = Color.White.copy(alpha = 0.94f),
                         modifier = Modifier
                             .clip(RoundedCornerShape(7.dp))
                             .background(Color.White.copy(alpha = 0.18f))
+                            .border(0.75.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(7.dp))
                             .padding(horizontal = 8.dp, vertical = 2.5.dp),
                     )
                 }
@@ -299,58 +418,71 @@ internal fun WelcomeVeilOverlay(
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding()
-                .padding(horizontal = 24.dp, vertical = 22.dp),
+                .padding(horizontal = 24.dp, vertical = 18.dp),
         ) {
-            Spacer(Modifier.weight(if (kind == AppWelcomeKind.POST_UPDATE) 0.34f else if (isRegister) 0.28f else 0.38f))
+            Spacer(Modifier.weight(if (kind == AppWelcomeKind.POST_UPDATE) 0.27f else if (isRegister) 0.22f else 0.30f))
 
             if (kind == AppWelcomeKind.FIRST_LAUNCH) {
                 val requireInvite = authConfig?.requireInvite == true
+                val inviteReady = !loadingConfig && (!requireInvite || inviteCode.trim().isNotEmpty())
                 val cleanId = identifier.trim()
                 val cleanRegUser = regUsername.trim()
                 val cleanRegEmail = regEmail.trim()
                 val canSubmit = if (isRegister) {
-                    !busy && !loadingConfig &&
+                    !busy &&
                         WispCloudService.validUsername(cleanRegUser) &&
                         WispCloudService.validNewPassword(password) &&
                         WispCloudService.isLikelyEmail(cleanRegEmail) &&
-                        (!requireInvite || inviteCode.trim().isNotEmpty())
+                        inviteReady
                 } else {
                     !busy && cleanId.isNotEmpty() && !cleanId.any { it.isWhitespace() } && password.isNotEmpty()
                 }
 
                 Column(
-                    modifier = Modifier.weight(0.72f).fillMaxWidth(),
+                    modifier = Modifier.weight(0.78f).fillMaxWidth(),
                     verticalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    // Reserve the footer even in landscape or with the IME open.
                     Column(
-                        modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(18.dp),
                     ) {
                         AnimatedContent(
                             targetState = isRegister,
-                            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                            transitionSpec = {
+                                val dir = if (targetState) 1 else -1
+                                (fadeIn(tween(240)) + slideInVertically(tween(260)) { (it * 0.42f * dir).toInt() }) togetherWith
+                                    (fadeOut(tween(130)) + slideOutVertically(tween(180)) { (-it * 0.32f * dir).toInt() })
+                            },
                             label = "veilAuthTitle",
                         ) { reg ->
                             Text(
                                 text = if (reg) s.createAccount else s.welcomeBack,
                                 style = WispType.title.copy(
-                                    fontSize = 28.sp,
+                                    fontSize = 29.sp,
                                     fontWeight = FontWeight.Bold,
-                                    letterSpacing = (-0.5).sp,
+                                    letterSpacing = (-0.6).sp,
                                 ),
                                 color = c.ink,
                             )
                         }
 
-                        val fieldShape = RoundedCornerShape(15.dp)
+                        val fieldShape = RoundedCornerShape(16.dp)
                         val surfaceBg = if (c.dark) Color(0xFF151821) else Color.White
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .shadow(
+                                    elevation = if (c.dark) 0.dp else 4.dp,
+                                    shape = fieldShape,
+                                    ambientColor = Color.Black.copy(alpha = 0.06f),
+                                    spotColor = Color.Black.copy(alpha = 0.06f),
+                                )
                                 .clip(fieldShape)
                                 .background(surfaceBg)
-                                .border(0.75.dp, c.cardBorder, fieldShape),
+                                .border(0.8.dp, c.cardBorder, fieldShape),
                         ) {
                             if (!isRegister) {
                                 VeilInputField(
@@ -379,7 +511,7 @@ internal fun WelcomeVeilOverlay(
                                 VeilInputField(
                                     value = password,
                                     onValueChange = { if (!busy) { password = it; feedback = null } },
-                                    placeholder = "设置密码（建议 8 位以上，含大小写字母、数字或符号）",
+                                    placeholder = "设置密码（建议 8 位以上，含字母数字或符号）",
                                     isPassword = true,
                                     imeAction = ImeAction.Next,
                                 )
@@ -395,7 +527,11 @@ internal fun WelcomeVeilOverlay(
                                 VeilInputField(
                                     value = inviteCode,
                                     onValueChange = { if (!busy) { inviteCode = it.uppercase(); feedback = null } },
-                                    placeholder = if (requireInvite) "邀请码（必填）" else "邀请码（选填）",
+                                    placeholder = when {
+                                        loadingConfig -> "邀请码（读取中…）"
+                                        requireInvite -> "邀请码（必填）"
+                                        else -> "邀请码（选填）"
+                                    },
                                     imeAction = ImeAction.Done,
                                 )
                             }
@@ -409,14 +545,31 @@ internal fun WelcomeVeilOverlay(
                             )
                         }
 
+                        // Elevated Gradient Primary CTA
+                        val btnShape = RoundedCornerShape(15.dp)
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(50.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(if (canSubmit) c.accent else c.accent.copy(alpha = 0.36f))
+                                .height(52.dp)
+                                .then(
+                                    if (canSubmit) {
+                                        Modifier.shadow(
+                                            elevation = 8.dp,
+                                            shape = btnShape,
+                                            ambientColor = c.accent.copy(alpha = 0.32f),
+                                            spotColor = c.accent.copy(alpha = 0.32f),
+                                        )
+                                    } else Modifier,
+                                )
+                                .clip(btnShape)
+                                .background(
+                                    if (canSubmit) {
+                                        Brush.linearGradient(listOf(Color(0xFF399BFF), c.accent))
+                                    } else {
+                                        Brush.linearGradient(listOf(c.accent.copy(alpha = 0.34f), c.accent.copy(alpha = 0.34f)))
+                                    },
+                                )
                                 .clickable(enabled = canSubmit) {
-                                    if (busy) return@clickable
                                     busy = true
                                     feedback = null
                                     scope.launch {
@@ -449,8 +602,36 @@ internal fun WelcomeVeilOverlay(
                         ) {
                             Text(
                                 text = if (busy) "请稍候…" else if (isRegister) s.createAccount else s.signInAction,
-                                style = WispType.bodyStrong.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+                                style = WispType.bodyStrong.copy(fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold),
                                 color = Color.White,
+                            )
+                        }
+
+                        // Centered Mode Switch directly below Primary CTA
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = if (isRegister) s.hasAccountPrompt else s.noAccountPrompt,
+                                style = WispType.caption.copy(fontSize = 13.5.sp),
+                                color = c.mid,
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = if (isRegister) s.hasAccountAction else s.noAccountAction,
+                                style = WispType.bodyStrong.copy(fontSize = 13.5.sp),
+                                color = c.accent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(
+                                        enabled = !busy,
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = ::toggleMode,
+                                    )
+                                    .padding(vertical = 4.dp, horizontal = 4.dp),
                             )
                         }
 
@@ -475,15 +656,22 @@ internal fun WelcomeVeilOverlay(
                                         Box(
                                             modifier = Modifier
                                                 .weight(1f)
-                                                .height(44.dp)
-                                                .clip(RoundedCornerShape(12.dp))
+                                                .height(46.dp)
+                                                .clip(RoundedCornerShape(13.dp))
                                                 .background(if (c.dark) Color(0xFF151821) else Color.White)
-                                                .border(0.75.dp, c.cardBorder, RoundedCornerShape(12.dp))
+                                                .border(0.8.dp, c.cardBorder, RoundedCornerShape(13.dp))
                                                 .clickable(enabled = !busy) {
-                                                    runCatching {
-                                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(provider.authUrl)))
-                                                    }.onFailure {
-                                                        Toast.makeText(context, "未找到可用的浏览器应用", Toast.LENGTH_SHORT).show()
+                                                    if (onOAuthLogin != null) {
+                                                        onOAuthLogin(provider)
+                                                    } else {
+                                                        val targetUri = android.net.Uri.parse(AndroidOAuthBus.begin(
+                                                            provider.authUrl.trim(), graph.accountStore.current().sessionEpoch,
+                                                        ))
+                                                        runCatching {
+                                                            context.startActivity(Intent(Intent.ACTION_VIEW, targetUri))
+                                                        }.onFailure {
+                                                            Toast.makeText(context, "未找到可用的浏览器应用", Toast.LENGTH_SHORT).show()
+                                                        }
                                                     }
                                                 },
                                             contentAlignment = Alignment.Center,
@@ -496,79 +684,87 @@ internal fun WelcomeVeilOverlay(
                         }
                     }
 
-                    // Bottom bar: bottom-left mode switch, bottom-right "稍后再说"
+                    // Bottom-Right Refined Translucent Skip Pill
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.End,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = if (isRegister) s.hasAccountAction else s.noAccountAction,
-                            style = WispType.bodyStrong.copy(fontSize = 14.5.sp),
-                            color = c.accent,
+                        Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(CircleShape)
+                                .background(if (c.dark) Color.White.copy(alpha = 0.07f) else Color(0xFF0F172A).copy(alpha = 0.055f))
+                                .border(0.75.dp, c.cardBorder, CircleShape)
                                 .clickable(
                                     enabled = !busy,
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null,
-                                ) {
-                                    isRegister = !isRegister
-                                    feedback = null
-                                }
-                                .padding(vertical = 6.dp, horizontal = 4.dp),
-                        )
-                        Text(
-                            text = s.skipForNow,
-                            style = WispType.body.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
-                            color = c.mid,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(
-                                    enabled = !busy,
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                ) { onFinish() }
-                                .padding(vertical = 6.dp, horizontal = 4.dp),
-                        )
+                                    onClick = onFinish,
+                                )
+                                .padding(start = 15.dp, end = 11.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = s.skipForNow,
+                                style = WispType.caption.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium),
+                                color = c.mid,
+                            )
+                            Icon(
+                                imageVector = WispIcons.Right,
+                                contentDescription = null,
+                                tint = c.mid,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
                     }
                 }
             } else {
-                // Post-Update First Open: "更新内容" (no subtitle, no Wisp 2.5 repeat), breathable non-scrolling editorial list
+                // Post-Update First Open: "更新内容" (no subtitle), breathable non-scrolling editorial list
                 val icons = remember {
                     listOf(
-                        WispIcons.RoutingOutline,
                         WispIcons.PulseOutline,
                         WispIcons.NodesOutline,
+                        WispIcons.RoutingOutline,
                         WispIcons.Refresh,
                     )
                 }
                 Column(
-                    modifier = Modifier.weight(0.66f).fillMaxWidth(),
+                    modifier = Modifier.weight(0.73f).fillMaxWidth(),
                     verticalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(
-                        modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(22.dp),
                     ) {
                         Text(
                             text = s.whatsNewTitle,
                             style = WispType.title.copy(
-                                fontSize = 28.sp,
+                                fontSize = 29.sp,
                                 fontWeight = FontWeight.Bold,
-                                letterSpacing = (-0.5).sp,
+                                letterSpacing = (-0.6).sp,
                             ),
                             color = c.ink,
                         )
 
+                        val listShape = RoundedCornerShape(18.dp)
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(18.dp))
+                                .shadow(
+                                    elevation = if (c.dark) 0.dp else 4.dp,
+                                    shape = listShape,
+                                    ambientColor = Color.Black.copy(alpha = 0.06f),
+                                    spotColor = Color.Black.copy(alpha = 0.06f),
+                                )
+                                .clip(listShape)
                                 .background(if (c.dark) Color(0xFF151821) else Color.White)
-                                .border(0.75.dp, c.cardBorder, RoundedCornerShape(18.dp)),
+                                .border(0.8.dp, c.cardBorder, listShape),
                         ) {
                             s.whatsNewItems.forEachIndexed { idx, label ->
                                 if (idx > 0) InsetDivider()
@@ -580,12 +776,20 @@ internal fun WelcomeVeilOverlay(
                         }
                     }
 
+                    val ctaShape = RoundedCornerShape(15.dp)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(c.accent)
+                            .padding(top = 14.dp)
+                            .height(52.dp)
+                            .shadow(
+                                elevation = 8.dp,
+                                shape = ctaShape,
+                                ambientColor = c.accent.copy(alpha = 0.30f),
+                                spotColor = c.accent.copy(alpha = 0.30f),
+                            )
+                            .clip(ctaShape)
+                            .background(Brush.linearGradient(listOf(Color(0xFF399BFF), c.accent)))
                             .clickable(onClick = onFinish),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -599,6 +803,51 @@ internal fun WelcomeVeilOverlay(
             }
         }
     }
+}
+
+private fun DrawScope.drawAndroidBloomWatermark(
+    cx: Float,
+    cy: Float,
+    radius: Float,
+    rotDeg: Float,
+    alpha: Float,
+) {
+    val rotRad = Math.toRadians(rotDeg.toDouble()).toFloat()
+    fun petalPath(rBase: Float, depth: Float, offsetRad: Float): Path {
+        val samples = 120
+        val twoPi = (2.0 * PI).toFloat()
+        return Path().apply {
+            for (i in 0 until samples) {
+                val theta = twoPi * i / samples
+                val r = rBase * (1f + depth * (0.88f * cos(8 * theta) - 0.12f * cos(16 * theta)))
+                val x = cx + r * cos(theta + offsetRad)
+                val y = cy + r * sin(theta + offsetRad)
+                if (i == 0) moveTo(x, y) else lineTo(x, y)
+            }
+            close()
+        }
+    }
+
+    val outer = petalPath(radius, 0.082f, rotRad)
+    drawPath(
+        path = outer,
+        brush = Brush.radialGradient(
+            colors = listOf(Color.White.copy(alpha = alpha * 1.4f), Color.White.copy(alpha = alpha * 0.35f)),
+            center = Offset(cx, cy),
+            radius = radius * 1.1f,
+        ),
+    )
+    drawPath(
+        path = outer,
+        color = Color.White.copy(alpha = alpha * 1.85f),
+        style = Stroke(width = 1.2.dp.toPx()),
+    )
+    val inner = petalPath(radius * 0.72f, 0.065f, -rotRad * 0.6f)
+    drawPath(
+        path = inner,
+        color = Color.White.copy(alpha = alpha * 1.3f),
+        style = Stroke(width = 1.dp.toPx()),
+    )
 }
 
 @Composable
@@ -639,7 +888,7 @@ private fun UpdateFeatureRow(
     ) {
         Box(
             modifier = Modifier
-                .size(34.dp)
+                .size(36.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(if (c.dark) c.accent.copy(alpha = 0.16f) else c.focus),
             contentAlignment = Alignment.Center,
@@ -669,10 +918,18 @@ private fun VeilInputField(
     imeAction: ImeAction = ImeAction.Next,
 ) {
     val c = LocalWispColors.current
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val bgTint by animateColorAsState(
+        targetValue = if (focused) c.accent.copy(alpha = if (c.dark) 0.08f else 0.04f) else Color.Transparent,
+        animationSpec = tween(160),
+        label = "veilFieldFocus",
+    )
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
         singleLine = true,
+        interactionSource = interaction,
         textStyle = WispType.body.copy(fontSize = 15.sp, color = c.ink),
         cursorBrush = SolidColor(c.accent),
         visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
@@ -682,7 +939,8 @@ private fun VeilInputField(
         ),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 15.dp),
+            .background(bgTint)
+            .padding(horizontal = 16.dp, vertical = 16.dp),
         decorationBox = { inner ->
             Box(Modifier.fillMaxWidth()) {
                 if (value.isEmpty()) {

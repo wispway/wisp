@@ -1,10 +1,10 @@
 # Wisp｜当前交接
 
-多端个人代理客户端：Android（`:app`，Kotlin + Compose + libbox 1.14.10）、Windows 桌面端（`:desktop`，Compose Multiplatform Desktop + `sing-box 1.14.10`）、共享核心（`:core`，纯 JVM）、自建云同步与单容器 Web 管理后台（`server/`，Go + PostgreSQL 16 + Docker Compose），以及纯静态官方单页（`site/`，支持 GitHub Pages 与自建服务器无缝部署）。接手先看 `git status -sb`、`git log -3 --oneline`，按需读 [CHANGELOG](../CHANGELOG.md) 与 [cloud-sync-api.md](api/cloud-sync-api.md)。
+多端个人代理客户端：Android（`:app`，Kotlin + Compose + libbox 1.14.10）、Windows 桌面端（`:desktop`，Compose Multiplatform Desktop + `sing-box 1.14.10`）、共享核心（`:core`，纯 JVM）、自建云同步与单容器 Web 管理后台（`server/`，Go + PostgreSQL 16 + Docker Compose），以及纯静态官方单页（`site/`，GitHub Pages 部署于 `https://wispway.github.io/wisp/`，亦支持服务端单域挂载）。接手先看 `git status -sb`、`git log -3 --oneline`，按需读 [CHANGELOG](../CHANGELOG.md) 与 [cloud-sync-api.md](api/cloud-sync-api.md)。
 
-- 当前基线：`main` 已正式封版发布 **`v2.5.0`**（含用户视角重写后的 `README.md` / `CHANGELOG.md`、多端成品构建与 GitHub Actions `ci.yml` / `release.yml` / `pages.yml` 自动化流水线，历经五轮 `gpt-6.3-astra` 独立审计验证）。
-- Windows 桌面端 v2.5.0（`:desktop`）：冷启即刻弹出 Win11 原生圆角窗体并以微光幕布异步初始化；托盘右键改为常驻复用窗体（零卡顿瞬时弹出 + 跨屏 DPI / 焦点隔离）；首次与版本更新展示横屏流体对开引导与无滚动 2×2「更新内容」；概览采用上下两行速率与双曲线、订阅流量进度、连通性测速、地区快筛、实时 DNS 与流量排行、一键进程分流、TUN 原生提权重启、终端代理命令复制、`.wisp` 离线加密备份、独立语言切换与 SHA-256 校验应用内更新。
-- Android 端与共享核心（`:core` + `:app`）：新增首装与版本更新竖屏流体帷幕引导与无滚动「更新内容」；共享 `PolicyAutoSync` 防抖静默云同步、零知识 E2EE 配置库与离线 `.wisp` 快照加密；支持独立「语言」切换与精简更新提示。
-- 官方单页（`site/`）：非悬停自然滚动顶栏、右上角无框 `文A` 对勾下拉（零页面位移平滑淡入切换）+ 柔化细竖线 + View Transitions 圆形光波深浅切换、无副标题左文右画与无底座 Studio 显示屏（带 OS Wi-Fi/电量/时间）+ 深色 Android 真机联动、纯净 `Core` 建筑排版、去胶囊纯排版双轨协议轮播、3D 玻璃叠卡与极简页脚。
-- 验证基线（JDK 21 + Go 1.26+）：全量测试 **752/752 通过**（`:core` 171 + `:desktop` 107 + `:app` 467 + `distribution.test.js` 7）；本地成品见 `desktop/build/compose/binaries/main/app/Wisp/Wisp.exe`、`desktop/build/compose/binaries/main/msi/Wisp-2.5.0.msi`、`app/build/outputs/apk/release/app-release.apk`。
-- 下一步规划：开启 `v2.6.0` 迭代讨论（备选主线：云端真实托管与 OAuth 第三方登录 / 桌面端网络场景自动切换、全局快捷键与规则命中测试器及订阅 Override / Android `.wisp` 离线备份互通与小组件升级）；macOS 与 iOS 按约定继续后置。本文滚动替换，不追加历史。
+- 当前基线：`main` 已正式封版发布 **`v2.6.0`**（含 `gpt-6.3-astra` 独立审计修复 `55b06da`、用户视角 `README.md` / `CHANGELOG.md`、GitHub Releases 多语言 `.exe` / 便携版 / Android 签名分包及 GitHub Pages 官网自动部署）。
+- 启动与引导升级（`:desktop` + `:app`）：桌面端冷启零白屏直出深钴蓝舞台（`DesktopSettingsStore.peekInitial()` 同步预读），桌面与 Android 双端升级为三层视差贝塞尔流体丝带（登录深钴蓝 ↔ 注册极光青蓝）+ 巨幅八瓣花冠旋转（切模式 +45° 弹性旋入）+ 表单聚焦光环与渐变主按钮 + 主按钮下方居中模式切换 + 右下角磨砂「稍后再说 ›」胶囊；更新后「更新内容」无滚动卡片同步升级。
+- Windows 多语言安装器与分发对齐（`desktop/installer/` + `site/` + `.github/workflows/release.yml`）：新增 Inno Setup 6 多语言 `.exe` 安装器（内置 `ChineseSimplified.isl` + `English`，自动匹配系统语言）、`scripts/build-windows-setup.ps1`、官网与 `DesktopUpdateChecker` 优先匹配 `.exe`（保留 `.msi` 兼容回退）。
+- 桌面端进阶效率工具（`:desktop`）：规则命中测试器（`RulesScreen` 直连 `:core` `PolicyQuery` 展示命中来源与实际出口节点）、订阅局部覆写 Override/Mixin（过滤信息节点/排除关键词/正则排除/批量重命名，刷新订阅保留）、Windows 原生全局快捷键（JNA `RegisterHotKey`）、桌面端网络场景自动切换（Wi-Fi SSID / 有线网络自动切换分流模式）。
+- 服务端生产化与 OAuth 2.0 闭环（`server/` + `:desktop` + `:app`）：面向 Nginx Proxy Manager（NPM）优化（无 Caddy、`WISP_TRUST_PROXY` + `WISP_PUBLIC_BASE_URL` + 可选 `WISP_SITE_DIR` 同域托管官网 + PostgreSQL 原子备份/事务恢复脚本）；完整实现 GitHub & Google OAuth 2.0 + PKCE `S256`（桌面端临时 `127.0.0.1` 回环回调、Android `wisp://oauth/callback` Deep Link，严格遵守邀请码策略）；新增公开与管理端服务公告 API（`/v1/announcements`、`/admin/announcements`）及管理后台 OAuth 状态与「服务公告」管理页。
+- 验证与下一步：Node（21/21）、Go（`go vet` + 全包 `go test`）、Gradle（`:core:test` / `:desktop:test` / `:app:testDebugUnitTest`）及数据库备份/恢复回归测试全绿；`v2.6.0` 已推送发版，后续按真实使用场景推进新方向（不为了优化而优化）；macOS 与 iOS 按约定后置。本文滚动替换，不追加历史。

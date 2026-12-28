@@ -22,6 +22,7 @@ type MemoryStore struct {
 	snapshots     map[string][]model.SyncSnapshot
 	releases      []model.AppRelease
 	bundles       []model.PolicyBundle
+	announcements map[string]model.Announcement
 	auditLogs     []model.AuditLog
 	settings      *model.ServerSettings
 	nextSeq       int64
@@ -35,6 +36,7 @@ func NewMemory() *MemoryStore {
 		refreshTokens: make(map[string]model.RefreshToken),
 		syncStates:    make(map[string]model.SyncState),
 		snapshots:     make(map[string][]model.SyncSnapshot),
+		announcements: make(map[string]model.Announcement),
 	}
 }
 
@@ -77,6 +79,9 @@ func (m *MemoryStore) RegisterUser(_ context.Context, params RegisterUserParams)
 	u.UpdatedAt = params.Now
 	m.users[u.ID] = u
 
+	if params.DeferSession {
+		return u, nil
+	}
 	d := params.InitialDevice
 	d.UserID = u.ID
 	d.LastSeenAt = params.Now
@@ -108,6 +113,17 @@ func (m *MemoryStore) EnsureBootstrapAdmin(_ context.Context, user model.User) (
 	user.Role = model.RoleAdmin
 	m.users[user.ID] = user
 	return true, nil
+}
+
+func (m *MemoryStore) FindUserByEmail(_ context.Context, email string) (model.User, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, u := range m.users {
+		if u.Email == email {
+			return u, nil
+		}
+	}
+	return model.User{}, ErrNotFound
 }
 
 func (m *MemoryStore) FindUserByEmailOrUsername(_ context.Context, identifier string) (model.User, error) {
@@ -616,6 +632,48 @@ func (m *MemoryStore) UpdateServerSettings(_ context.Context, requireInvite bool
 	}
 	m.settings = &next
 	return m.settingsSnapshot(), nil
+}
+
+func (m *MemoryStore) ListAnnouncements(_ context.Context, activeOnly bool) ([]model.Announcement, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]model.Announcement, 0, len(m.announcements))
+	for _, a := range m.announcements {
+		if activeOnly && !a.Active {
+			continue
+		}
+		out = append(out, a)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].UpdatedAt.Equal(out[j].UpdatedAt) {
+			return out[i].ID > out[j].ID
+		}
+		return out[i].UpdatedAt.After(out[j].UpdatedAt)
+	})
+	if activeOnly && len(out) > 100 {
+		out = out[:100]
+	}
+	return out, nil
+}
+
+func (m *MemoryStore) UpsertAnnouncement(_ context.Context, item model.Announcement) (model.Announcement, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if existing, ok := m.announcements[item.ID]; ok {
+		item.CreatedAt = existing.CreatedAt
+	}
+	m.announcements[item.ID] = item
+	return item, nil
+}
+
+func (m *MemoryStore) DeleteAnnouncement(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.announcements[id]; !ok {
+		return ErrNotFound
+	}
+	delete(m.announcements, id)
+	return nil
 }
 
 func (m *MemoryStore) AppendAuditLog(_ context.Context, entry model.AuditLog) error {
