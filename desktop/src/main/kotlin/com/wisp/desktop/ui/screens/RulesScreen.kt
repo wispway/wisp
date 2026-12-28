@@ -61,7 +61,9 @@ import com.wisp.core.policy.CustomGroupResolver
 import com.wisp.core.policy.CustomGroupStrategy
 import com.wisp.core.policy.CustomNodeFilter
 import com.wisp.core.policy.CustomNodeRef
+import com.wisp.core.policy.CustomRuleSet
 import com.wisp.core.policy.PersonalRule
+import com.wisp.core.util.NetUtil
 import com.wisp.core.policy.PolicyQuery
 import com.wisp.core.policy.PolicyQueryInput
 import com.wisp.core.policy.PolicyTargetKind
@@ -128,6 +130,14 @@ fun RulesScreen(
     var newGroupStrategy by remember { mutableStateOf(CustomGroupStrategy.SMART) }
     var newGroupKeywords by remember { mutableStateOf("") }
 
+    // Custom rule set form state
+    var newRsName by remember { mutableStateOf("") }
+    var newRsUrl by remember { mutableStateOf("") }
+    var newRsFormat by remember { mutableStateOf("srs") }
+    var newRsBehavior by remember { mutableStateOf("classical") }
+    var newRsTarget by remember { mutableStateOf(PolicyTargets.PROXY) }
+    var refreshingRsId by remember { mutableStateOf<String?>(null) }
+
     // Proxy chain form state
     var newChainName by remember { mutableStateOf("") }
     val activeProfile = profileState.activeProfile
@@ -172,7 +182,8 @@ fun RulesScreen(
                         3 to "广告拦截",
                         4 to "策略组 ${policy.customGroups.size}",
                         5 to "链式代理 ${policy.proxyChains.size}",
-                        6 to "命中测试",
+                        6 to "规则集 ${policy.customRuleSets.size}",
+                        7 to "命中测试",
                     ),
                     selected = tab,
                     onSelect = { tab = it },
@@ -566,8 +577,10 @@ fun RulesScreen(
                             )
                             SlidingSegmentedControl(
                                 items = listOf(
-                                    CustomGroupStrategy.SMART to "智能优选",
-                                    CustomGroupStrategy.MANUAL to "手动选择",
+                                    CustomGroupStrategy.SMART to "智能",
+                                    CustomGroupStrategy.LATENCY to "延迟",
+                                    CustomGroupStrategy.FALLBACK to "故障转移",
+                                    CustomGroupStrategy.MANUAL to "手动",
                                 ),
                                 selected = newGroupStrategy,
                                 onSelect = { newGroupStrategy = it },
@@ -737,6 +750,166 @@ fun RulesScreen(
                 }
             }
 
+            6 -> {
+                val filteredSets = remember(policy.customRuleSets, cleanQuery) {
+                    if (cleanQuery.isEmpty()) policy.customRuleSets
+                    else policy.customRuleSets.filter {
+                        it.name.contains(cleanQuery, ignoreCase = true) ||
+                            it.url.contains(cleanQuery, ignoreCase = true)
+                    }
+                }
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    SoftSurface(modifier = Modifier.weight(1f).fillMaxHeight(), padding = PaddingValues(16.dp)) {
+                        if (filteredSets.isEmpty()) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(
+                                    if (cleanQuery.isEmpty()) "暂无外部规则集，支持 .srs / Clash YAML / 文本列表并支持云同步" else "未找到匹配的规则集",
+                                    style = WispDesktopType.caption,
+                                    color = c.quiet,
+                                )
+                            }
+                        } else {
+                            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(filteredSets, key = { it.id }) { rs ->
+                                    val hover = remember(rs.id) { MutableInteractionSource() }
+                                    val hovered by hover.collectIsHoveredAsState()
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (hovered) c.rowHover else c.surfaceSubtle)
+                                            .border(0.75.dp, c.surfaceBorder, RoundedCornerShape(10.dp))
+                                            .hoverable(hover)
+                                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Text(rs.name, style = WispDesktopType.bodyStrong, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            val statusText = when {
+                                                !rs.lastError.isNullOrBlank() -> "拉取异常：${rs.lastError}"
+                                                rs.hasCache && rs.entryCount > 0 -> "${rs.format.uppercase()}  ${rs.entryCount} 条  ${DesktopFormat.bytes(rs.sizeBytes)}  → ${targetDisplay(rs.target)}"
+                                                rs.hasCache -> "${rs.format.uppercase()}  ${DesktopFormat.bytes(rs.sizeBytes)}  → ${targetDisplay(rs.target)}"
+                                                else -> "${rs.format.uppercase()}  未缓存  → ${targetDisplay(rs.target)}"
+                                            }
+                                            Text(
+                                                text = statusText,
+                                                style = WispDesktopType.small,
+                                                color = if (!rs.lastError.isNullOrBlank()) c.red else c.mid,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        TextActionLink(
+                                            text = if (refreshingRsId == rs.id) "更新中…" else "更新",
+                                            color = c.accent,
+                                        ) {
+                                            if (refreshingRsId != null) return@TextActionLink
+                                            refreshingRsId = rs.id
+                                            scope.launch {
+                                                graph.ruleSetManager.refresh(rs.id)
+                                                    .onSuccess {
+                                                        graph.controller.reloadIfRunning()
+                                                        toast.success("已更新规则集「${it.name}」")
+                                                    }
+                                                    .onFailure { err ->
+                                                        toast.error(err.message ?: "更新规则集失败")
+                                                    }
+                                                refreshingRsId = null
+                                            }
+                                        }
+                                        WispDesktopSwitch(
+                                            checked = rs.enabled,
+                                            onCheckedChange = { on ->
+                                                save { cur ->
+                                                    cur.copy(customRuleSets = cur.customRuleSets.map { if (it.id == rs.id) it.copy(enabled = on) else it })
+                                                }
+                                            },
+                                        )
+                                        TextActionLink("删除", color = c.red) {
+                                            save(onSaved = { graph.ruleSetManager.deleteCache(rs) }) { cur ->
+                                                cur.copy(customRuleSets = cur.customRuleSets.filterNot { it.id == rs.id })
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    SoftSurface(modifier = Modifier.width(316.dp).fillMaxHeight(), padding = PaddingValues(20.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("添加外部规则集", style = WispDesktopType.eyebrow, color = c.mid)
+                            DesktopTextField(newRsName, { newRsName = it }, "名称（如 OpenAI / Telegram）", modifier = Modifier.fillMaxWidth())
+                            DesktopTextField(newRsUrl, { newRsUrl = it }, "HTTPS 规则集链接", modifier = Modifier.fillMaxWidth())
+                            SlidingSegmentedControl(
+                                items = listOf("srs" to ".srs", "yaml" to "YAML", "text" to "文本"),
+                                selected = newRsFormat,
+                                onSelect = { newRsFormat = it },
+                                fillWidth = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            if (newRsFormat != "srs") {
+                                SlidingSegmentedControl(
+                                    items = listOf("classical" to "Classical", "domain" to "Domain", "ipcidr" to "IP-CIDR"),
+                                    selected = newRsBehavior,
+                                    onSelect = { newRsBehavior = it },
+                                    fillWidth = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            SlidingSegmentedControl(
+                                items = listOf(PolicyTargets.PROXY to "代理", Targets.DIRECT to "直连", Targets.REJECT to "拦截"),
+                                selected = newRsTarget,
+                                onSelect = { newRsTarget = it },
+                                fillWidth = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            DesktopButton(
+                                text = "添加并拉取",
+                                primary = true,
+                                enabled = newRsName.trim().isNotEmpty() && NetUtil.isValidHttpsUrl(newRsUrl.trim()),
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    val nameTrim = newRsName.trim()
+                                    val urlTrim = newRsUrl.trim()
+                                    val fmt = newRsFormat
+                                    val beh = if (fmt == "srs") "" else newRsBehavior
+                                    val tgt = newRsTarget
+                                    val id = "rs_${UUID.randomUUID().toString().replace("-", "").take(10)}"
+                                    val item = CustomRuleSet(
+                                        id = id,
+                                        name = nameTrim,
+                                        url = urlTrim,
+                                        format = fmt,
+                                        behavior = beh,
+                                        target = tgt,
+                                    )
+                                    save(onSaved = {
+                                        newRsName = ""
+                                        newRsUrl = ""
+                                        scope.launch {
+                                            refreshingRsId = id
+                                            graph.ruleSetManager.refresh(id)
+                                                .onSuccess {
+                                                    graph.controller.reloadIfRunning()
+                                                    toast.success("已添加并缓存「$nameTrim」")
+                                                }
+                                                .onFailure { err ->
+                                                    toast.warning("已添加规则集，但拉取失败：${err.message}")
+                                                }
+                                            refreshingRsId = null
+                                        }
+                                    }) { cur ->
+                                        cur.copy(customRuleSets = cur.customRuleSets + item)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
             else -> {
                 // Rule Match Inspector — directly backed by :core PolicyQuery
                 val evalResult = remember(testHost, testProcess, activeProfile, policy, settings.mode, settings.fakeIp) {
@@ -777,6 +950,7 @@ fun RulesScreen(
                                 appPackage = testProcess.trim().takeIf { it.isNotEmpty() },
                             ),
                             globalPolicy = policy.global,
+                            customRuleSets = policy.customRuleSets,
                             customGroups = groupsRes,
                             servicePolicies = policy.servicePolicies.values.toList(),
                             proxyChains = chainsRes,

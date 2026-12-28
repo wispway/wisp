@@ -255,7 +255,7 @@ class DesktopRuntimeTest {
             assertEquals(port, controller.runningMixedPort())
             controller.reloadIfRunning()
             assertNull(controller.runningMixedPort())
-            assertFalse(session.process.isAlive)
+            assertFalse(session.isAlive())
             assertNull(manager.current())
             assertEquals(EnginePhase.ERROR, controller.state.value.phase)
             assertEquals(encoded, writes.last())
@@ -284,7 +284,7 @@ class DesktopRuntimeTest {
             assertTrue(controller.start())
             val job = scope.coroutineContext[Job]!!
             val observers = job.children.toSet()
-            checkNotNull(manager.current()).process.destroyForcibly()
+            checkNotNull(manager.current()?.process).destroyForcibly()
             val exitHandler = withTimeout(5000) {
                 while (job.children.none { it !in observers }) delay(10)
                 job.children.first { it !in observers }
@@ -297,7 +297,7 @@ class DesktopRuntimeTest {
             val replacement = checkNotNull(manager.current())
             assertTrue(profiles.deleteProfile(profile.meta.id))
             controller.reloadIfRunning()
-            assertFalse(replacement.process.isAlive)
+            assertFalse(replacement.isAlive())
             assertFalse(paths.proxyBackupFile.exists())
             assertEquals(EnginePhase.STOPPED, controller.state.value.phase)
         } finally {
@@ -327,7 +327,7 @@ class DesktopRuntimeTest {
         try {
             val startup = launch(Dispatchers.Default) { controller.start() }
             assertTrue(applying.await(10, TimeUnit.SECONDS))
-            val proc = checkNotNull(manager.current()).process
+            val proc = checkNotNull(manager.current()?.process)
             startup.cancel()
             val closing = launch(Dispatchers.Default) { controller.shutdown() }
             resume.countDown()

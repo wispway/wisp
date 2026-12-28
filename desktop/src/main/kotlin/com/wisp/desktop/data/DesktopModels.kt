@@ -1,5 +1,6 @@
 package com.wisp.desktop.data
 
+import com.wisp.core.compile.Compiler
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.PerAppMode
 import com.wisp.core.compile.ProxyMode
@@ -9,6 +10,7 @@ import com.wisp.core.parse.SubscriptionQuota
 import com.wisp.core.policy.AdSettings
 import com.wisp.core.policy.ChainHopKind
 import com.wisp.core.policy.CustomGroupDef
+import com.wisp.core.policy.CustomRuleSet
 import com.wisp.core.policy.PolicyTargets
 import com.wisp.core.policy.SERVICE_FOLLOW
 import com.wisp.core.policy.ProfilePolicy
@@ -55,6 +57,8 @@ data class DesktopSettings(
     val disallowProcesses: List<String> = emptyList(),
     val dismissedAnnouncementKeys: Set<String> = emptySet(),
     val autoFailover: Boolean = false,
+    val autoConnectOnLaunch: Boolean = false,
+    val probeUrl: String = Compiler.DEFAULT_URLTEST_URL,
 ) {
     internal fun processScope(mode: PerAppMode): List<String> {
         val names = if (mode == PerAppMode.ALLOW) allowProcesses else disallowProcesses
@@ -129,6 +133,8 @@ data class DesktopPolicyState(
     val customGroups: List<CustomGroupDef> = emptyList(),
     val servicePolicies: Map<String, ServicePolicy> = emptyMap(),
     val proxyChains: List<ProxyChainDef> = emptyList(),
+    val customRuleSets: List<CustomRuleSet> = emptyList(),
+    val dnsMappings: Map<String, String> = emptyMap(),
 ) {
     internal fun withServiceTarget(id: String, target: String): DesktopPolicyState {
         val policy = (servicePolicies[id] ?: ServicePolicy(id)).copy(target = target)
@@ -297,6 +303,7 @@ data class DesktopRuntimeState(
     val egress: EgressInfo = EgressInfo(),
     val singBoxVersion: String = "1.14.10",
     val singBoxFound: Boolean = false,
+    val tunServiceInstalled: Boolean = false,
     val logs: List<String> = emptyList(),
 ) {
     val isRunning: Boolean get() = phase == EnginePhase.RUNNING

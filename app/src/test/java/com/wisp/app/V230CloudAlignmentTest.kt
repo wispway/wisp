@@ -10,6 +10,7 @@ import com.wisp.app.service.cloud.WispCloudService
 import com.wisp.core.model.RuleTypes
 import com.wisp.core.model.Targets
 import com.wisp.core.model.WispJson
+import com.wisp.core.policy.CustomRuleSet
 import com.wisp.core.policy.PersonalRule
 import com.wisp.core.policy.PolicyTargets
 import com.wisp.core.sync.SyncPayload
@@ -33,6 +34,50 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 class V230CloudAlignmentTest {
+
+    @Test fun rollbackClearsSyncedDefinitionsButPreservesLocalOnlyRules() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-rollback").toFile()
+        try {
+            val policies = PolicyStore(dir)
+            val scenes = NetworkSceneStore(dir)
+            val local = CustomRuleSet("local", "LAN", "http://example.test/local.srs")
+            val scoped = local.copy(id = "profile", profileId = "p_1")
+            val global = local.copy(id = "cloud", url = "https://example.test/rules.srs")
+            val initial = policies.current()
+            assertTrue(policies.replaceState(initial, initial.copy(
+                customRuleSets = listOf(local, scoped, global), dnsMappings = mapOf("corp.test" to "1.1.1.1"),
+            )))
+            val deletion = SyncPayload(customRuleSets = listOf(SyncRecord("cloud", 2, deleted = true)))
+            assertTrue(WispCloudService.applyMergedPayload(deletion, policies, scenes))
+            assertEquals(listOf(local, scoped), policies.current().customRuleSets)
+            assertTrue(policies.current().dnsMappings.isNotEmpty())
+            val state = policies.current()
+            assertTrue(policies.replaceState(state, state.copy(customRuleSets = state.customRuleSets + global)))
+            assertTrue(WispCloudService.applyMergedPayload(SyncPayload(), policies, scenes, rollback = true))
+            assertEquals(listOf(local, scoped), policies.current().customRuleSets)
+            assertTrue(policies.current().dnsMappings.isEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun concurrentAtomicWritersPublishWholeFilesAndCleanUpOnFailure() {
+        val dir = Files.createTempDirectory("wisp-atomic").toFile()
+        try {
+            val file = dir.resolve("data")
+            val values = List(8) { it.toString().repeat(65536) }
+            val tasks = values.map { value -> java.util.concurrent.CompletableFuture.runAsync {
+                com.wisp.app.data.writeTextAtomic(file, value)
+            } }
+            tasks.forEach { it.join() }
+            assertTrue(file.readText() in values)
+            val blocked = dir.resolve("blocked").apply { mkdir(); resolve("keep").writeText("keep") }
+            assertTrue(runCatching { com.wisp.app.data.writeTextAtomic(blocked, "test") }.isFailure)
+            assertFalse(dir.resolve("blocked.tmp").exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 
     @Test fun cloudApplyAndRollbackDoNotScheduleAnotherSyncButLocalEditsDo() = runBlocking {
         val dir = Files.createTempDirectory("wisp-policy-auto").toFile()

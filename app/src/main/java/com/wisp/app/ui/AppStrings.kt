@@ -85,10 +85,10 @@ val ZhAppStrings = AppStrings(
     hasAccountAction = "返回登录",
     orContinueWith = "或使用以下方式继续",
     whatsNewHighlights = listOf(
-        "离线头像缓存与秒开展示" to "真实账号头像持久化缓存，离线冷启动即时呈现",
-        "第三方账号密码管理" to "查看已绑定登录方式，支持为第三方账号直接设置登录密码",
-        "云端一键同步版本源" to "服务端支持同步最新发行版信息，双端检查更新更及时",
-        "跨端云同步体验打磨" to "全面对齐 Windows 与 Android 账号信息与同步状态",
+        "已登录设备极简重构" to "移除冗余圆底与嵌套样式，设备名、平台与活跃状态清晰利落",
+        "远程规则集与 DNS 映射跨端同步" to "全局规则集与按域名上游 DNS 映射在 Windows 与 Android 间自动同步",
+        "核心测速与故障策略增强" to "支持自定义探测目标地址与跨端一致的策略组编排能力",
+        "全仓稳定性与安全加固" to "围绕内核编译、账号同步与持久化流程完成全项目深度审计",
     ),
 )
 
@@ -127,10 +127,10 @@ val EnAppStrings = AppStrings(
     hasAccountAction = "Sign in",
     orContinueWith = "Or continue with",
     whatsNewHighlights = listOf(
-        "Offline Avatar Cache" to "Profile photos persist locally for instant offline launch display",
-        "OAuth Password Management" to "Inspect linked providers and set a standalone login password",
-        "Faster Cloud Release Feeds" to "Server syncs GitHub releases automatically for fresher update checks",
-        "Cross-Platform Account Polish" to "Aligned account status and profile syncing across Android & Windows",
+        "Flat Signed-In Devices UI" to "Removed nested badges for a crisp, scannable multi-device list",
+        "Synced Rule-Sets & DNS Mappings" to "Global rule-sets and per-domain DNS rules sync across Android & Windows",
+        "Core Probe & Strategy Upgrades" to "Custom latency probe URL and unified routing strategy support",
+        "Full-Repo Security Hardening" to "End-to-end audit across core compiler, sync engine, and storage",
     ),
 )
 

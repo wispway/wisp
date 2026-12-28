@@ -11,8 +11,10 @@ data class DesktopStrings(
     // Navigation & Sidebar
     val navOverview: String,
     val navProxies: String,
+    val navProfiles: String,
     val navRules: String,
     val navActivity: String,
+    val navDiagnostics: String,
     val importConfig: String,
     val clickToAdd: String,
     val nodeCountUnit: String,
@@ -170,8 +172,10 @@ val ZhDesktopStrings = DesktopStrings(
     isEnglish = false,
     navOverview = "概览",
     navProxies = "代理",
+    navProfiles = "订阅",
     navRules = "分流",
     navActivity = "活动",
+    navDiagnostics = "诊断",
     importConfig = "导入订阅配置",
     clickToAdd = "点击添加",
     nodeCountUnit = "节点",
@@ -292,10 +296,10 @@ val ZhDesktopStrings = DesktopStrings(
     hasAccountAction = "返回登录",
     orContinueWith = "或使用以下方式继续",
     whatsNewHighlights = listOf(
-        "统一代理通道与离线头像缓存" to "头像、订阅与云同步优先走本机或系统代理并本地缓存",
-        "节点故障自动切换" to "可选开启自动巡检，当前节点失效时无缝切换至低延迟备选",
-        "节点二维码分享与剪贴板识别" to "支持生成高清节点分享二维码及一键识别剪贴板导入",
-        "第三方账号密码管理" to "查看已绑定登录方式，支持为第三方账号补设独立登录密码",
+        "全新六栏桌面架构与全宽页面" to "订阅、诊断与设置全面升级为全宽工作区，支持拖放导入与单节点录入",
+        "Windows 免提权 TUN 系统服务" to "一键安装轻量系统服务后，普通权限即可静默开关 TUN 虚拟网卡",
+        "全链路诊断、日志与局域网二维码" to "实时彩色内核日志、域名全链路排查与手机扫码共享电脑节点",
+        "远程规则集与 DNS 映射跨端同步" to "桌面端补齐规则集与自定义测速地址，双端设备管理界面零嵌套重构",
     ),
 )
 
@@ -303,8 +307,10 @@ val EnDesktopStrings = DesktopStrings(
     isEnglish = true,
     navOverview = "Overview",
     navProxies = "Proxies",
+    navProfiles = "Profiles",
     navRules = "Rules",
     navActivity = "Activity",
+    navDiagnostics = "Diagnostics",
     importConfig = "Import Profile",
     clickToAdd = "Click to add",
     nodeCountUnit = "nodes",
@@ -425,10 +431,10 @@ val EnDesktopStrings = DesktopStrings(
     hasAccountAction = "Sign in",
     orContinueWith = "Or continue with",
     whatsNewHighlights = listOf(
-        "Unified Proxy & Avatar Cache" to "Avatars, profiles, and sync route via active proxy with offline cache",
-        "Auto Node Failover" to "Optional background health check switches to the fastest backup node",
-        "QR Sharing & Smart Clipboard" to "Share nodes via crisp QR codes and auto-detect clipboard imports",
-        "OAuth Password Management" to "View linked sign-in providers and set a standalone login password",
+        "Full-Width Profiles, Diagnostics & Settings" to "Six-item sidebar with drag-and-drop import and single-node builder",
+        "Privilege-Free Windows TUN Service" to "Install once to toggle TUN silently without UAC prompts or restarts",
+        "Live Logs, Chain Diagnostics & LAN QR" to "Real-time sing-box logs, 4-stage domain diagnostics, and LAN share QR",
+        "Synced Rule-Sets, DNS & Clean Devices UI" to "Remote rule-sets, per-domain DNS routing, and flat device management",
     ),
 )
 

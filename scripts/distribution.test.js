@@ -138,6 +138,8 @@ test('blocked storage does not break language, copy feedback or multi-ABI downlo
 test('malformed release entries do not displace valid assets or the fallback release page', async () => {
   const { ids } = await loadSite({ assets: [
     null, { name: 123 }, { name: 'old.exe', browser_download_url: '/missing' },
+    { name: 'helper-arm64.apk', browser_download_url: 'https://example.org/other.apk' },
+    { name: 'Wisp-windows-debug-symbols.zip', browser_download_url: 'https://example.org/debug.zip' },
     { name: 'helper.exe', browser_download_url: 'https://example.org/helper.exe' },
     { name: 'Wisp-2.6.0-windows-x64-setup.exe', browser_download_url: 'https://example.org/win-setup.exe' },
     { name: 'Wisp-2.6.0-windows-x64.msi', browser_download_url: 'https://example.org/win.msi' },
@@ -195,4 +197,18 @@ test('only updater-initiated silent upgrades relaunch after the parent exits', (
   assert.match(setup, /WizardSilent and \(UpdatePID > 0\)/);
   assert.match(setup, /WaitForSingleObject\(Parent, 60000\)/);
   assert.doesNotMatch(setup, /CloseApplications=force/);
+});
+
+
+test('release builds cannot write to the repository and verify the Windows engine before execution', () => {
+  const workflow = read('.github/workflows/release.yml');
+  const [build, publish] = workflow.split('  publish-release:');
+  assert.match(build, /permissions:\s+contents: read/);
+  assert.doesNotMatch(build, /contents: write/);
+  assert.match(publish, /permissions:\s+contents: write/);
+  assert.equal(workflow.match(/persist-credentials: false/g).length, 5);
+  assert.match(read('.github/workflows/ci.yml'), /image: postgres:16[\s\S]*WISP_TEST_DATABASE_URL:[\s\S]*go test -race/);
+  assert.match(read('.github/workflows/ci.yml'), /windows-latest[\s\S]*?working-directory: desktop\/service/);
+  assert.match(read('desktop/service/sing-box-windows-amd64.sha256').trim(), /^[a-f0-9]{64}$/);
+  assert.match(read('scripts/fetch-singbox-windows.ps1'), /Get-FileHash[\s\S]*?throw[\s\S]*?& \$Path version/);
 });

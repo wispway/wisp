@@ -142,6 +142,7 @@ object Compiler {
 
         val convertedCustomSets = LinkedHashMap<String, RuleSetConverter.Converted>()
         for (crs in customRuleSets) {
+            require(com.wisp.core.policy.CustomRuleSet.SAFE_ID.matches(crs.id)) { "规则集 ID 无效" }
             if (crs.format == "srs") continue
             val content = resources.customRuleSetContents[crs.id] ?: continue
             try {
@@ -450,7 +451,8 @@ object Compiler {
             if (node.type == NodeTypes.WIREGUARD) endpoints += compileWireGuardEndpoint(node)
             else outbounds += compileNode(node)
         }
-        for (group in config.groups) outbounds += compileGroup(group, effectiveSelections)
+        val defaultProbeUrl = settings.probeUrl.trim().takeIf { NetUtil.isValidHttpsUrl(it) } ?: DEFAULT_URLTEST_URL
+        for (group in config.groups) outbounds += compileGroup(group, effectiveSelections, defaultProbeUrl)
         // Internal probe selectors: one hidden selector per concurrent probe slot so a manual
         // speed test can target a single node (or proxy chain) without changing user selection.
         val probeTargets = (config.nodes.map { it.id } + proxyChains.exitGroups.map { it.id }).distinct()
@@ -934,6 +936,7 @@ object Compiler {
     internal fun compileGroup(
         group: Group,
         selections: Map<String, String>,
+        defaultUrlTestUrl: String = Compiler.DEFAULT_URLTEST_URL,
     ): JsonObject = buildJsonObject {
         val type = if (group.type == GroupType.URL_TEST) "urltest" else "selector"
         put("type", type)
@@ -949,61 +952,66 @@ object Compiler {
             }
             put("default", chosen)
         } else {
-            put("url", group.url?.takeIf { it.isNotBlank() } ?: Compiler.DEFAULT_URLTEST_URL)
+            put("url", group.url?.takeIf { it.isNotBlank() } ?: defaultUrlTestUrl)
             put("interval", "${group.intervalSec}s")
             put("tolerance", group.toleranceMs)
         }
     }
 
-    internal fun compileDirectDnsServers(directDns: String): List<JsonObject> {
-        require(NetUtil.isValidDirectDns(directDns)) { "直连 DNS 需为 IPv4、DoH 或 DoT 地址" }
-        val out = mutableListOf<JsonObject>()
-        if (NetUtil.isIpv4(directDns)) {
-            out += buildJsonObject {
+    private fun compileUpstreamDnsServer(
+        tag: String,
+        upstream: String,
+        ensureBootstrap: () -> Unit,
+    ): JsonObject {
+        require(NetUtil.isValidDirectDns(upstream)) { "直连 DNS 需为 IPv4、DoH 或 DoT 地址" }
+        if (NetUtil.isIpv4(upstream)) {
+            return buildJsonObject {
                 put("type", "udp")
-                put("tag", DNS_DIRECT)
-                put("server", directDns)
+                put("tag", tag)
+                put("server", upstream)
             }
-            return out
         }
-        val doh = NetUtil.parseHttps(directDns)
+        val doh = NetUtil.parseHttps(upstream)
         if (doh != null) {
             val needsBootstrap = !NetUtil.isIp(doh.host)
-            if (needsBootstrap) {
-                out += buildJsonObject {
-                    put("type", "udp")
-                    put("tag", DNS_BOOTSTRAP)
-                    put("server", "223.5.5.5")
-                }
-            }
-            out += buildJsonObject {
+            if (needsBootstrap) ensureBootstrap()
+            return buildJsonObject {
                 put("type", "https")
-                put("tag", DNS_DIRECT)
+                put("tag", tag)
                 put("server", doh.host)
                 if (doh.port != 443) put("server_port", doh.port)
                 put("path", doh.path)
                 if (needsBootstrap) put("domain_resolver", DNS_BOOTSTRAP)
                 putJsonObject("tls") { put("enabled", true) }
             }
-            return out
         }
-        val dot = requireNotNull(NetUtil.parseTlsDns(directDns)) { "直连 DNS 地址无效" }
+        val dot = requireNotNull(NetUtil.parseTlsDns(upstream)) { "直连 DNS 地址无效" }
         val needsBootstrap = !NetUtil.isIp(dot.host)
-        if (needsBootstrap) {
-            out += buildJsonObject {
-                put("type", "udp")
-                put("tag", DNS_BOOTSTRAP)
-                put("server", "223.5.5.5")
-            }
-        }
-        out += buildJsonObject {
+        if (needsBootstrap) ensureBootstrap()
+        return buildJsonObject {
             put("type", "tls")
-            put("tag", DNS_DIRECT)
+            put("tag", tag)
             put("server", dot.host)
             if (dot.port != 853) put("server_port", dot.port)
             if (needsBootstrap) put("domain_resolver", DNS_BOOTSTRAP)
             putJsonObject("tls") { put("enabled", true) }
         }
+    }
+
+    internal fun compileDirectDnsServers(directDns: String): List<JsonObject> {
+        val out = mutableListOf<JsonObject>()
+        var hasBootstrap = false
+        val srv = compileUpstreamDnsServer(DNS_DIRECT, directDns) {
+            if (!hasBootstrap) {
+                hasBootstrap = true
+                out += buildJsonObject {
+                    put("type", "udp")
+                    put("tag", DNS_BOOTSTRAP)
+                    put("server", "223.5.5.5")
+                }
+            }
+        }
+        out += srv
         return out
     }
 
@@ -1024,6 +1032,12 @@ object Compiler {
             val ip = LocalNetworkOptions.address(rawIp) ?: return@forEach
             validHosts[host] = ip
         }
+        val validDnsMappings = LinkedHashMap<String, String>()
+        settings.dnsMappings.entries.sortedBy { it.key.lowercase() }.forEach { (rawDomain, rawUpstream) ->
+            val domain = LocalNetworkOptions.host(rawDomain) ?: return@forEach
+            val upstream = rawUpstream.trim()
+            if (NetUtil.isValidDirectDns(upstream)) validDnsMappings[domain] = upstream
+        }
         val servers = mutableListOf<JsonObject>()
         if (validHosts.isNotEmpty()) {
             servers += buildJsonObject {
@@ -1036,7 +1050,33 @@ object Compiler {
                 }
             }
         }
-        servers += compileDirectDnsServers(dnsSettings.directDns)
+        val directServers = compileDirectDnsServers(dnsSettings.directDns)
+        var hasBootstrap = directServers.any { (it["tag"] as? JsonPrimitive)?.content == DNS_BOOTSTRAP }
+        servers += directServers
+        val mappedGroups = LinkedHashMap<String, MutableList<String>>()
+        validDnsMappings.forEach { (domain, upstream) ->
+            mappedGroups.getOrPut(upstream) { mutableListOf() }.add(domain)
+        }
+        val mappedRuleSpecs = mutableListOf<Pair<String, List<String>>>()
+        mappedGroups.entries.forEachIndexed { idx, (upstream, domains) ->
+            val tag = "dns-map-${idx + 1}"
+            val srv = compileUpstreamDnsServer(tag, upstream) {
+                if (!hasBootstrap) {
+                    hasBootstrap = true
+                    servers += buildJsonObject {
+                        put("type", "udp")
+                        put("tag", DNS_BOOTSTRAP)
+                        put("server", "223.5.5.5")
+                    }
+                }
+            }
+            servers += srv
+            // DNS rules are first-match. Keep one upstream per tag, but split
+            // suffixes by depth so a parent cannot shadow a child on another tag.
+            domains.groupBy { domain -> domain.count { it == '.' } }.values.forEach { sameDepth ->
+                mappedRuleSpecs += tag to sameDepth
+            }
+        }
         servers += buildJsonObject {
             put("type", "https")
             put("tag", DNS_REMOTE)
@@ -1061,6 +1101,12 @@ object Compiler {
             rules += buildJsonObject {
                 putJsonArray("domain") { validHosts.keys.forEach { add(JsonPrimitive(it)) } }
                 put("server", DNS_HOSTS)
+            }
+        }
+        for ((tag, domains) in mappedRuleSpecs.sortedByDescending { (_, names) -> names.first().count { it == '.' } }) {
+            rules += buildJsonObject {
+                putJsonArray("domain_suffix") { domains.forEach { add(JsonPrimitive(it)) } }
+                put("server", tag)
             }
         }
         if (ruleMode && dnsDirectException) {

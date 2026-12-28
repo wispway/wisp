@@ -386,13 +386,13 @@ func (s *PostgresStore) ListDevices(ctx context.Context, userID string) ([]model
 	return out, rows.Err()
 }
 
-func (s *PostgresStore) RevokeDevice(ctx context.Context, userID, deviceID string, now time.Time) error {
+func (s *PostgresStore) RevokeDevice(ctx context.Context, userID, deviceID string, expectedGeneration *int64, now time.Time) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	tag, err := tx.Exec(ctx, `UPDATE devices SET revoked = TRUE WHERE user_id = $1 AND device_id = $2`, userID, deviceID)
+	tag, err := tx.Exec(ctx, `UPDATE devices SET revoked = TRUE WHERE user_id = $1 AND device_id = $2 AND ($3::bigint IS NULL OR generation=$3)`, userID, deviceID, expectedGeneration)
 	if err != nil {
 		return err
 	}

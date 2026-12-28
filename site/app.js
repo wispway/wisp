@@ -449,8 +449,8 @@
         }
       };
       const setup = findUrl((n) => n.startsWith("wisp-") && n.endsWith("-windows-x64-setup.exe"));
-      const zip = findUrl((n) => n.includes("windows") && n.endsWith(".zip"));
-      const apk = findUrl((n) => /(?:^|[-_.])(?:arm64(?:-v8a)?|aarch64)\.apk$/.test(n) && !n.includes("debug"));
+      const zip = findUrl((n) => n.startsWith("wisp-") && n.endsWith("-windows-x64-portable.zip"));
+      const apk = findUrl((n) => n.startsWith("wisp-") && /(?:^|[-_.])(?:arm64(?:-v8a)?|aarch64)\.apk$/.test(n) && !n.includes("debug"));
       if (setup) document.getElementById("winSetupLink")?.setAttribute("href", setup);
       if (zip) document.getElementById("winZipLink")?.setAttribute("href", zip);
       if (apk) document.getElementById("androidApkLink")?.setAttribute("href", apk);

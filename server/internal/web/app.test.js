@@ -119,6 +119,7 @@ test('parallel and late 401s share one rotation and retry with the new access to
   await tick();
   assert.deepEqual(requests.map(r => r.path), ['/v1/auth/refresh']);
   const refresh = requests.shift();
+  assert.equal(refresh.redirect, 'error');
   assert.deepEqual(JSON.parse(refresh.body), { refreshToken: 'first' });
   refresh.reply(200, rotated);
   await tick();
@@ -128,6 +129,7 @@ test('parallel and late 401s share one rotation and retry with the new access to
   assert.deepEqual(stored(), { ...rotated, avatarUrl: '' });
   assert.deepEqual(requests.map(r => r.path).sort(), [stats.path, logs.path, releases.path, settings.path].sort());
   for (const req of requests) {
+    assert.equal(req.redirect, 'error');
     assert.equal(req.headers.Authorization, 'Bearer new');
     req.reply(200);
   }

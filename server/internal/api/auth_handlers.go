@@ -414,7 +414,11 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	auth, _ := middleware.AuthFromContext(r.Context())
 	now := s.nowFn().UTC()
 
-	if err := s.store.RevokeDevice(r.Context(), auth.User.ID, auth.DeviceID, now); err != nil {
+	if err := s.store.RevokeDevice(r.Context(), auth.User.ID, auth.DeviceID, &auth.DeviceGeneration, now); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+			return
+		}
 		s.logger.Error("logout failed", "err", err)
 		writeError(w, http.StatusInternalServerError, "移除设备失败")
 		return

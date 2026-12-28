@@ -32,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
@@ -104,6 +105,7 @@ fun OverviewScreen(
     val c = LocalDesktopColors.current
     val s = LocalDesktopStrings.current
     val toast = LocalDesktopToast.current
+    val scope = rememberCoroutineScope()
     val account by graph.accountStore.state.collectAsState()
     val endpoint = graph.cloudService.effectiveBaseUrl(account)
     var announcements by remember(endpoint) { mutableStateOf<List<com.wisp.desktop.cloud.DesktopAnnouncement>>(emptyList()) }
@@ -494,25 +496,41 @@ fun OverviewScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(s.tunVirtualNic, style = WispDesktopType.bodyStrong, color = c.ink)
-                        if (!elevated) {
-                            TextActionLink(
-                                text = s.relaunchAdmin,
-                                onClick = {
-                                    WindowsPrivilege.relaunchElevated()
-                                        .onSuccess {
-                                            graph.shutdownBlocking()
-                                            kotlin.system.exitProcess(0)
+                        if (!elevated && !runtime.tunServiceInstalled) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                TextActionLink(
+                                    text = "安装服务",
+                                    onClick = {
+                                        scope.launch {
+                                            graph.tunService.installService()
+                                                .onSuccess {
+                                                    graph.controller.refreshTunServiceStatus()
+                                                    toast.success("TUN 服务已就绪，可直接开启")
+                                                }
+                                                .onFailure { toast.warning(it.message ?: "安装 TUN 服务失败") }
                                         }
-                                        .onFailure { toast.warning(it.message ?: s.tunNeedsAdmin) }
-                                },
-                            )
+                                    },
+                                )
+                                TextActionLink(
+                                    text = s.relaunchAdmin,
+                                    color = c.mid,
+                                    onClick = {
+                                        WindowsPrivilege.relaunchElevated()
+                                            .onSuccess {
+                                                graph.shutdownBlocking()
+                                                kotlin.system.exitProcess(0)
+                                            }
+                                            .onFailure { toast.warning(it.message ?: s.tunNeedsAdmin) }
+                                    },
+                                )
+                            }
                         }
                     }
                     WispDesktopSwitch(
                         checked = settings.tunEnabled,
                         onCheckedChange = { enable ->
-                            if (!WindowsPrivilege.canSetTun(enable, elevated)) {
-                                toast.warning(s.tunNeedsAdmin)
+                            if (!WindowsPrivilege.canSetTun(enable, elevated, runtime.tunServiceInstalled)) {
+                                toast.warning("开启 TUN 需先安装 TUN 服务或以管理员身份运行")
                             } else {
                                 graph.controller.setTunEnabled(enable)
                             }

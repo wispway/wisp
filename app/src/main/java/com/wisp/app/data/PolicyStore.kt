@@ -41,6 +41,8 @@ data class PolicyState(
     val profileServices: Map<String, Map<String, ServicePolicy>> = emptyMap(),
     /** v1.11.0: user-authored two-hop visual proxy chains (`pc_*`). */
     val proxyChains: List<ProxyChainDef> = emptyList(),
+    /** v2.9.0: cross-device synced per-domain upstream DNS mappings (`domain suffix -> DNS`). */
+    val dnsMappings: Map<String, String> = emptyMap(),
 ) {
     fun policyFor(profileId: String): ProfilePolicy = profiles[profileId] ?: ProfilePolicy()
 

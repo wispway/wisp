@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"sort"
@@ -246,11 +247,14 @@ func (m *MemoryStore) ListDevices(_ context.Context, userID string) ([]model.Dev
 	return out, nil
 }
 
-func (m *MemoryStore) RevokeDevice(_ context.Context, userID, deviceID string, now time.Time) error {
+func (m *MemoryStore) RevokeDevice(_ context.Context, userID, deviceID string, expectedGeneration *int64, now time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	d, ok := m.devices[userID][deviceID]
 	if !ok {
+		return ErrNotFound
+	}
+	if expectedGeneration != nil && d.Generation != *expectedGeneration {
 		return ErrNotFound
 	}
 	d.Revoked = true
@@ -312,6 +316,13 @@ func (m *MemoryStore) RotateRefreshToken(_ context.Context, oldTokenHash string,
 	return u, d, nil
 }
 
+// Stored bytes are shared with history. Never publish mutable aliases outside the lock.
+func cloneSyncState(st model.SyncState) model.SyncState {
+	st.PayloadJSON = bytes.Clone(st.PayloadJSON)
+	st.VaultJSON = bytes.Clone(st.VaultJSON)
+	return st
+}
+
 func (m *MemoryStore) GetSyncState(_ context.Context, userID string) (model.SyncState, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -324,7 +335,7 @@ func (m *MemoryStore) GetSyncState(_ context.Context, userID string) (model.Sync
 			PayloadJSON:   model.DefaultEmptySyncPayload(),
 		}, nil
 	}
-	return st, nil
+	return cloneSyncState(st), nil
 }
 
 func (m *MemoryStore) SaveSyncState(_ context.Context, params SaveSyncParams) (model.SyncState, error) {
@@ -340,7 +351,7 @@ func (m *MemoryStore) SaveSyncState(_ context.Context, params SaveSyncParams) (m
 		}
 	}
 	if params.ExpectedRevision != nil && *params.ExpectedRevision != cur.Revision {
-		return cur, ErrRevisionConflict
+		return cloneSyncState(cur), ErrRevisionConflict
 	}
 	if params.PreserveVault {
 		params.VaultJSON = cur.VaultJSON
@@ -382,7 +393,7 @@ func (m *MemoryStore) SaveSyncState(_ context.Context, params SaveSyncParams) (m
 		snaps = snaps[:params.MaxSnapshots]
 	}
 	m.snapshots[params.UserID] = snaps
-	return next, nil
+	return cloneSyncState(next), nil
 }
 
 func (m *MemoryStore) ListSyncSnapshots(_ context.Context, userID string, limit int) ([]model.SyncSnapshot, error) {

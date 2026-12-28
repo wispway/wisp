@@ -79,3 +79,56 @@ func TestPostgresFirstSync(t *testing.T) {
 		t.Fatalf("snapshots: %v %v", snaps, err)
 	}
 }
+
+func TestMemorySyncResultsDoNotAliasHistory(t *testing.T) {
+	s := NewMemory()
+	params := SaveSyncParams{UserID: "u", PayloadJSON: []byte(`{"test":true}`), VaultJSON: []byte(`{"test":true}`), SchemaVersion: 2, Now: time.Now()}
+	saved, err := s.SaveSyncState(t.Context(), params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.GetSyncState(t.Context(), "u")
+	old := int64(0)
+	params.ExpectedRevision = &old
+	conflict, err := s.SaveSyncState(t.Context(), params)
+	if !errors.Is(err, ErrRevisionConflict) {
+		t.Fatal(err)
+	}
+	for _, st := range []model.SyncState{saved, got, conflict} {
+		st.PayloadJSON[0] = 'X'
+		st.VaultJSON[0] = 'X'
+	}
+	restored, err := s.RollbackSyncState(t.Context(), "u", 1, "dev", 2, time.Now())
+	if err != nil || !bytes.Equal(restored.VaultJSON, params.VaultJSON) {
+		t.Fatalf("corrupted history: %v", err)
+	}
+}
+
+func TestStaleLogoutCannotRevokeReactivatedDevice(t *testing.T) {
+	ctx := t.Context()
+	s := NewMemory()
+	now := time.Now()
+	_, err := s.EnsureBootstrapAdmin(ctx, model.User{ID: "u", Email: "u@example.test", Username: "u", CreatedAt: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := model.Device{UserID: "u", DeviceID: "phone"}
+	token := model.RefreshToken{UserID: "u", DeviceID: "phone", TokenHash: "old", ExpiresAt: now.Add(time.Hour)}
+	g, err := s.UpsertDeviceAndIssueRefresh(ctx, d, token, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RevokeDevice(ctx, "u", "phone", &g, now); err != nil {
+		t.Fatal(err)
+	}
+	token.TokenHash = "new"
+	if _, err := s.UpsertDeviceAndIssueRefresh(ctx, d, token, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RevokeDevice(ctx, "u", "phone", &g, now); !errors.Is(err, ErrNotFound) {
+		t.Fatal(err)
+	}
+	if _, _, err := s.RotateRefreshToken(ctx, "new", model.RefreshToken{TokenHash: "next"}, now); err != nil {
+		t.Fatal(err)
+	}
+}

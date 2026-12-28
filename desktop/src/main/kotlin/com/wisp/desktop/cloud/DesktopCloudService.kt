@@ -12,6 +12,7 @@ import com.wisp.core.sync.EncryptedVaultBlob
 import com.wisp.core.sync.SyncMergeEngine
 import com.wisp.core.sync.SyncPayload
 import com.wisp.core.sync.SyncRecord
+import com.wisp.core.sync.SyncRuleSetDef
 import com.wisp.core.sync.VaultMergeEngine
 import com.wisp.core.sync.VaultPayload
 import com.wisp.core.sync.VaultProfileEntry
@@ -906,6 +907,35 @@ class DesktopCloudService(
                 }
             }
 
+            val prevRuleSets = previous?.customRuleSets.orEmpty().associateBy { it.id }
+            val curRuleSets = policyState.customRuleSets.filter { it.profileId == null }
+            val curRuleSetIds = curRuleSets.mapTo(HashSet()) { it.id }
+            val ruleSetRecords = buildList<SyncRecord<SyncRuleSetDef>> {
+                for (rs in curRuleSets) {
+                    val def = SyncRuleSetDef.from(rs)
+                    if (!def.isValid()) continue
+                    val prev = prevRuleSets[rs.id]
+                    if (prev != null && !prev.deleted && prev.value == def) add(prev)
+                    else add(SyncRecord(rs.id, nowMs, deviceId, false, def))
+                }
+                for ((id, prev) in prevRuleSets) {
+                    if (id !in curRuleSetIds) add(if (prev.deleted) prev else SyncRecord(id, nowMs, deviceId, true, null))
+                }
+            }
+
+            val prevDns = previous?.dnsMappings.orEmpty().associateBy { it.id }
+            val curDns = policyState.dnsMappings
+            val dnsRecords = buildList<SyncRecord<String>> {
+                for ((domain, upstream) in curDns) {
+                    val prev = prevDns[domain]
+                    if (prev != null && !prev.deleted && prev.value == upstream) add(prev)
+                    else add(SyncRecord(domain, nowMs, deviceId, false, upstream))
+                }
+                for ((domain, prev) in prevDns) {
+                    if (domain !in curDns) add(if (prev.deleted) prev else SyncRecord(domain, nowMs, deviceId, true, null))
+                }
+            }
+
             return SyncPayload(
                 schemaVersion = SyncPayload.SCHEMA_VERSION,
                 revision = previous?.revision ?: 0L,
@@ -918,6 +948,8 @@ class DesktopCloudService(
                 customGroups = groupRecords,
                 servicePolicies = serviceRecords,
                 proxyChains = chainRecords,
+                customRuleSets = ruleSetRecords,
+                dnsMappings = dnsRecords,
             )
         }
 
@@ -952,6 +984,20 @@ class DesktopCloudService(
             val mergedChains = if (merged.schemaVersion >= 2 || merged.proxyChains.isNotEmpty()) {
                 merged.proxyChains.filter { !it.deleted && it.value != null }.mapNotNull { it.value }
             } else expected.proxyChains
+            val existingRuleSetsById = expected.customRuleSets.associateBy { it.id }
+            val mergedRuleSets = if (merged.customRuleSets.isNotEmpty() || rollback) {
+                val syncedGlobals = merged.customRuleSets
+                    .filter { !it.deleted && it.value != null && it.value!!.isValid() }
+                    .mapNotNull { rec -> rec.value?.toCustomRuleSet(existingRuleSetsById[rec.id]) }
+                val localOnly = expected.customRuleSets.filter { it.profileId != null || !SyncRuleSetDef.from(it).isValid() }
+                if (syncedGlobals.any { global -> localOnly.any { it.id == global.id } }) return false
+                syncedGlobals + localOnly
+            } else expected.customRuleSets
+            val mergedDns = if (merged.dnsMappings.isNotEmpty() || rollback) {
+                merged.dnsMappings
+                    .filter { !it.deleted && !it.value.isNullOrBlank() }
+                    .associate { it.id to it.value!! }
+            } else expected.dnsMappings
 
             val next = expected.copy(
                 global = expected.global.copy(personalRules = mergedRules, appPolicies = mergedWinApps),
@@ -959,6 +1005,8 @@ class DesktopCloudService(
                 customGroups = mergedGroups,
                 servicePolicies = mergedServices,
                 proxyChains = mergedChains,
+                customRuleSets = mergedRuleSets,
+                dnsMappings = mergedDns,
             )
             currentCoroutineContext().ensureActive()
             return withContext(NonCancellable) {

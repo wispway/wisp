@@ -46,6 +46,10 @@ data class EffectiveSettings(
     val mixedPort: Int = 7890,
     /** v1.4.0: static local DNS host overrides (exact domain -> IPv4/IPv6). */
     val customHosts: Map<String, String> = emptyMap(),
+    /** v2.9.0: per-domain-suffix upstream DNS mappings (domain suffix -> IPv4 / DoH / DoT). */
+    val dnsMappings: Map<String, String> = emptyMap(),
+    /** v2.9.0: customizable connectivity / urltest probe target URL. */
+    val probeUrl: String = Compiler.DEFAULT_URLTEST_URL,
     /** v2.0.0: TUN engine tuning & IPv6 controls (defaults keep legacy behavior & golden tests intact). */
     val tunStack: String = TUN_STACK_GVISOR,
     val tunMtu: Int = 1500,

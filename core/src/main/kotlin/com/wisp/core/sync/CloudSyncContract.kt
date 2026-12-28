@@ -1,11 +1,15 @@
 package com.wisp.core.sync
 
+import com.wisp.core.compile.LocalNetworkOptions
 import com.wisp.core.model.WispJson
 import com.wisp.core.policy.AdSettings
 import com.wisp.core.policy.CustomGroupDef
+import com.wisp.core.policy.CustomRuleSet
 import com.wisp.core.policy.PersonalRule
+import com.wisp.core.policy.PolicyTargets
 import com.wisp.core.policy.ProxyChainDef
 import com.wisp.core.policy.ServicePolicy
+import com.wisp.core.util.NetUtil
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
@@ -53,6 +57,61 @@ data class SyncSceneRecord(
     val appOverrides: Map<String, String> = emptyMap(),
 )
 
+@Serializable
+data class SyncRuleSetDef(
+    val id: String,
+    val name: String,
+    val url: String,
+    val format: String = "srs",
+    val behavior: String = "",
+    val target: String = PolicyTargets.PROXY,
+    val enabled: Boolean = true,
+    val autoUpdate: Boolean = true,
+) {
+    fun isValid(): Boolean =
+        CustomRuleSet.SAFE_ID.matches(id) &&
+            name.isNotBlank() &&
+            NetUtil.isValidHttpsUrl(url.trim()) &&
+            (format == "srs" || (format in setOf("yaml", "text") && behavior in setOf("domain", "ipcidr", "classical"))) &&
+            PolicyTargets.isGlobalAllowed(target)
+
+    fun toCustomRuleSet(existing: CustomRuleSet? = null): CustomRuleSet {
+        val cache = existing?.takeIf {
+            it.id == id && it.url == url.trim() && it.format == format && it.behavior == behavior
+        }
+        return CustomRuleSet(
+            id = id,
+            name = name,
+            url = url.trim(),
+            format = format,
+            behavior = behavior,
+            target = target,
+            profileId = null,
+            enabled = enabled,
+            autoUpdate = autoUpdate,
+            updatedAtMs = cache?.updatedAtMs ?: 0L,
+            entryCount = cache?.entryCount ?: 0,
+            sizeBytes = cache?.sizeBytes ?: 0L,
+            cachePath = cache?.cachePath,
+            sha256 = cache?.sha256,
+            lastError = cache?.lastError,
+        )
+    }
+
+    companion object {
+        fun from(rs: CustomRuleSet): SyncRuleSetDef = SyncRuleSetDef(
+            id = rs.id,
+            name = rs.name,
+            url = rs.url,
+            format = rs.format,
+            behavior = rs.behavior,
+            target = rs.target,
+            enabled = rs.enabled,
+            autoUpdate = rs.autoUpdate,
+        )
+    }
+}
+
 /**
  * Cross-platform versioned sync envelope (Android + future Windows/macOS).
  * Platform-specific app policies are strictly isolated by platform key so Android never clobbers
@@ -72,6 +131,9 @@ data class SyncPayload(
     val customGroups: List<SyncRecord<CustomGroupDef>> = emptyList(),
     val servicePolicies: List<SyncRecord<ServicePolicy>> = emptyList(),
     val proxyChains: List<SyncRecord<ProxyChainDef>> = emptyList(),
+    /** v2.9.0: global remote rule-sets & per-domain DNS upstream mappings (optional for backward compatibility). */
+    val customRuleSets: List<SyncRecord<SyncRuleSetDef>> = emptyList(),
+    val dnsMappings: List<SyncRecord<String>> = emptyList(),
 ) {
     fun isSupported(): Boolean {
         fun <T> SyncRecord<T>.valid(key: ((T) -> String)? = null): Boolean =
@@ -80,7 +142,13 @@ data class SyncPayload(
             globalRules.all { it.valid(PersonalRule::id) } && adSettings?.valid() != false &&
             androidAppPolicies.all { it.valid() } && windowsAppPolicies.all { it.valid() } &&
             scenes.all { it.valid(SyncSceneRecord::id) } && customGroups.all { it.valid(CustomGroupDef::id) } &&
-            servicePolicies.all { it.valid(ServicePolicy::serviceId) } && proxyChains.all { it.valid(ProxyChainDef::id) }
+            servicePolicies.all { it.valid(ServicePolicy::serviceId) } && proxyChains.all { it.valid(ProxyChainDef::id) } &&
+            customRuleSets.all { it.valid(SyncRuleSetDef::id) && (it.deleted || it.value?.isValid() == true) } &&
+            dnsMappings.all {
+                it.valid() &&
+                    LocalNetworkOptions.host(it.id) != null &&
+                    (it.deleted || NetUtil.isValidDirectDns(it.value.orEmpty()))
+            }
     }
 
     companion object {
@@ -111,6 +179,7 @@ object SyncMergeEngine {
             is CustomGroupDef -> encodeToString(value)
             is ServicePolicy -> encodeToString(value)
             is ProxyChainDef -> encodeToString(value)
+            is SyncRuleSetDef -> encodeToString(value)
             else -> value.toString()
         }
     }
@@ -166,9 +235,11 @@ object SyncMergeEngine {
         val (customGroups, r6, c6) = mergeRecords(local.customGroups, remote.customGroups)
         val (servicePolicies, r7, c7) = mergeRecords(local.servicePolicies, remote.servicePolicies)
         val (proxyChains, r8, c8) = mergeRecords(local.proxyChains, remote.proxyChains)
+        val (customRuleSets, r9, c9) = mergeRecords(local.customRuleSets, remote.customRuleSets)
+        val (dnsMappings, r10, c10) = mergeRecords(local.dnsMappings, remote.dnsMappings)
 
-        val remoteApplied = r1 + r2 + r3 + r4 + r5 + r6 + r7 + r8
-        val conflicts = c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8
+        val remoteApplied = r1 + r2 + r3 + r4 + r5 + r6 + r7 + r8 + r9 + r10
+        val conflicts = c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8 + c9 + c10
         val merged = SyncPayload(
             schemaVersion = SyncPayload.SCHEMA_VERSION,
             revision = maxOf(local.revision, remote.revision),
@@ -181,6 +252,8 @@ object SyncMergeEngine {
             customGroups = customGroups,
             servicePolicies = servicePolicies,
             proxyChains = proxyChains,
+            customRuleSets = customRuleSets,
+            dnsMappings = dnsMappings,
         )
         val localChanges = countDifferences(merged, remote)
         return SyncMergeResult(
@@ -208,6 +281,10 @@ object SyncMergeEngine {
         count += a.servicePolicies.count { bServices[it.id] != it }
         val bChains = byId(b.proxyChains)
         count += a.proxyChains.count { bChains[it.id] != it }
+        val bRuleSets = byId(b.customRuleSets)
+        count += a.customRuleSets.count { bRuleSets[it.id] != it }
+        val bDns = byId(b.dnsMappings)
+        count += a.dnsMappings.count { bDns[it.id] != it }
         return count
     }
 }

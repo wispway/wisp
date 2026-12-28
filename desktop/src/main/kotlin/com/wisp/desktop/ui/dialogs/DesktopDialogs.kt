@@ -1050,14 +1050,14 @@ fun AccountCloudDialog(
                 }
             }
 
-            // Devices
+            // Devices — flat linear icons + clean 2-line hierarchy (zero nested icon boxes or pills)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .background(c.surfaceSubtle)
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1065,15 +1065,7 @@ fun AccountCloudDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("已登录设备", style = WispDesktopType.bodyStrong, color = c.ink)
-                    Text(
-                        text = "${session.devices.size}",
-                        style = WispDesktopType.small.copy(fontWeight = FontWeight.SemiBold),
-                        color = c.mid,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(99.dp))
-                            .background(c.surface)
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                    )
+                    Text("${session.devices.size} 台", style = WispDesktopType.small, color = c.quiet)
                 }
                 session.devices.forEachIndexed { idx, dev ->
                     if (idx > 0) {
@@ -1094,25 +1086,26 @@ fun AccountCloudDialog(
                         "web" -> Icons.Outlined.Language
                         else -> Icons.Outlined.Devices
                     }
+                    val seenLabel = if (dev.lastSeenAtMs > 0L) {
+                        val elapsedMin = ((System.currentTimeMillis() - dev.lastSeenAtMs) / 60_000L).coerceAtLeast(0L)
+                        when {
+                            elapsedMin < 2L -> "刚刚活跃"
+                            elapsedMin < 60L -> "${elapsedMin} 分钟前"
+                            elapsedMin < 1440L -> "${elapsedMin / 60} 小时前"
+                            else -> "${elapsedMin / 1440} 天前"
+                        }
+                    } else null
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(11.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(if (dev.current) c.accentSoft else c.surface),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = platIcon,
-                                contentDescription = platLabel,
-                                tint = if (dev.current) c.accent else c.mid,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
+                        Icon(
+                            imageVector = platIcon,
+                            contentDescription = platLabel,
+                            tint = if (dev.current) c.accent else c.mid,
+                            modifier = Modifier.size(18.dp),
+                        )
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = dev.name.ifBlank { platLabel },
@@ -1121,25 +1114,21 @@ fun AccountCloudDialog(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(platLabel, style = WispDesktopType.small, color = c.quiet)
-                                if (dev.current) {
-                                    Text(
-                                        text = "当前设备",
-                                        style = WispDesktopType.small.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold),
-                                        color = c.accent,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(c.accentSoft)
-                                            .padding(horizontal = 6.dp, vertical = 1.dp),
-                                    )
-                                }
-                            }
+                            Text(
+                                text = listOfNotNull(platLabel, seenLabel).joinToString("  "),
+                                style = WispDesktopType.small,
+                                color = c.quiet,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                        if (!dev.current) {
+                        if (dev.current) {
+                            Text(
+                                text = "当前",
+                                style = WispDesktopType.small.copy(fontWeight = FontWeight.SemiBold),
+                                color = c.accent,
+                            )
+                        } else {
                             TextActionLink("下线", color = c.red) {
                                 scope.launch {
                                     when (val r = graph.cloudService.revokeDevice(dev.deviceId)) {
@@ -1238,7 +1227,7 @@ internal fun rememberInstallerDownload(update: DesktopUpdateInfo?, exiting: Bool
     remember { InstallerDownload(scope) }
 }
 
-private enum class SettingsSection(val title: String, val icon: ImageVector) {
+internal enum class SettingsSection(val title: String, val icon: ImageVector) {
     APPEARANCE("外观与主题", Icons.Outlined.Palette),
     GENERAL("运行与常规", Icons.Outlined.Tune),
     NETWORK("网络与内核", Icons.Outlined.Memory),
@@ -1259,50 +1248,9 @@ fun SettingsDialog(
 ) {
     val c = LocalDesktopColors.current
     val s = LocalDesktopStrings.current
-    val toast = LocalDesktopToast.current
-    val clipboard = LocalClipboardManager.current
-    val scope = rememberCoroutineScope()
     val shape = RoundedCornerShape(18.dp)
 
     var section by remember { mutableStateOf(SettingsSection.APPEARANCE) }
-    var accentExpanded by remember { mutableStateOf(false) }
-    var shellKind by remember { mutableStateOf("powershell") }
-    var backupMode by remember { mutableStateOf<String?>(null) } // "export" | "import"
-    var backupPassphrase by remember { mutableStateOf("") }
-    var backupBusy by remember { mutableStateOf(false) }
-    var saving by remember { mutableStateOf(false) }
-    var bootBusy by remember { mutableStateOf(false) }
-    var portText by remember(settings.mixedPort) { mutableStateOf(settings.mixedPort.toString()) }
-    var directDns by remember(settings.directDns) { mutableStateOf(settings.directDns) }
-    var remoteDoh by remember(settings.remoteDoh) { mutableStateOf(settings.remoteDoh) }
-    var binPath by remember(settings.singBoxPath) { mutableStateOf(settings.singBoxPath.orEmpty()) }
-    var hkProxy by remember(settings.hotkeyToggleProxy) { mutableStateOf(settings.hotkeyToggleProxy) }
-    var hkMode by remember(settings.hotkeyCycleMode) { mutableStateOf(settings.hotkeyCycleMode) }
-    var hkWindow by remember(settings.hotkeyToggleWindow) { mutableStateOf(settings.hotkeyToggleWindow) }
-    var detectedNet by remember { mutableStateOf(DesktopNetworkInfo()) }
-    var newWifiSsid by remember { mutableStateOf("") }
-    var newWifiMode by remember { mutableStateOf(ProxyMode.DIRECT) }
-    // Selecting an empty allowlist opens the editor; it is not a runnable setting.
-    var draftAllow by remember(settings.processProxyMode, settings.allowProcesses) { mutableStateOf(false) }
-    val processMode = if (draftAllow) PerAppMode.ALLOW else settings.processProxyMode
-    var newProcessName by remember(processMode) { mutableStateOf("") }
-    val policyDataState by graph.policyDataUpdater.state.collectAsState()
-    LaunchedEffect(section) {
-        if (section == SettingsSection.NETWORK) {
-            detectedNet = DesktopNetworkSceneMonitor.detectCurrentNetwork()
-        }
-    }
-
-    fun openExternalUrl(url: String) {
-        runCatching {
-            if (Desktop.isDesktopSupported()) {
-                Desktop.getDesktop().browse(URI(url))
-            } else {
-                error("unsupported")
-            }
-        }.onFailure { toast.warning("未能打开系统浏览器") }
-    }
-
     val exiting = visibilityScope != null && visibilityScope.transition.targetState != EnterExitState.Visible
     val inputGuard = if (exiting) {
         val focus = LocalFocusManager.current
@@ -1333,13 +1281,6 @@ fun SettingsDialog(
     } else Modifier
 
     val download = rememberInstallerDownload(availableUpdate, exiting)
-
-    fun applySettings(edit: (DesktopSettings) -> DesktopSettings) {
-        val result = graph.controller.saveAndReload { graph.settingsStore.update(edit) }
-        scope.launch {
-            if (!result.await()) toast.error("设置保存失败")
-        }
-    }
 
     Box(
         modifier = Modifier
@@ -1451,20 +1392,113 @@ fun SettingsDialog(
                     }
                 }
 
-                AnimatedContent(
-                    targetState = section,
-                    transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(100)) },
-                    label = "settings_section",
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                ) { current ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(start = 24.dp, end = 24.dp, top = 6.dp, bottom = 22.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        when (current) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    SettingsDetailBody(
+                        graph = graph,
+                        settings = settings,
+                        runtime = runtime,
+                        section = section,
+                        availableUpdate = availableUpdate,
+                        checkingUpdate = checkingUpdate,
+                        download = download,
+                        onCheckUpdate = onCheckUpdate,
+                        onQuitForUpdate = onQuitForUpdate,
+                        fullWidth = false,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SettingsDetailBody(
+    graph: DesktopAppGraph,
+    settings: DesktopSettings,
+    runtime: DesktopRuntimeState,
+    section: SettingsSection,
+    availableUpdate: DesktopUpdateInfo?,
+    checkingUpdate: Boolean,
+    download: InstallerDownload,
+    onCheckUpdate: () -> Unit,
+    onQuitForUpdate: () -> Unit = {},
+    fullWidth: Boolean = false,
+) {
+    val c = LocalDesktopColors.current
+    val s = LocalDesktopStrings.current
+    val toast = LocalDesktopToast.current
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+
+    var accentExpanded by remember { mutableStateOf(false) }
+    var shellKind by remember { mutableStateOf("powershell") }
+    var backupMode by remember { mutableStateOf<String?>(null) }
+    var backupPassphrase by remember { mutableStateOf("") }
+    var backupBusy by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var bootBusy by remember { mutableStateOf(false) }
+    var tunSvcBusy by remember { mutableStateOf(false) }
+    var portText by remember(settings.mixedPort) { mutableStateOf(settings.mixedPort.toString()) }
+    var directDns by remember(settings.directDns) { mutableStateOf(settings.directDns) }
+    var remoteDoh by remember(settings.remoteDoh) { mutableStateOf(settings.remoteDoh) }
+    var probeUrlText by remember(settings.probeUrl) { mutableStateOf(settings.probeUrl) }
+    var binPath by remember(settings.singBoxPath) { mutableStateOf(settings.singBoxPath.orEmpty()) }
+    var newDnsDomain by remember { mutableStateOf("") }
+    var newDnsServer by remember { mutableStateOf("") }
+    var hkProxy by remember(settings.hotkeyToggleProxy) { mutableStateOf(settings.hotkeyToggleProxy) }
+    var hkMode by remember(settings.hotkeyCycleMode) { mutableStateOf(settings.hotkeyCycleMode) }
+    var hkWindow by remember(settings.hotkeyToggleWindow) { mutableStateOf(settings.hotkeyToggleWindow) }
+    var detectedNet by remember { mutableStateOf(DesktopNetworkInfo()) }
+    var newWifiSsid by remember { mutableStateOf("") }
+    var newWifiMode by remember { mutableStateOf(ProxyMode.DIRECT) }
+    var draftAllow by remember(settings.processProxyMode, settings.allowProcesses) { mutableStateOf(false) }
+    val processMode = if (draftAllow) PerAppMode.ALLOW else settings.processProxyMode
+    var newProcessName by remember(processMode) { mutableStateOf("") }
+    val policyDataState by graph.policyDataUpdater.state.collectAsState()
+    val policyState by graph.policyStore.state.collectAsState()
+    LaunchedEffect(section) {
+        if (section == SettingsSection.NETWORK) {
+            detectedNet = DesktopNetworkSceneMonitor.detectCurrentNetwork()
+            graph.controller.refreshTunServiceStatus()
+        }
+    }
+
+    fun openExternalUrl(url: String) {
+        runCatching {
+            if (Desktop.isDesktopSupported()) {
+                Desktop.getDesktop().browse(URI(url))
+            } else {
+                error("unsupported")
+            }
+        }.onFailure { toast.warning("未能打开系统浏览器") }
+    }
+
+    fun applySettings(edit: (DesktopSettings) -> DesktopSettings) {
+        val result = graph.controller.saveAndReload { graph.settingsStore.update(edit) }
+        scope.launch {
+            if (!result.await()) toast.error("设置保存失败")
+        }
+    }
+
+    AnimatedContent(
+        targetState = section,
+        transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(100)) },
+        label = "settings_section",
+        modifier = Modifier.fillMaxSize(),
+    ) { current ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(
+                    start = if (fullWidth) 4.dp else 24.dp,
+                    end = if (fullWidth) 4.dp else 24.dp,
+                    top = if (fullWidth) 2.dp else 6.dp,
+                    bottom = 22.dp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            when (current) {
                             SettingsSection.APPEARANCE -> {
                                 val swatches = remember {
                                     mapOf(
@@ -1758,7 +1792,15 @@ fun SettingsDialog(
                                     )
                                 }
 
-                                SettingsGroupPanel(title = "全局快捷键") {
+                                SettingsGroupPanel(title = "启动与快捷键") {
+                                    SettingSwitchRow("启动时自动连接代理", settings.autoConnectOnLaunch) { on ->
+                                        scope.launch {
+                                            if (!graph.settingsStore.update { it.copy(autoConnectOnLaunch = on) }) {
+                                                toast.error("未能保存自动连接偏好")
+                                            }
+                                        }
+                                    }
+                                    SettingsInsetDivider()
                                     SettingSwitchRow("启用全局快捷键", settings.hotkeysEnabled) { on ->
                                         scope.launch {
                                             if (!graph.settingsStore.update { it.copy(hotkeysEnabled = on) }) {
@@ -1899,6 +1941,47 @@ fun SettingsDialog(
                                             items = EffectiveSettings.TUN_STACKS.map { it to it.uppercase() },
                                             selected = settings.tunStack,
                                             onSelect = { st -> applySettings { it.copy(tunStack = st) } },
+                                        )
+                                    }
+                                    SettingsInsetDivider()
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text("Windows TUN 系统服务", style = WispDesktopType.bodyMedium, color = c.ink)
+                                            Text(
+                                                if (runtime.tunServiceInstalled) "已就绪，开关 TUN 无需管理员重启" else "安装一次后即可普通权限静默开关 TUN",
+                                                style = WispDesktopType.small,
+                                                color = if (runtime.tunServiceInstalled) c.success else c.quiet,
+                                            )
+                                        }
+                                        DesktopButton(
+                                            text = when {
+                                                tunSvcBusy -> "处理中…"
+                                                runtime.tunServiceInstalled -> "卸载服务"
+                                                else -> "安装服务"
+                                            },
+                                            accentSoft = !runtime.tunServiceInstalled,
+                                            enabled = !tunSvcBusy,
+                                            onClick = {
+                                                tunSvcBusy = true
+                                                scope.launch {
+                                                    val res = if (runtime.tunServiceInstalled) {
+                                                        graph.tunService.uninstallService()
+                                                    } else {
+                                                        graph.tunService.installService()
+                                                    }
+                                                    graph.controller.refreshTunServiceStatus()
+                                                    tunSvcBusy = false
+                                                    res.onSuccess {
+                                                        toast.success(if (runtime.tunServiceInstalled) "已卸载 TUN 服务" else "TUN 系统服务已安装就绪")
+                                                    }.onFailure { err ->
+                                                        toast.warning(err.message ?: "操作 TUN 服务失败")
+                                                    }
+                                                }
+                                            },
                                         )
                                     }
                                 }
@@ -2099,12 +2182,49 @@ fun SettingsDialog(
                                     }
                                 }
 
-                                SettingsGroupPanel(title = "端口与 DNS") {
+                                SettingsGroupPanel(title = "端口、测速与 DNS") {
                                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                         DesktopTextField(portText, { if (!saving) portText = it.filter(Char::isDigit).take(5) }, "端口（7890）", modifier = Modifier.width(116.dp))
                                         DesktopTextField(directDns, { if (!saving) directDns = it }, "直连 DNS（223.5.5.5）", modifier = Modifier.weight(1f))
                                     }
                                     DesktopTextField(remoteDoh, { if (!saving) remoteDoh = it }, "远程 DoH（https://1.1.1.1/dns-query）", modifier = Modifier.fillMaxWidth())
+                                    DesktopTextField(probeUrlText, { if (!saving) probeUrlText = it }, "测速探测 URL（https://www.gstatic.com/generate_204）", modifier = Modifier.fillMaxWidth())
+
+                                    SettingsInsetDivider()
+                                    Text("DNS 分流映射（指定域名走自定义上游，支持云同步）", style = WispDesktopType.small, color = c.mid)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        DesktopTextField(newDnsDomain, { newDnsDomain = it }, "域名后缀（如 corp.local）", modifier = Modifier.weight(1f))
+                                        DesktopTextField(newDnsServer, { newDnsServer = it }, "上游 DNS（如 10.0.0.53）", modifier = Modifier.weight(1f))
+                                        DesktopButton("添加", accentSoft = true, enabled = newDnsDomain.isNotBlank() && newDnsServer.isNotBlank()) {
+                                            val dom = LocalNetworkOptions.host(newDnsDomain)
+                                            val srv = newDnsServer.trim()
+                                            if (dom == null || !NetUtil.isValidDirectDns(srv)) {
+                                                toast.warning("请填写有效的域名后缀与 IPv4 / DoH / DoT 地址")
+                                                return@DesktopButton
+                                            }
+                                            newDnsDomain = ""
+                                            newDnsServer = ""
+                                            val res = graph.controller.updatePolicy { cur ->
+                                                cur.copy(dnsMappings = cur.dnsMappings + (dom to srv))
+                                            }
+                                            scope.launch {
+                                                if (res.await()) toast.success("已添加 DNS 映射 $dom")
+                                                else toast.error("保存 DNS 映射失败")
+                                            }
+                                        }
+                                    }
+                                    policyState.dnsMappings.entries.sortedBy { it.key }.forEach { (dom, srv) ->
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Text(dom, style = WispDesktopType.monoStrong, color = c.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                Text(srv, style = WispDesktopType.mono, color = c.mid)
+                                                TextActionLink("移除", color = c.red) {
+                                                    val res = graph.controller.updatePolicy { cur -> cur.copy(dnsMappings = cur.dnsMappings - dom) }
+                                                    scope.launch { if (!res.await()) toast.error("移除 DNS 映射失败") }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
 
                                 SettingsGroupPanel(title = "代理内核") {
@@ -2129,18 +2249,20 @@ fun SettingsDialog(
                                             return@DesktopButton
                                         }
                                         if ((directDns.isNotBlank() && !NetUtil.isValidDirectDns(directDns.trim())) ||
-                                            (remoteDoh.isNotBlank() && !NetUtil.isValidHttpsUrl(remoteDoh.trim()))
+                                            (remoteDoh.isNotBlank() && !NetUtil.isValidHttpsUrl(remoteDoh.trim())) ||
+                                            (probeUrlText.isNotBlank() && !NetUtil.isValidHttpsUrl(probeUrlText.trim()))
                                         ) {
-                                            toast.warning("DNS 地址格式不正确")
+                                            toast.warning("DNS 或测速探测 URL 格式不正确")
                                             return@DesktopButton
                                         }
                                         val dns = directDns.trim().ifBlank { "223.5.5.5" }
                                         val doh = remoteDoh.trim().ifBlank { "https://1.1.1.1/dns-query" }
+                                        val probe = probeUrlText.trim().ifBlank { com.wisp.core.compile.Compiler.DEFAULT_URLTEST_URL }
                                         val path = binPath.trim().ifBlank { null }
                                         saving = true
                                         val result = graph.controller.saveAndReload {
                                             val saved = graph.settingsStore.update {
-                                                it.copy(mixedPort = port, directDns = dns, remoteDoh = doh, singBoxPath = path)
+                                                it.copy(mixedPort = port, directDns = dns, remoteDoh = doh, probeUrl = probe, singBoxPath = path)
                                             }
                                             if (saved) graph.controller.refreshBinaryStatus()
                                             saved
@@ -2338,9 +2460,6 @@ fun SettingsDialog(
                         }
                     }
                 }
-            }
-        }
-    }
 }
 
 @Composable

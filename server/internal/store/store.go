@@ -75,7 +75,7 @@ type Store interface {
 	GetDevice(ctx context.Context, userID, deviceID string) (model.Device, error)
 	TouchDevice(ctx context.Context, userID, deviceID, ip string, now time.Time) error
 	ListDevices(ctx context.Context, userID string) ([]model.Device, error)
-	RevokeDevice(ctx context.Context, userID, deviceID string, now time.Time) error
+	RevokeDevice(ctx context.Context, userID, deviceID string, expectedGeneration *int64, now time.Time) error
 	RotateRefreshToken(ctx context.Context, oldTokenHash string, nextToken model.RefreshToken, now time.Time) (model.User, model.Device, error)
 
 	// Cloud Sync & Snapshots
