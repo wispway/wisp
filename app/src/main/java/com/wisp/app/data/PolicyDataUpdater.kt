@@ -4,6 +4,7 @@ import com.wisp.core.model.WispJson
 import com.wisp.core.policy.BundledPolicyData
 import com.wisp.core.policy.BundledServiceCatalog
 import com.wisp.core.util.Hashing
+import com.wisp.core.policy.PolicyUpdates
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -41,6 +42,7 @@ private data class InstalledPolicyMeta(
     val version: String = "",
     val updatedAtMs: Long = 0L,
     val hashes: Map<String, String> = emptyMap(),
+    val generation: String = "",
     val minServices: Int = 5,
 )
 
@@ -74,6 +76,7 @@ sealed interface PolicyDataUpdateResult {
 class PolicyDataUpdater(
     filesDir: File,
     private val manifestUrls: List<String> = listOf(WISP_POLICY_DATA_MANIFEST_URL),
+    private val cloudManifestResolver: (suspend () -> Pair<String, String>?)? = null,
     probeTransport: ProbeTransport? = null,
     activeProxyNodeId: () -> String? = { null },
     private val onDataApplied: suspend () -> Boolean = { true },
@@ -85,6 +88,7 @@ class PolicyDataUpdater(
     private val http = WispHttp(probeTransport, activeProxyNodeId)
     private var activationPending = false
     private val directClient = OkHttpClient.Builder()
+        .followRedirects(false)
         .followSslRedirects(false)
         .callTimeout(45, TimeUnit.SECONDS)
         .connectTimeout(12, TimeUnit.SECONDS)
@@ -113,16 +117,19 @@ class PolicyDataUpdater(
     }
 
     private suspend fun updateLocked(allowed: () -> Boolean): PolicyDataUpdateResult {
-        if (manifestUrls.isEmpty()) {
-            val msg = "未配置规则数据更新源"
-            _state.value = _state.value.copy(checking = false, statusMessage = msg, isError = true)
-            return PolicyDataUpdateResult.Error(msg)
-        }
         _state.value = _state.value.copy(checking = true, statusMessage = null, isError = false)
+        if (!allowed()) return PolicyDataUpdateResult.Error("网络已变化，已暂停更新")
+        val cloud = runCatching { cloudManifestResolver?.invoke() }.getOrNull()
+        currentCoroutineContext().ensureActive()
+        val sources = PolicyUpdates.sources(cloud, manifestUrls)
         var lastErr = "无法获取最新规则数据，请检查网络或代理"
-        for (manifestUrl in manifestUrls) {
-            val manifestText = fetchBytes(manifestUrl, allowed)?.toString(Charsets.UTF_8)
-            if (manifestText == null) continue
+        for ((manifestUrl, expectedManifestSha) in sources) {
+            val rawBytes = fetchBytes(manifestUrl, allowed) ?: continue
+            if (expectedManifestSha != null && !Hashing.sha256Hex(rawBytes).equals(expectedManifestSha, ignoreCase = true)) {
+                lastErr = "规则数据清单校验未通过"
+                continue
+            }
+            val manifestText = rawBytes.toString(Charsets.UTF_8)
             val manifest = parseManifest(manifestText)
             if (manifest == null) {
                 lastErr = "规则数据清单格式无效"
@@ -193,6 +200,8 @@ class PolicyDataUpdater(
                 lastErr = "网络已变化，已暂停更新"
                 break
             }
+            val now = clock()
+            var saveFailed = false
             val applied = BundledPolicyData.installOverride(
                 version = manifest.version,
                 domesticDomainsText = domText,
@@ -201,21 +210,19 @@ class PolicyDataUpdater(
                 minDomesticDomains = domMin,
                 minDomesticIps = ipsMin,
                 minAdDomains = adMin,
+                beforePublish = {
+                    saveFailed = !PolicyUpdates.save(dir, downloaded) { generation ->
+                        val meta = InstalledPolicyMeta(manifest.version, now, hashes, generation, minServices)
+                        WispJson.json.encodeToString(InstalledPolicyMeta.serializer(), meta)
+                    }
+                    !saveFailed
+                },
             )
             if (applied == null) {
-                lastErr = "规则数据内容异常，已保留当前版本"
+                lastErr = if (saveFailed) "规则数据写入本机失败" else "规则数据内容异常，已保留当前版本"
                 continue
             }
             applyCatalog(services, minServices)
-
-            val now = clock()
-            val persisted = persistOverrideLocked(manifest.version, now, downloaded, hashes, minServices)
-            if (!persisted) {
-                // Reload previous verified state or bundled baseline so memory matches disk.
-                if (!loadVerifiedFromDiskLocked()) clearOverrides()
-                lastErr = "规则数据写入本机失败"
-                continue
-            }
             return if (activate(now, "已更新至 ${manifest.version}")) {
                 PolicyDataUpdateResult.Updated(manifest.version)
             } else PolicyDataUpdateResult.Error(ACTIVATION_FAILED)
@@ -250,6 +257,7 @@ class PolicyDataUpdater(
                 return@withLock false
             }
             _state.value = _state.value.copy(checking = true)
+            PolicyUpdates.prune(dir)
             listOf(FILE_DOMESTIC_DOMAINS, FILE_DOMESTIC_IPS, FILE_AD_DOMAINS, FILE_SERVICES).forEach { File(dir, it).delete() }
             clearOverrides()
             activate(0L, "已恢复随包版本")
@@ -277,11 +285,12 @@ class PolicyDataUpdater(
 
     private fun loadVerifiedFromDiskLocked(): Boolean {
         val meta = readMetaLocked() ?: return false
-        if (meta.version.isBlank()) return false
+        if (!PolicyUpdates.newer(meta.version, BundledPolicyData.VERSION)) return false
+        val bundle = PolicyUpdates.directory(dir, meta.generation) ?: return false
         fun readVerified(name: String): String? {
             val expected = meta.hashes[name]?.takeIf { sha256Regex.matches(it) } ?: return null
-            val f = File(dir, name)
-            if (!f.isFile) return null
+            val f = File(bundle, name)
+            if (!f.isFile || f.length() > MAX_DATASET_BYTES) return null
             val bytes = runCatching { f.readBytes() }.getOrNull() ?: return null
             if (!Hashing.sha256Hex(bytes).equals(expected, ignoreCase = true)) return null
             return bytes.toString(Charsets.UTF_8)
@@ -305,28 +314,6 @@ class PolicyDataUpdater(
         if (ok) applyCatalog(svc, minServices)
         return ok
     }
-
-    private fun persistOverrideLocked(
-        version: String,
-        updatedAtMs: Long,
-        files: Map<String, ByteArray>,
-        hashes: Map<String, String>,
-        minServices: Int,
-    ): Boolean = runCatching {
-        dir.mkdirs()
-        files.forEach { (name, bytes) ->
-            val target = File(dir, name)
-            val tmp = File(dir, "$name.tmp")
-            tmp.writeBytes(bytes)
-            if (target.exists()) target.delete()
-            if (!tmp.renameTo(target)) {
-                target.writeBytes(bytes)
-                tmp.delete()
-            }
-        }
-        val meta = InstalledPolicyMeta(version = version, updatedAtMs = updatedAtMs, hashes = hashes, minServices = minServices)
-        writeTextAtomic(metaFile, WispJson.json.encodeToString(InstalledPolicyMeta.serializer(), meta))
-    }.isSuccess
 
     private fun snapshotState(
         updatedAtMs: Long = 0L,
@@ -364,27 +351,18 @@ class PolicyDataUpdater(
             val parsed = runCatching {
                 WispJson.json.decodeFromString(PolicyDataManifest.serializer(), rawJson)
             }.getOrNull() ?: return null
-            if (parsed.version.isBlank() || parsed.files.isEmpty()) return null
+            if (!PolicyUpdates.validVersion(parsed.version) || parsed.files.isEmpty() ||
+                parsed.files.distinctBy { it.name }.size != parsed.files.size) return null
             val validFiles = parsed.files.all { f ->
                 f.name.isNotBlank() &&
-                    (f.url.startsWith("https://") || f.url.startsWith("http://127.0.0.1") || f.url.startsWith("http://localhost")) &&
+                    PolicyUpdates.allowedUrl(f.url) &&
                     sha256Regex.matches(f.sha256)
             }
             return if (validFiles) parsed else null
         }
 
         /** Compares date-based or dotted versions (e.g. "2027-01-15" > "2026-12-24", "2027.01" > "2026.12"). */
-        fun isNewerDatasetVersion(candidate: String, current: String): Boolean {
-            val a = candidate.trim().split('-', '.', '_').mapNotNull { it.toIntOrNull() }
-            val b = current.trim().split('-', '.', '_').mapNotNull { it.toIntOrNull() }
-            if (a.isEmpty() || b.isEmpty()) return candidate.trim() != current.trim()
-            val len = maxOf(a.size, b.size)
-            for (i in 0 until len) {
-                val av = a.getOrElse(i) { 0 }
-                val bv = b.getOrElse(i) { 0 }
-                if (av != bv) return av > bv
-            }
-            return false
-        }
+        fun isNewerDatasetVersion(candidate: String, current: String): Boolean =
+            PolicyUpdates.newer(candidate, current)
     }
 }

@@ -500,6 +500,21 @@ object Compiler {
             put("protocol", "dns")
             put("action", "hijack-dns")
         }
+        if (settings.useProcessNameForApps && settings.perAppMode != PerAppMode.ALL) {
+            val allow = settings.perAppMode == PerAppMode.ALLOW
+            val processes = (if (allow) settings.allowPackages else settings.disallowPackages)
+                .map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
+            // Legacy mixed-only callers can leave inactive TUN options unset.
+            require(!allow || !settings.enableTun || processes.isNotEmpty()) { "E-APP-001: 没有可用的所选进程" }
+            if (processes.isNotEmpty()) {
+                routeRules += buildJsonObject {
+                    putJsonArray("process_name") { processes.forEach { add(JsonPrimitive(it)) } }
+                    if (allow) put("invert", true)
+                    put("action", "route")
+                    put("outbound", tagFor(Targets.DIRECT))
+                }
+            }
+        }
         routeRules += businessRules
         if (ruleMode && matchIsReject) {
             routeRules += buildJsonObject { put("action", "reject") }
@@ -1083,15 +1098,17 @@ object Compiler {
         put("stack", EffectiveSettings.normalizeTunStack(settings.tunStack))
         put("auto_route", true)
         put("strict_route", true)
-        when (settings.perAppMode) {
-            PerAppMode.ALLOW -> {
-                require(settings.allowPackages.any { it.isNotBlank() }) { "E-APP-001: 没有可用的所选应用" }
-                putJsonArray("include_package") { settings.allowPackages.distinct().sorted().forEach { add(JsonPrimitive(it)) } }
+        if (!settings.useProcessNameForApps) {
+            when (settings.perAppMode) {
+                PerAppMode.ALLOW -> {
+                    require(settings.allowPackages.any { it.isNotBlank() }) { "E-APP-001: 没有可用的所选应用" }
+                    putJsonArray("include_package") { settings.allowPackages.distinct().sorted().forEach { add(JsonPrimitive(it)) } }
+                }
+                PerAppMode.DISALLOW -> if (settings.disallowPackages.isNotEmpty()) {
+                    putJsonArray("exclude_package") { settings.disallowPackages.distinct().sorted().forEach { add(JsonPrimitive(it)) } }
+                }
+                PerAppMode.ALL -> Unit
             }
-            PerAppMode.DISALLOW -> if (settings.disallowPackages.isNotEmpty()) {
-                putJsonArray("exclude_package") { settings.disallowPackages.distinct().sorted().forEach { add(JsonPrimitive(it)) } }
-            }
-            PerAppMode.ALL -> Unit
         }
     }
 

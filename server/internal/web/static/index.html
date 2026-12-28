@@ -16,13 +16,13 @@
           <img src="/admin/assets/logo.svg" alt="Wisp" class="brand-img lg" />
           <div>
             <h1>Wisp 管理后台</h1>
-            <p class="muted">自建云同步与客户端分发控制面</p>
+            <p class="muted">云同步与服务管理控制台</p>
           </div>
         </div>
         <form id="login-form" class="form-stack" autocomplete="on">
           <label class="field">
-            <span>管理员邮箱或用户名</span>
-            <input id="login-identifier" type="text" required autocomplete="username" placeholder="admin@example.com" />
+            <span>管理员账号</span>
+            <input id="login-identifier" type="text" required autocomplete="username" placeholder="用户名或邮箱" />
           </label>
           <label class="field">
             <span>密码</span>
@@ -46,22 +46,28 @@
 
         <nav id="sidebar-nav" class="nav-list" aria-label="主导航">
           <button type="button" class="nav-item active" data-tab="overview">
-            <span class="nav-dot"></span><span>系统概览</span>
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/></svg>
+            <span>系统概览</span>
           </button>
           <button type="button" class="nav-item" data-tab="invites">
-            <span class="nav-dot"></span><span>邀请码</span>
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+            <span>邀请码</span>
           </button>
           <button type="button" class="nav-item" data-tab="users">
-            <span class="nav-dot"></span><span>用户与设备</span>
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <span>用户与设备</span>
           </button>
           <button type="button" class="nav-item" data-tab="releases">
-            <span class="nav-dot"></span><span>版本与策略分发</span>
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
+            <span>版本与策略</span>
           </button>
           <button type="button" class="nav-item" data-tab="announcements">
-            <span class="nav-dot"></span><span>服务公告</span>
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+            <span>服务公告</span>
           </button>
           <button type="button" class="nav-item" data-tab="audit">
-            <span class="nav-dot"></span><span>审计日志</span>
+            <svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+            <span>审计日志</span>
           </button>
         </nav>
 
@@ -104,346 +110,200 @@
           <section id="tab-overview" class="tab-panel">
             <div class="kpi-grid">
               <article class="surface kpi-card">
-                <span class="kpi-label">注册用户</span>
+                <div class="kpi-top">
+                  <span class="kpi-label">注册用户</span>
+                  <span id="stat-active-users" class="kpi-pill">正常 —</span>
+                </div>
                 <strong id="stat-total-users" class="kpi-val tnum">—</strong>
-                <span id="stat-active-users" class="kpi-sub muted">正常 —</span>
               </article>
               <article class="surface kpi-card">
-                <span class="kpi-label">活跃设备</span>
+                <div class="kpi-top">
+                  <span class="kpi-label">活跃设备</span>
+                  <span class="kpi-pill">已授权终端</span>
+                </div>
                 <strong id="stat-devices" class="kpi-val tnum">—</strong>
-                <span class="kpi-sub muted">当前已授权终端</span>
               </article>
               <article class="surface kpi-card">
-                <span class="kpi-label">有效邀请码</span>
+                <div class="kpi-top">
+                  <span class="kpi-label">可用邀请码</span>
+                  <span class="kpi-pill">未过期</span>
+                </div>
                 <strong id="stat-invites" class="kpi-val tnum">—</strong>
-                <span class="kpi-sub muted">未过期且可用</span>
               </article>
               <article class="surface kpi-card">
-                <span class="kpi-label">云同步账号</span>
+                <div class="kpi-top">
+                  <span class="kpi-label">云同步账号</span>
+                  <span class="kpi-pill">含云端快照</span>
+                </div>
                 <strong id="stat-synced" class="kpi-val tnum">—</strong>
-                <span class="kpi-sub muted">已有云端快照</span>
               </article>
             </div>
 
-            <div class="split-2">
+            <div class="overview-grid">
               <article class="surface">
                 <div class="section-head">
-                  <h3>最近审计事件</h3>
-                  <button type="button" class="link-btn" data-jump="audit">查看全部 ›</button>
+                  <h3>近期动态</h3>
+                  <button type="button" class="link-btn" data-jump="audit">全部日志 ›</button>
                 </div>
-                <div id="overview-audit-list" class="list-stack"></div>
+                <div id="overview-audit-list" class="feed-list"></div>
               </article>
-              <article class="surface">
-                <div class="section-head">
-                  <h3>最新发布通道</h3>
-                  <button type="button" class="link-btn" data-jump="releases">管理发布 ›</button>
-                </div>
-                <div id="overview-releases-list" class="list-stack"></div>
-              </article>
+
+              <div class="stack-col">
+                <article class="surface">
+                  <div class="section-head">
+                    <h3>服务配置</h3>
+                    <button type="button" class="link-btn" data-jump="invites">调整策略 ›</button>
+                  </div>
+                  <div class="summary-rows">
+                    <div class="summary-row">
+                      <span class="muted">注册模式</span>
+                      <span id="ov-reg-mode" class="tag">读取中</span>
+                    </div>
+                    <div class="summary-row">
+                      <span class="muted">第三方登录</span>
+                      <span id="ov-oauth" class="summary-val">—</span>
+                    </div>
+                    <div class="summary-row">
+                      <span class="muted">生效公告</span>
+                      <button type="button" class="link-btn" data-jump="announcements">管理公告 ›</button>
+                    </div>
+                  </div>
+                </article>
+
+                <article class="surface">
+                  <div class="section-head">
+                    <h3>最新发布通道</h3>
+                    <button type="button" class="link-btn" data-jump="releases">管理发布 ›</button>
+                  </div>
+                  <div id="overview-releases-list" class="feed-list"></div>
+                </article>
+              </div>
             </div>
           </section>
 
           <!-- Tab: Invites -->
           <section id="tab-invites" class="tab-panel hidden">
-            <div class="split-aside">
-              <article class="surface">
-                <div class="section-head">
-                  <div class="segmented" id="invite-filter">
-                    <button type="button" class="seg-btn active" data-filter="all">全部</button>
-                    <button type="button" class="seg-btn" data-filter="active">可用</button>
-                    <button type="button" class="seg-btn" data-filter="used">已用尽</button>
-                    <button type="button" class="seg-btn" data-filter="expired">已过期</button>
-                    <button type="button" class="seg-btn" data-filter="revoked">已撤销</button>
-                  </div>
-                  <button id="btn-copy-active-invites" type="button" class="btn btn-soft">复制本页可用码</button>
-                </div>
-                <p class="small muted">仅显示最近 200 条邀请码</p>
-                <div class="table-wrap">
-                  <table class="data-table">
-                    <thead>
-                      <tr>
-                        <th>邀请码</th>
-                        <th>使用次数</th>
-                        <th>过期时间</th>
-                        <th>备注</th>
-                        <th>状态</th>
-                        <th class="align-right">操作</th>
-                      </tr>
-                    </thead>
-                    <tbody id="invites-tbody"></tbody>
-                  </table>
-                </div>
-              </article>
-
-              <div class="stack-col">
-                <article class="surface side-panel">
-                  <div class="section-head">
-                    <h3>注册策略</h3>
-                    <span id="reg-policy-tag" class="tag">读取中</span>
-                  </div>
-                  <label class="switch-row">
-                    <span>
+            <article class="surface policy-strip">
+              <div class="policy-strip-left">
+                <label class="switch-row compact">
+                  <input id="reg-require-invite" type="checkbox" class="switch-input" disabled />
+                  <span class="policy-text">
+                    <span class="policy-title-line">
                       <strong>强制邀请码注册</strong>
-                      <small id="reg-policy-desc" class="muted">关闭后允许公开注册，客户端邀请码变为选填</small>
+                      <span id="reg-policy-tag" class="tag">读取中</span>
                     </span>
-                    <input id="reg-require-invite" type="checkbox" class="switch-input" disabled />
-                  </label>
-                  <div class="kv-row" style="margin-top:10px">
-                    <span class="small muted">第三方登录</span>
-                    <span id="reg-oauth-status" class="small muted">未配置</span>
-                  </div>
-                </article>
-
-                <article class="surface side-panel">
-                  <h3>生成邀请码</h3>
-                  <form id="invite-create-form" class="form-stack">
-                    <label class="field">
-                      <span>生成数量（1–50）</span>
-                      <input id="inv-count" type="number" min="1" max="50" value="5" required />
-                    </label>
-                    <label class="field">
-                      <span>单码最大使用次数</span>
-                      <input id="inv-max-uses" type="number" min="1" max="10000" value="1" required />
-                    </label>
-                    <label class="field">
-                      <span>有效期（小时，留空为永不过期）</span>
-                      <input id="inv-expires" type="number" min="1" max="43800" placeholder="例如 168（7天）" />
-                    </label>
-                    <label class="field">
-                      <span>备注（选填）</span>
-                      <input id="inv-note" type="text" maxlength="200" placeholder="例如 内测批次" />
-                    </label>
-                    <button id="inv-submit" type="submit" class="btn btn-primary btn-full">立即生成</button>
-                  </form>
-                  <div id="inv-created-box" class="created-box hidden">
-                    <div class="section-head">
-                      <span class="small muted">新生成的邀请码</span>
-                      <button id="btn-copy-new-invites" type="button" class="link-btn">全部复制</button>
-                    </div>
-                    <pre id="inv-created-codes" class="mono code-block"></pre>
-                  </div>
-                </article>
+                    <small id="reg-policy-desc" class="muted">正在读取注册策略…</small>
+                  </span>
+                </label>
               </div>
-            </div>
+              <div class="policy-strip-right">
+                <div class="oauth-meta">
+                  <span class="small muted">第三方登录</span>
+                  <span id="reg-oauth-status" class="small strong">未配置</span>
+                </div>
+                <button id="btn-open-invite-drawer" type="button" class="btn btn-primary">+ 生成邀请码</button>
+              </div>
+            </article>
+
+            <article class="surface">
+              <div class="section-head">
+                <div class="segmented" id="invite-filter">
+                  <button type="button" class="seg-btn active" data-filter="all">全部</button>
+                  <button type="button" class="seg-btn" data-filter="active">可用</button>
+                  <button type="button" class="seg-btn" data-filter="used">已用尽</button>
+                  <button type="button" class="seg-btn" data-filter="expired">已过期</button>
+                  <button type="button" class="seg-btn" data-filter="revoked">已撤销</button>
+                </div>
+                <div class="head-actions">
+                  <span id="invites-count" class="small muted"></span>
+                  <button id="btn-copy-active-invites" type="button" class="btn btn-soft">复制可用码</button>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>邀请码</th>
+                      <th>使用次数</th>
+                      <th>有效期</th>
+                      <th>备注</th>
+                      <th>状态</th>
+                      <th class="align-right">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="invites-tbody"></tbody>
+                </table>
+              </div>
+            </article>
           </section>
 
           <!-- Tab: Users -->
           <section id="tab-users" class="tab-panel hidden">
-            <div class="split-aside">
-              <article class="surface">
-                <div class="section-head">
-                  <form id="user-search-form" class="inline-form">
-                    <input id="user-search-input" type="search" placeholder="搜索邮箱或用户名" />
-                    <button type="submit" class="btn btn-soft">搜索</button>
-                  </form>
-                  <span id="users-count" class="small muted"></span>
-                </div>
-                <div class="table-wrap">
-                  <table class="data-table">
-                    <thead>
-                      <tr>
-                        <th>用户</th>
-                        <th>角色</th>
-                        <th>状态</th>
-                        <th>邀请来源</th>
-                        <th>注册时间</th>
-                      </tr>
-                    </thead>
-                    <tbody id="users-tbody"></tbody>
-                  </table>
-                </div>
-              </article>
-
-              <article class="surface side-panel" id="user-detail-panel">
-                <div id="user-detail-empty" class="empty-state">点击左侧用户查看详情与设备</div>
-                <div id="user-detail-content" class="hidden form-stack">
-                  <div class="detail-head">
-                    <div>
-                      <h3 id="ud-username">—</h3>
-                      <p id="ud-email" class="small muted">—</p>
-                    </div>
-                    <span id="ud-role-tag" class="tag">user</span>
-                  </div>
-
-                  <div class="kv-list">
-                    <div class="kv-row"><span class="muted">账号 ID</span><span id="ud-id" class="mono small"></span></div>
-                    <div class="kv-row"><span class="muted">状态</span><span id="ud-status"></span></div>
-                    <div class="kv-row"><span class="muted">创建时间</span><span id="ud-created" class="tnum small"></span></div>
-                  </div>
-
-                  <div class="action-grid">
-                    <button id="btn-ud-toggle-disable" type="button" class="btn btn-soft">停用账号</button>
-                    <button id="btn-ud-toggle-role" type="button" class="btn btn-soft">设为管理员</button>
-                  </div>
-
-                  <form id="ud-reset-pw-form" class="form-stack">
-                    <label class="field">
-                      <span>重置密码（8–128 字节，重置后旧会话自动失效）</span>
-                      <input id="ud-new-password" type="password" autocomplete="new-password" placeholder="输入新密码" required />
-                    </label>
-                    <button type="submit" class="btn btn-soft btn-full">确认重置密码</button>
-                  </form>
-
-                  <div class="devices-block">
-                    <div class="section-head">
-                      <span class="small muted">已授权设备</span>
-                      <span id="ud-device-count" class="small muted">0</span>
-                    </div>
-                    <div id="ud-devices-list" class="list-stack"></div>
-                  </div>
-                </div>
-              </article>
-            </div>
+            <article class="surface">
+              <div class="section-head">
+                <form id="user-search-form" class="inline-form">
+                  <input id="user-search-input" type="search" placeholder="搜索邮箱或用户名" />
+                  <button type="submit" class="btn btn-soft">搜索</button>
+                </form>
+                <span id="users-count" class="small muted"></span>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>用户</th>
+                      <th>角色</th>
+                      <th>状态</th>
+                      <th>邀请来源</th>
+                      <th class="align-right">注册时间</th>
+                    </tr>
+                  </thead>
+                  <tbody id="users-tbody"></tbody>
+                </table>
+              </div>
+            </article>
           </section>
 
           <!-- Tab: Releases & Policy Data -->
           <section id="tab-releases" class="tab-panel hidden">
-            <div class="split-aside">
-              <div class="stack-col">
-                <article class="surface">
-                  <div class="section-head">
-                    <div class="segmented" id="release-platform-filter">
-                      <button type="button" class="seg-btn active" data-platform="">全部平台</button>
-                      <button type="button" class="seg-btn" data-platform="android">Android</button>
-                      <button type="button" class="seg-btn" data-platform="windows">Windows</button>
-                      <button type="button" class="seg-btn" data-platform="macos">macOS</button>
-                      <button type="button" class="seg-btn" data-platform="ios">iOS</button>
-                    </div>
-                  </div>
-                  <div id="releases-list" class="list-stack"></div>
-                </article>
-
-                <article class="surface">
-                  <div class="section-head">
-                    <h3>当前策略数据包</h3>
-                    <span id="policy-latest-ver" class="tag">未发布</span>
-                  </div>
-                  <div id="policy-latest-body" class="kv-list"></div>
-                </article>
+            <article class="surface">
+              <div class="section-head">
+                <div class="segmented" id="release-platform-filter">
+                  <button type="button" class="seg-btn active" data-platform="">全部平台</button>
+                  <button type="button" class="seg-btn" data-platform="android">Android</button>
+                  <button type="button" class="seg-btn" data-platform="windows">Windows</button>
+                  <button type="button" class="seg-btn" data-platform="macos">macOS</button>
+                  <button type="button" class="seg-btn" data-platform="ios">iOS</button>
+                </div>
+                <button id="btn-open-release-drawer" type="button" class="btn btn-primary">+ 发布版本</button>
               </div>
+              <div id="releases-list" class="feed-list"></div>
+            </article>
 
-              <div class="stack-col side-panel-col">
-                <article class="surface side-panel">
-                  <h3>发布客户端版本</h3>
-                  <p class="small muted">保存同平台同版本号的记录将替换原有说明和全部安装包。</p>
-                  <form id="release-form" class="form-stack">
-                    <div class="row-2">
-                      <label class="field">
-                        <span>平台</span>
-                        <select id="rel-platform">
-                          <option value="android">Android</option>
-                          <option value="windows">Windows</option>
-                          <option value="macos">macOS</option>
-                          <option value="ios">iOS</option>
-                        </select>
-                      </label>
-                      <label class="field">
-                        <span>版本代码</span>
-                        <input id="rel-code" type="number" min="1" max="2147483647" placeholder="20300" required />
-                      </label>
-                    </div>
-                    <label class="field">
-                      <span>版本号</span>
-                      <input id="rel-name" type="text" placeholder="2.3.0" required />
-                    </label>
-                    <label class="field">
-                      <span>安装包文件名</span>
-                      <input id="rel-asset-name" type="text" placeholder="Wisp-v2.3.0-arm64.apk" required />
-                    </label>
-                    <div class="row-2">
-                      <label class="field">
-                        <span>架构 ABI（选填）</span>
-                        <input id="rel-asset-abi" type="text" placeholder="arm64-v8a / x64" />
-                      </label>
-                      <label class="field">
-                        <span>体积（字节）</span>
-                        <input id="rel-asset-size" type="number" min="0" max="9007199254740991" value="0" />
-                      </label>
-                    </div>
-                    <label class="field">
-                      <span>HTTPS 下载地址</span>
-                      <input id="rel-asset-url" type="url" placeholder="https://github.com/.../Wisp.apk" required />
-                    </label>
-                    <label class="field">
-                      <span>SHA-256（64 位十六进制）</span>
-                      <input id="rel-asset-sha" type="text" pattern="[0-9a-fA-F]{64}" maxlength="64" class="mono" placeholder="64 位小写 hex" required />
-                    </label>
-                    <label class="field">
-                      <span>更新说明</span>
-                      <textarea id="rel-notes" rows="3" placeholder="面向用户的更新要点"></textarea>
-                    </label>
-                    <label class="check-row">
-                      <input id="rel-published" type="checkbox" checked />
-                      <span>立即对外发布</span>
-                    </label>
-                    <button type="submit" class="btn btn-primary btn-full">保存版本记录</button>
-                  </form>
-                </article>
-
-                <article class="surface side-panel">
-                  <h3>发布策略数据包</h3>
-                  <form id="policy-form" class="form-stack">
-                    <label class="field">
-                      <span>数据包版本</span>
-                      <input id="pol-ver" type="text" placeholder="2026.12.27" required />
-                    </label>
-                    <label class="field">
-                      <span>HTTPS 下载地址</span>
-                      <input id="pol-url" type="url" placeholder="https://.../policy-bundle.json" required />
-                    </label>
-                    <label class="field">
-                      <span>SHA-256（64 位十六进制）</span>
-                      <input id="pol-sha" type="text" pattern="[0-9a-fA-F]{64}" maxlength="64" class="mono" placeholder="64 位小写 hex" required />
-                    </label>
-                    <label class="field">
-                      <span>说明（选填）</span>
-                      <input id="pol-notes" type="text" placeholder="规则集更新摘要" />
-                    </label>
-                    <button type="submit" class="btn btn-soft btn-full">发布策略包</button>
-                  </form>
-                </article>
+            <article class="surface">
+              <div class="section-head">
+                <div class="title-with-tag">
+                  <h3>策略数据包</h3>
+                  <span id="policy-latest-ver" class="tag">未发布</span>
+                </div>
+                <button id="btn-open-policy-drawer" type="button" class="btn btn-soft">+ 发布策略包</button>
               </div>
-            </div>
+              <div id="policy-latest-body" class="kv-list"></div>
+            </article>
           </section>
 
           <!-- Tab: Announcements -->
           <section id="tab-announcements" class="tab-panel hidden">
-            <div class="split-aside">
-              <article class="surface">
-                <div class="section-head">
+            <article class="surface">
+              <div class="section-head">
+                <div class="title-with-tag">
                   <h3>公告列表</h3>
                   <span id="ann-count" class="small muted"></span>
                 </div>
-                <div id="announcements-list" class="list-stack"></div>
-              </article>
-
-              <article class="surface side-panel">
-                <h3>发布公告</h3>
-                <form id="announcement-form" class="form-stack">
-                  <label class="field">
-                    <span>标题</span>
-                    <input id="ann-title" type="text" maxlength="120" placeholder="例如 服务维护通知" required />
-                  </label>
-                  <label class="field">
-                    <span>级别</span>
-                    <select id="ann-level">
-                      <option value="info">普通通知</option>
-                      <option value="warn">重要提醒</option>
-                      <option value="critical">紧急公告</option>
-                    </select>
-                  </label>
-                  <label class="field">
-                    <span>内容</span>
-                    <textarea id="ann-body" rows="4" maxlength="2000" placeholder="输入面向客户端展示的公告正文" required></textarea>
-                  </label>
-                  <label class="check-row">
-                    <input id="ann-active" type="checkbox" checked />
-                    <span>立即生效</span>
-                  </label>
-                  <button type="submit" class="btn btn-primary btn-full">发布公告</button>
-                </form>
-              </article>
-            </div>
+                <button id="btn-open-ann-drawer" type="button" class="btn btn-primary">+ 发布公告</button>
+              </div>
+              <div id="announcements-list" class="feed-list"></div>
+            </article>
           </section>
 
           <!-- Tab: Audit Logs -->
@@ -451,7 +311,20 @@
             <article class="surface">
               <div class="section-head">
                 <form id="audit-filter-form" class="inline-form">
-                  <input id="audit-action-input" type="text" placeholder="按动作筛选，如 admin.invite.create" />
+                  <select id="audit-action-input" class="select-input" aria-label="按事件类型筛选">
+                    <option value="">全部事件</option>
+                    <option value="auth.login">账号登录</option>
+                    <option value="auth.oauth_login">第三方登录</option>
+                    <option value="auth.register">账号注册</option>
+                    <option value="auth.login_failed">登录失败</option>
+                    <option value="admin.user.">用户管理</option>
+                    <option value="admin.device.">设备下线</option>
+                    <option value="admin.invite.">邀请码管理</option>
+                    <option value="admin.settings.update">注册策略</option>
+                    <option value="admin.announcement.">服务公告</option>
+                    <option value="admin.release.upsert">版本发布</option>
+                    <option value="admin.policy_data.create">策略数据包</option>
+                  </select>
                   <button type="submit" class="btn btn-soft">筛选</button>
                 </form>
                 <span id="audit-count" class="small muted"></span>
@@ -463,9 +336,9 @@
                       <th>时间</th>
                       <th>事件</th>
                       <th>操作者</th>
-                      <th>目标</th>
+                      <th>对象</th>
                       <th>来源 IP</th>
-                      <th>详情</th>
+                      <th>说明</th>
                     </tr>
                   </thead>
                   <tbody id="audit-tbody"></tbody>
@@ -475,6 +348,239 @@
           </section>
         </div>
       </section>
+
+      <!-- Shared Slide-Over Drawer Backdrop -->
+      <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
+
+      <!-- Drawer: User Detail & Devices -->
+      <aside id="drawer-user" class="drawer" aria-hidden="true">
+        <div class="drawer-head">
+          <div class="drawer-user-title">
+            <div id="ud-avatar" class="avatar lg">U</div>
+            <div class="min-w-0">
+              <h3 id="ud-username">—</h3>
+              <p id="ud-email" class="small muted">—</p>
+            </div>
+          </div>
+          <button type="button" class="icon-btn drawer-close" data-close-drawer aria-label="关闭">×</button>
+        </div>
+        <div class="drawer-body">
+          <div id="user-detail-empty" class="empty-state hidden">请选择用户查看详情</div>
+          <div id="user-detail-content" class="form-stack">
+            <div class="tag-row">
+              <span id="ud-role-tag" class="tag">用户</span>
+              <span id="ud-status" class="tag ok">正常</span>
+            </div>
+
+            <div class="kv-card">
+              <div class="kv-row"><span class="muted">账号标识</span><span id="ud-id" class="mono small"></span></div>
+              <div class="kv-row"><span class="muted">注册时间</span><span id="ud-created" class="tnum small"></span></div>
+            </div>
+
+            <div class="action-grid">
+              <button id="btn-ud-toggle-disable" type="button" class="btn btn-soft">停用账号</button>
+              <button id="btn-ud-toggle-role" type="button" class="btn btn-soft">设为管理员</button>
+            </div>
+
+            <form id="ud-reset-pw-form" class="form-stack section-block">
+              <label class="field">
+                <span>重置密码</span>
+                <input id="ud-new-password" type="password" autocomplete="new-password" placeholder="输入 8 位以上新密码，旧会话自动失效" required />
+              </label>
+              <button type="submit" class="btn btn-soft btn-full">确认重置密码</button>
+            </form>
+
+            <div class="section-block">
+              <div class="section-head compact">
+                <span class="small strong">已授权设备</span>
+                <span id="ud-device-count" class="count-pill">0</span>
+              </div>
+              <div id="ud-devices-list" class="feed-list"></div>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Drawer: Generate Invite Codes -->
+      <aside id="drawer-invite" class="drawer" aria-hidden="true">
+        <div class="drawer-head">
+          <h3>生成邀请码</h3>
+          <button type="button" class="icon-btn drawer-close" data-close-drawer aria-label="关闭">×</button>
+        </div>
+        <div class="drawer-body">
+          <form id="invite-create-form" class="form-stack">
+            <div class="row-2">
+              <label class="field">
+                <span>生成数量</span>
+                <input id="inv-count" type="number" min="1" max="50" value="5" required />
+              </label>
+              <label class="field">
+                <span>单码可用次数</span>
+                <input id="inv-max-uses" type="number" min="1" max="10000" value="1" required />
+              </label>
+            </div>
+            <div class="field">
+              <span>有效期</span>
+              <div class="preset-row" id="inv-expiry-presets">
+                <button type="button" class="preset-btn" data-hours="24">24 小时</button>
+                <button type="button" class="preset-btn" data-hours="168">7 天</button>
+                <button type="button" class="preset-btn" data-hours="720">30 天</button>
+                <button type="button" class="preset-btn active" data-hours="">永不过期</button>
+              </div>
+              <input id="inv-expires" type="number" min="1" max="43800" placeholder="自定义小时数，留空表示永不过期" />
+            </div>
+            <label class="field">
+              <span>备注</span>
+              <input id="inv-note" type="text" maxlength="200" placeholder="选填，例如内测批次" />
+            </label>
+            <button id="inv-submit" type="submit" class="btn btn-primary btn-full">立即生成</button>
+          </form>
+
+          <div id="inv-created-box" class="created-box hidden">
+            <div class="section-head compact">
+              <span class="small strong">新生成的邀请码</span>
+              <button id="btn-copy-new-invites" type="button" class="link-btn">全部复制</button>
+            </div>
+            <pre id="inv-created-codes" class="mono code-block"></pre>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Drawer: Publish Client Release -->
+      <aside id="drawer-release" class="drawer" aria-hidden="true">
+        <div class="drawer-head">
+          <h3>发布客户端版本</h3>
+          <button type="button" class="icon-btn drawer-close" data-close-drawer aria-label="关闭">×</button>
+        </div>
+        <div class="drawer-body">
+          <form id="release-form" class="form-stack">
+            <div class="row-2">
+              <label class="field">
+                <span>平台</span>
+                <select id="rel-platform" class="select-input">
+                  <option value="android">Android</option>
+                  <option value="windows">Windows</option>
+                  <option value="macos">macOS</option>
+                  <option value="ios">iOS</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>版本代码</span>
+                <input id="rel-code" type="number" min="1" max="2147483647" placeholder="47" required />
+              </label>
+            </div>
+            <label class="field">
+              <span>版本号</span>
+              <input id="rel-name" type="text" placeholder="2.7.0" required />
+            </label>
+            <label class="field">
+              <span>安装包文件名</span>
+              <input id="rel-asset-name" type="text" placeholder="Wisp-2.7.0-windows-x64-setup.exe" required />
+            </label>
+            <div class="row-2">
+              <label class="field">
+                <span>架构 ABI</span>
+                <input id="rel-asset-abi" type="text" placeholder="选填，如 x64 / arm64-v8a" />
+              </label>
+              <label class="field">
+                <span>文件大小</span>
+                <input id="rel-asset-size" type="number" min="0" max="9007199254740991" value="0" placeholder="字节数" />
+              </label>
+            </div>
+            <label class="field">
+              <span>HTTPS 下载地址</span>
+              <input id="rel-asset-url" type="url" placeholder="https://github.com/wispway/wisp/releases/..." required />
+            </label>
+            <label class="field">
+              <span>SHA-256 校验值</span>
+              <input id="rel-asset-sha" type="text" pattern="[0-9a-fA-F]{64}" maxlength="64" class="mono" placeholder="64 位十六进制摘要" required />
+            </label>
+            <label class="field">
+              <span>更新说明</span>
+              <textarea id="rel-notes" rows="3" placeholder="面向用户的更新要点"></textarea>
+            </label>
+            <label class="check-row">
+              <input id="rel-published" type="checkbox" checked />
+              <span>立即对外发布</span>
+            </label>
+            <button type="submit" class="btn btn-primary btn-full">保存版本记录</button>
+          </form>
+        </div>
+      </aside>
+
+      <!-- Drawer: Publish Policy Bundle -->
+      <aside id="drawer-policy" class="drawer" aria-hidden="true">
+        <div class="drawer-head">
+          <h3>发布策略数据包</h3>
+          <button type="button" class="icon-btn drawer-close" data-close-drawer aria-label="关闭">×</button>
+        </div>
+        <div class="drawer-body">
+          <form id="policy-form" class="form-stack">
+            <label class="field">
+              <span>数据包版本</span>
+              <input id="pol-ver" type="text" placeholder="2026.12.28" required />
+            </label>
+            <label class="field">
+              <span>HTTPS 下载地址</span>
+              <input id="pol-url" type="url" placeholder="https://.../policy-bundle.json" required />
+            </label>
+            <label class="field">
+              <span>SHA-256 校验值</span>
+              <input id="pol-sha" type="text" pattern="[0-9a-fA-F]{64}" maxlength="64" class="mono" placeholder="64 位十六进制摘要" required />
+            </label>
+            <label class="field">
+              <span>说明</span>
+              <input id="pol-notes" type="text" placeholder="选填，例如规则集更新摘要" />
+            </label>
+            <button type="submit" class="btn btn-primary btn-full">发布策略包</button>
+          </form>
+        </div>
+      </aside>
+
+      <!-- Drawer: Create / Edit Announcement -->
+      <aside id="drawer-announcement" class="drawer" aria-hidden="true">
+        <div class="drawer-head">
+          <h3 id="ann-drawer-title">发布公告</h3>
+          <button type="button" class="icon-btn drawer-close" data-close-drawer aria-label="关闭">×</button>
+        </div>
+        <div class="drawer-body">
+          <form id="announcement-form" class="form-stack">
+            <input id="ann-id" type="hidden" value="" />
+            <label class="field">
+              <span>标题</span>
+              <input id="ann-title" type="text" maxlength="120" placeholder="例如 服务维护通知" required />
+            </label>
+            <label class="field">
+              <span>级别</span>
+              <select id="ann-level" class="select-input">
+                <option value="info">普通通知</option>
+                <option value="warn">重要提醒</option>
+                <option value="critical">紧急公告</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>正文内容</span>
+              <textarea id="ann-body" rows="5" maxlength="2000" placeholder="输入面向客户端展示的公告内容" required></textarea>
+            </label>
+            <label class="check-row">
+              <input id="ann-active" type="checkbox" checked />
+              <span>立即生效</span>
+            </label>
+            <button id="ann-submit" type="submit" class="btn btn-primary btn-full">发布公告</button>
+          </form>
+        </div>
+      </aside>
+
+      <!-- Drawer: Audit Technical Detail -->
+      <aside id="drawer-audit" class="drawer" aria-hidden="true">
+        <div class="drawer-head">
+          <h3>事件详情</h3>
+          <button type="button" class="icon-btn drawer-close" data-close-drawer aria-label="关闭">×</button>
+        </div>
+        <div class="drawer-body">
+          <div id="audit-detail-body" class="form-stack"></div>
+        </div>
+      </aside>
     </div>
 
     <!-- Global Bottom-Right Toast Stack -->

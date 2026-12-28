@@ -9,28 +9,50 @@
     overview: "系统概览",
     invites: "邀请码管理",
     users: "用户与设备",
-    releases: "版本与策略分发",
+    releases: "版本与策略",
     announcements: "服务公告",
     audit: "审计日志",
   };
 
-  const ACTION_LABELS = {
-    "auth.login": "账号登录",
-    "auth.oauth_login": "第三方登录",
-    "auth.register": "账号注册",
-    "auth.login_failed": "登录失败",
-    "auth.logout": "退出登录",
-    "auth.refresh_reuse_detected": "刷新凭证复用",
-    "auth.change_password": "修改密码",
-    "admin.invite.create": "生成邀请码",
-    "admin.invite.revoke": "撤销邀请码",
-    "admin.user.update": "更新用户",
-    "admin.device.revoke": "强制下线设备",
-    "admin.release.upsert": "发布客户端版本",
-    "admin.policy_data.create": "发布策略数据包",
-    "admin.announcement.upsert": "发布服务公告",
-    "admin.announcement.delete": "删除服务公告",
-    "admin.settings.update": "更新注册策略",
+  const ACTION_META = {
+    "auth.login": { label: "账号登录", cls: "accent" },
+    "auth.oauth_login": { label: "第三方登录", cls: "accent" },
+    "auth.register": { label: "账号注册", cls: "ok" },
+    "auth.login_failed": { label: "登录失败", cls: "warn" },
+    "auth.logout": { label: "退出登录", cls: "" },
+    "auth.refresh_reuse_detected": { label: "凭证异常复用", cls: "danger" },
+    "auth.change_password": { label: "修改密码", cls: "warn" },
+    "sync.rollback": { label: "回滚同步数据", cls: "warn" },
+    "device.revoke": { label: "设备下线", cls: "warn" },
+    "admin.invite.create": { label: "生成邀请码", cls: "accent" },
+    "admin.invite.revoke": { label: "撤销邀请码", cls: "danger" },
+    "admin.user.update": { label: "更新用户", cls: "accent" },
+    "admin.device.revoke": { label: "强制下线设备", cls: "danger" },
+    "admin.release.upsert": { label: "发布客户端版本", cls: "ok" },
+    "admin.policy_data.create": { label: "发布策略数据包", cls: "ok" },
+    "admin.announcement.upsert": { label: "保存服务公告", cls: "accent" },
+    "admin.announcement.delete": { label: "删除服务公告", cls: "danger" },
+    "admin.settings.update": { label: "更新注册策略", cls: "accent" },
+  };
+
+  const PLATFORM_LABELS = {
+    windows: "Windows",
+    android: "Android",
+    macos: "macOS",
+    ios: "iOS",
+    linux: "Linux",
+    web: "Web 管理台",
+  };
+
+  const PROVIDER_LABELS = {
+    github: "GitHub",
+    google: "Google",
+  };
+
+  const LEVEL_LABELS = {
+    info: { label: "普通通知", short: "通知", cls: "accent" },
+    warn: { label: "重要提醒", short: "提醒", cls: "warn" },
+    critical: { label: "紧急公告", short: "紧急", cls: "danger" },
   };
 
   const $ = (id) => document.getElementById(id);
@@ -42,6 +64,9 @@
     return {
       session,
       tab: "overview",
+      openDrawer: null,
+      drawerGeneration: 0,
+      announcementDraft: null,
       invites: [],
       inviteFilter: "all",
       requireInvite: null,
@@ -57,7 +82,6 @@
     };
   }
 
-  // Storage may be disabled or full. Keep the live session usable in memory.
   function readStorage(store, key) {
     try {
       return window[store].getItem(key);
@@ -71,7 +95,6 @@
       if (value === null) window[store].removeItem(key);
       else window[store].setItem(key, value);
     } catch {
-      // Do not leave an old, already rotated credential on a failed write.
       if (value !== null) writeStorage(store, key, null);
     }
   }
@@ -80,7 +103,54 @@
     if (!data || data.role !== "admin" || ![data.accountId, data.username, data.token, data.refreshToken]
       .every((s) => typeof s === "string" && s.trim())) return null;
     const { accountId, username, role, token, refreshToken } = data;
-    return { accountId, username, email: data.email || "", role, token, refreshToken };
+    return {
+      accountId,
+      username,
+      email: data.email || "",
+      avatarUrl: safeAvatarUrl(data.avatarUrl),
+      role,
+      token,
+      refreshToken,
+    };
+  }
+
+  function safeAvatarUrl(raw) {
+    if (typeof raw !== "string") return "";
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 512) return "";
+    try {
+      const u = new URL(trimmed);
+      if (u.protocol !== "https:" || u.username || u.password || u.port) return "";
+      const host = u.hostname.toLowerCase();
+      if (host === "avatars.githubusercontent.com" || host === "googleusercontent.com" || host.endsWith(".googleusercontent.com")) {
+        return u.toString();
+      }
+      return "";
+    } catch {
+      return "";
+    }
+  }
+
+  function renderAvatar(el, username, avatarUrl) {
+    if (!el) return;
+    clearEl(el);
+    const fallback = ((username || "W").trim().charAt(0) || "W").toUpperCase();
+    const safeUrl = safeAvatarUrl(avatarUrl);
+    if (!safeUrl) {
+      el.textContent = fallback;
+      return;
+    }
+    el.textContent = "";
+    const img = document.createElement("img");
+    img.alt = username || "avatar";
+    img.referrerPolicy = "no-referrer";
+    img.addEventListener("error", () => {
+      if (el.firstChild !== img) return;
+      clearEl(el);
+      el.textContent = fallback;
+    });
+    el.append(img);
+    img.src = safeUrl;
   }
 
   function loadSession() {
@@ -102,7 +172,6 @@
     state = initialState(null);
     pendingLoads.clear();
     writeStorage("sessionStorage", STORAGE_KEY, null);
-    // Discard account-specific rows, handlers, generated invites and form drafts.
     $("shell-view").replaceWith(emptyShell.cloneNode(true));
     clearEl($("toast-host"));
     bindShellEvents();
@@ -131,6 +200,33 @@
     const next = !document.body.classList.contains("dark");
     document.body.classList.toggle("dark", next);
     writeStorage("localStorage", THEME_KEY, next ? "dark" : "light");
+  }
+
+  // ---- Slide-Over Drawers ----
+  const DRAWER_IDS = ["drawer-user", "drawer-invite", "drawer-release", "drawer-policy", "drawer-announcement", "drawer-audit"];
+
+  function openDrawer(id) {
+    state.drawerGeneration++;
+    state.openDrawer = id;
+    // Pointer-events and aria-hidden alone don't remove controls from tab order.
+    document.querySelectorAll("#shell-view > .sidebar, #shell-view > .workspace").forEach((el) => {
+      el.inert = Boolean(id);
+    });
+    DRAWER_IDS.forEach((did) => {
+      const el = $(did);
+      const on = did === id;
+      el.inert = !on;
+      el.classList.toggle("open", on);
+      el.setAttribute("aria-hidden", String(!on));
+    });
+    const backdrop = $("drawer-backdrop");
+    backdrop.classList.toggle("hidden", !id);
+    backdrop.classList.toggle("open", Boolean(id));
+    if (id) $(id).querySelector("[data-close-drawer]").focus();
+  }
+
+  function closeDrawers() {
+    openDrawer(null);
   }
 
   // ---- Global Bottom-Right Toast ----
@@ -182,7 +278,6 @@
     return data;
   }
 
-  // One identity per login, one flight per identity. Never serialize a promise.
   const refreshes = new WeakMap();
   function refreshAccessToken(session) {
     if (refreshes.has(session)) return refreshes.get(session);
@@ -194,9 +289,11 @@
       if (!next || next.accountId !== session.accountId || next.refreshToken === session.refreshToken) {
         throw Object.assign(new Error("登录会话已失效，请重新登录"), { status: 401 });
       }
-      // A detached session may still finish its remote logout, never sign back in.
       Object.assign(session, next);
-      if (session === state.session) saveSession(session);
+      if (session === state.session) {
+        saveSession(session);
+        renderAdminProfile();
+      }
     }).finally(() => refreshes.delete(session));
     refreshes.set(session, pending);
     return pending;
@@ -213,7 +310,6 @@
         data = await requestJSON(path, options, token);
       } catch (err) {
         if (err.status !== 401 || !current()) throw err;
-        // A late 401 may belong to a request sent before another call rotated.
         if (session.refreshToken === refreshToken) await refreshAccessToken(session);
         if (!current()) throw stale;
         data = await requestJSON(path, options, session.token);
@@ -235,7 +331,6 @@
     if (err !== stale) showToast(err.message || "请求失败", "error");
   }
 
-  // Ignore both results and errors superseded by a newer query or selection.
   async function latest(key, request, render, onError = reportError) {
     if (!state.session) return;
     const marker = Symbol(key);
@@ -250,7 +345,7 @@
     }
   }
 
-  // ---- Utilities ----
+  // ---- Utilities & Human-Readable Formatters ----
   function fmtTime(iso) {
     if (!iso) return "—";
     const d = new Date(iso);
@@ -270,6 +365,150 @@
     if (v >= 1048576) return (v / 1048576).toFixed(1) + " MB";
     if (v >= 1024) return Math.round(v / 1024) + " KB";
     return v + " B";
+  }
+
+  function formatPlatform(p) {
+    if (!p) return "";
+    const key = String(p).toLowerCase();
+    return PLATFORM_LABELS[key] || String(p);
+  }
+
+  function formatProvider(p) {
+    if (!p) return "";
+    const key = String(p).toLowerCase();
+    return PROVIDER_LABELS[key] || String(p);
+  }
+
+  function formatIpCompact(ip) {
+    if (!ip) return "—";
+    const s = String(ip).trim();
+    if (s.includes(":") && s.length > 22) {
+      const parts = s.split(":");
+      return parts.slice(0, 2).join(":") + ":…:" + parts.slice(-1)[0];
+    }
+    return s;
+  }
+
+  function parseDetail(raw) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    return raw;
+  }
+
+  function formatAuditActor(log) {
+    if (log.actorUsername) return log.actorUsername;
+    if (log.actorRole === "admin") return "管理员";
+    if (log.actorUserId) return "用户 " + String(log.actorUserId).slice(-6);
+    return "系统";
+  }
+
+  function formatAuditTarget(log) {
+    const detail = parseDetail(log.detail);
+    // A later rename must not change the title recorded at event time.
+    if (log.targetType === "announcement" && detail.title) return "公告「" + detail.title + "」";
+    if (log.targetLabel) {
+      if (log.targetType === "user") return "用户 " + log.targetLabel;
+      if (log.targetType === "announcement") return "公告「" + log.targetLabel + "」";
+      return log.targetLabel;
+    }
+    switch (log.targetType) {
+      case "device": {
+        const plat = formatPlatform(detail.platform);
+        if (plat) return plat === "Web 管理台" ? "Web 管理台" : plat + " 客户端";
+        const tid = String(log.targetId || "");
+        if (tid.startsWith("win_")) return "Windows 客户端";
+        if (tid.startsWith("and_")) return "Android 客户端";
+        if (tid.startsWith("web_")) return "Web 管理台";
+        return "授权设备";
+      }
+      case "settings":
+        return log.targetId === "registration" ? "注册策略" : "系统设置";
+      case "invite":
+        return log.targetId ? "邀请码 " + log.targetId : "邀请码";
+      case "announcement":
+        return "服务公告";
+      case "user":
+        return log.targetId ? "账号 " + String(log.targetId).slice(-6) : "用户账号";
+      case "release": {
+        const [plat, ver] = String(log.targetId || "").split(":");
+        return ver ? formatPlatform(plat) + " v" + ver : "客户端版本";
+      }
+      case "sync_state":
+        return "云端同步配置";
+      case "policy_bundle":
+        return log.targetId ? "策略包 v" + log.targetId : "策略数据包";
+      default:
+        return "—";
+    }
+  }
+
+  function formatAuditSummary(log) {
+    const d = parseDetail(log.detail);
+    switch (log.action) {
+      case "auth.oauth_login": {
+        const prov = formatProvider(d.provider);
+        const plat = formatPlatform(d.platform);
+        if (prov && plat) return "通过 " + prov + " 登录，" + plat;
+        if (prov) return "通过 " + prov + " 登录";
+        return "完成第三方登录";
+      }
+      case "auth.login": {
+        const plat = formatPlatform(d.platform);
+        return plat ? "登录至 " + plat : "账号密码登录";
+      }
+      case "auth.register": {
+        const plat = formatPlatform(d.platform);
+        const inv = d.inviteUsed ? "，使用邀请码" : "";
+        return (plat ? "在 " + plat + " 注册" : "完成新账号注册") + inv;
+      }
+      case "auth.login_failed": {
+        if (d.reason === "bad_password") return "密码不正确";
+        if (d.reason === "disabled") return "账号已被停用";
+        return "账号不存在或凭证无效";
+      }
+      case "sync.rollback":
+        return "回滚至修订版 " + d.targetRevision + "，新修订版 " + d.newRevision;
+      case "auth.logout":
+        return "主动退出当前设备会话";
+      case "auth.change_password":
+        return "更新了账号密码并下线其他设备";
+      case "auth.refresh_reuse_detected":
+        return "检测到过期凭证复用，已吊销会话族";
+      case "admin.settings.update":
+        return d.requireInvite ? "开启强制邀请码注册" : "关闭强制邀请码，开放注册";
+      case "admin.invite.create": {
+        const count = Number(d.count) || 1;
+        const maxUses = Number(d.maxUses) || 1;
+        const note = d.note ? "，备注：" + d.note : "";
+        return "生成 " + count + " 个邀请码，单码可用 " + maxUses + " 次" + note;
+      }
+      case "admin.invite.revoke":
+        return "已撤销该邀请码";
+      case "admin.announcement.upsert": {
+        const lv = (LEVEL_LABELS[d.level] && LEVEL_LABELS[d.level].label) || "普通通知";
+        const st = d.active === false ? "已停用" : "立即生效";
+        const title = d.title ? "「" + d.title + "」" : "";
+        return title ? title + " " + lv + "，" + st : lv + "，" + st;
+      }
+      case "admin.announcement.delete":
+        return "删除了该条服务公告";
+      case "admin.user.update": {
+        const parts = [];
+        if (d.passwordReset) parts.push("重置密码");
+        if (d.disabledChanged) parts.push(d.disabled === true ? "停用账号" : d.disabled === false ? "启用账号" : "更新账号状态");
+        if (d.roleChanged) parts.push(d.role === "admin" ? "设为管理员" : d.role === "user" ? "降为普通用户" : "调整角色权限");
+        return parts.length > 0 ? parts.join("、") : "更新了账号信息";
+      }
+      case "admin.device.revoke":
+        return "管理员强制下线了该设备";
+      case "device.revoke":
+        return "用户移除了授权设备";
+      case "admin.release.upsert":
+        return (d.published === false ? "保存草稿" : "正式发布") + (d.versionCode ? "（构建号 " + d.versionCode + "）" : "");
+      case "admin.policy_data.create":
+        return "发布了新的路由策略数据包";
+      default:
+        return "已完成操作";
+    }
   }
 
   function clearEl(el) {
@@ -298,21 +537,26 @@
   }
 
   // ---- Auth & Navigation ----
+  function renderAdminProfile() {
+    const name = state.session.username || "Admin";
+    $("admin-name").textContent = name;
+    $("admin-email").textContent = state.session.email || "";
+    renderAvatar($("admin-avatar"), name, state.session.avatarUrl);
+  }
+
   function renderAuthState() {
     const signedIn = Boolean(state.session && state.session.role === "admin");
     $("login-view").classList.toggle("hidden", signedIn);
     $("shell-view").classList.toggle("hidden", !signedIn);
     if (signedIn) {
-      const name = state.session.username || "Admin";
-      $("admin-name").textContent = name;
-      $("admin-email").textContent = state.session.email || "";
-      $("admin-avatar").textContent = name.charAt(0).toUpperCase();
+      renderAdminProfile();
       switchTab(state.tab);
       checkHealth();
     }
   }
 
   function switchTab(tab) {
+    closeDrawers();
     state.tab = tab;
     $("page-title").textContent = TAB_TITLES[tab] || "管理后台";
     document.querySelectorAll("#sidebar-nav .nav-item").forEach((btn) => {
@@ -350,15 +594,29 @@
       apiFetch("/admin/stats"),
       apiFetch("/admin/audit-logs?limit=8"),
       apiFetch("/admin/releases?limit=6"),
+      apiFetch("/admin/settings").catch(() => null),
     ]), renderOverview);
   }
 
-  function renderOverview([stats, logsResp, relResp]) {
+  function renderOverview([stats, logsResp, relResp, settingsResp]) {
     $("stat-total-users").textContent = String(stats.totalUsers ?? 0);
     $("stat-active-users").textContent = "正常 " + (stats.activeUsers ?? 0);
     $("stat-devices").textContent = String(stats.activeDevices ?? 0);
     $("stat-invites").textContent = String(stats.activeInviteCodes ?? 0);
     $("stat-synced").textContent = String(stats.syncedAccounts ?? 0);
+
+    const regTag = $("ov-reg-mode");
+    const oauthEl = $("ov-oauth");
+    if (settingsResp && typeof settingsResp.requireInvite === "boolean") {
+      regTag.className = "tag " + (settingsResp.requireInvite ? "accent" : "ok");
+      regTag.textContent = settingsResp.requireInvite ? "仅邀请注册" : "开放注册";
+      const list = Array.isArray(settingsResp.oauthProviders) ? settingsResp.oauthProviders : [];
+      oauthEl.textContent = list.length > 0 ? list.map(formatProvider).join(" / ") : "未配置";
+    } else {
+      regTag.className = "tag";
+      regTag.textContent = "—";
+      oauthEl.textContent = "—";
+    }
 
     const auditWrap = $("overview-audit-list");
     clearEl(auditWrap);
@@ -366,22 +624,39 @@
     if (logs.length === 0) {
       const empty = document.createElement("div");
       empty.className = "empty-state";
-      empty.textContent = "暂无审计事件";
+      empty.textContent = "暂无近期动态";
       auditWrap.append(empty);
     } else {
       logs.forEach((log) => {
+        const meta = ACTION_META[log.action] || { label: log.action, cls: "" };
         const row = document.createElement("div");
-        row.className = "list-row";
+        row.className = "feed-row clickable";
+        row.addEventListener("click", () => openAuditDetail(log));
+
         const main = document.createElement("div");
-        main.className = "list-row-main";
-        const title = document.createElement("div");
-        title.className = "list-row-title";
-        title.textContent = ACTION_LABELS[log.action] || log.action;
+        main.className = "feed-main";
+
+        const titleLine = document.createElement("div");
+        titleLine.className = "feed-title-line";
+        const actor = document.createElement("span");
+        actor.className = "feed-title";
+        actor.textContent = formatAuditActor(log);
+        const tag = document.createElement("span");
+        tag.className = "tag " + meta.cls;
+        tag.textContent = meta.label;
+        titleLine.append(actor, tag);
+
         const sub = document.createElement("div");
-        sub.className = "list-row-sub tnum";
-        sub.textContent = [log.targetId, log.ipAddress, fmtTime(log.createdAt)].filter(Boolean).join(" · ");
-        main.append(title, sub);
-        row.append(main);
+        sub.className = "feed-sub";
+        sub.textContent = formatAuditSummary(log);
+
+        main.append(titleLine, sub);
+
+        const time = document.createElement("span");
+        time.className = "feed-meta tnum";
+        time.textContent = fmtTime(log.createdAt);
+
+        row.append(main, time);
         auditWrap.append(row);
       });
     }
@@ -392,20 +667,20 @@
     if (rels.length === 0) {
       const empty = document.createElement("div");
       empty.className = "empty-state";
-      empty.textContent = "尚未发布客户端版本";
+      empty.textContent = "暂未录入客户端版本";
       relWrap.append(empty);
     } else {
       rels.forEach((rel) => {
         const row = document.createElement("div");
-        row.className = "list-row";
+        row.className = "feed-row";
         const main = document.createElement("div");
-        main.className = "list-row-main";
+        main.className = "feed-main";
         const title = document.createElement("div");
-        title.className = "list-row-title";
-        title.textContent = rel.platform.toUpperCase() + " v" + rel.versionName + " (" + rel.versionCode + ")";
+        title.className = "feed-title";
+        title.textContent = formatPlatform(rel.platform) + " v" + rel.versionName;
         const sub = document.createElement("div");
-        sub.className = "list-row-sub";
-        sub.textContent = (rel.assets ? rel.assets.length : 0) + " 个安装包 · " + fmtTime(rel.createdAt);
+        sub.className = "feed-sub tnum";
+        sub.textContent = (rel.assets ? rel.assets.length : 0) + " 个安装包，" + fmtTime(rel.createdAt);
         main.append(title, sub);
         const tag = document.createElement("span");
         tag.className = "tag " + (rel.published ? "ok" : "warn");
@@ -433,8 +708,6 @@
   }
 
   function loadRegistrationPolicy() {
-    // Do not race a PATCH with a refresh or a tab switch. While reading,
-    // only the newest GET may enable the toggle, and only for a known value.
     if (state.savingPolicy) return;
     state.requireInvite = null;
     renderRegistrationPolicy();
@@ -456,9 +729,7 @@
     toggle.disabled = state.requireInvite === null || state.savingPolicy;
     if (oauthEl) {
       const list = state.oauthProviders || [];
-      oauthEl.textContent = list.length > 0
-        ? list.map((p) => (p === "github" ? "GitHub" : p === "google" ? "Google" : p)).join(" / ")
-        : "未配置";
+      oauthEl.textContent = list.length > 0 ? list.map(formatProvider).join(" / ") : "未配置";
     }
     if (state.requireInvite === null) {
       toggle.checked = false;
@@ -483,6 +754,8 @@
       if (state.inviteFilter === "all") return true;
       return inviteStatus(inv).key === state.inviteFilter;
     });
+    const countEl = $("invites-count");
+    if (countEl) countEl.textContent = "共 " + filtered.length + " 条";
     if (filtered.length === 0) {
       const tr = document.createElement("tr");
       const td = document.createElement("td");
@@ -498,7 +771,7 @@
       const tr = document.createElement("tr");
 
       const tdCode = document.createElement("td");
-      tdCode.className = "mono";
+      tdCode.className = "mono strong";
       tdCode.textContent = inv.code;
 
       const tdUses = document.createElement("td");
@@ -521,12 +794,15 @@
 
       const tdAct = document.createElement("td");
       tdAct.className = "align-right";
+      const actWrap = document.createElement("div");
+      actWrap.className = "cell-actions";
+
       const copyBtn = document.createElement("button");
       copyBtn.type = "button";
       copyBtn.className = "link-btn";
       copyBtn.textContent = "复制";
       copyBtn.addEventListener("click", () => copyText(inv.code, "已复制邀请码 " + inv.code));
-      tdAct.append(copyBtn);
+      actWrap.append(copyBtn);
 
       if (!inv.revoked) {
         const revBtn = document.createElement("button");
@@ -542,9 +818,10 @@
             reportError(err);
           }
         });
-        tdAct.append(revBtn);
+        actWrap.append(revBtn);
       }
 
+      tdAct.append(actWrap);
       tr.append(tdCode, tdUses, tdExp, tdNote, tdStatus, tdAct);
       tbody.append(tr);
     });
@@ -556,9 +833,9 @@
     const qs = q ? "?q=" + encodeURIComponent(q) + "&limit=200" : "?limit=200";
     return latest("users", () => apiFetch("/admin/users" + qs), (resp) => {
       state.users = resp.users || [];
-      $("users-count").textContent = "显示 " + state.users.length + " 位用户（最多 200 位）";
+      $("users-count").textContent = "共 " + state.users.length + " 位用户";
       const selected = state.users.find((u) => u.accountId === state.selectedUserId);
-      if (selected) return selectUser(selected);
+      if (selected) return selectUser(selected, false);
       clearUserDetail();
       renderUsers();
     });
@@ -580,16 +857,25 @@
     state.users.forEach((u) => {
       const tr = document.createElement("tr");
       tr.className = "clickable" + (u.accountId === state.selectedUserId ? " selected" : "");
-      tr.addEventListener("click", () => selectUser(u));
+      tr.addEventListener("click", () => selectUser(u, true));
 
       const tdUser = document.createElement("td");
+      const cell = document.createElement("div");
+      cell.className = "user-cell";
+      const av = document.createElement("div");
+      av.className = "avatar sm";
+      renderAvatar(av, u.username, u.avatarUrl);
+      const meta = document.createElement("div");
+      meta.className = "user-cell-meta";
       const nameDiv = document.createElement("div");
-      nameDiv.className = "list-row-title";
+      nameDiv.className = "user-cell-name";
       nameDiv.textContent = u.username;
       const emailDiv = document.createElement("div");
-      emailDiv.className = "small muted";
+      emailDiv.className = "user-cell-email";
       emailDiv.textContent = u.email;
-      tdUser.append(nameDiv, emailDiv);
+      meta.append(nameDiv, emailDiv);
+      cell.append(av, meta);
+      tdUser.append(cell);
 
       const tdRole = document.createElement("td");
       const roleTag = document.createElement("span");
@@ -608,7 +894,7 @@
       tdInv.textContent = u.invitedByCode || "—";
 
       const tdTime = document.createElement("td");
-      tdTime.className = "small muted tnum";
+      tdTime.className = "small muted tnum align-right";
       tdTime.textContent = fmtTime(u.createdAt);
 
       tr.append(tdUser, tdRole, tdStatus, tdInv, tdTime);
@@ -623,9 +909,10 @@
     clearEl($("ud-devices-list"));
     $("user-detail-empty").classList.remove("hidden");
     $("user-detail-content").classList.add("hidden");
+    if (state.openDrawer === "drawer-user") closeDrawers();
   }
 
-  function selectUser(user) {
+  function selectUser(user, openPanel = true) {
     if (state.selectedUserId !== user.accountId) $("ud-new-password").value = "";
     clearEl($("ud-devices-list"));
     $("ud-device-count").textContent = "—";
@@ -633,6 +920,7 @@
     renderUsers();
     $("user-detail-empty").classList.add("hidden");
     $("user-detail-content").classList.remove("hidden");
+    renderAvatar($("ud-avatar"), user.username, user.avatarUrl);
     $("ud-username").textContent = user.username;
     $("ud-email").textContent = user.email;
     $("ud-id").textContent = user.accountId;
@@ -642,7 +930,10 @@
     roleTag.className = "tag " + (user.role === "admin" ? "accent" : "");
     roleTag.textContent = user.role === "admin" ? "管理员" : "用户";
 
-    $("ud-status").textContent = user.disabled ? "已停用" : "正常";
+    const stTag = $("ud-status");
+    stTag.className = "tag " + (user.disabled ? "danger" : "ok");
+    stTag.textContent = user.disabled ? "已停用" : "正常";
+
     const btnDisable = $("btn-ud-toggle-disable");
     btnDisable.textContent = user.disabled ? "启用账号" : "停用账号";
     btnDisable.className = "btn " + (user.disabled ? "btn-soft" : "btn-danger");
@@ -653,6 +944,8 @@
     const isSelf = state.session && state.session.accountId === user.accountId;
     btnDisable.disabled = isSelf;
     btnRole.disabled = isSelf;
+
+    if (openPanel) openDrawer("drawer-user");
 
     return latest("devices",
       () => apiFetch("/admin/users/" + encodeURIComponent(user.accountId) + "/devices"),
@@ -667,22 +960,31 @@
     if (devices.length === 0) {
       const empty = document.createElement("div");
       empty.className = "empty-state";
-      empty.textContent = "暂无在线设备";
+      empty.textContent = "暂无已授权设备";
       wrap.append(empty);
       return;
     }
     devices.forEach((dev) => {
       const row = document.createElement("div");
-      row.className = "list-row";
+      row.className = "feed-row";
       const main = document.createElement("div");
-      main.className = "list-row-main";
-      const title = document.createElement("div");
-      title.className = "list-row-title";
-      title.textContent = (dev.name || dev.platform) + (dev.appVersion ? " · v" + dev.appVersion : "");
+      main.className = "feed-main";
+
+      const titleLine = document.createElement("div");
+      titleLine.className = "feed-title-line";
+      const title = document.createElement("span");
+      title.className = "feed-title";
+      title.textContent = dev.name || formatPlatform(dev.platform);
+      const platTag = document.createElement("span");
+      platTag.className = "tag";
+      platTag.textContent = formatPlatform(dev.platform) + (dev.appVersion ? " v" + dev.appVersion : "");
+      titleLine.append(title, platTag);
+
       const sub = document.createElement("div");
-      sub.className = "list-row-sub tnum";
-      sub.textContent = [dev.platform, dev.lastIp, dev.lastSeenAtMs ? fmtTime(dev.lastSeenAtMs) : ""].filter(Boolean).join(" · ");
-      main.append(title, sub);
+      sub.className = "feed-sub tnum";
+      sub.textContent = [dev.lastIp ? formatIpCompact(dev.lastIp) : "", dev.lastSeenAtMs ? fmtTime(dev.lastSeenAtMs) : ""].filter(Boolean).join("  ");
+      if (dev.lastIp) sub.title = dev.lastIp;
+      main.append(titleLine, sub);
 
       const btn = document.createElement("button");
       btn.type = "button";
@@ -695,7 +997,7 @@
           });
           showToast("已强制下线设备", "success");
           const current = state.users.find((u) => u.accountId === userId);
-          if (current && state.selectedUserId === userId) await selectUser(current);
+          if (current && state.selectedUserId === userId) await selectUser(current, false);
         } catch (err) {
           reportError(err);
         }
@@ -709,7 +1011,6 @@
   // ---- Releases & Policy Data ----
   function loadReleases() {
     const qs = state.releasePlatform ? "?platform=" + encodeURIComponent(state.releasePlatform) + "&limit=50" : "?limit=50";
-    // The public policy feed may be unavailable independently of the release list.
     return Promise.all([
       latest("releases", () => apiFetch("/admin/releases" + qs), (resp) => {
         state.releases = resp.releases || [];
@@ -737,25 +1038,39 @@
     }
     state.releases.forEach((rel) => {
       const row = document.createElement("div");
-      row.className = "list-row";
+      row.className = "feed-row";
       const main = document.createElement("div");
-      main.className = "list-row-main";
-      const title = document.createElement("div");
-      title.className = "list-row-title";
-      title.textContent = rel.platform.toUpperCase() + " · v" + rel.versionName + " (Code " + rel.versionCode + ")";
-      const sub = document.createElement("div");
-      sub.className = "list-row-sub";
-      const assetText = (rel.assets || [])
-        .map((a) => a.name + (a.abi ? " [" + a.abi + "]" : "") + (a.sizeBytes ? " " + fmtBytes(a.sizeBytes) : ""))
-        .join(" / ");
-      sub.textContent = [assetText, rel.releaseNotes, fmtTime(rel.createdAt)].filter(Boolean).join(" · ");
-      main.append(title, sub);
+      main.className = "feed-main";
 
+      const titleLine = document.createElement("div");
+      titleLine.className = "feed-title-line";
+      const title = document.createElement("span");
+      title.className = "feed-title";
+      title.textContent = formatPlatform(rel.platform) + " v" + rel.versionName;
+      const codeTag = document.createElement("span");
+      codeTag.className = "tag mono";
+      codeTag.textContent = "构建 " + rel.versionCode;
+      titleLine.append(title, codeTag);
+
+      const sub = document.createElement("div");
+      sub.className = "feed-sub";
+      const assetText = (rel.assets || [])
+        .map((a) => a.name + (a.abi ? " " + a.abi : "") + (a.sizeBytes ? " " + fmtBytes(a.sizeBytes) : ""))
+        .join(" / ");
+      sub.textContent = [assetText, rel.releaseNotes].filter(Boolean).join(" — ") || fmtTime(rel.createdAt);
+      main.append(titleLine, sub);
+
+      const right = document.createElement("div");
+      right.className = "feed-actions";
+      const time = document.createElement("span");
+      time.className = "feed-meta tnum";
+      time.textContent = fmtTime(rel.createdAt);
       const tag = document.createElement("span");
       tag.className = "tag " + (rel.published ? "ok" : "warn");
       tag.textContent = rel.published ? "已发布" : "草稿";
+      right.append(time, tag);
 
-      row.append(main, tag);
+      row.append(main, right);
       wrap.append(row);
     });
   }
@@ -779,7 +1094,7 @@
     const rows = [
       ["下载地址", b.downloadUrl],
       ["SHA-256", b.sha256],
-      ["发布说明", b.notes || "—"],
+      ["说明", b.notes || "—"],
       ["发布时间", fmtTime(b.createdAt)],
     ];
     rows.forEach(([k, v]) => {
@@ -805,6 +1120,18 @@
     });
   }
 
+  function openAnnouncementDrawer(existing = null) {
+    state.announcementDraft = { expectedUpdatedAt: existing?.updatedAt };
+    $("ann-id").value = existing ? existing.id : "";
+    $("ann-title").value = existing ? existing.title : "";
+    $("ann-level").value = existing ? (existing.level || "info") : "info";
+    $("ann-body").value = existing ? existing.body : "";
+    $("ann-active").checked = existing ? Boolean(existing.active) : true;
+    $("ann-drawer-title").textContent = existing ? "编辑公告" : "发布公告";
+    $("ann-submit").textContent = existing ? "保存修改" : "发布公告";
+    openDrawer("drawer-announcement");
+  }
+
   function renderAnnouncements() {
     const wrap = $("announcements-list");
     clearEl(wrap);
@@ -815,24 +1142,65 @@
       wrap.append(empty);
       return;
     }
-    const levelLabel = { info: "通知", warn: "提醒", critical: "紧急" };
-    const levelCls = { info: "accent", warn: "warn", critical: "danger" };
     state.announcements.forEach((ann) => {
+      const lv = LEVEL_LABELS[ann.level] || LEVEL_LABELS.info;
       const row = document.createElement("div");
-      row.className = "list-row";
-      const main = document.createElement("div");
-      main.className = "list-row-main";
-      const title = document.createElement("div");
-      title.className = "list-row-title";
-      title.textContent = ann.title;
-      const sub = document.createElement("div");
-      sub.className = "list-row-sub";
-      sub.textContent = ann.body + " · " + fmtTime(ann.updatedAt);
-      main.append(title, sub);
+      row.className = "feed-row";
 
+      const main = document.createElement("div");
+      main.className = "feed-main";
+
+      const titleLine = document.createElement("div");
+      titleLine.className = "feed-title-line";
+      const title = document.createElement("span");
+      title.className = "feed-title";
+      title.textContent = ann.title;
       const tag = document.createElement("span");
-      tag.className = "tag " + (ann.active ? (levelCls[ann.level] || "accent") : "");
-      tag.textContent = ann.active ? (levelLabel[ann.level] || "通知") : "已停用";
+      tag.className = "tag " + (ann.active ? lv.cls : "");
+      tag.textContent = ann.active ? lv.short : "已停用";
+      titleLine.append(title, tag);
+
+      const sub = document.createElement("div");
+      sub.className = "feed-sub";
+      sub.textContent = ann.body;
+      main.append(titleLine, sub);
+
+      const actions = document.createElement("div");
+      actions.className = "feed-actions";
+
+      const time = document.createElement("span");
+      time.className = "feed-meta tnum";
+      time.textContent = fmtTime(ann.updatedAt);
+
+      const toggleBtn = document.createElement("button");
+      toggleBtn.type = "button";
+      toggleBtn.className = "link-btn muted";
+      toggleBtn.textContent = ann.active ? "停用" : "启用";
+      toggleBtn.addEventListener("click", async () => {
+        try {
+          await apiFetch("/admin/announcements", {
+            method: "POST",
+            body: JSON.stringify({
+              id: ann.id,
+              expectedUpdatedAt: ann.updatedAt,
+              title: ann.title,
+              body: ann.body,
+              level: ann.level || "info",
+              active: !ann.active,
+            }),
+          });
+          showToast(ann.active ? "已停用公告" : "已启用公告", "success");
+          await loadAnnouncements();
+        } catch (err) {
+          reportError(err);
+        }
+      });
+
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "link-btn";
+      editBtn.textContent = "编辑";
+      editBtn.addEventListener("click", () => openAnnouncementDrawer(ann));
 
       const delBtn = document.createElement("button");
       delBtn.type = "button";
@@ -840,7 +1208,8 @@
       delBtn.textContent = "删除";
       delBtn.addEventListener("click", async () => {
         try {
-          await apiFetch("/admin/announcements/" + encodeURIComponent(ann.id), { method: "DELETE" });
+          const version = ann.updatedAt ? "?expectedUpdatedAt=" + encodeURIComponent(ann.updatedAt) : "";
+          await apiFetch("/admin/announcements/" + encodeURIComponent(ann.id) + version, { method: "DELETE" });
           showToast("已删除公告", "success");
           await loadAnnouncements();
         } catch (err) {
@@ -848,7 +1217,8 @@
         }
       });
 
-      row.append(main, tag, delBtn);
+      actions.append(time, toggleBtn, editBtn, delBtn);
+      row.append(main, actions);
       wrap.append(row);
     });
   }
@@ -859,9 +1229,59 @@
     const qs = act ? "?action=" + encodeURIComponent(act) + "&limit=100" : "?limit=100";
     return latest("audit", () => apiFetch("/admin/audit-logs" + qs), (resp) => {
       state.auditLogs = resp.logs || [];
-      $("audit-count").textContent = "显示最近 " + state.auditLogs.length + " 条";
+      $("audit-count").textContent = "最近 " + state.auditLogs.length + " 条";
       renderAuditLogs();
     });
+  }
+
+  function openAuditDetail(log) {
+    const body = $("audit-detail-body");
+    if (!body) return;
+    clearEl(body);
+    const meta = ACTION_META[log.action] || { label: log.action, cls: "" };
+
+    const card = document.createElement("div");
+    card.className = "kv-card";
+    const rows = [
+      ["事件", meta.label],
+      ["操作说明", formatAuditSummary(log)],
+      ["操作者", formatAuditActor(log)],
+      ["对象", formatAuditTarget(log)],
+      ["时间", fmtTime(log.createdAt)],
+      ["来源 IP", log.ipAddress || "—"],
+    ];
+    rows.forEach(([k, v]) => {
+      const r = document.createElement("div");
+      r.className = "kv-row";
+      const kl = document.createElement("span");
+      kl.className = "muted";
+      kl.textContent = k;
+      const vl = document.createElement("span");
+      vl.className = k === "来源 IP" ? "mono small" : "small strong";
+      vl.textContent = v;
+      r.append(kl, vl);
+      card.append(r);
+    });
+    body.append(card);
+
+    const techBlock = document.createElement("div");
+    techBlock.className = "section-block";
+    const techLabel = document.createElement("div");
+    techLabel.className = "small muted";
+    techLabel.textContent = "原始技术字段";
+    const pre = document.createElement("pre");
+    pre.className = "mono code-block";
+    pre.textContent = JSON.stringify({
+      action: log.action,
+      actorUserId: log.actorUserId || null,
+      targetType: log.targetType || null,
+      targetId: log.targetId || null,
+      detail: log.detail || {},
+    }, null, 2);
+    techBlock.append(techLabel, pre);
+    body.append(techBlock);
+
+    openDrawer("drawer-audit");
   }
 
   function renderAuditLogs() {
@@ -878,35 +1298,39 @@
       return;
     }
     state.auditLogs.forEach((log) => {
+      const meta = ACTION_META[log.action] || { label: log.action, cls: "" };
       const tr = document.createElement("tr");
+      tr.className = "clickable";
+      tr.addEventListener("click", () => openAuditDetail(log));
+
       const tdTime = document.createElement("td");
       tdTime.className = "small muted tnum";
       tdTime.textContent = fmtTime(log.createdAt);
 
       const tdAction = document.createElement("td");
       const tag = document.createElement("span");
-      tag.className = "tag accent";
-      tag.textContent = ACTION_LABELS[log.action] || log.action;
+      tag.className = "tag " + meta.cls;
+      tag.textContent = meta.label;
       tdAction.append(tag);
 
       const tdActor = document.createElement("td");
-      tdActor.className = "mono small";
-      tdActor.textContent = log.actorUserId || "system";
+      tdActor.className = "strong";
+      tdActor.textContent = formatAuditActor(log);
 
       const tdTarget = document.createElement("td");
       tdTarget.className = "small";
-      tdTarget.textContent = [log.targetType, log.targetId].filter(Boolean).join(": ") || "—";
+      tdTarget.textContent = formatAuditTarget(log);
 
       const tdIp = document.createElement("td");
       tdIp.className = "mono small muted";
-      tdIp.textContent = log.ipAddress || "—";
+      tdIp.textContent = formatIpCompact(log.ipAddress);
+      if (log.ipAddress) tdIp.title = log.ipAddress;
 
-      const tdDetail = document.createElement("td");
-      tdDetail.className = "mono small muted";
-      const detailStr = log.detail && Object.keys(log.detail).length > 0 ? JSON.stringify(log.detail) : "—";
-      tdDetail.textContent = detailStr.length > 80 ? detailStr.slice(0, 80) + "…" : detailStr;
+      const tdSummary = document.createElement("td");
+      tdSummary.className = "small muted";
+      tdSummary.textContent = formatAuditSummary(log);
 
-      tr.append(tdTime, tdAction, tdActor, tdTarget, tdIp, tdDetail);
+      tr.append(tdTime, tdAction, tdActor, tdTarget, tdIp, tdSummary);
       tbody.append(tr);
     });
   }
@@ -928,7 +1352,7 @@
           deviceId: getDeviceId(),
           deviceName: "Wisp Admin Web",
           platform: "web",
-          appVersion: "2.3.0",
+          appVersion: "2.7.0",
         };
         if (idVal.includes("@")) body.email = idVal;
         else body.username = idVal;
@@ -955,9 +1379,17 @@
       const controls = Array.from(form.elements);
       if (controls.some((control) => control.disabled)) return;
       controls.forEach((control) => { control.disabled = true; });
+      const owner = state;
+      const generation = owner.drawerGeneration;
+      const draft = owner.announcementDraft;
       try {
         await publish();
-        form.reset();
+        if (state !== owner) return;
+        if (id !== "announcement-form" || draft === owner.announcementDraft) {
+          form.reset();
+          if (id === "announcement-form") $("ann-id").value = "";
+        }
+        if (generation === owner.drawerGeneration) closeDrawers();
         reload();
       } catch (err) {
         reportError(err);
@@ -971,7 +1403,6 @@
     $("btn-logout").addEventListener("click", async () => {
       const session = state.session;
       endSession();
-      // Logout revokes the whole device. Do not race a new login on that device.
       const btn = $("login-submit");
       btn.disabled = true;
       try {
@@ -990,11 +1421,36 @@
       loadCurrentTab();
     });
 
+    $("drawer-backdrop").addEventListener("click", closeDrawers);
+    document.querySelectorAll("[data-close-drawer]").forEach((btn) => {
+      btn.addEventListener("click", closeDrawers);
+    });
+
     document.querySelectorAll("#sidebar-nav .nav-item").forEach((btn) => {
       btn.addEventListener("click", () => switchTab(btn.dataset.tab));
     });
     document.querySelectorAll("[data-jump]").forEach((btn) => {
       btn.addEventListener("click", () => switchTab(btn.dataset.jump));
+    });
+
+    // Drawer openers
+    $("btn-open-invite-drawer").addEventListener("click", () => openDrawer("drawer-invite"));
+    $("btn-open-release-drawer").addEventListener("click", () => openDrawer("drawer-release"));
+    $("btn-open-policy-drawer").addEventListener("click", () => openDrawer("drawer-policy"));
+    $("btn-open-ann-drawer").addEventListener("click", () => openAnnouncementDrawer(null));
+
+    // Invite expiry presets
+    document.querySelectorAll("#inv-expiry-presets .preset-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        $("inv-expires").value = btn.dataset.hours || "";
+        document.querySelectorAll("#inv-expiry-presets .preset-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      });
+    });
+    $("inv-expires").addEventListener("input", () => {
+      const val = $("inv-expires").value.trim();
+      document.querySelectorAll("#inv-expiry-presets .preset-btn").forEach((b) => {
+        b.classList.toggle("active", (b.dataset.hours || "") === val);
+      });
     });
 
     // Registration policy toggle
@@ -1012,7 +1468,8 @@
         });
         if (state !== owner) return;
         owner.requireInvite = readPolicy(resp);
-        showToast(owner.requireInvite ? "已开启强制邀请码注册" : "已开放注册（邀请码选填）", "success");
+        owner.oauthProviders = Array.isArray(resp.oauthProviders) ? resp.oauthProviders : [];
+        showToast(owner.requireInvite ? "已开启强制邀请码注册" : "已开放注册", "success");
       } catch (err) {
         if (state === owner) reportError(err);
       } finally {
@@ -1135,7 +1592,7 @@
         if (state.selectedUserId === user.accountId) {
           if (input.value === newPassword) input.value = "";
           const current = state.users.find((u) => u.accountId === user.accountId);
-          if (current) await selectUser(current);
+          if (current) await selectUser(current, false);
         }
         showToast("已重置密码，该用户所有设备已下线", "success");
       } catch (err) {
@@ -1173,7 +1630,7 @@
         ],
       };
       await apiFetch("/admin/releases", { method: "POST", body: JSON.stringify(payload) });
-      showToast("已保存版本 " + payload.versionName, "success");
+      showToast("已保存版本 v" + payload.versionName, "success");
     });
 
     bindPublishForm("policy-form", async () => {
@@ -1188,24 +1645,39 @@
       showToast("已发布策略数据包 v" + payload.version, "success");
     });
 
-    // Announcements form
+    // Announcements form (create or edit)
     bindPublishForm("announcement-form", async () => {
+      const id = ($("ann-id").value || "").trim();
       const title = $("ann-title").value.trim();
       const body = $("ann-body").value.trim();
       const level = $("ann-level").value || "info";
       const active = $("ann-active").checked;
       if (!title || !body) throw new Error("请输入公告标题和正文");
+      const payload = { title, body, level, active };
+      if (id) {
+        payload.id = id;
+        payload.expectedUpdatedAt = state.announcementDraft?.expectedUpdatedAt;
+      }
       await apiFetch("/admin/announcements", {
         method: "POST",
-        body: JSON.stringify({ title, body, level, active }),
+        body: JSON.stringify(payload),
       });
-      showToast(active ? "公告已发布" : "公告已保存", "success");
+      showToast(id ? "公告已更新" : (active ? "公告已发布" : "公告已保存"), "success");
     }, loadAnnouncements);
 
     // Audit filter
     $("audit-filter-form").addEventListener("submit", (e) => {
       e.preventDefault();
       loadAuditLogs();
+    });
+    $("audit-action-input").addEventListener("change", () => {
+      loadAuditLogs();
+    });
+  }
+
+  if (typeof window !== "undefined" && window.addEventListener) {
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && state.openDrawer) closeDrawers();
     });
   }
 

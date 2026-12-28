@@ -24,6 +24,7 @@ import com.wisp.desktop.data.DesktopHttp
 import com.wisp.desktop.data.DesktopPolicyState
 import com.wisp.desktop.data.DesktopPolicyStore
 import com.wisp.desktop.data.DesktopSyncStatus
+import com.wisp.core.util.AvatarPolicy
 import kotlinx.coroutines.CancellationException
 import com.wisp.desktop.runtime.DesktopUpdateChecker
 import kotlinx.coroutines.Dispatchers
@@ -85,6 +86,31 @@ data class DesktopSnapshotItem(
 )
 
 @Serializable
+data class DesktopAnnouncement(
+    val id: String = "",
+    val title: String = "",
+    val body: String = "",
+    val level: String = "info",
+    val active: Boolean = true,
+    val updatedAt: String = "",
+) {
+    fun dismissKey(endpoint: String): String = com.wisp.core.util.Hashing.sha256Hex("$endpoint\u0000$id\u0000$updatedAt".toByteArray())
+}
+
+@Serializable
+data class DesktopPolicyBundleMeta(
+    val version: String = "",
+    val sha256: String = "",
+    val downloadUrl: String = "",
+    val notes: String = "",
+)
+
+@Serializable
+private data class AnnouncementsResp(
+    val announcements: List<DesktopAnnouncement> = emptyList(),
+)
+
+@Serializable
 private data class AuthReq(
     val email: String? = null,
     val username: String? = null,
@@ -101,11 +127,21 @@ private data class AuthResp(
     val accountId: String = "",
     val username: String = "",
     val email: String? = null,
+    val avatarUrl: String? = null,
     val role: String = "user",
     val token: String = "",
     val refreshToken: String? = null,
     val createdAtMs: Long = 0L,
     val devices: List<DesktopDeviceSession> = emptyList(),
+)
+
+@Serializable
+private data class AccountMeResp(
+    val accountId: String = "",
+    val username: String = "",
+    val email: String? = null,
+    val avatarUrl: String? = null,
+    val role: String? = null,
 )
 
 @Serializable
@@ -175,7 +211,7 @@ data class DesktopCloudConfig(
     val officialBaseUrl: String? = defaultOfficialBaseUrl(),
 ) {
     companion object {
-        private const val BUILT_IN_SERVER_URL = ""
+        internal const val BUILT_IN_SERVER_URL = "https://wisp.papicure.de"
 
         fun defaultOfficialBaseUrl(): String? {
             val raw = System.getProperty("wisp.cloud.url")
@@ -203,6 +239,7 @@ class DesktopCloudService(
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val deviceNameProvider: () -> String = { defaultHostName() },
 ) {
+    private val profileMutex = Mutex()
     private val syncMutex = Mutex()
     private val refreshMutex = Mutex()
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
@@ -234,6 +271,28 @@ class DesktopCloudService(
             is HttpOutcome.Success -> runCatching {
                 WispJson.json.decodeFromString(DesktopAuthConfig.serializer(), res.body)
             }.getOrNull()
+            is HttpOutcome.Failure -> null
+        }
+    }
+
+    suspend fun fetchAnnouncements(endpoint: String? = effectiveBaseUrl()): List<DesktopAnnouncement> = withContext(Dispatchers.IO) {
+        val baseUrl = endpoint?.takeIf { it == effectiveBaseUrl() } ?: return@withContext emptyList()
+        when (val res = executeRequest("GET", "$baseUrl/v1/announcements", null, token = null)) {
+            is HttpOutcome.Success -> runCatching {
+                WispJson.json.decodeFromString(AnnouncementsResp.serializer(), res.body)
+                    .announcements
+                    .filter { it.active && it.id.isNotBlank() && it.title.isNotBlank() }
+            }.getOrDefault(emptyList())
+            is HttpOutcome.Failure -> emptyList()
+        }
+    }
+
+    suspend fun fetchPolicyBundleMeta(): DesktopPolicyBundleMeta? = withContext(Dispatchers.IO) {
+        val baseUrl = effectiveBaseUrl(accountStore.current()) ?: return@withContext null
+        when (val res = executeRequest("GET", "$baseUrl/v1/policy-data/latest", null, token = null)) {
+            is HttpOutcome.Success -> runCatching {
+                WispJson.json.decodeFromString(DesktopPolicyBundleMeta.serializer(), res.body)
+            }.getOrNull()?.takeIf { it.version.isNotBlank() && it.downloadUrl.startsWith("https://") }
             is HttpOutcome.Failure -> null
         }
     }
@@ -296,6 +355,7 @@ class DesktopCloudService(
                     serverUrl = baseUrl,
                     username = parsed.username.ifBlank { parsed.email?.substringBefore("@").orEmpty().ifBlank { "Wisp" } },
                     email = parsed.email,
+                    avatarUrl = AvatarPolicy.trustedUrl(parsed.avatarUrl),
                     role = parsed.role.ifBlank { "user" },
                     createdAtMs = parsed.createdAtMs.takeIf { it > 0L } ?: clock(),
                     devices = devices,
@@ -346,6 +406,7 @@ class DesktopCloudService(
                     serverUrl = baseUrl,
                     username = parsed.username.ifBlank { username ?: email?.substringBefore("@").orEmpty().ifBlank { "Wisp" } },
                     email = parsed.email ?: email,
+                    avatarUrl = AvatarPolicy.trustedUrl(parsed.avatarUrl),
                     role = parsed.role.ifBlank { "user" },
                     createdAtMs = parsed.createdAtMs.takeIf { it > 0L } ?: clock(),
                     devices = devices,
@@ -383,6 +444,32 @@ class DesktopCloudService(
                 is HttpOutcome.Failure -> DesktopCloudResult.Error(res.message)
             }
         }
+
+    suspend fun refreshProfile(): DesktopCloudResult<Unit> = withContext(Dispatchers.IO) {
+        val state = accountStore.current()
+        val baseUrl = effectiveBaseUrl(state) ?: return@withContext DesktopCloudResult.Error("云服务暂未开放")
+        profileMutex.withLock {
+            when (val res = executeAuthed(state, "GET", "$baseUrl/v1/account/me", null)) {
+                is HttpOutcome.Success -> {
+                    val parsed = runCatching { WispJson.json.decodeFromString(AccountMeResp.serializer(), res.body) }.getOrNull()
+                        ?: return@withContext DesktopCloudResult.Error("无法解析账号信息")
+                    if (parsed.accountId.isBlank() || parsed.accountId != state.session?.accountId) {
+                        return@withContext DesktopCloudResult.Error("账号信息不匹配")
+                    }
+                    val saved = accountStore.updateProfile(
+                        username = parsed.username.takeIf { it.isNotBlank() },
+                        email = parsed.email?.takeIf { it.isNotBlank() },
+                        avatarUrl = parsed.avatarUrl?.let { AvatarPolicy.trustedUrl(it).orEmpty() },
+                        role = parsed.role?.takeIf { it == "user" || it == "admin" },
+                        expected = state,
+                    )
+                    if (!saved) return@withContext DesktopCloudResult.Error("无法保存账号信息")
+                    DesktopCloudResult.Success(Unit)
+                }
+                is HttpOutcome.Failure -> DesktopCloudResult.Error(res.message)
+            }
+        }
+    }
 
     suspend fun refreshDevices(): DesktopCloudResult<List<DesktopDeviceSession>> = withContext(Dispatchers.IO) {
         val state = accountStore.current()

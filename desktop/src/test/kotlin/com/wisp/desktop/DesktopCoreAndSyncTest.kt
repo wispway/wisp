@@ -65,6 +65,42 @@ class DesktopCoreAndSyncTest {
         val expectedRevision: Long? = null,
     )
 
+    @Test fun profileRefreshValidatesIdentityAndDistinguishesMissingAndEmptyPhotos() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-profile").toFile()
+        val photo = "https://avatars.githubusercontent.com/u/42"
+        val responses = ArrayDeque(listOf(
+            """{"accountId":"b","username":"wrong"}""",
+            """{"accountId":"a","username":"alice","avatarUrl":"$photo","role":"admin"}""",
+            """{"accountId":"a"}""",
+            """{"accountId":"a","avatarUrl":"","role":"user"}""",
+        ))
+        val server = LoopbackServer { _, path, _, _ ->
+            if (path == "/v1/account/me") 200 to responses.removeFirst() else 404 to "{}"
+        }
+        try {
+            val acc = DesktopAccountStore(DesktopPaths(dir)).apply { initialize() }
+            assertTrue(acc.setCustomServerUrl(server.baseUrl))
+            val session = DesktopAccountSession(accountId = "a", vaultEnabled = true)
+            assertTrue(acc.saveSession(session, "test"))
+            val initial = acc.current()
+            val service = DesktopCloudService(acc, DesktopPolicyStore(DesktopPaths(dir)))
+            assertTrue(service.refreshProfile() is DesktopCloudResult.Error)
+            assertEquals(session, acc.current().session)
+            repeat(2) {
+                assertTrue(service.refreshProfile() is DesktopCloudResult.Success)
+                assertEquals(session.copy(username = "alice", avatarUrl = photo, role = "admin"), acc.current().session)
+            }
+            assertTrue(service.refreshProfile() is DesktopCloudResult.Success)
+            assertEquals(session.copy(username = "alice"), DesktopAccountStore(DesktopPaths(dir)).apply { initialize() }.current().session)
+            assertTrue(acc.saveSession(session, "next"))
+            assertFalse(acc.updateProfile("stale", null, photo, initial))
+            assertEquals(session, acc.current().session)
+        } finally {
+            server.close()
+            dir.deleteRecursively()
+        }
+    }
+
     @Test
     fun formatHelpers_cleanDuplicateRegionPrefixAndFormatRates() {
         assertEquals("东京 01 · Reality", DesktopFormat.cleanNodeName("JP 东京 01 · Reality", "JP"))

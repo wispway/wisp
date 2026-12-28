@@ -73,6 +73,7 @@ data class AppSettings(
     /** v2.5.0: interface language preference (system / zh / en) & once-per-version welcome watermark. */
     val language: String = LANG_SYSTEM,
     val lastSeenWelcomeVersion: String? = null,
+    val dismissedAnnouncementKeys: Set<String> = emptySet(),
 ) {
     companion object {
         const val MODE_RULE = "rule"
@@ -195,6 +196,7 @@ class SettingsStore(context: Context) : SettingsPort {
         val serviceCategoryOrder = stringPreferencesKey("service_category_order")
         val language = stringPreferencesKey("app_language")
         val lastSeenWelcomeVersion = stringPreferencesKey("last_seen_welcome_version")
+        val dismissedAnnouncementKeys = stringSetPreferencesKey("dismissed_announcement_keys")
     }
 
     private fun validSchemeOrNull(value: String?): String? =
@@ -267,6 +269,7 @@ class SettingsStore(context: Context) : SettingsPort {
                 else -> AppSettings.LANG_SYSTEM
             },
             lastSeenWelcomeVersion = p[Keys.lastSeenWelcomeVersion]?.takeIf { it.isNotBlank() },
+            dismissedAnnouncementKeys = p[Keys.dismissedAnnouncementKeys] ?: emptySet(),
         )
     }
 
@@ -346,6 +349,10 @@ class SettingsStore(context: Context) : SettingsPort {
 
     suspend fun setAccentTheme(theme: String) = appContext.wispDataStore.edit {
         it[Keys.accentTheme] = theme
+    }
+
+    suspend fun toggleCompactNodeList() = appContext.wispDataStore.edit {
+        it[Keys.compactNodeList] = !(it[Keys.compactNodeList] ?: false)
     }
 
     suspend fun setCompactNodeList(compact: Boolean) = appContext.wispDataStore.edit {
@@ -451,5 +458,12 @@ class SettingsStore(context: Context) : SettingsPort {
 
     suspend fun recordPolicyDataChecked(atMs: Long) = appContext.wispDataStore.edit {
         it[Keys.lastPolicyDataAutoCheckAtMs] = atMs
+    }
+
+    suspend fun dismissAnnouncement(key: String) = appContext.wispDataStore.edit { p ->
+        val clean = key.trim()
+        if (clean.isEmpty()) return@edit
+        val next = (p[Keys.dismissedAnnouncementKeys] ?: emptySet()) + clean
+        p[Keys.dismissedAnnouncementKeys] = if (next.size > 64) next.toList().takeLast(64).toSet() else next
     }
 }

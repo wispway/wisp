@@ -56,6 +56,42 @@ class V180AccountSyncAndDataTest {
         BundledPolicyData.clearOverride()
     }
 
+    @Test fun profileRefreshValidatesIdentityAndDistinguishesMissingAndEmptyPhotos() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-profile").toFile()
+        val photo = "https://avatars.githubusercontent.com/u/42"
+        val responses = ArrayDeque(listOf(
+            """{"accountId":"b","username":"wrong"}""",
+            """{"accountId":"a","username":"alice","avatarUrl":"$photo","role":"admin"}""",
+            """{"accountId":"a"}""",
+            """{"accountId":"a","avatarUrl":"","role":"user"}""",
+        ))
+        val server = LoopbackHttpServer { _, path, _, _ ->
+            if (path == "/v1/account/me") 200 to responses.removeFirst() else 404 to "{}"
+        }
+        try {
+            val acc = WispAccountStore(dir).apply { initialize() }
+            assertTrue(acc.setCustomServerUrl(server.baseUrl))
+            val session = WispAccountSession(accountId = "a", vaultEnabled = true)
+            assertTrue(acc.saveSession(session, "test"))
+            val initial = acc.current()
+            val service = WispCloudService(acc, PolicyStore(dir), NetworkSceneStore(dir))
+            assertTrue(service.refreshProfile() is CloudResult.Error)
+            assertEquals(session, acc.current().session)
+            repeat(2) {
+                assertTrue(service.refreshProfile() is CloudResult.Success)
+                assertEquals(session.copy(username = "alice", avatarUrl = photo, role = "admin"), acc.current().session)
+            }
+            assertTrue(service.refreshProfile() is CloudResult.Success)
+            assertEquals(session.copy(username = "alice"), WispAccountStore(dir).apply { initialize() }.current().session)
+            assertTrue(acc.saveSession(session, "next"))
+            assertFalse(acc.updateProfile("stale", null, photo, initial))
+            assertEquals(session, acc.current().session)
+        } finally {
+            server.close()
+            dir.deleteRecursively()
+        }
+    }
+
     @Test
     fun accountStore_persistsDeviceId_andSignOutPreservesLocalPolicies() = runBlocking {
         val dir = Files.createTempDirectory("wisp-v180-acc").toFile()
@@ -170,6 +206,28 @@ class V180AccountSyncAndDataTest {
             repeat(responses.size) { assertTrue(svc.syncNow() is CloudResult.Error) }
             assertTrue(writes.isEmpty())
             assertNull(acc.current().lastSyncPayload)
+        } finally {
+            server.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun publicAnnouncementsRespectServerSwitchAndActiveFlag() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-news").toFile()
+        val calls = CopyOnWriteArrayList<String>()
+        val server = LoopbackHttpServer { _, path, headers, _ ->
+            calls += "$path:${headers["authorization"]}"
+            200 to """{"announcements":[{"id":"ok","title":"News"},{"id":"old","title":"Old","active":false}]}"""
+        }
+        try {
+            val account = WispAccountStore(dir).apply { initialize() }
+            val service = WispCloudService(account, PolicyStore(dir), NetworkSceneStore(dir))
+            assertEquals("https://wisp.papicure.de", service.effectiveBaseUrl())
+            assertTrue(account.setCustomServerUrl(server.baseUrl))
+            assertEquals("ok", service.fetchAnnouncements().single().id)
+            assertTrue(account.setCustomServerUrl(null))
+            assertTrue(service.fetchAnnouncements(server.baseUrl).isEmpty())
+            assertEquals(listOf("/v1/announcements:null"), calls.toList())
         } finally {
             server.close()
             dir.deleteRecursively()

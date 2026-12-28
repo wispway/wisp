@@ -18,6 +18,7 @@ func (s *Server) handleAccountMe(w http.ResponseWriter, r *http.Request) {
 		"accountId":    auth.User.ID,
 		"email":        auth.User.Email,
 		"username":     auth.User.Username,
+		"avatarUrl":    auth.User.AvatarURL,
 		"role":         auth.User.Role,
 		"createdAtMs":  auth.User.CreatedAt.UnixMilli(),
 		"deviceCount":  len(devices),

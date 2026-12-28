@@ -61,7 +61,7 @@ func Authenticate(secret []byte, st store.Store, nowFn func() time.Time) func(ht
 			}
 
 			dev, err := st.GetDevice(r.Context(), user.ID, claims.DeviceID)
-			if err != nil || dev.Revoked {
+			if err != nil || dev.Revoked || dev.Generation != claims.Generation {
 				writeJSONError(w, http.StatusUnauthorized, "当前设备登录态已失效，请重新登录")
 				return
 			}

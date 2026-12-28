@@ -33,8 +33,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -245,6 +247,43 @@ fun HomeScreen(
                         onClick = onOpenSettings,
                         tint = c.ink,
                     )
+                }
+            }
+
+            val account by graph.accountStore.state.collectAsStateWithLifecycle()
+            val endpoint = if (account.deviceId.isBlank()) null else graph.cloudService.effectiveBaseUrl(account)
+            var announcements by remember(endpoint) { mutableStateOf<List<com.wisp.app.service.cloud.CloudAnnouncement>>(emptyList()) }
+            LaunchedEffect(endpoint) {
+                if (endpoint != null) announcements = graph.cloudService.fetchAnnouncements(endpoint)
+            }
+            val activeAnnouncement = remember(endpoint, announcements, settings.dismissedAnnouncementKeys) {
+                announcements.firstOrNull { it.dismissKey(endpoint.orEmpty()) !in settings.dismissedAnnouncementKeys }
+            }
+            if (activeAnnouncement != null) {
+                val tone = when (activeAnnouncement.level.lowercase()) {
+                    "critical", "warn" -> StatusTone.WARN
+                    else -> StatusTone.ACCENT
+                }
+                Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        StatusDot(tone = tone, size = 7.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(activeAnnouncement.title, style = WispType.bodyStrong, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (activeAnnouncement.body.isNotBlank()) {
+                                Spacer(Modifier.height(2.dp))
+                                Text(activeAnnouncement.body, style = WispType.caption, color = c.mid, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        RowAction("知道了", onClick = {
+                            val key = activeAnnouncement.dismissKey(endpoint.orEmpty())
+                            graph.scope.launch { runCatching { graph.settingsStore.dismissAnnouncement(key) } }
+                        })
+                    }
                 }
             }
 

@@ -501,14 +501,21 @@ func TestAdminUserManagementReleasesAndAudit(t *testing.T) {
 		t.Fatalf("latest policy data unexpected: %d %v", code, pb)
 	}
 
-	// Audit logs recorded admin mutations
-	code, logsResp := h.doJSON("GET", "/admin/audit-logs?action=admin.user.update", adminToken, nil)
+	// Audit logs recorded admin mutations with enriched actorUsername, targetLabel, and prefix filtering
+	code, logsResp := h.doJSON("GET", "/admin/audit-logs?action=admin.user.", adminToken, nil)
 	if code != http.StatusOK {
 		t.Fatalf("audit logs got %d", code)
 	}
 	logs := logsResp["logs"].([]any)
 	if len(logs) == 0 {
 		t.Fatalf("expected admin.user.update audit log entry")
+	}
+	entry := logs[0].(map[string]any)
+	if entry["actorUsername"] != "admin" {
+		t.Fatalf("expected actorUsername=admin, got %v", entry["actorUsername"])
+	}
+	if entry["targetLabel"] != reg["username"] {
+		t.Fatalf("expected targetLabel=%v, got %v", reg["username"], entry["targetLabel"])
 	}
 }
 

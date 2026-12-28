@@ -32,6 +32,7 @@ import com.wisp.core.sync.VaultMergeEngine
 import com.wisp.core.sync.VaultPayload
 import com.wisp.core.sync.VaultProfileEntry
 import com.wisp.core.sync.importVaultProfiles
+import com.wisp.core.util.AvatarPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -50,11 +51,39 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Cloud service endpoint configuration.
- * Keep [officialBaseUrl] null until official cloud hosting goes live; setting it or configuring a
- * custom self-hosted URL in Account settings activates the full REST auth + sync pipeline immediately.
+ * Account settings can override the built-in endpoint with a self-hosted server.
  */
 data class WispCloudConfig(
-    val officialBaseUrl: String? = null,
+    val officialBaseUrl: String? = DEFAULT_OFFICIAL_BASE_URL,
+) {
+    companion object {
+        const val DEFAULT_OFFICIAL_BASE_URL = "https://wisp.papicure.de"
+    }
+}
+
+@Serializable
+data class CloudAnnouncement(
+    val id: String = "",
+    val title: String = "",
+    val body: String = "",
+    val level: String = "info",
+    val active: Boolean = true,
+    val updatedAt: String = "",
+) {
+    fun dismissKey(endpoint: String): String = com.wisp.core.util.Hashing.sha256Hex("$endpoint\u0000$id\u0000$updatedAt".toByteArray())
+}
+
+@Serializable
+data class CloudPolicyBundleMeta(
+    val version: String = "",
+    val sha256: String = "",
+    val downloadUrl: String = "",
+    val notes: String = "",
+)
+
+@Serializable
+private data class AnnouncementsResponseBody(
+    val announcements: List<CloudAnnouncement> = emptyList(),
 )
 
 sealed interface CloudResult<out T> {
@@ -144,11 +173,21 @@ private data class AuthResponseBody(
     val accountId: String = "",
     val username: String = "",
     val email: String? = null,
+    val avatarUrl: String? = null,
     val role: String = "user",
     val token: String = "",
     val refreshToken: String? = null,
     val createdAtMs: Long = 0L,
     val devices: List<WispDeviceSession> = emptyList(),
+)
+
+@Serializable
+private data class AccountMeResponseBody(
+    val accountId: String = "",
+    val username: String = "",
+    val email: String? = null,
+    val avatarUrl: String? = null,
+    val role: String? = null,
 )
 
 @Serializable
@@ -220,6 +259,7 @@ class WispCloudService(
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val deviceNameProvider: () -> String = { defaultDeviceName() },
 ) {
+    private val profileMutex = Mutex()
     private val syncMutex = Mutex()
     private val refreshMutex = Mutex()
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
@@ -233,7 +273,7 @@ class WispCloudService(
 
     fun effectiveBaseUrl(): String? = effectiveBaseUrl(accountStore.current())
 
-    private fun effectiveBaseUrl(state: WispAccountState): String? =
+    internal fun effectiveBaseUrl(state: WispAccountState): String? =
         WispAccountStore.normalizeBaseUrl(state.customServerUrl)
             ?: WispAccountStore.normalizeBaseUrl(config.officialBaseUrl)
 
@@ -246,6 +286,28 @@ class WispCloudService(
             is HttpOutcome.Success -> runCatching {
                 WispJson.json.decodeFromString(CloudAuthConfig.serializer(), res.body)
             }.getOrNull()
+            is HttpOutcome.Failure -> null
+        }
+    }
+
+    suspend fun fetchAnnouncements(endpoint: String? = effectiveBaseUrl()): List<CloudAnnouncement> = withContext(Dispatchers.IO) {
+        val baseUrl = endpoint?.takeIf { it == effectiveBaseUrl() } ?: return@withContext emptyList()
+        when (val res = executeRequest("GET", "$baseUrl/v1/announcements", bodyJson = null, token = null)) {
+            is HttpOutcome.Success -> runCatching {
+                WispJson.json.decodeFromString(AnnouncementsResponseBody.serializer(), res.body)
+                    .announcements
+                    .filter { it.active && it.id.isNotBlank() && it.title.isNotBlank() }
+            }.getOrDefault(emptyList())
+            is HttpOutcome.Failure -> emptyList()
+        }
+    }
+
+    suspend fun fetchPolicyBundleMeta(): CloudPolicyBundleMeta? = withContext(Dispatchers.IO) {
+        val baseUrl = effectiveBaseUrl(accountStore.current()) ?: return@withContext null
+        when (val res = executeRequest("GET", "$baseUrl/v1/policy-data/latest", bodyJson = null, token = null)) {
+            is HttpOutcome.Success -> runCatching {
+                WispJson.json.decodeFromString(CloudPolicyBundleMeta.serializer(), res.body)
+            }.getOrNull()?.takeIf { it.version.isNotBlank() && it.downloadUrl.startsWith("https://") }
             is HttpOutcome.Failure -> null
         }
     }
@@ -321,6 +383,7 @@ class WispCloudService(
                     accountId = parsed.accountId,
                     username = parsed.username.ifBlank { parsed.email?.substringBefore("@").orEmpty().ifBlank { "Wisp" } },
                     email = parsed.email,
+                    avatarUrl = AvatarPolicy.trustedUrl(parsed.avatarUrl),
                     role = parsed.role.ifBlank { "user" },
                     createdAtMs = parsed.createdAtMs.takeIf { it > 0L } ?: clock(),
                     syncEnabled = true,
@@ -408,6 +471,7 @@ class WispCloudService(
                     accountId = parsed.accountId,
                     username = parsed.username.ifBlank { fallbackName },
                     email = parsed.email ?: cleanEmail,
+                    avatarUrl = AvatarPolicy.trustedUrl(parsed.avatarUrl),
                     role = parsed.role.ifBlank { "user" },
                     createdAtMs = parsed.createdAtMs.takeIf { it > 0L } ?: clock(),
                     syncEnabled = true,
@@ -420,6 +484,33 @@ class WispCloudService(
                 CloudResult.Success(session)
             }
             is HttpOutcome.Failure -> CloudResult.Error(res.message)
+        }
+    }
+
+    suspend fun refreshProfile(): CloudResult<Unit> = withContext(Dispatchers.IO) {
+        val state = accountStore.current()
+        val baseUrl = effectiveBaseUrl(state) ?: return@withContext CloudResult.Unavailable("云端服务未配置")
+        if (!state.isSignedIn) return@withContext CloudResult.Error("未登录")
+        profileMutex.withLock {
+            when (val res = executeAuthedRequest(state, "GET", "$baseUrl/v1/account/me", bodyJson = null)) {
+                is HttpOutcome.Success -> {
+                    val parsed = runCatching { WispJson.json.decodeFromString(AccountMeResponseBody.serializer(), res.body) }.getOrNull()
+                        ?: return@withContext CloudResult.Error("无法解析账号信息")
+                    if (parsed.accountId.isBlank() || parsed.accountId != state.session?.accountId) {
+                        return@withContext CloudResult.Error("账号信息不匹配")
+                    }
+                    val saved = accountStore.updateProfile(
+                        username = parsed.username.takeIf { it.isNotBlank() },
+                        email = parsed.email?.takeIf { it.isNotBlank() },
+                        avatarUrl = parsed.avatarUrl?.let { AvatarPolicy.trustedUrl(it).orEmpty() },
+                        role = parsed.role?.takeIf { it == "user" || it == "admin" },
+                        expected = state,
+                    )
+                    if (!saved) return@withContext CloudResult.Error("无法保存账号信息")
+                    CloudResult.Success(Unit)
+                }
+                is HttpOutcome.Failure -> CloudResult.Error(res.message)
+            }
         }
     }
 
@@ -741,7 +832,7 @@ class WispCloudService(
         fail("云端配置存在并发冲突，请稍后重试")
     }
 
-    private fun hasUnknownSceneTrigger(payload: SyncPayload): Boolean =
+    internal fun hasUnknownSceneTrigger(payload: SyncPayload): Boolean =
         payload.scenes.any { rec -> !rec.deleted && SceneTrigger.entries.none { it.name == rec.value?.trigger } }
 
     /**

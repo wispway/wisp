@@ -45,16 +45,20 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.NewReleases
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PersonOutline
+import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -94,10 +98,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.LocalNetworkOptions
+import com.wisp.core.compile.PerAppMode
 import com.wisp.core.compile.ProbeSpec
 import com.wisp.core.compile.ProxyMode
 import com.wisp.core.parse.NodeRenameRule
 import com.wisp.core.util.NetUtil
+import com.wisp.desktop.data.windowsProcessName
+import com.wisp.desktop.runtime.DesktopPolicyUpdateResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.wisp.desktop.cloud.DesktopAuthConfig
 import com.wisp.desktop.cloud.DesktopAuthProvider
 import com.wisp.desktop.cloud.DesktopCloudResult
@@ -120,6 +129,7 @@ import com.wisp.desktop.runtime.HotkeySpec
 import com.wisp.desktop.runtime.WindowsStartupManager
 import com.wisp.desktop.ui.components.CraftedAuthButton
 import com.wisp.desktop.ui.components.CraftedAuthField
+import com.wisp.desktop.ui.components.DesktopAccountAvatar
 import com.wisp.desktop.ui.components.DesktopButton
 import com.wisp.desktop.ui.components.DesktopTextField
 import com.wisp.desktop.ui.components.GitHubBrandVector
@@ -657,7 +667,10 @@ fun AccountCloudDialog(
 
     val exiting = visibilityScope != null && visibilityScope.transition.targetState != EnterExitState.Visible
     if (session != null && !exiting) {
-        LaunchedEffect(session.accountId) { graph.cloudService.refreshDevices() }
+        LaunchedEffect(session.accountId) {
+            launch { graph.cloudService.refreshProfile() }
+            launch { graph.cloudService.refreshDevices() }
+        }
     }
     val config = if (session == null && !exiting) {
         registrationConfig(registrationAttempt, isRegister) { graph.cloudService.fetchAuthConfig() }
@@ -819,19 +832,11 @@ fun AccountCloudDialog(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.weight(1f),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(Brush.linearGradient(listOf(Color(0xFF56B2FF), Color(0xFF0A7AFF), Color(0xFF004EC4)))),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = session.username.firstOrNull()?.uppercaseChar()?.toString() ?: "W",
-                            style = WispDesktopType.heading.copy(fontWeight = FontWeight.Bold),
-                            color = Color.White,
-                        )
-                    }
+                    DesktopAccountAvatar(
+                        username = session.username,
+                        avatarUrl = session.avatarUrl,
+                        size = 42.dp,
+                    )
                     Column {
                         Text(session.username, style = WispDesktopType.heading, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (!session.email.isNullOrBlank()) {
@@ -873,20 +878,33 @@ fun AccountCloudDialog(
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                SettingSwitchRow("加密配置库（端到端同步订阅）", session.vaultEnabled) { on ->
-                    scope.launch {
-                        if (!graph.accountStore.updateVaultEnabled(on, accountState)) {
-                            toast.error("保存配置库开关失败")
-                        } else if (!on) {
-                            vaultPassphrase = ""
-                        }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("加密配置库", style = WispDesktopType.bodyStrong, color = c.ink)
+                        Text("端到端加密同步订阅", style = WispDesktopType.small, color = c.quiet)
                     }
+                    WispDesktopSwitch(
+                        checked = session.vaultEnabled,
+                        onCheckedChange = { on ->
+                            scope.launch {
+                                if (!graph.accountStore.updateVaultEnabled(on, accountState)) {
+                                    toast.error("保存配置库开关失败")
+                                } else if (!on) {
+                                    vaultPassphrase = ""
+                                }
+                            }
+                        },
+                    )
                 }
                 if (session.vaultEnabled) {
                     DesktopTextField(
                         value = vaultPassphrase,
                         onValueChange = { vaultPassphrase = it },
-                        placeholder = "输入主口令（至少 6 位，仅本机使用）",
+                        placeholder = "输入主口令，至少 6 位，仅本机使用",
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -944,18 +962,87 @@ fun AccountCloudDialog(
                     .clip(RoundedCornerShape(12.dp))
                     .background(c.surfaceSubtle)
                     .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("已登录设备（${session.devices.size}）", style = WispDesktopType.bodyStrong, color = c.ink)
-                session.devices.forEach { dev ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Column {
-                            Text(dev.name.ifBlank { dev.platform }, style = WispDesktopType.bodyMedium, color = c.ink)
-                            Text(
-                                if (dev.current) "${dev.platform} · 当前设备" else dev.platform,
-                                style = WispDesktopType.small,
-                                color = if (dev.current) c.accent else c.quiet,
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("已登录设备", style = WispDesktopType.bodyStrong, color = c.ink)
+                    Text(
+                        text = "${session.devices.size}",
+                        style = WispDesktopType.small.copy(fontWeight = FontWeight.SemiBold),
+                        color = c.mid,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(c.surface)
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+                session.devices.forEachIndexed { idx, dev ->
+                    if (idx > 0) {
+                        Box(Modifier.fillMaxWidth().height(0.75.dp).background(c.surfaceBorder))
+                    }
+                    val platKey = dev.platform.trim().lowercase()
+                    val platLabel = when (platKey) {
+                        "windows" -> "Windows"
+                        "android" -> "Android"
+                        "macos" -> "macOS"
+                        "ios" -> "iOS"
+                        "web" -> "Web"
+                        else -> dev.platform.ifBlank { "设备" }
+                    }
+                    val platIcon = when (platKey) {
+                        "windows", "macos", "linux" -> Icons.Outlined.Computer
+                        "android", "ios" -> Icons.Outlined.Smartphone
+                        "web" -> Icons.Outlined.Language
+                        else -> Icons.Outlined.Devices
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (dev.current) c.accentSoft else c.surface),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = platIcon,
+                                contentDescription = platLabel,
+                                tint = if (dev.current) c.accent else c.mid,
+                                modifier = Modifier.size(16.dp),
                             )
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = dev.name.ifBlank { platLabel },
+                                style = WispDesktopType.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = c.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(platLabel, style = WispDesktopType.small, color = c.quiet)
+                                if (dev.current) {
+                                    Text(
+                                        text = "当前设备",
+                                        style = WispDesktopType.small.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold),
+                                        color = c.accent,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(c.accentSoft)
+                                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                                    )
+                                }
+                            }
                         }
                         if (!dev.current) {
                             TextActionLink("下线", color = c.red) {
@@ -1024,6 +1111,7 @@ fun SettingsDialog(
     availableUpdate: DesktopUpdateInfo?,
     checkingUpdate: Boolean,
     onCheckUpdate: () -> Unit,
+    onQuitForUpdate: () -> Unit = {},
     visibilityScope: AnimatedVisibilityScope? = null,
     onDismiss: () -> Unit,
 ) {
@@ -1053,6 +1141,11 @@ fun SettingsDialog(
     var detectedNet by remember { mutableStateOf(DesktopNetworkInfo()) }
     var newWifiSsid by remember { mutableStateOf("") }
     var newWifiMode by remember { mutableStateOf(ProxyMode.DIRECT) }
+    // Selecting an empty allowlist opens the editor; it is not a runnable setting.
+    var draftAllow by remember(settings.processProxyMode, settings.allowProcesses) { mutableStateOf(false) }
+    val processMode = if (draftAllow) PerAppMode.ALLOW else settings.processProxyMode
+    var newProcessName by remember(processMode) { mutableStateOf("") }
+    val policyDataState by graph.policyDataUpdater.state.collectAsState()
     LaunchedEffect(section) {
         if (section == SettingsSection.NETWORK) {
             detectedNet = DesktopNetworkSceneMonitor.detectCurrentNetwork()
@@ -1735,6 +1828,124 @@ fun SettingsDialog(
                                     }
                                 }
 
+                                SettingsGroupPanel(title = "进程接管模式") {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text("代理范围", style = WispDesktopType.bodyMedium, color = c.ink)
+                                        SlidingSegmentedControl(
+                                            items = listOf(
+                                                PerAppMode.ALL to "全部进程",
+                                                PerAppMode.ALLOW to "仅代理指定",
+                                                PerAppMode.DISALLOW to "绕过指定",
+                                            ),
+                                            selected = processMode,
+                                            onSelect = { nextMode ->
+                                                if (nextMode == PerAppMode.ALLOW && settings.processScope(nextMode).isEmpty()) {
+                                                    toast.info("请先添加至少一个要代理的进程名")
+                                                    draftAllow = true
+                                                } else {
+                                                    draftAllow = false
+                                                    if (settings.processProxyMode != nextMode) applySettings { it.copy(processProxyMode = nextMode) }
+                                                }
+                                            },
+                                        )
+                                    }
+                                    if (processMode != PerAppMode.ALL) {
+                                        val isAllow = processMode == PerAppMode.ALLOW
+                                        val currentList = if (isAllow) settings.allowProcesses else settings.disallowProcesses
+                                        SettingsInsetDivider()
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            DesktopTextField(
+                                                value = newProcessName,
+                                                onValueChange = { newProcessName = it },
+                                                placeholder = if (isAllow) "添加仅代理进程（如 chrome.exe）" else "添加绕过进程（如 steam.exe）",
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            DesktopButton("添加", accentSoft = true, enabled = newProcessName.trim().isNotEmpty()) {
+                                                val clean = windowsProcessName(newProcessName)
+                                                if (clean == null) {
+                                                    toast.warning("进程名格式无效")
+                                                    return@DesktopButton
+                                                }
+                                                if (clean in currentList) {
+                                                    toast.info("该进程已在列表中")
+                                                    return@DesktopButton
+                                                }
+                                                newProcessName = ""
+                                                applySettings { cur ->
+                                                    if (isAllow) cur.copy(processProxyMode = PerAppMode.ALLOW, allowProcesses = (cur.allowProcesses + clean).distinct())
+                                                    else cur.copy(disallowProcesses = (cur.disallowProcesses + clean).distinct())
+                                                }
+                                            }
+                                        }
+                                        if (currentList.isEmpty()) {
+                                            Text(
+                                                if (isAllow) "尚未添加进程，添加后即对所选进程生效" else "尚未添加绕过进程",
+                                                style = WispDesktopType.small,
+                                                color = c.quiet,
+                                            )
+                                        } else {
+                                            currentList.forEach { proc ->
+                                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                                    Text(proc, style = WispDesktopType.monoStrong, color = c.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    TextActionLink("移除", color = c.red) {
+                                                        applySettings { cur ->
+                                                            if (isAllow) {
+                                                                val next = cur.allowProcesses - proc
+                                                                cur.copy(
+                                                                    allowProcesses = next,
+                                                                    processProxyMode = if (next.isEmpty()) PerAppMode.ALL else cur.processProxyMode,
+                                                                )
+                                                            } else {
+                                                                cur.copy(disallowProcesses = cur.disallowProcesses - proc)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsGroupPanel(title = "策略规则库") {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text("版本 ${policyDataState.version}", style = WispDesktopType.bodyStrong, color = c.ink)
+                                            Text(
+                                                "直连域名 ${policyDataState.domesticDomainsCount} · 广告规则 ${policyDataState.adDomainsCount}",
+                                                style = WispDesktopType.small,
+                                                color = c.mid,
+                                            )
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            if (policyDataState.isOverridden) {
+                                                TextActionLink("恢复随包", color = c.mid) {
+                                                    scope.launch {
+                                                        if (graph.policyDataUpdater.resetToBundled()) toast.info("已恢复随包规则库")
+                                                        else toast.warning("恢复或应用规则库失败")
+                                                    }
+                                                }
+                                            }
+                                            DesktopButton(
+                                                text = if (policyDataState.checking) "更新中…" else "检查规则库",
+                                                accentSoft = true,
+                                                enabled = !policyDataState.checking,
+                                            ) {
+                                                scope.launch {
+                                                    when (val r = graph.policyDataUpdater.checkAndUpdate()) {
+                                                        is DesktopPolicyUpdateResult.Updated -> toast.success("规则库已更新至 ${r.version}")
+                                                        is DesktopPolicyUpdateResult.UpToDate -> toast.info("规则库已是最新版本")
+                                                        is DesktopPolicyUpdateResult.Error -> toast.warning(r.message)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
                                 SettingsGroupPanel(title = "端口与 DNS") {
                                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                         DesktopTextField(portText, { if (!saving) portText = it.filter(Char::isDigit).take(5) }, "端口（7890）", modifier = Modifier.width(116.dp))
@@ -1866,8 +2077,16 @@ fun SettingsDialog(
                                                                     updateDownloadProgress = p
                                                                 }.onSuccess { installer ->
                                                                     updateDownloadProgress = null
-                                                                    DesktopUpdateChecker.launchInstaller(installer)
-                                                                        .onSuccess { toast.success("校验通过，正在启动安装程序") }
+                                                                    val isExe = installer.name.endsWith(".exe", ignoreCase = true)
+                                                                    DesktopUpdateChecker.launchInstaller(installer, silent = isExe)
+                                                                        .onSuccess {
+                                                                            if (isExe) {
+                                                                                toast.success("正在静默安装更新并自动重启…")
+                                                                                onQuitForUpdate()
+                                                                            } else {
+                                                                                toast.success("校验通过，正在启动安装程序")
+                                                                            }
+                                                                        }
                                                                         .onFailure { toast.warning(it.message ?: "无法启动安装程序") }
                                                                 }.onFailure { err ->
                                                                     updateDownloadProgress = null
@@ -1915,6 +2134,33 @@ fun SettingsDialog(
                                                     Desktop.getDesktop().open(graph.paths.rootDir)
                                                 } else error("unsupported")
                                             }.onFailure { toast.warning("未能打开数据目录") }
+                                        },
+                                    )
+                                    SettingsInsetDivider()
+                                    AboutLinkRow(
+                                        icon = Icons.Outlined.BugReport,
+                                        title = "导出脱敏诊断包（.zip）",
+                                        onClick = {
+                                            scope.launch {
+                                                val chosen = withContext(Dispatchers.IO) {
+                                                    val dialog = FileDialog(null as Frame?, "导出脱敏诊断包", FileDialog.SAVE)
+                                                    dialog.file = "wisp-diagnostics.zip"
+                                                    try {
+                                                        dialog.isVisible = true
+                                                        dialog.files.firstOrNull()
+                                                    } finally {
+                                                        dialog.dispose()
+                                                    }
+                                                } ?: return@launch
+                                                val target = backupDestination(chosen, ".zip") { file ->
+                                                    javax.swing.JOptionPane.showConfirmDialog(
+                                                        null, "覆盖 ${file.name}？", "导出脱敏诊断包", javax.swing.JOptionPane.YES_NO_OPTION,
+                                                    ) == javax.swing.JOptionPane.YES_OPTION
+                                                } ?: return@launch
+                                                graph.exportSanitizedDiagnostics(target)
+                                                    .onSuccess { toast.success("已导出脱敏诊断包") }
+                                                    .onFailure { toast.error(it.message ?: "导出诊断包失败") }
+                                            }
                                         },
                                     )
                                 }
@@ -1976,9 +2222,9 @@ private fun SettingsInsetDivider() {
 }
 
 // The native dialog only confirms overwrites for the exact path the user selected.
-internal fun backupDestination(chosen: File, confirm: (File) -> Boolean): File? {
-    if (chosen.name.endsWith(".wisp", ignoreCase = true)) return chosen
-    val target = File(chosen.parentFile, "${chosen.name}.wisp")
+internal fun backupDestination(chosen: File, extension: String = ".wisp", confirm: (File) -> Boolean): File? {
+    if (chosen.name.endsWith(extension, ignoreCase = true)) return chosen
+    val target = File(chosen.parentFile, "${chosen.name}$extension")
     return target.takeIf { !it.exists() || confirm(it) }
 }
 

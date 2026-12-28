@@ -92,7 +92,13 @@ data class ConnectivityUiState(
     val lastFinishedAtMs: Long? = null,
     val lastRunCancelled: Boolean = false,
     val probeError: String? = null,
+    val runKeys: Set<ProbeNodeKey> = emptySet(),
 ) {
+    val measuredInRun: Int get() = runKeys.count { key ->
+        val outcome = results[key]
+        outcome is SpeedState.Success || outcome is SpeedState.Failed
+    }
+
     val summary: ConnectivitySummary
         get() {
             val keys = catalog.entryKeys

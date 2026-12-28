@@ -28,6 +28,7 @@ data class WispAccountSession(
     val accountId: String = "",
     val username: String = "",
     val email: String? = null,
+    val avatarUrl: String? = null,
     val role: String = "user",
     val createdAtMs: Long = 0L,
     val syncEnabled: Boolean = true,
@@ -219,6 +220,29 @@ class WispAccountStore(filesDir: File) {
                 vaultEnabled = vaultEnabled ?: sess.vaultEnabled,
             )
             persistStateLocked(cur.copy(session = nextSess))
+        }
+    }
+
+    suspend fun updateProfile(
+        username: String?,
+        email: String?,
+        avatarUrl: String?,
+        expected: WispAccountState = current(),
+        role: String? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val cur = _state.value
+            val sess = cur.session ?: return@withLock false
+            if (cur.sessionEpoch != expected.sessionEpoch) return@withLock false
+            val updated = sess.copy(
+                username = username ?: sess.username,
+                email = email ?: sess.email,
+                // Omission from older servers preserves the photo; an explicit empty value clears it.
+                avatarUrl = (avatarUrl ?: sess.avatarUrl)?.takeIf { it.isNotBlank() },
+                role = role ?: sess.role,
+            )
+            if (updated == sess) return@withLock true
+            persistStateLocked(cur.copy(session = updated))
         }
     }
 

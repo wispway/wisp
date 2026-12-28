@@ -217,6 +217,29 @@ class ConnectivityTesterTest {
         assertTrue(session.releaseCount.get() >= 1)
     }
 
+    @Test fun activeProgressCountsCrossProfileTargetsButNotCachedNodes() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val cat = catalogOf(
+            summary("A", "A") to cfg("A", node("cached", 1401), node("shared", 1402)),
+            summary("B", "B") to cfg("B", node("shared", 1403)),
+        )
+        val slow = cat.entries.single { it.key.profileId == "B" }.outboundTag
+        val tester = ConnectivityTester(
+            scope = backgroundScope, catalogProvider = { cat },
+            probe = FakeProbe { tag -> if (tag == slow) gate.await(); 42 },
+            session = FakeSession(), addressChecker = { null }, ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        assertTrue(tester.testNode("A", "cached"))
+        testScheduler.runCurrent()
+        assertTrue(tester.testTargets(setOf("A" to "shared", "B" to "shared")))
+        testScheduler.runCurrent()
+        assertEquals(2, tester.ui.value.runKeys.size)
+        assertEquals(1, tester.ui.value.measuredInRun)
+        tester.cancel()
+        assertTrue(tester.ui.value.runKeys.isEmpty())
+        gate.complete(Unit)
+    }
+
     @Test
     fun retryFailedOnlyRetriesFailedEntriesAndKeepsSuccessValues() = runTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)

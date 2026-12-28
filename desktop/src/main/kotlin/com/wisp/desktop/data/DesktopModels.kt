@@ -1,6 +1,7 @@
 package com.wisp.desktop.data
 
 import com.wisp.core.compile.EffectiveSettings
+import com.wisp.core.compile.PerAppMode
 import com.wisp.core.compile.ProxyMode
 import com.wisp.core.model.WispConfig
 import com.wisp.core.parse.NodeRenameRule
@@ -49,7 +50,16 @@ data class DesktopSettings(
     val networkScenesEnabled: Boolean = false,
     val wifiModeRules: Map<String, ProxyMode> = emptyMap(),
     val ethernetMode: ProxyMode? = null,
+    val processProxyMode: PerAppMode = PerAppMode.ALL,
+    val allowProcesses: List<String> = emptyList(),
+    val disallowProcesses: List<String> = emptyList(),
+    val dismissedAnnouncementKeys: Set<String> = emptySet(),
 ) {
+    internal fun processScope(mode: PerAppMode): List<String> {
+        val names = if (mode == PerAppMode.ALLOW) allowProcesses else disallowProcesses
+        return names.mapNotNull(::windowsProcessName).distinct()
+    }
+
     companion object {
         const val ACCENT_BLUE = "blue"
         const val ACCENT_CYAN = "cyan"
@@ -172,6 +182,7 @@ data class DesktopAccountSession(
     val accountId: String = "",
     val username: String = "",
     val email: String? = null,
+    val avatarUrl: String? = null,
     val role: String = "user",
     val createdAtMs: Long = 0L,
     val syncEnabled: Boolean = true,

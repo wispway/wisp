@@ -13,6 +13,7 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
 
@@ -137,6 +138,10 @@
 
         <receiver
             android:name=".service.NotificationActionReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".service.update.AppInstallReceiver"
             android:exported="false" />
 
         <service

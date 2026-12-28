@@ -46,6 +46,7 @@ type authResponse struct {
 	AccountID    string         `json:"accountId"`
 	Username     string         `json:"username"`
 	Email        string         `json:"email"`
+	AvatarURL    string         `json:"avatarUrl,omitempty"`
 	Role         string         `json:"role"`
 	Token        string         `json:"token"`
 	RefreshToken string         `json:"refreshToken"`
@@ -189,7 +190,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	accessToken, exp, err := crypto.SignAccessToken(s.cfg.JWTSecret, created.ID, devID, created.Role, now, s.cfg.AccessTTL)
+	accessToken, exp, err := crypto.SignAccessToken(s.cfg.JWTSecret, created.ID, devID, created.Role, 0, now, s.cfg.AccessTTL)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "无法签发访问凭证")
 		return
@@ -209,6 +210,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		AccountID:    created.ID,
 		Username:     created.Username,
 		Email:        created.Email,
+		AvatarURL:    created.AvatarURL,
 		Role:         created.Role,
 		Token:        accessToken,
 		RefreshToken: rawRefresh,
@@ -298,13 +300,18 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		ExpiresAt: now.Add(s.cfg.RefreshTTL),
 		CreatedAt: now,
 	}
-	if err := s.store.UpsertDeviceAndIssueRefresh(r.Context(), device, rt); err != nil {
+	generation, err := s.store.UpsertDeviceAndIssueRefresh(r.Context(), device, rt, user.PasswordHash)
+	if errors.Is(err, store.ErrTokenInvalid) {
+		writeError(w, http.StatusUnauthorized, "账号状态已变更，请重新登录")
+		return
+	}
+	if err != nil {
 		s.logger.Error("login upsert device failed", "err", err)
 		writeError(w, http.StatusInternalServerError, "登录失败，请稍后重试")
 		return
 	}
 
-	accessToken, exp, err := crypto.SignAccessToken(s.cfg.JWTSecret, user.ID, devID, user.Role, now, s.cfg.AccessTTL)
+	accessToken, exp, err := crypto.SignAccessToken(s.cfg.JWTSecret, user.ID, devID, user.Role, generation, now, s.cfg.AccessTTL)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "无法签发访问凭证")
 		return
@@ -322,6 +329,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		AccountID:    user.ID,
 		Username:     user.Username,
 		Email:        user.Email,
+		AvatarURL:    user.AvatarURL,
 		Role:         user.Role,
 		Token:        accessToken,
 		RefreshToken: rawRefresh,
@@ -374,7 +382,7 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	accessToken, exp, err := crypto.SignAccessToken(s.cfg.JWTSecret, user.ID, dev.DeviceID, user.Role, now, s.cfg.AccessTTL)
+	accessToken, exp, err := crypto.SignAccessToken(s.cfg.JWTSecret, user.ID, dev.DeviceID, user.Role, dev.Generation, now, s.cfg.AccessTTL)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "无法签发访问凭证")
 		return
@@ -384,6 +392,7 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		AccountID:    user.ID,
 		Username:     user.Username,
 		Email:        user.Email,
+		AvatarURL:    user.AvatarURL,
 		Role:         user.Role,
 		Token:        accessToken,
 		RefreshToken: rawNext,

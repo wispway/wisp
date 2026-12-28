@@ -138,8 +138,9 @@ data class DesktopStrings(
     val hasAccountPrompt: String,
     val hasAccountAction: String,
     val orContinueWith: String,
-    val whatsNewItems: List<String>,
+    val whatsNewHighlights: List<Pair<String, String>>,
 ) {
+    val whatsNewItems: List<String> get() = whatsNewHighlights.map { it.first }
     fun accentLabel(key: String): String = if (isEnglish) {
         when (key) {
             DesktopSettings.ACCENT_CYAN -> "Cyan"
@@ -288,11 +289,11 @@ val ZhDesktopStrings = DesktopStrings(
     hasAccountPrompt = "已有账号？",
     hasAccountAction = "返回登录",
     orContinueWith = "或使用以下方式继续",
-    whatsNewItems = listOf(
-        "规则命中测试与订阅覆写",
-        "全局热键与桌面网络场景",
-        "第三方 OAuth 快捷登录",
-        "全新流体启动与多语言安装",
+    whatsNewHighlights = listOf(
+        "云端同步与服务公告" to "账号跨端同步配置，重要通知直达主界面",
+        "规则库与静默升级" to "路由规则在线热更新，版本更新自动完成",
+        "进程白名单与诊断" to "精细控制应用流量范围，一键导出脱敏诊断包",
+        "离线备份双端互通" to "Windows 与 Android 加密备份无缝还原",
     ),
 )
 
@@ -420,11 +421,11 @@ val EnDesktopStrings = DesktopStrings(
     hasAccountPrompt = "Already have an account?",
     hasAccountAction = "Sign in",
     orContinueWith = "Or continue with",
-    whatsNewItems = listOf(
-        "Rule match inspector & overrides",
-        "Global hotkeys & network scenes",
-        "GitHub & Google OAuth sign-in",
-        "Fluid launch & multi-lang setup",
+    whatsNewHighlights = listOf(
+        "Cloud Sync & Notices" to "Sync rules across devices with live service alerts",
+        "Policy & Silent Updates" to "Hot-update routing data with smooth background upgrades",
+        "Process Scope & Diagnostics" to "Control per-app routing and export sanitized bundles",
+        "Cross-Platform Backups" to "Restore encrypted .wisp backups on Windows and Android",
     ),
 )
 

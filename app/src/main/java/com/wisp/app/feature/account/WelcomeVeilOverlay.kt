@@ -653,7 +653,7 @@ internal fun WelcomeVeilOverlay(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     providers.forEach { provider ->
-                                        Box(
+                                        Row(
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .height(46.dp)
@@ -673,9 +673,13 @@ internal fun WelcomeVeilOverlay(
                                                             Toast.makeText(context, "未找到可用的浏览器应用", Toast.LENGTH_SHORT).show()
                                                         }
                                                     }
-                                                },
-                                            contentAlignment = Alignment.Center,
+                                                }
+                                                .padding(horizontal = 12.dp),
+                                            horizontalArrangement = Arrangement.Center,
+                                            verticalAlignment = Alignment.CenterVertically,
                                         ) {
+                                            AndroidOAuthProviderIcon(providerId = provider.id, size = 18.dp)
+                                            Spacer(Modifier.width(8.dp))
                                             Text(provider.label, style = WispType.bodyStrong, color = c.ink)
                                         }
                                     }
@@ -752,25 +756,15 @@ internal fun WelcomeVeilOverlay(
                             color = c.ink,
                         )
 
-                        val listShape = RoundedCornerShape(18.dp)
                         Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .shadow(
-                                    elevation = if (c.dark) 0.dp else 4.dp,
-                                    shape = listShape,
-                                    ambientColor = Color.Black.copy(alpha = 0.06f),
-                                    spotColor = Color.Black.copy(alpha = 0.06f),
-                                )
-                                .clip(listShape)
-                                .background(if (c.dark) Color(0xFF151821) else Color.White)
-                                .border(0.8.dp, c.cardBorder, listShape),
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(20.dp),
                         ) {
-                            s.whatsNewItems.forEachIndexed { idx, label ->
-                                if (idx > 0) InsetDivider()
+                            s.whatsNewHighlights.forEachIndexed { idx, (title, subtitle) ->
                                 UpdateFeatureRow(
                                     icon = icons[idx % icons.size],
-                                    title = label,
+                                    title = title,
+                                    subtitle = subtitle,
                                 )
                             }
                         }
@@ -874,22 +868,48 @@ private fun WelcomeBrandGlyph(size: androidx.compose.ui.unit.Dp) {
 }
 
 @Composable
+internal fun AndroidOAuthProviderIcon(
+    providerId: String,
+    size: androidx.compose.ui.unit.Dp = 18.dp,
+) {
+    val c = LocalWispColors.current
+    when (providerId.trim().lowercase()) {
+        "google" -> Image(
+            imageVector = WispIcons.Google,
+            contentDescription = "Google",
+            modifier = Modifier.size(size),
+        )
+        "github" -> Icon(
+            imageVector = WispIcons.GitHub,
+            contentDescription = "GitHub",
+            tint = c.ink,
+            modifier = Modifier.size(size),
+        )
+        else -> Icon(
+            imageVector = WispIcons.Globe,
+            contentDescription = providerId,
+            tint = c.mid,
+            modifier = Modifier.size(size),
+        )
+    }
+}
+
+@Composable
 private fun UpdateFeatureRow(
     icon: ImageVector,
     title: String,
+    subtitle: String,
 ) {
     val c = LocalWispColors.current
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 18.dp, vertical = 16.dp),
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(15.dp),
     ) {
         Box(
             modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .size(40.dp)
+                .clip(RoundedCornerShape(12.dp))
                 .background(if (c.dark) c.accent.copy(alpha = 0.16f) else c.focus),
             contentAlignment = Alignment.Center,
         ) {
@@ -897,14 +917,24 @@ private fun UpdateFeatureRow(
                 imageVector = icon,
                 contentDescription = null,
                 tint = c.accent,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(20.dp),
             )
         }
-        Text(
-            text = title,
-            style = WispType.bodyStrong.copy(fontSize = 15.sp),
-            color = c.ink,
-        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = WispType.bodyStrong.copy(fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold),
+                color = c.ink,
+            )
+            Text(
+                text = subtitle,
+                style = WispType.caption.copy(fontSize = 13.sp),
+                color = c.mid,
+            )
+        }
     }
 }
 

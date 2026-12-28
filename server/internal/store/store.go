@@ -46,6 +46,7 @@ type UserPatch struct {
 	Disabled     *bool
 	Role         *string
 	PasswordHash *string
+	AvatarURL    *string
 }
 
 type AuditFilter struct {
@@ -69,7 +70,7 @@ type Store interface {
 	ChangePassword(ctx context.Context, userID, newPasswordHash, keepDeviceID string, now time.Time) error
 
 	// Devices & Refresh Tokens
-	UpsertDeviceAndIssueRefresh(ctx context.Context, device model.Device, token model.RefreshToken) error
+	UpsertDeviceAndIssueRefresh(ctx context.Context, device model.Device, token model.RefreshToken, expectedPasswordHash string) (int64, error)
 	GetDevice(ctx context.Context, userID, deviceID string) (model.Device, error)
 	TouchDevice(ctx context.Context, userID, deviceID, ip string, now time.Time) error
 	ListDevices(ctx context.Context, userID string) ([]model.Device, error)
@@ -101,8 +102,8 @@ type Store interface {
 
 	// Announcements
 	ListAnnouncements(ctx context.Context, activeOnly bool) ([]model.Announcement, error)
-	UpsertAnnouncement(ctx context.Context, item model.Announcement) (model.Announcement, error)
-	DeleteAnnouncement(ctx context.Context, id string) error
+	UpsertAnnouncement(ctx context.Context, item model.Announcement, expected *time.Time) (model.Announcement, error)
+	DeleteAnnouncement(ctx context.Context, id string, expected *time.Time) error
 
 	// Audit Logs
 	AppendAuditLog(ctx context.Context, entry model.AuditLog) error

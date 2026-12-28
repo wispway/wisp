@@ -50,7 +50,17 @@ func NewPostgres(ctx context.Context, dsn string) (*PostgresStore, error) {
 }
 
 func (s *PostgresStore) migrate(ctx context.Context) error {
-	_, err := s.pool.Exec(ctx, `
+	// Concurrent server startups must serialize the version check, DDL and
+	// version insert, including creation of the migration table itself.
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('wisp.schema_migrations'))`); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `
 		CREATE TABLE IF NOT EXISTS schema_migrations (
 			version TEXT PRIMARY KEY,
 			applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -72,7 +82,7 @@ func (s *PostgresStore) migrate(ctx context.Context) error {
 	sort.Strings(names)
 	for _, name := range names {
 		var exists bool
-		if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = $1)`, name).Scan(&exists); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = $1)`, name).Scan(&exists); err != nil {
 			return err
 		}
 		if exists {
@@ -82,23 +92,14 @@ func (s *PostgresStore) migrate(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		tx, err := s.pool.Begin(ctx)
-		if err != nil {
-			return err
-		}
 		if _, err := tx.Exec(ctx, string(sqlBytes)); err != nil {
-			_ = tx.Rollback(ctx)
 			return fmt.Errorf("apply migration %s: %w", name, err)
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations (version) VALUES ($1)`, name); err != nil {
-			_ = tx.Rollback(ctx)
-			return err
-		}
-		if err := tx.Commit(ctx); err != nil {
 			return err
 		}
 	}
-	return nil
+	return tx.Commit(ctx)
 }
 
 func (s *PostgresStore) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
@@ -162,9 +163,9 @@ func (s *PostgresStore) RegisterUser(ctx context.Context, params RegisterUserPar
 	u.CreatedAt = params.Now
 	u.UpdatedAt = params.Now
 	_, err = tx.Exec(ctx, `
-		INSERT INTO users (id, email, username, password_hash, role, disabled, invited_by_code, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-	`, u.ID, u.Email, u.Username, u.PasswordHash, u.Role, u.Disabled, u.InvitedByCode, u.CreatedAt, u.UpdatedAt)
+		INSERT INTO users (id, email, username, avatar_url, password_hash, role, disabled, invited_by_code, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+	`, u.ID, u.Email, u.Username, u.AvatarURL, u.PasswordHash, u.Role, u.Disabled, u.InvitedByCode, u.CreatedAt, u.UpdatedAt)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return model.User{}, ErrAlreadyExists
@@ -213,9 +214,9 @@ func (s *PostgresStore) EnsureBootstrapAdmin(ctx context.Context, user model.Use
 func (s *PostgresStore) FindUserByEmail(ctx context.Context, email string) (model.User, error) {
 	var u model.User
 	err := s.pool.QueryRow(ctx, `
-        SELECT id, email, username, password_hash, role, disabled, invited_by_code, created_at, updated_at
+        SELECT id, email, username, avatar_url, password_hash, role, disabled, invited_by_code, created_at, updated_at
         FROM users WHERE email = $1
-    `, email).Scan(&u.ID, &u.Email, &u.Username, &u.PasswordHash, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt)
+    `, email).Scan(&u.ID, &u.Email, &u.Username, &u.AvatarURL, &u.PasswordHash, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.User{}, ErrNotFound
 	}
@@ -226,11 +227,11 @@ func (s *PostgresStore) FindUserByEmailOrUsername(ctx context.Context, identifie
 	lower := strings.ToLower(strings.TrimSpace(identifier))
 	var u model.User
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, email, username, password_hash, role, disabled, invited_by_code, created_at, updated_at
+		SELECT id, email, username, avatar_url, password_hash, role, disabled, invited_by_code, created_at, updated_at
 		FROM users
 		WHERE email = $1 OR LOWER(username) = $1
 		LIMIT 1
-	`, lower).Scan(&u.ID, &u.Email, &u.Username, &u.PasswordHash, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt)
+	`, lower).Scan(&u.ID, &u.Email, &u.Username, &u.AvatarURL, &u.PasswordHash, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.User{}, ErrNotFound
 	}
@@ -240,9 +241,9 @@ func (s *PostgresStore) FindUserByEmailOrUsername(ctx context.Context, identifie
 func (s *PostgresStore) GetUserByID(ctx context.Context, userID string) (model.User, error) {
 	var u model.User
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, email, username, password_hash, role, disabled, invited_by_code, created_at, updated_at
+		SELECT id, email, username, avatar_url, password_hash, role, disabled, invited_by_code, created_at, updated_at
 		FROM users WHERE id = $1
-	`, userID).Scan(&u.ID, &u.Email, &u.Username, &u.PasswordHash, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt)
+	`, userID).Scan(&u.ID, &u.Email, &u.Username, &u.AvatarURL, &u.PasswordHash, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.User{}, ErrNotFound
 	}
@@ -281,14 +282,25 @@ func (s *PostgresStore) ChangePassword(ctx context.Context, userID, newPasswordH
 	return tx.Commit(ctx)
 }
 
-func (s *PostgresStore) UpsertDeviceAndIssueRefresh(ctx context.Context, device model.Device, token model.RefreshToken) error {
+func (s *PostgresStore) UpsertDeviceAndIssueRefresh(ctx context.Context, device model.Device, token model.RefreshToken, expectedPasswordHash string) (int64, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	_, err = tx.Exec(ctx, `
+	// Serialize issuance with account disable and password changes. A login
+	// verified against an old password must not reactivate a revoked device.
+	var valid bool
+	err = tx.QueryRow(ctx, `SELECT NOT disabled AND password_hash = $2 FROM users WHERE id = $1 FOR NO KEY UPDATE`, device.UserID, expectedPasswordHash).Scan(&valid)
+	if err != nil {
+		return 0, err
+	}
+	if !valid {
+		return 0, ErrTokenInvalid
+	}
+	var generation int64
+	err = tx.QueryRow(ctx, `
 		INSERT INTO devices (user_id, device_id, name, platform, app_version, last_ip, last_seen_at, revoked, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, FALSE, $7)
 		ON CONFLICT (user_id, device_id) DO UPDATE SET
@@ -297,27 +309,29 @@ func (s *PostgresStore) UpsertDeviceAndIssueRefresh(ctx context.Context, device 
 			app_version = EXCLUDED.app_version,
 			last_ip = EXCLUDED.last_ip,
 			last_seen_at = EXCLUDED.last_seen_at,
+			generation = devices.generation + CASE WHEN devices.revoked THEN 1 ELSE 0 END,
 			revoked = FALSE
-	`, device.UserID, device.DeviceID, device.Name, device.Platform, device.AppVersion, device.LastIP, device.LastSeenAt)
+		RETURNING generation
+	`, device.UserID, device.DeviceID, device.Name, device.Platform, device.AppVersion, device.LastIP, device.LastSeenAt).Scan(&generation)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	_, err = tx.Exec(ctx, `
 		INSERT INTO refresh_tokens (id, user_id, device_id, family_id, token_hash, expires_at, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 	`, token.ID, token.UserID, token.DeviceID, token.FamilyID, token.TokenHash, token.ExpiresAt, token.CreatedAt)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	return tx.Commit(ctx)
+	return generation, tx.Commit(ctx)
 }
 
 func (s *PostgresStore) GetDevice(ctx context.Context, userID, deviceID string) (model.Device, error) {
 	var d model.Device
 	err := s.pool.QueryRow(ctx, `
-		SELECT user_id, device_id, name, platform, app_version, last_ip, last_seen_at, revoked, created_at
+		SELECT user_id, device_id, name, platform, app_version, last_ip, last_seen_at, revoked, created_at, generation
 		FROM devices WHERE user_id = $1 AND device_id = $2
-	`, userID, deviceID).Scan(&d.UserID, &d.DeviceID, &d.Name, &d.Platform, &d.AppVersion, &d.LastIP, &d.LastSeenAt, &d.Revoked, &d.CreatedAt)
+	`, userID, deviceID).Scan(&d.UserID, &d.DeviceID, &d.Name, &d.Platform, &d.AppVersion, &d.LastIP, &d.LastSeenAt, &d.Revoked, &d.CreatedAt, &d.Generation)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Device{}, ErrNotFound
 	}
@@ -381,6 +395,12 @@ func (s *PostgresStore) RotateRefreshToken(ctx context.Context, oldTokenHash str
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	// Lock in the same device -> token order as revocation. Otherwise a
+	// rotation can deadlock with a reset or insert a token after revocation.
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM devices WHERE (user_id, device_id) =
+		(SELECT user_id, device_id FROM refresh_tokens WHERE token_hash = $1) FOR UPDATE`, oldTokenHash); err != nil {
+		return model.User{}, model.Device{}, err
+	}
 	var cur model.RefreshToken
 	err = tx.QueryRow(ctx, `
 		SELECT id, user_id, device_id, family_id, token_hash, expires_at, rotated_at, revoked_at, created_at
@@ -408,9 +428,9 @@ func (s *PostgresStore) RotateRefreshToken(ctx context.Context, oldTokenHash str
 
 	var u model.User
 	err = tx.QueryRow(ctx, `
-		SELECT id, email, username, password_hash, role, disabled, invited_by_code, created_at, updated_at
+		SELECT id, email, username, avatar_url, password_hash, role, disabled, invited_by_code, created_at, updated_at
 		FROM users WHERE id = $1
-	`, cur.UserID).Scan(&u.ID, &u.Email, &u.Username, &u.PasswordHash, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt)
+	`, cur.UserID).Scan(&u.ID, &u.Email, &u.Username, &u.AvatarURL, &u.PasswordHash, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt)
 	if err != nil {
 		return model.User{}, model.Device{}, err
 	}
@@ -420,9 +440,9 @@ func (s *PostgresStore) RotateRefreshToken(ctx context.Context, oldTokenHash str
 
 	var d model.Device
 	err = tx.QueryRow(ctx, `
-		SELECT user_id, device_id, name, platform, app_version, last_ip, last_seen_at, revoked, created_at
+		SELECT user_id, device_id, name, platform, app_version, last_ip, last_seen_at, revoked, created_at, generation
 		FROM devices WHERE user_id = $1 AND device_id = $2
-	`, cur.UserID, cur.DeviceID).Scan(&d.UserID, &d.DeviceID, &d.Name, &d.Platform, &d.AppVersion, &d.LastIP, &d.LastSeenAt, &d.Revoked, &d.CreatedAt)
+	`, cur.UserID, cur.DeviceID).Scan(&d.UserID, &d.DeviceID, &d.Name, &d.Platform, &d.AppVersion, &d.LastIP, &d.LastSeenAt, &d.Revoked, &d.CreatedAt, &d.Generation)
 	if err != nil {
 		return model.User{}, model.Device{}, err
 	}
@@ -778,7 +798,7 @@ func (s *PostgresStore) ListUsers(ctx context.Context, query string, limit, offs
 	}
 	q := "%" + strings.ToLower(strings.TrimSpace(query)) + "%"
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, email, username, password_hash, role, disabled, invited_by_code, created_at, updated_at
+		SELECT id, email, username, avatar_url, password_hash, role, disabled, invited_by_code, created_at, updated_at
 		FROM users
 		WHERE ($1 = '%%' OR email LIKE $1 OR LOWER(username) LIKE $1)
 		ORDER BY created_at DESC LIMIT $2 OFFSET $3
@@ -790,7 +810,7 @@ func (s *PostgresStore) ListUsers(ctx context.Context, query string, limit, offs
 	out := make([]model.User, 0)
 	for rows.Next() {
 		var u model.User
-		if err := rows.Scan(&u.ID, &u.Email, &u.Username, &u.PasswordHash, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt); err != nil {
+		if err := rows.Scan(&u.ID, &u.Email, &u.Username, &u.AvatarURL, &u.PasswordHash, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, u)
@@ -807,9 +827,9 @@ func (s *PostgresStore) UpdateUser(ctx context.Context, userID string, patch Use
 
 	var u model.User
 	err = tx.QueryRow(ctx, `
-		SELECT id, email, username, password_hash, role, disabled, invited_by_code, created_at, updated_at
-		FROM users WHERE id = $1 FOR UPDATE
-	`, userID).Scan(&u.ID, &u.Email, &u.Username, &u.PasswordHash, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt)
+		SELECT id, email, username, avatar_url, password_hash, role, disabled, invited_by_code, created_at, updated_at
+		FROM users WHERE id = $1 FOR NO KEY UPDATE
+	`, userID).Scan(&u.ID, &u.Email, &u.Username, &u.AvatarURL, &u.PasswordHash, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.User{}, ErrNotFound
 	}
@@ -830,13 +850,19 @@ func (s *PostgresStore) UpdateUser(ctx context.Context, userID string, patch Use
 		u.PasswordHash = *patch.PasswordHash
 		revokeSessions = true
 	}
+	if patch.AvatarURL != nil && !u.Disabled {
+		u.AvatarURL = *patch.AvatarURL
+	}
 	u.UpdatedAt = now
 	if _, err := tx.Exec(ctx, `
-		UPDATE users SET disabled = $2, role = $3, password_hash = $4, updated_at = $5 WHERE id = $1
-	`, u.ID, u.Disabled, u.Role, u.PasswordHash, u.UpdatedAt); err != nil {
+		UPDATE users SET disabled = $2, role = $3, password_hash = $4, avatar_url = $5, updated_at = $6 WHERE id = $1
+	`, u.ID, u.Disabled, u.Role, u.PasswordHash, u.AvatarURL, u.UpdatedAt); err != nil {
 		return model.User{}, err
 	}
 	if revokeSessions {
+		if _, err := tx.Exec(ctx, `UPDATE devices SET revoked = TRUE WHERE user_id = $1`, u.ID); err != nil {
+			return model.User{}, err
+		}
 		if _, err := tx.Exec(ctx, `UPDATE refresh_tokens SET revoked_at = $2 WHERE user_id = $1 AND revoked_at IS NULL`, u.ID, now); err != nil {
 			return model.User{}, err
 		}
@@ -921,8 +947,21 @@ func (s *PostgresStore) ListAnnouncements(ctx context.Context, activeOnly bool) 
 	return out, rows.Err()
 }
 
-func (s *PostgresStore) UpsertAnnouncement(ctx context.Context, item model.Announcement) (model.Announcement, error) {
+func (s *PostgresStore) UpsertAnnouncement(ctx context.Context, item model.Announcement, expected *time.Time) (model.Announcement, error) {
 	var out model.Announcement
+	if expected != nil {
+		err := s.pool.QueryRow(ctx, `
+			UPDATE announcements SET title = $2, body = $3, level = $4, active = $5,
+				updated_at = GREATEST($6, updated_at + INTERVAL '1 microsecond')
+			WHERE id = $1 AND updated_at = $7
+			RETURNING id, title, body, level, active, created_at, updated_at
+		`, item.ID, item.Title, item.Body, item.Level, item.Active, item.UpdatedAt, *expected).
+			Scan(&out.ID, &out.Title, &out.Body, &out.Level, &out.Active, &out.CreatedAt, &out.UpdatedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return model.Announcement{}, ErrRevisionConflict
+		}
+		return out, err
+	}
 	err := s.pool.QueryRow(ctx, `
 		INSERT INTO announcements (id, title, body, level, active, created_at, updated_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -931,19 +970,22 @@ func (s *PostgresStore) UpsertAnnouncement(ctx context.Context, item model.Annou
 			body = EXCLUDED.body,
 			level = EXCLUDED.level,
 			active = EXCLUDED.active,
-			updated_at = EXCLUDED.updated_at
+			updated_at = GREATEST(EXCLUDED.updated_at, announcements.updated_at + INTERVAL '1 microsecond')
 		RETURNING id, title, body, level, active, created_at, updated_at
 	`, item.ID, item.Title, item.Body, item.Level, item.Active, item.CreatedAt, item.UpdatedAt).
 		Scan(&out.ID, &out.Title, &out.Body, &out.Level, &out.Active, &out.CreatedAt, &out.UpdatedAt)
 	return out, err
 }
 
-func (s *PostgresStore) DeleteAnnouncement(ctx context.Context, id string) error {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM announcements WHERE id = $1`, id)
+func (s *PostgresStore) DeleteAnnouncement(ctx context.Context, id string, expected *time.Time) error {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM announcements WHERE id = $1 AND ($2::timestamptz IS NULL OR updated_at = $2)`, id, expected)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
+		if expected != nil {
+			return ErrRevisionConflict
+		}
 		return ErrNotFound
 	}
 	return nil
@@ -966,12 +1008,26 @@ func (s *PostgresStore) ListAuditLogs(ctx context.Context, filter AuditFilter) (
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
+	actionPrefix := strings.HasSuffix(filter.Action, ".")
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, actor_user_id, actor_role, action, target_type, target_id, ip_address, detail_json, created_at
-		FROM audit_logs
-		WHERE ($1 = '' OR actor_user_id = $1) AND ($2 = '' OR action = $2)
-		ORDER BY id DESC LIMIT $3 OFFSET $4
-	`, filter.ActorUserID, filter.Action, limit, filter.Offset)
+		SELECT a.id, a.actor_user_id, COALESCE(au.username, ''), a.actor_role, a.action, a.target_type, a.target_id,
+			COALESCE(
+				CASE
+					WHEN a.target_type = 'user' THEN tu.username
+					WHEN a.target_type = 'announcement' THEN ta.title
+					ELSE ''
+				END,
+				''
+			),
+			a.ip_address, a.detail_json, a.created_at
+		FROM audit_logs a
+		LEFT JOIN users au ON au.id = a.actor_user_id
+		LEFT JOIN users tu ON a.target_type = 'user' AND tu.id = a.target_id
+		LEFT JOIN announcements ta ON a.target_type = 'announcement' AND ta.id = a.target_id
+		WHERE ($1 = '' OR a.actor_user_id = $1)
+		  AND ($2 = '' OR ($3 = TRUE AND starts_with(a.action, $2)) OR ($3 = FALSE AND a.action = $2))
+		ORDER BY a.id DESC LIMIT $4 OFFSET $5
+	`, filter.ActorUserID, filter.Action, actionPrefix, limit, filter.Offset)
 	if err != nil {
 		return nil, err
 	}
@@ -980,7 +1036,7 @@ func (s *PostgresStore) ListAuditLogs(ctx context.Context, filter AuditFilter) (
 	for rows.Next() {
 		var l model.AuditLog
 		var detail []byte
-		if err := rows.Scan(&l.ID, &l.ActorUserID, &l.ActorRole, &l.Action, &l.TargetType, &l.TargetID, &l.IPAddress, &detail, &l.CreatedAt); err != nil {
+		if err := rows.Scan(&l.ID, &l.ActorUserID, &l.ActorUsername, &l.ActorRole, &l.Action, &l.TargetType, &l.TargetID, &l.TargetLabel, &l.IPAddress, &detail, &l.CreatedAt); err != nil {
 			return nil, err
 		}
 		l.Detail = json.RawMessage(detail)

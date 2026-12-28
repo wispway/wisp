@@ -83,6 +83,8 @@ class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaul
         private set
     lateinit var cloudService: DesktopCloudService
         private set
+    lateinit var policyDataUpdater: DesktopPolicyDataUpdater
+        private set
 
     // Both the sidebar and the dialog must respect in-flight imports, including their reload.
     internal fun submitProfileEdit(edit: suspend () -> Boolean) =
@@ -122,6 +124,14 @@ class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaul
             vaultImportHandler = { entries -> profileOperations.whenIdle { profileStore.importVaultEntries(entries) } },
             onLocalPolicySynced = { controller.reloadIfRunning() },
         )
+        policyDataUpdater = DesktopPolicyDataUpdater(
+            rootDir = paths.rootDir,
+            cloudManifestResolver = {
+                cloudService.fetchPolicyBundleMeta()?.let { it.downloadUrl to it.sha256 }
+            },
+            onDataApplied = { check(controller.reloadPolicyIfRunning()) },
+        )
+        policyDataUpdater.initialize()
         controller.refreshBinaryStatus()
         if (!recovered) controller.reportProxyFailure()
         scope.launch {
@@ -129,6 +139,18 @@ class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaul
                 if (cloudService.effectiveBaseUrl(expected) != null) cloudService.syncNow(expected = expected, automatic = true)
             }
         }
+    }
+
+    suspend fun exportSanitizedDiagnostics(targetFile: File): Result<File> = withContext(Dispatchers.IO) {
+        val runtime = controller.state.value
+        DesktopDiagnosticsExporter.exportZip(
+            destination = targetFile,
+            settings = settingsStore.current(),
+            profiles = profileStore.current(),
+            policy = policyStore.current(),
+            runtime = runtime,
+            logs = runtime.logs,
+        )
     }
 
     suspend fun exportOfflineBackup(targetFile: File, passphrase: String): Result<Unit> = withContext(Dispatchers.IO) {
@@ -361,10 +383,16 @@ class DesktopEngineController(
         if (!restored) reportProxyFailure()
     }
 
-    suspend fun reloadIfRunning() = transition {
-        if (_state.value.isRunning) {
-            if (profileStore.current().activeProfile == null) stopLocked() else startLocked()
+    suspend fun reloadIfRunning() { reloadPolicyIfRunning() }
+
+    internal suspend fun reloadPolicyIfRunning(): Boolean {
+        var ok = true
+        transition {
+            if (_state.value.isRunning) {
+                if (profileStore.current().activeProfile == null) stopLocked() else ok = startLocked()
+            }
         }
+        return ok
     }
 
     fun setMode(mode: ProxyMode) {

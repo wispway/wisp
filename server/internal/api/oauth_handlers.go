@@ -333,6 +333,7 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	avatarURL := model.NormalizeAvatarURL(identity.AvatarURL)
 	user, err := s.store.FindUserByEmail(r.Context(), email)
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
@@ -348,7 +349,7 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 			entry.redirectError(w, r, "invite_required")
 			return
 		}
-		created, cErr := s.createOAuthUser(r.Context(), email, identity.Username, now)
+		created, cErr := s.createOAuthUser(r.Context(), email, identity.Username, avatarURL, now)
 		if errors.Is(cErr, store.ErrInvalidInvite) {
 			entry.redirectError(w, r, "invite_required")
 			return
@@ -359,6 +360,11 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		user = created
+	}
+	if !user.Disabled && avatarURL != "" && user.AvatarURL != avatarURL {
+		if updated, uErr := s.store.UpdateUser(r.Context(), user.ID, store.UserPatch{AvatarURL: &avatarURL}, now); uErr == nil {
+			user = updated
+		}
 	}
 	if user.Disabled {
 		entry.redirectError(w, r, "account_disabled")
@@ -462,13 +468,18 @@ func (s *Server) handleOAuthExchange(w http.ResponseWriter, r *http.Request) {
 		ExpiresAt: now.Add(s.cfg.RefreshTTL),
 		CreatedAt: now,
 	}
-	if err := s.store.UpsertDeviceAndIssueRefresh(r.Context(), device, rt); err != nil {
+	generation, err := s.store.UpsertDeviceAndIssueRefresh(r.Context(), device, rt, user.PasswordHash)
+	if errors.Is(err, store.ErrTokenInvalid) {
+		writeError(w, http.StatusUnauthorized, "账号状态已变更，请重新登录")
+		return
+	}
+	if err != nil {
 		s.logger.Error("oauth exchange upsert device failed", "err", err)
 		writeError(w, http.StatusInternalServerError, "登录失败，请稍后重试")
 		return
 	}
 
-	accessToken, exp, err := crypto.SignAccessToken(s.cfg.JWTSecret, user.ID, devID, user.Role, now, s.cfg.AccessTTL)
+	accessToken, exp, err := crypto.SignAccessToken(s.cfg.JWTSecret, user.ID, devID, user.Role, generation, now, s.cfg.AccessTTL)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "无法签发访问凭证")
 		return
@@ -490,6 +501,7 @@ func (s *Server) handleOAuthExchange(w http.ResponseWriter, r *http.Request) {
 		AccountID:    user.ID,
 		Username:     user.Username,
 		Email:        user.Email,
+		AvatarURL:    user.AvatarURL,
 		Role:         user.Role,
 		Token:        accessToken,
 		RefreshToken: rawRefresh,
@@ -500,8 +512,9 @@ func (s *Server) handleOAuthExchange(w http.ResponseWriter, r *http.Request) {
 }
 
 type oauthIdentity struct {
-	Email    string
-	Username string
+	Email     string
+	Username  string
+	AvatarURL string
 }
 
 func (s *Server) fetchOAuthIdentity(ctx context.Context, provider, code, callbackURL string) (oauthIdentity, error) {
@@ -549,7 +562,8 @@ func (s *Server) fetchGitHubIdentity(ctx context.Context, code, callbackURL stri
 	userReq.Header.Set("User-Agent", "Wisp-Server")
 
 	var ghUser struct {
-		Login string `json:"login"`
+		Login     string `json:"login"`
+		AvatarURL string `json:"avatar_url"`
 	}
 	if err := s.doOAuthJSON(userReq, &ghUser); err != nil {
 		return oauthIdentity{}, err
@@ -589,7 +603,7 @@ func (s *Server) fetchGitHubIdentity(ctx context.Context, code, callbackURL stri
 	if email == "" {
 		return oauthIdentity{}, errors.New("github verified email not found")
 	}
-	return oauthIdentity{Email: email, Username: ghUser.Login}, nil
+	return oauthIdentity{Email: email, Username: ghUser.Login, AvatarURL: ghUser.AvatarURL}, nil
 }
 
 func (s *Server) fetchGoogleIdentity(ctx context.Context, code, callbackURL string) (oauthIdentity, error) {
@@ -628,6 +642,7 @@ func (s *Server) fetchGoogleIdentity(ctx context.Context, code, callbackURL stri
 		Email         string `json:"email"`
 		VerifiedEmail bool   `json:"verified_email"`
 		Name          string `json:"name"`
+		Picture       string `json:"picture"`
 	}
 	if err := s.doOAuthJSON(userReq, &gUser); err != nil {
 		return oauthIdentity{}, err
@@ -636,7 +651,7 @@ func (s *Server) fetchGoogleIdentity(ctx context.Context, code, callbackURL stri
 		return oauthIdentity{}, errors.New("google verified email not found")
 	}
 	username := strings.ReplaceAll(strings.TrimSpace(gUser.Name), " ", "_")
-	return oauthIdentity{Email: gUser.Email, Username: username}, nil
+	return oauthIdentity{Email: gUser.Email, Username: username, AvatarURL: gUser.Picture}, nil
 }
 
 func (s *Server) doOAuthJSON(req *http.Request, dst any) error {
@@ -658,7 +673,7 @@ func (s *Server) doOAuthJSON(req *http.Request, dst any) error {
 	return json.Unmarshal(body, dst)
 }
 
-func (s *Server) createOAuthUser(ctx context.Context, email, preferredUsername string, now time.Time) (model.User, error) {
+func (s *Server) createOAuthUser(ctx context.Context, email, preferredUsername, avatarURL string, now time.Time) (model.User, error) {
 	baseName := strings.ReplaceAll(strings.TrimSpace(preferredUsername), " ", "_")
 	username, err := model.NormalizeUsername(baseName, email)
 	if err != nil {
@@ -696,6 +711,7 @@ func (s *Server) createOAuthUser(ctx context.Context, email, preferredUsername s
 				ID:           userID,
 				Email:        email,
 				Username:     candidate,
+				AvatarURL:    avatarURL,
 				PasswordHash: pwHash,
 				Role:         model.RoleUser,
 				Disabled:     false,

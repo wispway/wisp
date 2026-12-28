@@ -30,8 +30,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -101,6 +104,12 @@ fun OverviewScreen(
     val c = LocalDesktopColors.current
     val s = LocalDesktopStrings.current
     val toast = LocalDesktopToast.current
+    val account by graph.accountStore.state.collectAsState()
+    val endpoint = graph.cloudService.effectiveBaseUrl(account)
+    var announcements by remember(endpoint) { mutableStateOf<List<com.wisp.desktop.cloud.DesktopAnnouncement>>(emptyList()) }
+    LaunchedEffect(endpoint) {
+        if (endpoint != null) announcements = graph.cloudService.fetchAnnouncements(endpoint)
+    }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(runtime.isRunning) {
         while (runtime.isRunning) {
@@ -133,6 +142,45 @@ fun OverviewScreen(
             .padding(start = 24.dp, end = 24.dp, top = 2.dp, bottom = 22.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        val activeAnnouncement = remember(endpoint, announcements, settings.dismissedAnnouncementKeys) {
+            announcements.firstOrNull { it.dismissKey(endpoint.orEmpty()) !in settings.dismissedAnnouncementKeys }
+        }
+        if (activeAnnouncement != null) {
+            val toneColor = when (activeAnnouncement.level.lowercase()) {
+                "critical" -> c.red
+                "warn" -> c.amber
+                else -> c.accent
+            }
+            val annShape = RoundedCornerShape(12.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(annShape)
+                    .background(toneColor.copy(alpha = if (c.dark) 0.14f else 0.08f))
+                    .border(0.85.dp, toneColor.copy(alpha = 0.28f), annShape)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(Modifier.size(7.dp).clip(CircleShape).background(toneColor))
+                Column(Modifier.weight(1f)) {
+                    Text(activeAnnouncement.title, style = WispDesktopType.bodyStrong, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (activeAnnouncement.body.isNotBlank()) {
+                        Text(activeAnnouncement.body, style = WispDesktopType.caption, color = c.mid, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                TextActionLink("关闭", color = c.mid) {
+                    val key = activeAnnouncement.dismissKey(endpoint.orEmpty())
+                    graph.scope.launch {
+                        graph.settingsStore.update { cur ->
+                            val next = cur.dismissedAnnouncementKeys + key
+                            cur.copy(dismissedAnnouncementKeys = if (next.size > 64) next.toList().takeLast(64).toSet() else next)
+                        }
+                    }
+                }
+            }
+        }
+
         // 1. Fluid-Horizon Hero Stage (Organic S-wave left-deep / right-light tonal split, zero nested boxes)
         Box(
             modifier = Modifier

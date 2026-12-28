@@ -219,6 +219,12 @@ fun WispApp(graph: AppGraph) {
     val appStrings = remember(settings.language, locale) { appStringsFor(settings.language, locale) }
     CompositionLocalProvider(LocalRouteNavigator provides navigator, LocalAppStrings provides appStrings) {
         AppLaunchHost(graph, loadedSettings) {
+            val accountStateForProfile by graph.accountStore.state.collectAsStateWithLifecycle()
+            LaunchedEffect(accountStateForProfile.session?.accountId) {
+                if (accountStateForProfile.isSignedIn && accountStateForProfile.session?.avatarUrl.isNullOrBlank()) {
+                    graph.cloudService.refreshProfile()
+                }
+            }
             LaunchedEffect(graph) {
                 com.wisp.app.service.cloud.AndroidOAuthBus.pending.collect { cb ->
                     val message = when {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"net/mail"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -37,6 +38,7 @@ type User struct {
 	ID            string    `json:"accountId"`
 	Email         string    `json:"email"`
 	Username      string    `json:"username"`
+	AvatarURL     string    `json:"avatarUrl,omitempty"`
 	PasswordHash  string    `json:"-"`
 	Role          string    `json:"role"`
 	Disabled      bool      `json:"disabled"`
@@ -57,6 +59,7 @@ type InviteCode struct {
 }
 
 type Device struct {
+	Generation int64     `json:"-"` // Access tokens from before device revocation must stay invalid after re-login.
 	UserID     string    `json:"-"`
 	DeviceID   string    `json:"deviceId"`
 	Name       string    `json:"name"`
@@ -136,15 +139,17 @@ type PolicyBundle struct {
 }
 
 type AuditLog struct {
-	ID          int64           `json:"id"`
-	ActorUserID *string         `json:"actorUserId,omitempty"`
-	ActorRole   string          `json:"actorRole,omitempty"`
-	Action      string          `json:"action"`
-	TargetType  string          `json:"targetType,omitempty"`
-	TargetID    string          `json:"targetId,omitempty"`
-	IPAddress   string          `json:"ipAddress,omitempty"`
-	Detail      json.RawMessage `json:"detail,omitempty"`
-	CreatedAt   time.Time       `json:"createdAt"`
+	ID            int64           `json:"id"`
+	ActorUserID   *string         `json:"actorUserId,omitempty"`
+	ActorUsername string          `json:"actorUsername,omitempty"`
+	ActorRole     string          `json:"actorRole,omitempty"`
+	Action        string          `json:"action"`
+	TargetType    string          `json:"targetType,omitempty"`
+	TargetID      string          `json:"targetId,omitempty"`
+	TargetLabel   string          `json:"targetLabel,omitempty"`
+	IPAddress     string          `json:"ipAddress,omitempty"`
+	Detail        json.RawMessage `json:"detail,omitempty"`
+	CreatedAt     time.Time       `json:"createdAt"`
 }
 
 type AdminStats struct {
@@ -223,6 +228,30 @@ func NormalizeUsername(raw, email string) (string, error) {
 		return "", errors.New("用户名不能包含空白字符")
 	}
 	return u, nil
+}
+
+// NormalizeAvatarURL keeps only safe HTTPS avatar URLs within reasonable bounds.
+func NormalizeAvatarURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > 512 || strings.ContainsAny(trimmed, " \r\n\t") {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "" || u.User != nil {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	if u.Port() != "" && u.Port() != "443" || strings.HasSuffix(u.Host, ":") {
+		return ""
+	}
+	if host != "avatars.githubusercontent.com" && host != "googleusercontent.com" && !strings.HasSuffix(host, ".googleusercontent.com") {
+		return ""
+	}
+	normalized := u.String()
+	if len(normalized) > 512 {
+		return ""
+	}
+	return normalized
 }
 
 // ValidPlatform checks whether platform is an accepted Wisp client platform.
