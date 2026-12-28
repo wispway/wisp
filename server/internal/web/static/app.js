@@ -948,7 +948,7 @@
     });
   }
 
-  function bindPublishForm(id, publish) {
+  function bindPublishForm(id, publish, reload = loadReleases) {
     const form = $(id);
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -958,7 +958,7 @@
       try {
         await publish();
         form.reset();
-        loadReleases();
+        reload();
       } catch (err) {
         reportError(err);
       } finally {
@@ -1189,25 +1189,18 @@
     });
 
     // Announcements form
-    $("announcement-form").addEventListener("submit", async (e) => {
-      e.preventDefault();
+    bindPublishForm("announcement-form", async () => {
       const title = $("ann-title").value.trim();
       const body = $("ann-body").value.trim();
       const level = $("ann-level").value || "info";
       const active = $("ann-active").checked;
-      if (!title || !body) return;
-      try {
-        await apiFetch("/admin/announcements", {
-          method: "POST",
-          body: JSON.stringify({ title, body, level, active }),
-        });
-        $("announcement-form").reset();
-        showToast("公告已发布", "success");
-        await loadAnnouncements();
-      } catch (err) {
-        reportError(err);
-      }
-    });
+      if (!title || !body) throw new Error("请输入公告标题和正文");
+      await apiFetch("/admin/announcements", {
+        method: "POST",
+        body: JSON.stringify({ title, body, level, active }),
+      });
+      showToast(active ? "公告已发布" : "公告已保存", "success");
+    }, loadAnnouncements);
 
     // Audit filter
     $("audit-filter-form").addEventListener("submit", (e) => {

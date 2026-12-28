@@ -22,6 +22,18 @@ test('clean Linux builds fetch libbox before Gradle and releases use signed ABI 
   assert.match(read('site/index.html'), /WISP_JWT_SECRET[\s\S]*\.env .*docker compose up/);
 });
 
+test('release packages the OAuth runtime and resolves paths before invoking Inno Setup', () => {
+  assert.match(read('desktop/build.gradle.kts'), /modules\(.*"jdk\.httpserver"/);
+  assert.match(read('.github/workflows/release.yml'), /innosetup[\s\S]*build-windows-setup\.ps1.*release-artifacts/);
+  const build = read('scripts/build-windows-setup.ps1');
+  for (const dir of ['SourceDir', 'OutputDir']) {
+    const resolved = build.indexOf(`$${dir} = (Resolve-Path -LiteralPath $${dir}).ProviderPath`);
+    assert.ok(resolved > 0 && resolved < build.indexOf('& $iscc '));
+  }
+  assert.match(read('desktop/installer/ChineseSimplified.isl'), /^\uFEFF[\s\S]*LanguageName=简体中文/);
+  assert.match(read('desktop/installer/wisp-setup.iss'), /Name: "english"[\s\S]*Name: "chinesesimplified"/);
+});
+
 async function loadSite({ assets = [], search = '', observers = true, android = true } = {}) {
   const events = {};
   function element(dataset = {}) {
@@ -126,6 +138,7 @@ test('blocked storage does not break language, copy feedback or multi-ABI downlo
 test('malformed release entries do not displace valid assets or the fallback release page', async () => {
   const { ids } = await loadSite({ assets: [
     null, { name: 123 }, { name: 'old.exe', browser_download_url: '/missing' },
+    { name: 'helper.exe', browser_download_url: 'https://example.org/helper.exe' },
     { name: 'Wisp-2.6.0-windows-x64-setup.exe', browser_download_url: 'https://example.org/win-setup.exe' },
     { name: 'Wisp-2.6.0-windows-x64.msi', browser_download_url: 'https://example.org/win.msi' },
     { name: 'Wisp-2.6.0-windows-x64-portable.zip', browser_download_url: 'https://example.org/win.zip' },

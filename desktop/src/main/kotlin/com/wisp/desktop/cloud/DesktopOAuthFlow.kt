@@ -43,10 +43,12 @@ object DesktopOAuthFlow {
     }
 
     fun buildAuthorizeUrl(baseAuthUrl: String, redirectUri: String, codeChallenge: String): String {
-        val sep = if (baseAuthUrl.contains("?")) "&" else "?"
+        val base = baseAuthUrl.substringBefore('#')
+        val sep = if (base.contains("?")) "&" else "?"
         val encRedirect = URLEncoder.encode(redirectUri, Charsets.UTF_8)
         val encChallenge = URLEncoder.encode(codeChallenge, Charsets.UTF_8)
-        return "$baseAuthUrl${sep}redirect_uri=$encRedirect&code_challenge=$encChallenge&code_challenge_method=S256"
+        return "$base${sep}redirect_uri=$encRedirect&code_challenge=$encChallenge&code_challenge_method=S256" +
+            baseAuthUrl.removePrefix(base)
     }
 
     fun parseCallbackQuery(rawQuery: String?): OAuthCallbackOutcome {
@@ -72,10 +74,11 @@ object DesktopOAuthFlow {
         timeoutMs: Long = 120_000L,
         browserOpener: (URI) -> Boolean = ::openSystemBrowser,
     ): DesktopCloudResult<DesktopAccountSession> = withContext(Dispatchers.IO) {
+        val epoch = cloudService.sessionEpoch
         val pkce = generatePkce()
         val deferred = CompletableDeferred<OAuthCallbackOutcome>()
         val server = runCatching {
-            HttpServer.create(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0)
+            HttpServer.create(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0)
         }.getOrElse {
             return@withContext DesktopCloudResult.Error("无法启动本地授权回调服务")
         }
@@ -84,15 +87,25 @@ object DesktopOAuthFlow {
             val port = server.address.port
             val redirectUri = "http://127.0.0.1:$port/oauth/callback"
             server.createContext("/oauth/callback") { exchange ->
+                if (exchange.requestMethod != "GET" || exchange.requestURI.path != "/oauth/callback") {
+                    exchange.use { it.sendResponseHeaders(404, -1) }
+                    return@createContext
+                }
                 val outcome = parseCallbackQuery(exchange.requestURI.rawQuery)
                 val ok = outcome is OAuthCallbackOutcome.Code
                 val html = callbackHtmlPage(ok)
                 val bytes = html.toByteArray(Charsets.UTF_8)
                 exchange.responseHeaders.set("Content-Type", "text/html; charset=utf-8")
                 exchange.responseHeaders.set("Cache-Control", "no-store")
-                exchange.sendResponseHeaders(200, bytes.size.toLong())
-                exchange.responseBody.use { it.write(bytes) }
-                deferred.complete(outcome)
+                try {
+                    exchange.use {
+                        it.sendResponseHeaders(200, bytes.size.toLong())
+                        it.responseBody.write(bytes)
+                    }
+                } finally {
+                    // The user can close the browser before it reads the response.
+                    deferred.complete(outcome)
+                }
             }
             server.start()
 
@@ -113,6 +126,7 @@ object DesktopOAuthFlow {
                     code = outcome.code,
                     codeVerifier = pkce.verifier,
                     redirectUri = redirectUri,
+                    expectedEpoch = epoch,
                 )
             }
         } finally {

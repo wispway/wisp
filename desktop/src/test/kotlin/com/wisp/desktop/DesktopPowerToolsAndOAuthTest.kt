@@ -1,6 +1,21 @@
 package com.wisp.desktop
 
 import com.wisp.core.compile.ProxyMode
+import com.wisp.core.model.Group
+import com.wisp.core.model.GroupType
+import com.wisp.core.model.Node
+import com.wisp.core.model.WispConfig
+import com.wisp.core.policy.PolicyTarget
+import com.wisp.desktop.cloud.DesktopAuthProvider
+import com.wisp.desktop.cloud.DesktopCloudResult
+import com.wisp.desktop.cloud.DesktopCloudService
+import com.wisp.desktop.data.DesktopAccountStore
+import com.wisp.desktop.data.DesktopPolicyStore
+import com.wisp.desktop.runtime.WindowsGlobalHotkeyManager
+import com.wisp.desktop.runtime.DesktopHotkeyAction
+import com.wisp.desktop.ui.screens.resolveStaticExit
+import java.net.URI
+import java.net.URLDecoder
 import com.wisp.core.parse.NodeRenameRule
 import com.wisp.desktop.cloud.DesktopOAuthFlow
 import com.wisp.desktop.cloud.OAuthCallbackOutcome
@@ -32,6 +47,10 @@ class DesktopPowerToolsAndOAuthTest {
         assertNotNull(fnKey)
         assertEquals(0x78, fnKey!!.vkCode)
 
+        assertEquals(fnKey, HotkeySpec.parse("Ctrl+Shift+F09"))
+        val manager = WindowsGlobalHotkeyManager {}
+        manager.close()
+        assertTrue(manager.applyBindings(true, mapOf(DesktopHotkeyAction.CYCLE_MODE to "Ctrl+Shift+F9")).isEmpty())
         assertNull(HotkeySpec.parse(""))
         assertNull(HotkeySpec.parse("W")) // requires modifier
         assertNull(HotkeySpec.parse("Ctrl+UnknownKey"))
@@ -64,10 +83,57 @@ class DesktopPowerToolsAndOAuthTest {
         """.trimIndent()
         assertNull(DesktopNetworkSceneMonitor.parseNetshWifiSsid(disconnected))
 
+        assertEquals("Office_Corp", DesktopNetworkSceneMonitor.parseNetshWifiSsid(zh + "\n" + disconnected))
         val rules = mapOf("Home-5G" to ProxyMode.DIRECT, "Cafe" to ProxyMode.GLOBAL)
         assertEquals("Home-5G" to ProxyMode.DIRECT, DesktopNetworkSceneMonitor.resolveSceneMode(DesktopNetworkInfo(wifiSsid = "home-5g"), rules, ProxyMode.RULE))
         assertEquals("有线网络" to ProxyMode.RULE, DesktopNetworkSceneMonitor.resolveSceneMode(DesktopNetworkInfo(wifiSsid = null, hasEthernet = true), rules, ProxyMode.RULE))
         assertNull(DesktopNetworkSceneMonitor.resolveSceneMode(DesktopNetworkInfo(wifiSsid = "Unknown"), rules, null))
+    }
+
+    @Test
+    fun networkProbeTimesOutEvenWithAnOpenOutputPipe() = runBlocking {
+        val proc = ProcessBuilder(if (java.io.File.separatorChar == '\\') listOf("cmd.exe", "/c", "set /p wait=") else listOf("cat")).start()
+        try {
+            assertNull(DesktopNetworkSceneMonitor.readNetsh(proc, 100))
+            assertTrue(proc.waitFor(2, java.util.concurrent.TimeUnit.SECONDS))
+        } finally {
+            proc.destroyForcibly()
+        }
+    }
+
+    @Test
+    fun ruleInspectorNeverSubstitutesAnUnrelatedFirstNode() {
+        val cfg = WispConfig(nodes = listOf(Node("a"), Node("b")), defaultProxy = "outer", groups = listOf(
+            Group("outer", members = listOf("inner")), Group("inner", members = listOf("a", "b")),
+            Group("auto", type = GroupType.URL_TEST, members = listOf("a")), Group("loop", members = listOf("loop")),
+        ))
+        fun resolve(target: PolicyTarget) = resolveStaticExit(cfg, target, mapOf("inner" to "b"))?.id
+        assertEquals("b", resolve(PolicyTarget.PROXY))
+        assertEquals("b", resolve(PolicyTarget.node("b")))
+        assertNull(resolve(PolicyTarget.group("loop")))
+        assertNull(resolve(PolicyTarget.group("auto")))
+        assertNull(resolve(PolicyTarget.chain("chain")))
+    }
+
+    @Test
+    fun desktopOAuthListenerUsesAdvertisedAddressAndExactPath() = runBlocking {
+        val paths = DesktopPaths(tmp.root)
+        val account = DesktopAccountStore(paths).apply { initialize() }
+        val service = DesktopCloudService(account, DesktopPolicyStore(paths))
+        val result = DesktopOAuthFlow.signIn(DesktopAuthProvider(authUrl = "https://example.org/start?x=1#section"), service, 2000) { uri ->
+            assertEquals("section", uri.fragment)
+            val encoded = uri.rawQuery.substringAfter("redirect_uri=").substringBefore('&')
+            val target = URLDecoder.decode(encoded, Charsets.UTF_8)
+            fun request(path: String) = (URI(target + path).toURL().openConnection() as java.net.HttpURLConnection).run {
+                connectTimeout = 1500
+                readTimeout = 1500
+                try { responseCode } finally { disconnect() }
+            }
+            assertEquals(404, request("/other"))
+            assertEquals(200, request("?error=oauth_denied"))
+            true
+        }
+        assertEquals(DesktopOAuthFlow.friendlyErrorMessage("oauth_denied"), (result as DesktopCloudResult.Error).message)
     }
 
     @Test
@@ -93,6 +159,21 @@ class DesktopPowerToolsAndOAuthTest {
             ),
         ).getOrThrow()
         assertEquals(2, updated.config.nodes.size)
+        val id = imported.meta.id
+        val index = paths.profilesDir.resolve("index.json")
+        val saved = index.readBytes()
+        index.delete()
+        index.mkdir()
+        index.resolve("block").writeText("block")
+        assertTrue(store.importFromText(raw.replace("HK-Test", "BAD"), "Broken", existingId = id).isFailure)
+        index.deleteRecursively()
+        index.writeBytes(saved)
+        val reloaded = DesktopProfileStore(paths).apply { initialize() }
+        val original = reloaded.exportVaultPayload().profiles.single().rawContent!!
+        assertTrue(original.contains("US-Expire-01"))
+        assertEquals(imported.config, reloaded.updateProfileOverride(id, DesktopProfileOverride()).getOrThrow().config)
+        assertTrue(reloaded.deleteProfile(id))
+        assertEquals(listOf("index.json"), paths.profilesDir.list()!!.toList())
         assertTrue(updated.config.nodes.any { it.name == "HK-Test-01" })
         assertTrue(updated.config.nodes.any { it.name == "日本-Tokyo-01" })
     }
@@ -115,6 +196,7 @@ class DesktopPowerToolsAndOAuthTest {
     fun updateCheckerPrioritizesExeInstallerOverMsi() {
         val gh = DesktopUpdateChecker.parseGitHubRelease(
             """{"tag_name":"v2.7.0","assets":[
+                {"name":"helper.exe","browser_download_url":"https://example.org/helper.exe"},
                 {"name":"Wisp-2.7.0-windows-x64.msi","browser_download_url":"https://example.org/Wisp.msi"},
                 {"name":"Wisp-2.7.0-windows-x64-setup.exe","browser_download_url":"https://example.org/Wisp-setup.exe"},
                 {"name":"SHA256SUMS.txt","browser_download_url":"https://example.org/SHA256SUMS.txt"}

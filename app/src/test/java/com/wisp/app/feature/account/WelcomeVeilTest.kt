@@ -1,5 +1,8 @@
 package com.wisp.app.feature.account
 
+import com.wisp.app.service.cloud.AndroidOAuthBus
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import com.wisp.app.service.cloud.CloudAuthConfig
 import com.wisp.core.model.WispJson
 import kotlinx.coroutines.CompletableDeferred
@@ -13,6 +16,28 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WelcomeVeilTest {
+    @Test
+    fun onlyCurrentAttemptDeliversOneCallbackAcrossOverlappingConsumers() = runBlocking {
+        val bus = AndroidOAuthBus
+        fun start() = bus.begin("https://example.com/start?lang=en#login", 7, 0)
+            .substringBefore('#').substringAfter("client_state=")
+        val stale = start()
+        val current = start()
+        assertTrue(current.isNotEmpty() && current != stale)
+        val first = async(start = CoroutineStart.UNDISPATCHED) { bus.pending.first() }
+        val second = async(start = CoroutineStart.UNDISPATCHED) { bus.pending.first() }
+        bus.complete(stale, "obsolete", null, null, 100)
+        bus.complete(current, "new", null, null, 200)
+        bus.complete(current, "duplicate", null, null, 300)
+        val callback = withTimeout(1000) { first.await() }
+        assertEquals("new", callback.code)
+        assertEquals(7L, callback.sessionEpoch)
+        assertEquals(64, callback.codeVerifier.length)
+        bus.complete(start(), "expired", null, null, 600_000)
+        bus.complete(start(), null, "oauth_denied", null, 400)
+        assertEquals("oauth_denied", withTimeout(1000) { second.await() }.error)
+    }
+
     @Test
     fun legacyInstallWaitsForAccountHydrationBeforeChoosingForm() = runBlocking {
         val ready = CompletableDeferred<Unit>()

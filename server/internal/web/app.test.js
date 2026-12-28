@@ -79,6 +79,29 @@ function consoleApp(session = admin, blocked = false) {
   return { $, requests, click, stored: () => JSON.parse(sessionStorage.value) };
 }
 
+test('announcement publishing is single-flight and reloads only the announcement list', async () => {
+  const { $, requests } = await ready();
+  const form = $('announcement-form');
+  $('ann-title').value = ' Maintenance ';
+  $('ann-body').value = ' Tonight ';
+  $('ann-active').checked = true;
+  const submit = form.emit('submit');
+  await form.emit('submit');
+  assert.equal(requests.length, 1);
+  const post = requests.shift();
+  assert.equal(post.path, '/admin/announcements');
+  assert.deepEqual(JSON.parse(post.body), { title: 'Maintenance', body: 'Tonight', level: 'info', active: true });
+  post.reply(201);
+  await submit;
+  assert.equal(form.wasReset, true);
+  assert.equal(form.elements[0].disabled, false);
+  assert.deepEqual(requests.map(r => r.path), ['/admin/announcements']);
+  requests.shift().reply(200, { announcements: [{ id: 'ann_1', title: 'Maintenance', body: 'Tonight', active: true }] });
+  await tick();
+  assert.equal($('ann-count').textContent, '1 条');
+  assert.equal($('announcements-list').firstChild.firstChild.firstChild.textContent, 'Maintenance');
+});
+
 async function ready() {
   const app = consoleApp();
   app.requests.splice(0).forEach(req => req.reply(200));

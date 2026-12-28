@@ -47,6 +47,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.wisp.core.compile.EffectiveSettings
+import com.wisp.core.model.WispConfig
+import com.wisp.core.policy.PolicyTarget
 import com.wisp.core.model.Node
 import com.wisp.core.model.RuleTypes
 import com.wisp.core.model.Targets
@@ -85,6 +87,20 @@ import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.WispDesktopType
 import kotlinx.coroutines.launch
 import java.util.UUID
+
+internal fun resolveStaticExit(cfg: WispConfig, target: PolicyTarget, selections: Map<String, String>): Node? {
+    var id = when (target.kind) {
+        PolicyTargetKind.DEFAULT_PROXY -> cfg.defaultProxy
+        PolicyTargetKind.NODE, PolicyTargetKind.GROUP -> target.tag ?: return null
+        else -> return null
+    }
+    val visited = mutableSetOf<String>()
+    while (visited.add(id)) {
+        cfg.nodes.firstOrNull { it.id == id }?.let { return it }
+        id = cfg.groups.firstOrNull { it.id == id }?.selectedMember(selections) ?: return null
+    }
+    return null
+}
 
 @Composable
 fun RulesScreen(
@@ -752,7 +768,7 @@ fun RulesScreen(
                         PolicyQuery.evaluate(
                             config = cfg,
                             mode = settings.mode,
-                            scheme = "smart",
+                            scheme = null,
                             policy = ProfilePolicy(),
                             adSettings = policy.adSettings,
                             settings = effectiveSettings,
@@ -772,11 +788,7 @@ fun RulesScreen(
                 val resolvedExitNode = remember(evalResult, activeProfile) {
                     val cfg = activeProfile?.config ?: return@remember null
                     val target = evalResult?.target ?: return@remember null
-                    if (target.kind == PolicyTargetKind.DIRECT || target.kind == PolicyTargetKind.REJECT) return@remember null
-                    val groupId = target.tag?.takeIf { it.isNotBlank() } ?: cfg.defaultProxy ?: cfg.groups.firstOrNull()?.id
-                    val grp = cfg.groups.firstOrNull { it.id == groupId }
-                    val nodeId = grp?.selectedMember(activeProfile.meta.selections) ?: cfg.nodes.firstOrNull()?.id
-                    cfg.nodes.firstOrNull { it.id == nodeId }?.let { n ->
+                    resolveStaticExit(cfg, target, activeProfile.meta.selections)?.let { n ->
                         DesktopFormat.cleanNodeName(n.name, DesktopFormat.regionCode(n.name)?.ifBlank { null })
                     }
                 }

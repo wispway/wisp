@@ -79,6 +79,9 @@ func (m *MemoryStore) RegisterUser(_ context.Context, params RegisterUserParams)
 	u.UpdatedAt = params.Now
 	m.users[u.ID] = u
 
+	if params.DeferSession {
+		return u, nil
+	}
 	d := params.InitialDevice
 	d.UserID = u.ID
 	d.LastSeenAt = params.Now
@@ -110,6 +113,17 @@ func (m *MemoryStore) EnsureBootstrapAdmin(_ context.Context, user model.User) (
 	user.Role = model.RoleAdmin
 	m.users[user.ID] = user
 	return true, nil
+}
+
+func (m *MemoryStore) FindUserByEmail(_ context.Context, email string) (model.User, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, u := range m.users {
+		if u.Email == email {
+			return u, nil
+		}
+	}
+	return model.User{}, ErrNotFound
 }
 
 func (m *MemoryStore) FindUserByEmailOrUsername(_ context.Context, identifier string) (model.User, error) {
@@ -636,6 +650,9 @@ func (m *MemoryStore) ListAnnouncements(_ context.Context, activeOnly bool) ([]m
 		}
 		return out[i].UpdatedAt.After(out[j].UpdatedAt)
 	})
+	if activeOnly && len(out) > 100 {
+		out = out[:100]
+	}
 	return out, nil
 }
 

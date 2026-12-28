@@ -63,7 +63,7 @@ compose.desktop {
             description = "Wisp Personal Proxy Client for Windows"
             vendor = "Wisp"
             includeAllModules = false
-            modules("java.instrument", "java.logging", "java.naming", "java.net.http", "jdk.crypto.ec", "jdk.unsupported")
+            modules("java.instrument", "java.logging", "java.naming", "java.net.http", "jdk.crypto.ec", "jdk.httpserver", "jdk.unsupported")
             windows {
                 iconFile.set(project.file("src/main/resources/icons/wisp.ico"))
                 menuGroup = "Wisp"

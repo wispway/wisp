@@ -32,7 +32,7 @@ This stack intentionally exposes HTTP on `127.0.0.1:8080` without bundling a dup
 
 1. In NPM, create a **Proxy Host** for `sync.yourdomain.com`:
    - **Scheme**: `http`
-   - **Forward Hostname / IP**: your host gateway IP (or `wisp-server` if sharing a Docker network)
+   - **Forward Hostname / IP**: `wisp-server` when NPM shares the Compose network, or `127.0.0.1` for a host-network proxy. A bridge-network NPM cannot reach the default loopback binding through the host gateway. To use the gateway, set `WISP_BIND_ADDR` to the bridge gateway IP instead.
    - **Forward Port**: `8080`
    - Enable **Block Common Exploits** and request an SSL certificate with **Force SSL** + **HTTP/2 Support**.
 2. Keep `WISP_TRUST_PROXY=true` and set `WISP_PUBLIC_BASE_URL=https://sync.yourdomain.com` in `.env` so client IP rate-limiting and OAuth callback URLs resolve accurately behind NPM.

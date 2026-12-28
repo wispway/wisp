@@ -1,18 +1,16 @@
 package com.wisp.app.service.cloud
 
 import android.content.Intent
-import android.net.Uri
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.receiveAsFlow
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
-import java.util.concurrent.atomic.AtomicLong
+import java.util.UUID
 
 data class AndroidOAuthCallback(
-    val id: Long,
+    val sessionEpoch: Long,
     val code: String?,
     val error: String?,
     val provider: String?,
@@ -26,31 +24,29 @@ data class AndroidOAuthCallback(
  */
 object AndroidOAuthBus {
     const val REDIRECT_URI = "wisp://oauth/callback"
-    private const val SESSION_TTL_MS = 5 * 60 * 1000L
-
+    private const val SESSION_TTL_MS = 10 * 60 * 1000L
+    private data class Attempt(val state: String, val verifier: String, val expires: Long, val epoch: Long)
     private val rng = SecureRandom()
-    private val seq = AtomicLong(0L)
-    private val lock = Any()
-    private var pendingVerifier: String? = null
-    private var pendingExpiresAtMs: Long = 0L
+    private var attempt: Attempt? = null
 
-    private val _pending = MutableStateFlow<AndroidOAuthCallback?>(null)
-    val pending: StateFlow<AndroidOAuthCallback?> = _pending.asStateFlow()
+    // A callback belongs to one consumer even while the veil and shell overlap.
+    private val callbacks = Channel<AndroidOAuthCallback>(Channel.CONFLATED)
+    internal val pending = callbacks.receiveAsFlow()
 
-    fun begin(authUrl: String, nowMs: Long = System.currentTimeMillis()): Uri {
+    @Synchronized
+    internal fun begin(authUrl: String, sessionEpoch: Long, nowMs: Long = System.currentTimeMillis()): String {
         val raw = ByteArray(48)
         rng.nextBytes(raw)
         val verifier = Base64.getUrlEncoder().withoutPadding().encodeToString(raw)
         val digest = MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII))
         val challenge = Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
-        synchronized(lock) {
-            pendingVerifier = verifier
-            pendingExpiresAtMs = nowMs + SESSION_TTL_MS
-        }
-        val sep = if (authUrl.contains("?")) "&" else "?"
+        val state = UUID.randomUUID().toString()
+        attempt = Attempt(state, verifier, nowMs + SESSION_TTL_MS, sessionEpoch)
+        val base = authUrl.substringBefore('#')
+        val sep = if (base.contains("?")) "&" else "?"
         val encRedirect = URLEncoder.encode(REDIRECT_URI, Charsets.UTF_8.name())
-        val encChallenge = URLEncoder.encode(challenge, Charsets.UTF_8.name())
-        return Uri.parse("$authUrl${sep}redirect_uri=$encRedirect&code_challenge=$encChallenge&code_challenge_method=S256")
+        return "$base${sep}redirect_uri=$encRedirect&code_challenge=$challenge&code_challenge_method=S256&client_state=$state" +
+            authUrl.removePrefix(base)
     }
 
     fun handleIntent(intent: Intent?, nowMs: Long = System.currentTimeMillis()): Boolean {
@@ -62,32 +58,25 @@ object AndroidOAuthBus {
         ) {
             return false
         }
-        val verifier = synchronized(lock) {
-            val v = pendingVerifier
-            val exp = pendingExpiresAtMs
-            pendingVerifier = null
-            pendingExpiresAtMs = 0L
-            if (v != null && nowMs <= exp) v else null
-        } ?: return true
-
-        val code = uri.getQueryParameter("code")?.trim()?.takeIf { it.isNotEmpty() }
-        val error = uri.getQueryParameter("error")?.trim()?.takeIf { it.isNotEmpty() }
-        val provider = uri.getQueryParameter("provider")?.trim()?.takeIf { it.isNotEmpty() }
-        _pending.value = AndroidOAuthCallback(
-            id = seq.incrementAndGet(),
-            code = code,
-            error = error,
-            provider = provider,
-            codeVerifier = verifier,
-            redirectUri = REDIRECT_URI,
-        )
+        complete(uri.getQueryParameter("client_state"), uri.getQueryParameter("code"),
+            uri.getQueryParameter("error"), uri.getQueryParameter("provider"), nowMs)
         return true
     }
 
-    fun consume(id: Long) {
-        if (_pending.value?.id == id) {
-            _pending.value = null
-        }
+    @Synchronized
+    internal fun complete(state: String?, code: String?, error: String?, provider: String?, nowMs: Long) {
+        val current = attempt ?: return
+        if (state != current.state) return
+        attempt = null
+        if (nowMs >= current.expires) return
+        callbacks.trySend(AndroidOAuthCallback(
+            sessionEpoch = current.epoch,
+            code = code?.trim()?.takeIf { it.isNotEmpty() },
+            error = error?.trim()?.takeIf { it.isNotEmpty() },
+            provider = provider,
+            codeVerifier = current.verifier,
+            redirectUri = REDIRECT_URI,
+        ))
     }
 
     fun friendlyErrorMessage(code: String): String = when (code) {

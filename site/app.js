@@ -448,7 +448,7 @@
           } catch { /* Keep looking; preserve the release page fallback. */ }
         }
       };
-      const setup = findUrl((n) => n.endsWith(".exe")) || findUrl((n) => n.endsWith(".msi"));
+      const setup = findUrl((n) => n.startsWith("wisp-") && n.endsWith("-windows-x64-setup.exe"));
       const zip = findUrl((n) => n.includes("windows") && n.endsWith(".zip"));
       const apk = findUrl((n) => /(?:^|[-_.])(?:arm64(?:-v8a)?|aarch64)\.apk$/.test(n) && !n.includes("debug"));
       if (setup) document.getElementById("winSetupLink")?.setAttribute("href", setup);

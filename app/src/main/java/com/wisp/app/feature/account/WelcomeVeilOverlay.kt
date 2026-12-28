@@ -82,7 +82,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wisp.app.AppGraph
 import com.wisp.app.BuildConfig
 import com.wisp.app.R
@@ -177,27 +176,29 @@ internal fun WelcomeVeilOverlay(
         }
     }
 
-    val pendingOAuth by AndroidOAuthBus.pending.collectAsStateWithLifecycle()
-    LaunchedEffect(pendingOAuth?.id) {
-        val cb = pendingOAuth ?: return@LaunchedEffect
-        AndroidOAuthBus.consume(cb.id)
-        if (!cb.error.isNullOrBlank()) {
-            feedback = AndroidOAuthBus.friendlyErrorMessage(cb.error)
-            return@LaunchedEffect
-        }
-        val code = cb.code
-        if (code.isNullOrBlank()) {
-            feedback = "第三方登录授权未完成"
-            return@LaunchedEffect
-        }
-        busy = true
-        feedback = null
-        val res = graph.cloudService.exchangeOAuthCode(code, cb.codeVerifier, cb.redirectUri)
-        busy = false
-        when (res) {
-            is CloudResult.Success -> onFinish()
-            is CloudResult.Unavailable -> feedback = res.message
-            is CloudResult.Error -> feedback = res.message
+    LaunchedEffect(graph, exiting) {
+        if (exiting) return@LaunchedEffect
+        AndroidOAuthBus.pending.collect { cb ->
+            if (!cb.error.isNullOrBlank()) {
+                feedback = AndroidOAuthBus.friendlyErrorMessage(cb.error)
+                return@collect
+            }
+            val code = cb.code
+            if (code.isNullOrBlank()) {
+                feedback = "第三方登录授权未完成"
+                return@collect
+            }
+            busy = true
+            feedback = null
+            try {
+                when (val res = graph.cloudService.exchangeOAuthCode(code, cb.codeVerifier, cb.redirectUri, cb.sessionEpoch)) {
+                    is CloudResult.Success -> onFinish()
+                    is CloudResult.Unavailable -> feedback = res.message
+                    is CloudResult.Error -> feedback = res.message
+                }
+            } finally {
+                busy = false
+            }
         }
     }
 
@@ -663,7 +664,9 @@ internal fun WelcomeVeilOverlay(
                                                     if (onOAuthLogin != null) {
                                                         onOAuthLogin(provider)
                                                     } else {
-                                                        val targetUri = AndroidOAuthBus.begin(provider.authUrl.trim())
+                                                        val targetUri = android.net.Uri.parse(AndroidOAuthBus.begin(
+                                                            provider.authUrl.trim(), graph.accountStore.current().sessionEpoch,
+                                                        ))
                                                         runCatching {
                                                             context.startActivity(Intent(Intent.ACTION_VIEW, targetUri))
                                                         }.onFailure {

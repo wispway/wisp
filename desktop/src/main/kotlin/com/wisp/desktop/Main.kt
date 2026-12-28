@@ -500,7 +500,8 @@ fun main(args: Array<String>) {
                             }
                             DesktopHotkeyAction.TOGGLE_WINDOW -> {
                                 if (lifecycle.visible && !windowState.isMinimized) {
-                                    requestClose()
+                                    trayPopoverAnchor = null
+                                    windowState.isMinimized = true
                                 } else {
                                     showMain()
                                 }
@@ -519,7 +520,7 @@ fun main(args: Array<String>) {
                 settings.hotkeyToggleWindow,
             ) {
                 withContext(Dispatchers.IO) {
-                    hotkeyManager.applyBindings(
+                    val results = hotkeyManager.applyBindings(
                         enabled = settings.hotkeysEnabled,
                         bindings = mapOf(
                             DesktopHotkeyAction.TOGGLE_PROXY to settings.hotkeyToggleProxy,
@@ -527,6 +528,9 @@ fun main(args: Array<String>) {
                             DesktopHotkeyAction.TOGGLE_WINDOW to settings.hotkeyToggleWindow,
                         ),
                     )
+                    if (settings.hotkeysEnabled && results.values.count { it } != DesktopHotkeyAction.entries.size) {
+                        withContext(Dispatchers.Main) { toastController.warning("部分全局快捷键注册失败，请检查快捷键冲突") }
+                    }
                 }
             }
 

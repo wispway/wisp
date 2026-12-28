@@ -183,7 +183,7 @@ object DesktopUpdateChecker {
         require(ver.isNotEmpty()) { "无法识别最新版本号" }
         val winAsset = parsed.assets.firstOrNull { a ->
             val n = a.name.lowercase()
-            n.endsWith(".exe") && isSafeHttpsUrl(a.browser_download_url)
+            n.startsWith("wisp-") && n.endsWith("-windows-x64-setup.exe") && isSafeHttpsUrl(a.browser_download_url)
         } ?: parsed.assets.firstOrNull { a ->
             val n = a.name.lowercase()
             n.endsWith(".msi") && isSafeHttpsUrl(a.browser_download_url)

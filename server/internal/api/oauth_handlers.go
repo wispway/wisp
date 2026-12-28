@@ -29,6 +29,8 @@ const (
 )
 
 type oauthStateEntry struct {
+	ClientState   string
+	CallbackURL   string
 	Provider      string
 	RedirectURI   string
 	CodeChallenge string
@@ -44,9 +46,9 @@ type oauthExchangeEntry struct {
 }
 
 type oauthMemStore struct {
-	mu       sync.Mutex
-	states   map[string]oauthStateEntry
-	codes    map[string]oauthExchangeEntry
+	mu     sync.Mutex
+	states map[string]oauthStateEntry
+	codes  map[string]oauthExchangeEntry
 }
 
 func newOAuthMemStore() *oauthMemStore {
@@ -180,7 +182,7 @@ func isAllowedClientRedirectURI(raw string) bool {
 		return false
 	}
 	u, err := url.Parse(trimmed)
-	if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || u.User != nil || strings.ContainsAny(trimmed, "?#") {
 		return false
 	}
 	switch strings.ToLower(u.Scheme) {
@@ -206,21 +208,21 @@ func isAllowedClientRedirectURI(raw string) bool {
 }
 
 func isValidPKCEChallenge(challenge string) bool {
-	if len(challenge) < 43 || len(challenge) > 128 {
+	if len(challenge) != base64.RawURLEncoding.EncodedLen(sha256.Size) {
 		return false
 	}
-	for i := 0; i < len(challenge); i++ {
-		c := challenge[i]
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
-			return false
-		}
-	}
-	return true
+	decoded, err := base64.RawURLEncoding.Strict().DecodeString(challenge)
+	return err == nil && len(decoded) == sha256.Size
 }
 
 func verifyPKCES256(verifier, expectedChallenge string) bool {
 	if len(verifier) < 43 || len(verifier) > 128 {
 		return false
+	}
+	for _, c := range verifier {
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || strings.ContainsRune("-._~", c)) {
+			return false
+		}
 	}
 	sum := sha256.Sum256([]byte(verifier))
 	computed := base64.RawURLEncoding.EncodeToString(sum[:])
@@ -249,9 +251,10 @@ func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "无效的客户端回调地址")
 		return
 	}
-	challenge := strings.TrimSpace(r.URL.Query().Get("code_challenge"))
+	clientState := r.URL.Query().Get("client_state")
+	challenge := r.URL.Query().Get("code_challenge")
 	method := strings.TrimSpace(r.URL.Query().Get("code_challenge_method"))
-	if !isValidPKCEChallenge(challenge) || (method != "" && method != "S256") {
+	if len(clientState) > 128 || !isValidPKCEChallenge(challenge) || method != "S256" {
 		writeError(w, http.StatusBadRequest, "缺少有效的 PKCE 参数")
 		return
 	}
@@ -266,7 +269,10 @@ func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := s.nowFn().UTC()
+	callbackURL := base + "/v1/auth/oauth/" + provider + "/callback"
 	if !s.oauth.putState(state, oauthStateEntry{
+		ClientState:   clientState,
+		CallbackURL:   callbackURL,
 		Provider:      provider,
 		RedirectURI:   redirectURI,
 		CodeChallenge: challenge,
@@ -276,7 +282,6 @@ func (s *Server) handleOAuthStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	callbackURL := base + "/v1/auth/oauth/" + provider + "/callback"
 	var authEndpoint string
 	q := url.Values{}
 	q.Set("state", state)
@@ -308,62 +313,64 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if errCode := strings.TrimSpace(r.URL.Query().Get("error")); errCode != "" {
-		redirectClientError(w, r, entry.RedirectURI, "oauth_denied")
+		entry.redirectError(w, r, "oauth_denied")
 		return
 	}
 	upstreamCode := strings.TrimSpace(r.URL.Query().Get("code"))
 	if upstreamCode == "" {
-		redirectClientError(w, r, entry.RedirectURI, "missing_code")
+		entry.redirectError(w, r, "missing_code")
 		return
 	}
-	base := s.publicBaseURL(r)
-	callbackURL := base + "/v1/auth/oauth/" + provider + "/callback"
-
-	identity, err := s.fetchOAuthIdentity(r.Context(), provider, upstreamCode, callbackURL)
+	identity, err := s.fetchOAuthIdentity(r.Context(), provider, upstreamCode, entry.CallbackURL)
 	if err != nil {
 		s.logger.Warn("oauth identity fetch failed", "provider", provider, "err", err)
-		redirectClientError(w, r, entry.RedirectURI, "provider_error")
+		entry.redirectError(w, r, "provider_error")
 		return
 	}
 	email, err := model.NormalizeEmail(identity.Email)
 	if err != nil {
-		redirectClientError(w, r, entry.RedirectURI, "email_unavailable")
+		entry.redirectError(w, r, "email_unavailable")
 		return
 	}
 
-	user, err := s.store.FindUserByEmailOrUsername(r.Context(), email)
+	user, err := s.store.FindUserByEmail(r.Context(), email)
 	if err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
-			redirectClientError(w, r, entry.RedirectURI, "server_error")
+			entry.redirectError(w, r, "server_error")
 			return
 		}
 		settings, sErr := s.store.GetServerSettings(r.Context(), s.cfg.RequireInvite)
 		if sErr != nil {
-			redirectClientError(w, r, entry.RedirectURI, "server_error")
+			entry.redirectError(w, r, "server_error")
 			return
 		}
 		if settings.RequireInvite {
-			redirectClientError(w, r, entry.RedirectURI, "invite_required")
+			entry.redirectError(w, r, "invite_required")
 			return
 		}
 		created, cErr := s.createOAuthUser(r.Context(), email, identity.Username, now)
+		if errors.Is(cErr, store.ErrInvalidInvite) {
+			entry.redirectError(w, r, "invite_required")
+			return
+		}
 		if cErr != nil {
 			s.logger.Error("oauth auto-register failed", "provider", provider, "err", cErr)
-			redirectClientError(w, r, entry.RedirectURI, "register_failed")
+			entry.redirectError(w, r, "register_failed")
 			return
 		}
 		user = created
 	}
 	if user.Disabled {
-		redirectClientError(w, r, entry.RedirectURI, "account_disabled")
+		entry.redirectError(w, r, "account_disabled")
 		return
 	}
 
 	wispCode, err := crypto.RandomToken()
 	if err != nil {
-		redirectClientError(w, r, entry.RedirectURI, "server_error")
+		entry.redirectError(w, r, "server_error")
 		return
 	}
+	now = s.nowFn().UTC()
 	if !s.oauth.putCode(wispCode, oauthExchangeEntry{
 		UserID:        user.ID,
 		Provider:      provider,
@@ -371,14 +378,14 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		CodeChallenge: entry.CodeChallenge,
 		ExpiresAt:     now.Add(oauthExchangeCodeTTL),
 	}, now) {
-		redirectClientError(w, r, entry.RedirectURI, "server_busy")
+		entry.redirectError(w, r, "server_busy")
 		return
 	}
 
 	q := url.Values{}
 	q.Set("code", wispCode)
 	q.Set("provider", provider)
-	http.Redirect(w, r, entry.RedirectURI+"?"+q.Encode(), http.StatusFound)
+	entry.redirect(w, r, q)
 }
 
 func (s *Server) handleOAuthExchange(w http.ResponseWriter, r *http.Request) {
@@ -424,8 +431,16 @@ func (s *Server) handleOAuthExchange(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "无法生成会话凭证")
 		return
 	}
-	rtID, _ := crypto.PrefixedID("rt")
-	famID, _ := crypto.PrefixedID("fam")
+	rtID, err := crypto.PrefixedID("rt")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "无法生成会话凭证")
+		return
+	}
+	famID, err := crypto.PrefixedID("fam")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "无法生成会话凭证")
+		return
+	}
 
 	device := model.Device{
 		UserID:     user.ID,
@@ -459,7 +474,10 @@ func (s *Server) handleOAuthExchange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	devices, _ := s.store.ListDevices(r.Context(), user.ID)
+	devices, err := s.store.ListDevices(r.Context(), user.ID)
+	if err != nil {
+		devices = []model.Device{device}
+	}
 	markCurrentDevice(devices, devID)
 
 	uid := user.ID
@@ -532,40 +550,39 @@ func (s *Server) fetchGitHubIdentity(ctx context.Context, code, callbackURL stri
 
 	var ghUser struct {
 		Login string `json:"login"`
-		Email string `json:"email"`
 	}
 	if err := s.doOAuthJSON(userReq, &ghUser); err != nil {
 		return oauthIdentity{}, err
 	}
-	email := strings.TrimSpace(ghUser.Email)
+	// /user only reports a display address. Use the verified primary address
+	// consistently whether the profile is public or private.
+	email := ""
+	emReq, err := http.NewRequestWithContext(ctx, http.MethodGet, s.cfg.OAuthGitHubEmailsURL, nil)
+	if err != nil {
+		return oauthIdentity{}, err
+	}
+	emReq.Header.Set("Accept", "application/vnd.github+json")
+	emReq.Header.Set("Authorization", "Bearer "+tokenResp.AccessToken)
+	emReq.Header.Set("User-Agent", "Wisp-Server")
+	var emails []struct {
+		Email    string `json:"email"`
+		Primary  bool   `json:"primary"`
+		Verified bool   `json:"verified"`
+	}
+	if err := s.doOAuthJSON(emReq, &emails); err != nil {
+		return oauthIdentity{}, err
+	}
+	for _, item := range emails {
+		if item.Verified && item.Primary {
+			email = item.Email
+			break
+		}
+	}
 	if email == "" {
-		emReq, err := http.NewRequestWithContext(ctx, http.MethodGet, s.cfg.OAuthGitHubEmailsURL, nil)
-		if err != nil {
-			return oauthIdentity{}, err
-		}
-		emReq.Header.Set("Accept", "application/vnd.github+json")
-		emReq.Header.Set("Authorization", "Bearer "+tokenResp.AccessToken)
-		emReq.Header.Set("User-Agent", "Wisp-Server")
-		var emails []struct {
-			Email    string `json:"email"`
-			Primary  bool   `json:"primary"`
-			Verified bool   `json:"verified"`
-		}
-		if err := s.doOAuthJSON(emReq, &emails); err != nil {
-			return oauthIdentity{}, err
-		}
 		for _, item := range emails {
-			if item.Verified && item.Primary {
+			if item.Verified {
 				email = item.Email
 				break
-			}
-		}
-		if email == "" {
-			for _, item := range emails {
-				if item.Verified {
-					email = item.Email
-					break
-				}
 			}
 		}
 	}
@@ -631,9 +648,12 @@ func (s *Server) doOAuthJSON(req *http.Request, dst any) error {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return errors.New("upstream oauth status " + strconv.Itoa(resp.StatusCode))
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxOAuthRespBytes))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxOAuthRespBytes+1))
 	if err != nil {
 		return err
+	}
+	if len(body) > maxOAuthRespBytes {
+		return errors.New("upstream oauth response too large")
 	}
 	return json.Unmarshal(body, dst)
 }
@@ -658,9 +678,12 @@ func (s *Server) createOAuthUser(ctx context.Context, email, preferredUsername s
 	for attempt := 0; attempt < 4; attempt++ {
 		candidate := username
 		if attempt > 0 {
-			suffix, _ := crypto.RandomHex(2)
+			suffix, err := crypto.RandomHex(2)
+			if err != nil {
+				return model.User{}, err
+			}
 			if len(candidate) > 27 {
-				candidate = candidate[:27]
+				candidate = strings.ToValidUTF8(candidate[:27], "")
 			}
 			candidate = candidate + "_" + suffix
 		}
@@ -668,10 +691,6 @@ func (s *Server) createOAuthUser(ctx context.Context, email, preferredUsername s
 		if err != nil {
 			return model.User{}, err
 		}
-		devID, _ := crypto.PrefixedID("dev")
-		rtID, _ := crypto.PrefixedID("rt")
-		famID, _ := crypto.PrefixedID("fam")
-		rawRefresh, _ := crypto.RandomToken()
 		created, err := s.store.RegisterUser(ctx, store.RegisterUserParams{
 			User: model.User{
 				ID:           userID,
@@ -683,34 +702,15 @@ func (s *Server) createOAuthUser(ctx context.Context, email, preferredUsername s
 				CreatedAt:    now,
 				UpdatedAt:    now,
 			},
-			InviteCode:    "",
-			RequireInvite: false,
-			InitialDevice: model.Device{
-				UserID:     userID,
-				DeviceID:   devID,
-				Name:       "OAuth Bootstrap",
-				Platform:   "web",
-				LastSeenAt: now,
-				LastSeenMs: now.UnixMilli(),
-				CreatedAt:  now,
-			},
-			RefreshToken: model.RefreshToken{
-				ID:        rtID,
-				UserID:    userID,
-				DeviceID:  devID,
-				FamilyID:  famID,
-				TokenHash: crypto.SHA256Hex(rawRefresh),
-				ExpiresAt: now.Add(time.Minute),
-				CreatedAt: now,
-			},
-			Now: now,
+			RequireInvite: s.cfg.RequireInvite,
+			DeferSession:  true,
+			Now:           now,
 		})
 		if err == nil {
-			_ = s.store.RevokeDevice(ctx, created.ID, devID, now)
 			return created, nil
 		}
 		if errors.Is(err, store.ErrAlreadyExists) {
-			if existing, fErr := s.store.FindUserByEmailOrUsername(ctx, email); fErr == nil {
+			if existing, fErr := s.store.FindUserByEmail(ctx, email); fErr == nil {
 				return existing, nil
 			}
 			continue
@@ -720,8 +720,13 @@ func (s *Server) createOAuthUser(ctx context.Context, email, preferredUsername s
 	return model.User{}, errors.New("could not allocate unique username")
 }
 
-func redirectClientError(w http.ResponseWriter, r *http.Request, redirectURI, errCode string) {
-	q := url.Values{}
-	q.Set("error", errCode)
-	http.Redirect(w, r, redirectURI+"?"+q.Encode(), http.StatusFound)
+func (entry oauthStateEntry) redirectError(w http.ResponseWriter, r *http.Request, errCode string) {
+	entry.redirect(w, r, url.Values{"error": {errCode}})
+}
+
+func (entry oauthStateEntry) redirect(w http.ResponseWriter, r *http.Request, q url.Values) {
+	if entry.ClientState != "" {
+		q.Set("client_state", entry.ClientState)
+	}
+	http.Redirect(w, r, entry.RedirectURI+"?"+q.Encode(), http.StatusFound)
 }

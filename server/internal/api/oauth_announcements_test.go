@@ -38,7 +38,7 @@ func TestOAuthEndToEndAndInviteEnforcement(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"access_token": "gho_test_token"})
 		case "/user":
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]string{"login": "octocat", "email": ""})
+			_ = json.NewEncoder(w).Encode(map[string]string{"login": "octocat", "email": "display@example.org"})
 		case "/emails":
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode([]map[string]any{

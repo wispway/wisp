@@ -49,7 +49,7 @@ data class HotkeySpec(
                 if ((mods and MOD_ALT) != 0) add("Alt")
                 if ((mods and MOD_SHIFT) != 0) add("Shift")
                 if ((mods and MOD_WIN) != 0) add("Win")
-                add(keyToken)
+                add(if (vk in 0x70..0x7B) "F${vk - 0x70 + 1}" else keyToken)
             }
             return HotkeySpec(mods or MOD_NOREPEAT, vk, normParts.joinToString("+"))
         }
@@ -88,16 +88,16 @@ private interface User32HotKey : StdCallLibrary {
 class WindowsGlobalHotkeyManager(
     private val onAction: (DesktopHotkeyAction) -> Unit,
 ) {
-    private val lock = Any()
     private val running = AtomicBoolean(false)
     private val nativeThreadId = AtomicInteger(0)
     private var worker: Thread? = null
 
+    @Synchronized
     fun applyBindings(
         enabled: Boolean,
         bindings: Map<DesktopHotkeyAction, String>,
     ): Map<DesktopHotkeyAction, Boolean> {
-        stopWorker()
+        if (closed || !stopWorker()) return emptyMap()
         if (!enabled || !isWindowsOs()) return emptyMap()
         val parsed = bindings.mapNotNull { (action, expr) ->
             HotkeySpec.parse(expr)?.let { action to it }
@@ -122,13 +122,13 @@ class WindowsGlobalHotkeyManager(
             } finally {
                 readyLatch.countDown()
             }
-            if (registered.isEmpty()) return@Thread
             try {
+                if (registered.isEmpty()) return@Thread
                 val msg = WinUser.MSG()
                 while (running.get()) {
                     val ret = User32.INSTANCE.GetMessage(msg, null, 0, 0)
                     if (ret <= 0) break
-                    if (msg.message == WinUser.WM_HOTKEY) {
+                    if (running.get() && msg.message == WinUser.WM_HOTKEY) {
                         val id = msg.wParam.toInt()
                         DesktopHotkeyAction.entries.firstOrNull { it.id == id }?.let { act ->
                             runCatching { onAction(act) }
@@ -143,30 +143,32 @@ class WindowsGlobalHotkeyManager(
             }
         }, "wisp-global-hotkeys").apply { isDaemon = true }
 
-        synchronized(lock) { worker = t }
+        worker = t
         t.start()
         readyLatch.await(1500L, java.util.concurrent.TimeUnit.MILLISECONDS)
         return result.toMap()
     }
 
+    private var closed = false
+
+    @Synchronized
     fun close() {
+        closed = true
         stopWorker()
     }
 
-    private fun stopWorker() {
+    private fun stopWorker(): Boolean {
         running.set(false)
-        val prev = synchronized(lock) {
-            val w = worker
-            worker = null
-            w
-        }
-        val tid = nativeThreadId.getAndSet(0)
+        val prev = worker ?: return true
+        val tid = nativeThreadId.get()
         if (tid != 0) {
             runCatching { User32.INSTANCE.PostThreadMessage(tid, WinUser.WM_QUIT, null, null) }
         }
-        if (prev != null && prev !== Thread.currentThread()) {
-            runCatching { prev.join(600L) }
-        }
+        if (prev !== Thread.currentThread()) prev.join(600L)
+        // Never reactivate a retiring worker or let it clear the next worker's id.
+        if (prev.isAlive) return false
+        worker = null
+        return true
     }
 
     private fun isWindowsOs(): Boolean = System.getProperty("os.name").orEmpty().contains("Windows", ignoreCase = true)

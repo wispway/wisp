@@ -262,12 +262,16 @@ class DesktopCloudService(
         )
     }
 
+    internal val sessionEpoch: Long get() = accountStore.current().sessionEpoch
+
     suspend fun exchangeOAuthCode(
         code: String,
         codeVerifier: String,
         redirectUri: String,
+        expectedEpoch: Long = sessionEpoch,
     ): DesktopCloudResult<DesktopAccountSession> = withContext(Dispatchers.IO) {
         val snapshot = accountStore.current()
+        if (snapshot.sessionEpoch != expectedEpoch) return@withContext DesktopCloudResult.Error("账号或服务器已变更，请重新登录")
         val baseUrl = effectiveBaseUrl(snapshot)
             ?: return@withContext DesktopCloudResult.Error("云服务暂未开放")
         val body = WispJson.compact.encodeToString(

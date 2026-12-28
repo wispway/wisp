@@ -9,6 +9,9 @@ server/.env.*
 !server/.env.example
 server/wisp-server
 server/wisp-server.exe
+server/backups/
+server/**/wisp-db-*.sql.gz
+server/**/.wisp-db.*
 
 # Android / Gradle
 .gradle/

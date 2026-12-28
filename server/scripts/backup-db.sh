@@ -1,23 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Backup Wisp PostgreSQL database to a timestamped gzipped SQL archive.
 # Usage: ./scripts/backup-db.sh [output_dir]
-
 OUT_DIR="${1:-./backups}"
-mkdir -p "$OUT_DIR"
-
-if [ -f .env ]; then
-  # shellcheck disable=SC1091
-  set -a; source .env; set +a
-fi
-
-PG_USER="${POSTGRES_USER:-wisp}"
-PG_DB="${POSTGRES_DB:-wisp}"
+mkdir -p -- "$OUT_DIR"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 OUT_FILE="${OUT_DIR}/wisp-db-${STAMP}.sql.gz"
+TMP_FILE="$(mktemp "${OUT_DIR}/.wisp-db.XXXXXXXX")"
+trap 'rm -f -- "$TMP_FILE"' EXIT
 
-echo "Backing up PostgreSQL database '${PG_DB}' to ${OUT_FILE}..."
-docker compose exec -T postgres pg_dump -U "$PG_USER" -d "$PG_DB" --clean --if-exists | gzip -9 > "$OUT_FILE"
-ls -lh "$OUT_FILE"
+# Use the running container's Compose environment, not shell-parsed .env text.
+echo "Backing up PostgreSQL to ${OUT_FILE}..."
+docker compose exec -T postgres sh -c 'exec pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists' | gzip -9 > "$TMP_FILE"
+# Publish only a completed dump, without replacing a concurrent backup.
+ln -- "$TMP_FILE" "$OUT_FILE"
+ls -lh -- "$OUT_FILE"
 echo "Backup complete."

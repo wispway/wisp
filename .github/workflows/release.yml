@@ -87,6 +87,13 @@ jobs:
         shell: pwsh
         run: |
           & ./scripts/fetch-singbox-windows.ps1
+      - name: Ensure Inno Setup 6 is available
+        shell: pwsh
+        run: |
+          if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --version=6.4.3 -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
       - name: Package multi-language EXE setup and portable distribution
         shell: pwsh
         run: |

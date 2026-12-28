@@ -280,8 +280,10 @@ class WispCloudService(
         code: String,
         codeVerifier: String,
         redirectUri: String,
+        expectedEpoch: Long,
     ): CloudResult<WispAccountSession> = withContext(Dispatchers.IO) {
         val state = accountStore.current()
+        if (state.sessionEpoch != expectedEpoch) return@withContext CloudResult.Error("账号或服务器已变更，请重新登录")
         val baseUrl = effectiveBaseUrl(state)
             ?: return@withContext CloudResult.Unavailable("云端服务筹备中，开放或配置自建服务器后即可登录")
         val deviceId = state.deviceId.ifBlank { "and_local" }

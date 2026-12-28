@@ -2,6 +2,8 @@ package com.wisp.desktop.runtime
 
 import com.wisp.core.compile.ProxyMode
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.net.NetworkInterface
 import java.util.concurrent.TimeUnit
@@ -25,7 +27,6 @@ object DesktopNetworkSceneMonitor {
 
     internal fun parseNetshWifiSsid(output: String): String? {
         var connected = false
-        var ssid: String? = null
         for (raw in output.lineSequence()) {
             val line = raw.trim()
             val sep = line.indexOf(':')
@@ -35,10 +36,10 @@ object DesktopNetworkSceneMonitor {
             if (key.equals("State", ignoreCase = true) || key == "状态") {
                 connected = value.equals("connected", ignoreCase = true) || value.contains("已连接")
             } else if (key.equals("SSID", ignoreCase = true)) {
-                ssid = value.takeIf { it.isNotBlank() }
+                if (connected && value.isNotBlank()) return value
             }
         }
-        return if (connected) ssid else null
+        return null
     }
 
     internal fun resolveSceneMode(
@@ -48,6 +49,7 @@ object DesktopNetworkSceneMonitor {
     ): Pair<String, ProxyMode>? {
         val ssid = info.wifiSsid?.trim()?.takeIf { it.isNotEmpty() }
         if (ssid != null) {
+            wifiRules[ssid]?.let { return ssid to it }
             val matched = wifiRules.entries.firstOrNull { it.key.equals(ssid, ignoreCase = true) }
             if (matched != null) return matched.key to matched.value
         }
@@ -57,13 +59,25 @@ object DesktopNetworkSceneMonitor {
         return null
     }
 
+    internal suspend fun readNetsh(proc: Process, timeoutMs: Long = 2500L): String? = coroutineScope {
+        val output = async(Dispatchers.IO) { runCatching { proc.inputStream.use { it.readBytes() } }.getOrNull() }
+        try {
+            if (!proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS) || proc.exitValue() != 0) return@coroutineScope null
+            val bytes = output.await() ?: return@coroutineScope null
+            runCatching { bytes.decodeToString(throwOnInvalidSequence = true) }.getOrElse {
+                bytes.toString(charset(System.getProperty("native.encoding", "UTF-8")))
+            }
+        } finally {
+            if (proc.isAlive) proc.destroyForcibly()
+        }
+    }
+
     suspend fun detectCurrentNetwork(): DesktopNetworkInfo = withContext(Dispatchers.IO) {
         val ssid = runCatching {
             val proc = ProcessBuilder("netsh", "wlan", "show", "interfaces")
                 .redirectErrorStream(true)
                 .start()
-            val text = proc.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            if (proc.waitFor(2500L, TimeUnit.MILLISECONDS)) parseNetshWifiSsid(text) else null
+            readNetsh(proc)?.let(::parseNetshWifiSsid)
         }.getOrNull()
 
         val hasEth = runCatching {

@@ -172,24 +172,26 @@ func (s *PostgresStore) RegisterUser(ctx context.Context, params RegisterUserPar
 		return model.User{}, err
 	}
 
-	d := params.InitialDevice
-	_, err = tx.Exec(ctx, `
+	if !params.DeferSession {
+		d := params.InitialDevice
+		_, err = tx.Exec(ctx, `
 		INSERT INTO devices (user_id, device_id, name, platform, app_version, last_ip, last_seen_at, revoked, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, FALSE, $7)
 	`, u.ID, d.DeviceID, d.Name, d.Platform, d.AppVersion, d.LastIP, params.Now)
-	if err != nil {
-		return model.User{}, err
-	}
+		if err != nil {
+			return model.User{}, err
+		}
 
-	rt := params.RefreshToken
-	_, err = tx.Exec(ctx, `
+		rt := params.RefreshToken
+		_, err = tx.Exec(ctx, `
 		INSERT INTO refresh_tokens (id, user_id, device_id, family_id, token_hash, expires_at, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 	`, rt.ID, u.ID, d.DeviceID, rt.FamilyID, rt.TokenHash, rt.ExpiresAt, params.Now)
-	if err != nil {
-		return model.User{}, err
-	}
+		if err != nil {
+			return model.User{}, err
+		}
 
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return model.User{}, err
 	}
@@ -206,6 +208,18 @@ func (s *PostgresStore) EnsureBootstrapAdmin(ctx context.Context, user model.Use
 		return false, err
 	}
 	return tag.RowsAffected() > 0, nil
+}
+
+func (s *PostgresStore) FindUserByEmail(ctx context.Context, email string) (model.User, error) {
+	var u model.User
+	err := s.pool.QueryRow(ctx, `
+        SELECT id, email, username, password_hash, role, disabled, invited_by_code, created_at, updated_at
+        FROM users WHERE email = $1
+    `, email).Scan(&u.ID, &u.Email, &u.Username, &u.PasswordHash, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return model.User{}, ErrNotFound
+	}
+	return u, err
 }
 
 func (s *PostgresStore) FindUserByEmailOrUsername(ctx context.Context, identifier string) (model.User, error) {
@@ -890,7 +904,7 @@ func (s *PostgresStore) ListAnnouncements(ctx context.Context, activeOnly bool) 
 		FROM announcements
 		WHERE ($1 = FALSE OR active = TRUE)
 		ORDER BY updated_at DESC, id DESC
-		LIMIT 100
+		LIMIT CASE WHEN $1 THEN 100 ELSE NULL END
 	`, activeOnly)
 	if err != nil {
 		return nil, err

@@ -15,6 +15,9 @@ if (-not (Test-Path -LiteralPath (Join-Path $SourceDir "Wisp.exe"))) {
 }
 
 New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
+# ISCC resolves relative paths against the .iss file, not the caller's directory.
+$SourceDir = (Resolve-Path -LiteralPath $SourceDir).ProviderPath
+$OutputDir = (Resolve-Path -LiteralPath $OutputDir).ProviderPath
 
 # Locate Inno Setup Compiler (iscc.exe)
 $iscc = (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
