@@ -1,6 +1,12 @@
 package com.wisp.desktop
 
 import com.sun.net.httpserver.HttpServer
+import com.sun.net.httpserver.HttpsServer
+import com.sun.net.httpserver.HttpsConfigurator
+import java.security.KeyStore
+import java.util.Base64
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
 import com.wisp.core.model.NodeTypes
 import com.wisp.core.policy.CustomRuleSet
 import com.wisp.core.policy.PolicyTargets
@@ -31,6 +37,72 @@ import java.net.InetSocketAddress
 
 class DesktopV290FeaturesTest {
     @get:Rule val tmp = TemporaryFolder()
+
+    @Test fun clashControlDoesNotFollowRedirects() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/version") { ex ->
+            ex.responseHeaders.add("Location", "/unexpected")
+            ex.sendResponseHeaders(302, -1)
+        }
+        server.createContext("/unexpected") { ex ->
+            val data = """{"version":"redirected"}""".toByteArray()
+            ex.sendResponseHeaders(200, data.size.toLong())
+            ex.responseBody.use { it.write(data) }
+        }
+        server.start()
+        val client = com.wisp.desktop.runtime.ClashApiClient("127.0.0.1:${server.address.port}", "test")
+        try {
+            assertNull(client.fetchVersion())
+        } finally {
+            client.close()
+            server.stop(0)
+        }
+    }
+
+    @Test fun cacheCannotOutliveItsSourceOrUndoAConcurrentEdit() = runBlocking {
+        val paths = DesktopPaths(tmp.newFolder("cache"))
+        val store = DesktopPolicyStore(paths).apply { initialize() }
+        val original = CustomRuleSet("rs_1", "one", "https://example.test/a.srs")
+        store.update { it.copy(customRuleSets = listOf(original)) }
+        var data = "SRS-valid-test-fixture"
+        var edit = false
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            if (edit) runBlocking {
+                store.update { it.copy(customRuleSets = it.customRuleSets.map { rs -> rs.copy(enabled = false) }) }
+            }
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(data.toResponseBody()).build()
+        }.build()
+        val manager = DesktopRuleSetManager(paths, store, systemProxyProvider = { null }, baseClient = client)
+        val cached = manager.refresh(original.id).getOrThrow()
+        val bytes = data.toByteArray()
+        data = "<html>server error</html>"
+        assertTrue(manager.refresh(original.id).isFailure)
+        assertEquals(cached, store.current().customRuleSets.single())
+        assertTrue(manager.buildResourceSnapshot("session", listOf(original)).customRuleSetBinary.isEmpty())
+        edit = true
+        data = "SRS-another-test-fixture"
+        assertTrue(manager.refresh(original.id).isFailure)
+        assertFalse(store.current().customRuleSets.single().enabled)
+        assertEquals(listOf(cached.cachePath), paths.ruleSetsDir.list()?.toList())
+        assertArrayEquals(bytes, manager.buildResourceSnapshot("session", listOf(cached)).customRuleSetBinary[original.id])
+    }
+
+    @Test fun packagedEngineTakesPrecedenceOverWorkingDirectory() {
+        val key = "compose.application.resources.dir"
+        val old = System.getProperty(key)
+        try {
+            val paths = DesktopPaths(tmp.newFolder("bin-test"))
+            paths.binDir.mkdirs()
+            File(paths.binDir, "sing-box.exe").createNewFile()
+            val bundled = tmp.newFolder("bundled")
+            val expected = File(bundled, "sing-box.exe").apply { createNewFile() }
+            System.setProperty(key, bundled.absolutePath)
+            assertEquals(expected, com.wisp.desktop.runtime.SingBoxProcessManager(paths).findBinary())
+        } finally {
+            if (old == null) System.clearProperty(key) else System.setProperty(key, old)
+        }
+    }
 
     @Test fun singleNodeBuilderGeneratesValidEncodedLinks() {
         val vless = buildSingleNodeShareLink(
@@ -85,7 +157,18 @@ class DesktopV290FeaturesTest {
     @Test fun tunServiceClientAuthenticatesAndControlsCoreOverLoopback() = runBlocking {
         val expectedToken = "0123456789abcdef0123456789abcdef"
         var started = false
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        // Use an ephemeral self-signed identity with the same IP SAN as the helper.
+        val file = File(tmp.root, "fixture.p12")
+        val keytool = File(System.getProperty("java.home"), "bin/keytool" + if (File.separatorChar == '\\') ".exe" else "")
+        val gen = ProcessBuilder(keytool.path, "-genkeypair", "-keyalg", "EC", "-alias", "service",
+            "-dname", "CN=Test", "-ext", "SAN=IP:127.0.0.1", "-keystore", file.path, "-storetype", "PKCS12",
+            "-storepass", "fixture").redirectErrorStream(true).start()
+        val message = gen.inputStream.bufferedReader().use { it.readText() }
+        assertEquals(message, 0, gen.waitFor())
+        val ks = KeyStore.getInstance("PKCS12").apply { file.inputStream().use { load(it, "fixture".toCharArray()) } }
+        val keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(ks, "fixture".toCharArray()) }
+        val server = HttpsServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.httpsConfigurator = HttpsConfigurator(SSLContext.getInstance("TLS").apply { init(keys.keyManagers, null, null) })
         server.createContext("/status") { ex ->
             if (ex.requestHeaders.getFirst("X-Wisp-Service-Token") != expectedToken) {
                 ex.sendResponseHeaders(401, -1)
@@ -106,6 +189,10 @@ class DesktopV290FeaturesTest {
             ex.responseBody.use { it.write(body.toByteArray()) }
         }
         server.createContext("/stop") { ex ->
+            if (ex.requestHeaders.getFirst("X-Wisp-Expected-Controller") != "127.0.0.1:19090") {
+                ex.sendResponseHeaders(400, -1)
+                return@createContext
+            }
             started = false
             val body = """{"ok":true}"""
             ex.sendResponseHeaders(200, body.toByteArray().size.toLong())
@@ -116,14 +203,16 @@ class DesktopV290FeaturesTest {
             val tokenFile = File(tmp.root, "auth.token").apply { writeText(expectedToken) }
             val client = WindowsTunServiceClient(
                 paths = DesktopPaths(tmp.root),
-                baseUrl = "http://127.0.0.1:${server.address.port}",
+                baseUrl = "https://127.0.0.1:${server.address.port}",
                 tokenFile = tokenFile,
             )
+            assertFalse(client.isReady()) // missing pin must fail closed
+            tokenFile.appendText("\n" + Base64.getEncoder().encodeToString(ks.getCertificate("service").encoded))
             assertTrue(client.isReady())
             val res = client.startCore("{}", emptyMap(), "127.0.0.1:19090")
             assertTrue(res.isSuccess)
             assertTrue(client.status()!!.running)
-            assertTrue(client.stopCore())
+            assertTrue(client.stopCore("127.0.0.1:19090"))
             assertFalse(client.status()!!.running)
         } finally {
             server.stop(0)

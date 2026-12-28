@@ -67,3 +67,24 @@ func TestValidateSyncPayloadRejectsMalformedRuleSetOrDnsMapping(t *testing.T) {
 		t.Fatal("expected non-string dns mapping to fail")
 	}
 }
+
+func TestSyncOptionsMatchClient(t *testing.T) {
+	for _, tt := range []struct {
+		record string
+		valid  bool
+	}{
+		{`"dnsMappings":[{"id":"corp.local","updatedAtMs":1,"value":"tls://dns.example:853"}]`, true},
+		{`"dnsMappings":[{"id":"corp.local","updatedAtMs":1,"value":"https://[::1]/dns-query"}]`, true},
+		{`"dnsMappings":[{"id":"corp.local","updatedAtMs":1,"value":"invalid"}]`, false},
+		{`"dnsMappings":[{"id":"10.1.1.1","updatedAtMs":1,"deleted":true}]`, false},
+		{`"dnsMappings":[{"id":"corp.local","updatedAtMs":1,"value":"tls://host/path"}]`, false},
+		{`"customRuleSets":[{"id":"a","updatedAtMs":1,"value":{"id":"a","name":"name","url":"https://example.test/test.srs"}}]`, true},
+		{`"customRuleSets":[{"id":"a","updatedAtMs":1,"value":{"id":"a","name":"name","url":"http://example.test/test.srs","format":"srs","target":"DIRECT"}}]`, false},
+		{`"customRuleSets":[{"id":"a","updatedAtMs":1,"value":{"id":"a","name":"name","url":"https://example.test/test.txt","format":"text","target":"DIRECT"}}]`, false},
+		{`"customRuleSets":[{"id":"a","updatedAtMs":1,"value":{"id":"a","name":"name","url":"https://example.test/test.srs","format":"srs","target":"NODE:n_local"}}]`, false},
+	} {
+		if _, _, err := ValidateSyncPayload([]byte(`{` + tt.record + `}`)); (err == nil) != tt.valid {
+			t.Errorf("%s: %v", tt.record, err)
+		}
+	}
+}

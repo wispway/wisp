@@ -502,8 +502,7 @@ fun OverviewScreen(
                                     text = "安装服务",
                                     onClick = {
                                         scope.launch {
-                                            val bin = graph.processManager.findBinary(settings.singBoxPath)
-                                            graph.tunService.installService(bin)
+                                            graph.tunService.installService()
                                                 .onSuccess {
                                                     graph.controller.refreshTunServiceStatus()
                                                     toast.success("TUN 服务已就绪，可直接开启")

@@ -7,8 +7,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 )
+
+func defaultDataDir() string { return filepath.Join(os.TempDir(), "WispServiceV2") }
 
 func configureHiddenWindow(_ *exec.Cmd) {}
 
@@ -20,22 +21,9 @@ func installWindowsService(_, _, _ string) error { return errors.New("windows on
 
 func uninstallWindowsService(_ string) error { return errors.New("windows only") }
 
-func ensureAuthToken(dataDir, _ string) (string, error) {
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return "", err
+func writeCredentials(dataDir, _ string, credentials []byte) error {
+	if err := os.MkdirAll(dataDir, 0700); err != nil {
+		return err
 	}
-	tokenPath := filepath.Join(dataDir, "auth.token")
-	if raw, err := os.ReadFile(tokenPath); err == nil {
-		if t := strings.TrimSpace(string(raw)); len(t) >= 32 {
-			return t, nil
-		}
-	}
-	gen, err := generateRandomToken()
-	if err != nil {
-		return "", err
-	}
-	if err := writeFileAtomic(tokenPath, []byte(gen)); err != nil {
-		return "", err
-	}
-	return gen, nil
+	return writeFileAtomic(filepath.Join(dataDir, "auth.token"), credentials)
 }

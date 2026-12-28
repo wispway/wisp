@@ -11,13 +11,6 @@ import (
 	"syscall"
 )
 
-func defaultDataDir() string {
-	if pd := strings.TrimSpace(os.Getenv("ProgramData")); pd != "" {
-		return filepath.Join(pd, "WispService")
-	}
-	return filepath.Join(os.TempDir(), "WispService")
-}
-
 func resolvePinnedSingBox(explicit string) (string, error) {
 	candidate := strings.TrimSpace(explicit)
 	if candidate == "" {
@@ -82,7 +75,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		token, err := ensureAuthToken(*dataDirFlag, strings.TrimSpace(*userSIDFlag))
+		ln, token, err := listenControl(*listenFlag, *dataDirFlag, strings.TrimSpace(*userSIDFlag))
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -90,7 +83,7 @@ func main() {
 		ctrl := NewControlServer(token, singBox, filepath.Join(*dataDirFlag, "work"), nil)
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		if err := runControlHTTP(ctx, *listenFlag, ctrl); err != nil {
+		if err := runControlHTTP(ctx, ln, ctrl); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

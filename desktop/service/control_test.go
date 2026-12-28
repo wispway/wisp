@@ -18,16 +18,15 @@ type fakeProc struct {
 	done chan error
 }
 
-func (f *fakeProc) PID() int                     { return f.pid }
-func (f *fakeProc) Wait() error                  { return <-f.done }
+func (f *fakeProc) PID() int                   { return f.pid }
+func (f *fakeProc) Wait() error                { return <-f.done }
 func (f *fakeProc) Stop(_ time.Duration) error { close(f.done); return nil }
 
 func TestControlServerEnforcesTokenAndSanitizesStartRequests(t *testing.T) {
 	workDir := t.TempDir()
-	var startedSingBox, startedConfig string
+	started := make(chan [2]string, 1)
 	ctrl := NewControlServer("secret-token-1234567890", "/pinned/sing-box.exe", workDir, func(bin, cfg, wd string, onLog func(string)) (ManagedProcess, error) {
-		startedSingBox = bin
-		startedConfig = cfg
+		started <- [2]string{bin, cfg}
 		onLog(`token="topsecret" connected`)
 		return &fakeProc{pid: 4242, done: make(chan error)}, nil
 	})
@@ -48,7 +47,7 @@ func TestControlServerEnforcesTokenAndSanitizesStartRequests(t *testing.T) {
 	badCases := []StartRequest{
 		{
 			ClashAPIAddr: "127.0.0.1:19090",
-			ConfigJSON:   `{"experimental":{"clash_api":{"external_controller":"127.0.0.1:19090","external_ui":"C:\\Windows"}}}`,
+			ConfigJSON:   `{"experimental":{"clash_api":{"external_controller":"127.0.0.1:19090","secret":"0123456789abcdef0123456789abcdef","external_ui":"C:\\Windows"}}}`,
 		},
 		{
 			ClashAPIAddr: "0.0.0.0:19090",
@@ -56,7 +55,7 @@ func TestControlServerEnforcesTokenAndSanitizesStartRequests(t *testing.T) {
 		},
 		{
 			ClashAPIAddr: "127.0.0.1:19090",
-			ConfigJSON:   `{"experimental":{"clash_api":{"external_controller":"127.0.0.1:19090"}}}`,
+			ConfigJSON:   `{"experimental":{"clash_api":{"external_controller":"127.0.0.1:19090","secret":"0123456789abcdef0123456789abcdef"}}}`,
 			RuleSetFiles: map[string]string{"session/rule_sets/../../evil.json": base64.StdEncoding.EncodeToString([]byte("{}"))},
 		},
 	}
@@ -77,7 +76,7 @@ func TestControlServerEnforcesTokenAndSanitizesStartRequests(t *testing.T) {
 	// Valid start request succeeds and writes rule-set file cleanly
 	validReq := StartRequest{
 		ClashAPIAddr: "127.0.0.1:19090",
-		ConfigJSON:   `{"experimental":{"clash_api":{"external_controller":"127.0.0.1:19090"}}}`,
+		ConfigJSON:   `{"experimental":{"clash_api":{"external_controller":"127.0.0.1:19090","secret":"0123456789abcdef0123456789abcdef"}}}`,
 		RuleSetFiles: map[string]string{"session/rule_sets/policy-ad.json": base64.StdEncoding.EncodeToString([]byte(`{"version":1}`))},
 	}
 	b, _ := json.Marshal(validReq)
@@ -91,6 +90,8 @@ func TestControlServerEnforcesTokenAndSanitizesStartRequests(t *testing.T) {
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d", res.StatusCode)
 	}
+	paths := <-started
+	startedSingBox, startedConfig := paths[0], paths[1]
 	if startedSingBox != "/pinned/sing-box.exe" {
 		t.Fatalf("unexpected sing-box path: %s", startedSingBox)
 	}

@@ -65,3 +65,9 @@ foreach ($abi in 'arm64-v8a', 'armeabi-v7a', 'x86_64') {
 
 - 正式签名密钥位于本机 `.local/signing/wisp-release.jks`，配合根目录 `keystore.properties` 使用，两者均被 `.gitignore` 忽略且不会进入 Git 历史。
 - 请及时将 `.local/signing/wisp-release.jks` 与对应口令加密备份到离机位置；一旦丢失，后续版本将无法覆盖安装。
+
+## Windows 内核与 TUN 服务升级
+
+- `scripts/fetch-singbox-windows.ps1` 和 `desktop/service` 共用 `desktop/service/sing-box-windows-amd64.sha256`，校验解压后的 **sing-box.exe**，不是 ZIP。当前固定值来自本地 1.14.10 amd64 构建样本；发布前请独立核对上游发行包。变更版本时，更新脚本、校验值和离线测试，重新构建 `wisp-service.exe`。
+- 服务安装会将两个程序复制到受保护的 `%ProgramFiles%\WispTunService`，不再直接运行用户目录中的程序。桌面端升级不会自动替换该副本。旧版明文 HTTP 服务与新客户端不兼容，请在升级前卸载旧服务，升级后重新安装；后续更换核心时也需要重新安装服务。
+- 发布前以普通用户验证 UAC 安装、TUN 启停、服务重启后重新连接和卸载。不要把旧版 `%ProgramData%\WispService` 中的令牌或配置复制到新目录。

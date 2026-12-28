@@ -39,6 +39,35 @@ class V290CoreFeaturesTest {
         defaultProxy = groups.firstOrNull()?.id ?: "n1",
     )
 
+    @Test fun nestedDnsMappingsRouteMostSpecificSuffixFirst() {
+        val settings = EffectiveSettings(dnsMappings = mapOf(
+            "example.org" to "1.1.1.1", "vpn.example.org" to "10.0.0.1", "dev.vpn.example.org" to "1.1.1.1",
+        ))
+        val compiled = Compiler.compile(minimalConfig(), ProxyMode.RULE, settings)
+        val rules = Json.parseToJsonElement(compiled.configJson).jsonObject["dns"]!!.jsonObject["rules"]!!.jsonArray
+        val suffixes = rules.mapNotNull { it.jsonObject["domain_suffix"]?.jsonArray?.first()?.jsonPrimitive?.content }
+        assertEquals(listOf("dev.vpn.example.org", "vpn.example.org", "example.org"), suffixes.take(3))
+    }
+
+    @Test fun ruleSetIdentityAndInterpretationArePartOfTheCacheContract() {
+        val def = SyncRuleSetDef("rs_test", "test", "https://example.org/test.txt", "text", "domain")
+        val cached = def.toCustomRuleSet().copy(sha256 = "digest", cachePath = "old")
+        assertTrue(def.copy(enabled = false).toCustomRuleSet(cached).hasCache)
+        assertFalse(def.copy(behavior = "ipcidr").toCustomRuleSet(cached).hasCache)
+        assertFalse(def.copy(behavior = "unknown").isValid())
+        val unsafe = def.copy(id = "../other")
+        assertFalse(unsafe.isValid())
+        assertThrows(IllegalArgumentException::class.java) {
+            Compiler.compile(minimalConfig(), ProxyMode.RULE, EffectiveSettings(), customRuleSets = listOf(unsafe.toCustomRuleSet()))
+        }
+    }
+
+    @Test fun domainRuleRegexPreservesEscapeCase() {
+        val converted = com.wisp.core.convert.RuleSetConverter.convertRules("domain", "text", "regexp:^ABC\\D+")
+        val rule = Json.parseToJsonElement(converted.json).jsonObject["rules"]!!.jsonArray.single().jsonObject
+        assertEquals("^ABC\\D+", rule["domain_regex"]!!.jsonArray.single().jsonPrimitive.content)
+    }
+
     @Test fun dnsMappingsCompileToDedicatedServersAndRulesBeforeFakeIp() {
         val compiled = Compiler.compile(
             config = minimalConfig(),

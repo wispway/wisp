@@ -121,5 +121,9 @@ data class CustomRuleSet(
     val lastError: String? = null,
 ) {
     val scope: PolicyScope get() = if (profileId == null) PolicyScope.GLOBAL else PolicyScope.PROFILE
+    companion object {
+        val SAFE_ID = Regex("[A-Za-z0-9_-]{1,64}")
+    }
+
     val hasCache: Boolean get() = !cachePath.isNullOrBlank() && !sha256.isNullOrBlank()
 }

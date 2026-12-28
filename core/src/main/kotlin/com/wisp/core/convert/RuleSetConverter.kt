@@ -88,7 +88,7 @@ object RuleSetConverter {
             if (e.isEmpty()) continue
             when {
                 e.startsWith("keyword:") -> keyword += e.removePrefix("keyword:")
-                e.startsWith("regexp:") -> regex += e.removePrefix("regexp:")
+                e.startsWith("regexp:") -> regex += raw.trim().substringAfter(':')
                 e.startsWith("full:") -> exact += e.removePrefix("full:")
                 e.startsWith("+.") -> suffix += e.removePrefix("+.")
                 e.startsWith(".") -> suffix += e.removePrefix(".")

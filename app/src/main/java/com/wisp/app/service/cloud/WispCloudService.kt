@@ -643,7 +643,7 @@ class WispCloudService(
                     }
                     val syncedAt = parsed.updatedAtMs.takeIf { it > 0L } ?: clock()
                     val saved = accountStore.recordSyncComplete(rev, syncedAt, rolledPayload.copy(revision = rev), session.accountId, state) { commit ->
-                        applyMergedPayload(rolledPayload, policyStore, sceneStore, policy, scenes, commit)
+                        applyMergedPayload(rolledPayload, policyStore, sceneStore, policy, scenes, rollback = true, commit = commit)
                     }
                     if (!saved) return@withContext CloudResult.Error("本地应用快照失败")
                     runCatching { onLocalPolicySynced() }
@@ -804,7 +804,7 @@ class WispCloudService(
                     val syncedAt = resp?.updatedAtMs?.takeIf { it > 0L } ?: now
                     val applyRemote = mergedResult.remoteChangesApplied > 0
                     val saved = accountStore.recordSyncComplete(nextRev, syncedAt, finalPayload, session.accountId, state, importPending = mergedVaultProfiles != null) { commit ->
-                        if (applyRemote) applyMergedPayload(finalPayload, policyStore, sceneStore, policy, scenes, commit) else commit()
+                        if (applyRemote) applyMergedPayload(finalPayload, policyStore, sceneStore, policy, scenes, commit = commit) else commit()
                     }
                     if (!saved) return@withContext fail("本地保存同步结果失败")
                     var importedProfiles = 0
@@ -1229,6 +1229,7 @@ class WispCloudService(
             sceneStore: NetworkSceneStore,
             expectedPolicy: PolicyState = policyStore.current(),
             curSceneState: NetworkSceneState = sceneStore.current(),
+            rollback: Boolean = false,
             commit: () -> Boolean = { true },
         ): Boolean {
             val ruleOrder = expectedPolicy.global.personalRules.withIndex().associate { it.value.id to it.index }
@@ -1237,7 +1238,11 @@ class WispCloudService(
             val mergedGlobalApps = merged.androidAppPolicies
                 .filter { !it.deleted && !it.value.isNullOrBlank() && PolicyTargets.isGlobalAllowed(it.value!!) }
                 .associate { it.id to it.value!! }
-            val mergedAds = if (merged.adSettings?.deleted == true) AdSettings() else merged.adSettings?.value ?: expectedPolicy.adSettings
+            val mergedAds = when {
+                merged.adSettings?.deleted == true -> AdSettings()
+                rollback -> merged.adSettings?.value ?: AdSettings()
+                else -> merged.adSettings?.value ?: expectedPolicy.adSettings
+            }
             val mergedGroups = if (merged.schemaVersion >= 2 || merged.customGroups.isNotEmpty()) {
                 merged.customGroups.filter { !it.deleted && it.value != null }.mapNotNull { it.value }
             } else expectedPolicy.customGroups
@@ -1251,14 +1256,17 @@ class WispCloudService(
                 merged.proxyChains.filter { !it.deleted && it.value != null }.mapNotNull { it.value }
             } else expectedPolicy.proxyChains
             val existingRuleSetsById = expectedPolicy.customRuleSets.associateBy { it.id }
-            val localProfileRuleSets = expectedPolicy.customRuleSets.filter { it.profileId != null }
-            val mergedRuleSets = if (merged.customRuleSets.isNotEmpty()) {
+            // Definitions outside the sync contract (e.g. local HTTP sources) are
+            // not tombstones. Keep them and profile-scoped rules across sync/rollback.
+            val localOnly = expectedPolicy.customRuleSets.filter { it.profileId != null || !SyncRuleSetDef.from(it).isValid() }
+            val mergedRuleSets = if (merged.customRuleSets.isNotEmpty() || rollback) {
                 val syncedGlobals = merged.customRuleSets
                     .filter { !it.deleted && it.value != null && it.value!!.isValid() }
                     .mapNotNull { rec -> rec.value?.toCustomRuleSet(existingRuleSetsById[rec.id]) }
-                syncedGlobals + localProfileRuleSets
+                if (syncedGlobals.any { global -> localOnly.any { it.id == global.id } }) return false
+                syncedGlobals + localOnly
             } else expectedPolicy.customRuleSets
-            val mergedDns = if (merged.dnsMappings.isNotEmpty()) {
+            val mergedDns = if (merged.dnsMappings.isNotEmpty() || rollback) {
                 merged.dnsMappings
                     .filter { !it.deleted && !it.value.isNullOrBlank() }
                     .associate { it.id to it.value!! }

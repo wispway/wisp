@@ -986,9 +986,12 @@ class DesktopCloudService(
             } else expected.proxyChains
             val existingRuleSetsById = expected.customRuleSets.associateBy { it.id }
             val mergedRuleSets = if (merged.customRuleSets.isNotEmpty() || rollback) {
-                merged.customRuleSets
+                val syncedGlobals = merged.customRuleSets
                     .filter { !it.deleted && it.value != null && it.value!!.isValid() }
                     .mapNotNull { rec -> rec.value?.toCustomRuleSet(existingRuleSetsById[rec.id]) }
+                val localOnly = expected.customRuleSets.filter { it.profileId != null || !SyncRuleSetDef.from(it).isValid() }
+                if (syncedGlobals.any { global -> localOnly.any { it.id == global.id } }) return false
+                syncedGlobals + localOnly
             } else expected.customRuleSets
             val mergedDns = if (merged.dnsMappings.isNotEmpty() || rollback) {
                 merged.dnsMappings

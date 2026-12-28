@@ -142,6 +142,7 @@ object Compiler {
 
         val convertedCustomSets = LinkedHashMap<String, RuleSetConverter.Converted>()
         for (crs in customRuleSets) {
+            require(com.wisp.core.policy.CustomRuleSet.SAFE_ID.matches(crs.id)) { "规则集 ID 无效" }
             if (crs.format == "srs") continue
             val content = resources.customRuleSetContents[crs.id] ?: continue
             try {
@@ -1070,7 +1071,11 @@ object Compiler {
                 }
             }
             servers += srv
-            mappedRuleSpecs += tag to domains
+            // DNS rules are first-match. Keep one upstream per tag, but split
+            // suffixes by depth so a parent cannot shadow a child on another tag.
+            domains.groupBy { domain -> domain.count { it == '.' } }.values.forEach { sameDepth ->
+                mappedRuleSpecs += tag to sameDepth
+            }
         }
         servers += buildJsonObject {
             put("type", "https")
@@ -1098,7 +1103,7 @@ object Compiler {
                 put("server", DNS_HOSTS)
             }
         }
-        for ((tag, domains) in mappedRuleSpecs) {
+        for ((tag, domains) in mappedRuleSpecs.sortedByDescending { (_, names) -> names.first().count { it == '.' } }) {
             rules += buildJsonObject {
                 putJsonArray("domain_suffix") { domains.forEach { add(JsonPrimitive(it)) } }
                 put("server", tag)

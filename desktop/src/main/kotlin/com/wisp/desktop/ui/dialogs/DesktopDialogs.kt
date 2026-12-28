@@ -1971,8 +1971,7 @@ internal fun SettingsDetailBody(
                                                     val res = if (runtime.tunServiceInstalled) {
                                                         graph.tunService.uninstallService()
                                                     } else {
-                                                        val bin = graph.processManager.findBinary(settings.singBoxPath)
-                                                        graph.tunService.installService(bin)
+                                                        graph.tunService.installService()
                                                     }
                                                     graph.controller.refreshTunServiceStatus()
                                                     tunSvcBusy = false

@@ -382,11 +382,21 @@ func validateRecord(rec syncRecordEnvelope, kind string) error {
 	if strings.TrimSpace(rec.ID) == "" || rec.UpdatedAtMs == nil {
 		return errors.New("sync record requires id and updatedAtMs")
 	}
+	if kind == "dns" && !validMappingName(rec.ID) {
+		return errors.New("invalid DNS mapping host")
+	}
 	if len(rec.Value) == 0 || string(rec.Value) == "null" {
 		if rec.Deleted {
 			return nil
 		}
 		return errors.New("non-deleted sync record must carry a value")
+	}
+	if kind == "dns" && !rec.Deleted {
+		var upstream string
+		if json.Unmarshal(rec.Value, &upstream) != nil || !validSyncEndpoint(upstream, true) {
+			return errors.New("invalid DNS upstream")
+		}
+		return nil
 	}
 	if kind == "app" || kind == "dns" {
 		if rec.Value[0] != '"' {
@@ -418,7 +428,10 @@ func validateRecord(rec syncRecordEnvelope, kind string) error {
 	case "group", "chain":
 		fields = []string{"name"}
 	case "ruleset":
-		fields = []string{"name", "url", "format", "target"}
+		fields = []string{"name", "url"}
+		if !rec.Deleted && !validRuleSet(rec, obj) {
+			return errors.New("invalid custom rule set")
+		}
 	}
 	for _, field := range fields {
 		if raw := obj[field]; len(raw) == 0 || raw[0] != '"' {

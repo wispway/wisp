@@ -267,7 +267,7 @@
     const headers = { Accept: "application/json" };
     if (options.body) headers["Content-Type"] = "application/json";
     if (token) headers.Authorization = "Bearer " + token;
-    const resp = await fetch(path, { ...options, headers, signal: AbortSignal.timeout(30000) });
+    const resp = await fetch(path, { ...options, headers, redirect: "error", signal: AbortSignal.timeout(30000) });
     const data = await resp.json().catch(() => null);
     if (!resp.ok) {
       const msg = (data && (data.message || data.error)) || ("请求失败（HTTP " + resp.status + "）");

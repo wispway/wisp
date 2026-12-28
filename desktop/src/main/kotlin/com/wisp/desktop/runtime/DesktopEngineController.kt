@@ -396,14 +396,16 @@ class DesktopEngineController(
     suspend fun stop() = transition { stopLocked() }
 
     private suspend fun stopLocked(error: String? = null) {
-        generation++
         _state.update { it.copy(phase = EnginePhase.STOPPING) }
-        stopObservers()
-        val restored = try {
-            systemProxy.disable()
-        } finally {
-            processManager.stop()
+        val restored = runCatching { systemProxy.disable() }.getOrDefault(false)
+        if (!processManager.stop()) {
+            _state.update {
+                it.copy(phase = EnginePhase.RUNNING, lastError = "无法停止内核，请重试", errorSequence = it.errorSequence + 1)
+            }
+            return
         }
+        generation++
+        stopObservers()
         _state.update {
             it.copy(
                 phase = if (error == null && restored) EnginePhase.STOPPED else EnginePhase.ERROR,

@@ -69,29 +69,34 @@ data class SyncRuleSetDef(
     val autoUpdate: Boolean = true,
 ) {
     fun isValid(): Boolean =
-        id.isNotBlank() &&
+        CustomRuleSet.SAFE_ID.matches(id) &&
             name.isNotBlank() &&
             NetUtil.isValidHttpsUrl(url.trim()) &&
-            format in setOf("srs", "yaml", "text") &&
+            (format == "srs" || (format in setOf("yaml", "text") && behavior in setOf("domain", "ipcidr", "classical"))) &&
             PolicyTargets.isGlobalAllowed(target)
 
-    fun toCustomRuleSet(existing: CustomRuleSet? = null): CustomRuleSet = CustomRuleSet(
-        id = id,
-        name = name,
-        url = url.trim(),
-        format = format,
-        behavior = behavior,
-        target = target,
-        profileId = null,
-        enabled = enabled,
-        autoUpdate = autoUpdate,
-        updatedAtMs = existing?.takeIf { it.url == url.trim() && it.format == format }?.updatedAtMs ?: 0L,
-        entryCount = existing?.takeIf { it.url == url.trim() && it.format == format }?.entryCount ?: 0,
-        sizeBytes = existing?.takeIf { it.url == url.trim() && it.format == format }?.sizeBytes ?: 0L,
-        cachePath = existing?.takeIf { it.url == url.trim() && it.format == format }?.cachePath,
-        sha256 = existing?.takeIf { it.url == url.trim() && it.format == format }?.sha256,
-        lastError = existing?.takeIf { it.url == url.trim() && it.format == format }?.lastError,
-    )
+    fun toCustomRuleSet(existing: CustomRuleSet? = null): CustomRuleSet {
+        val cache = existing?.takeIf {
+            it.id == id && it.url == url.trim() && it.format == format && it.behavior == behavior
+        }
+        return CustomRuleSet(
+            id = id,
+            name = name,
+            url = url.trim(),
+            format = format,
+            behavior = behavior,
+            target = target,
+            profileId = null,
+            enabled = enabled,
+            autoUpdate = autoUpdate,
+            updatedAtMs = cache?.updatedAtMs ?: 0L,
+            entryCount = cache?.entryCount ?: 0,
+            sizeBytes = cache?.sizeBytes ?: 0L,
+            cachePath = cache?.cachePath,
+            sha256 = cache?.sha256,
+            lastError = cache?.lastError,
+        )
+    }
 
     companion object {
         fun from(rs: CustomRuleSet): SyncRuleSetDef = SyncRuleSetDef(

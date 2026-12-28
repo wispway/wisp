@@ -78,12 +78,15 @@ class SingBoxProcessManager(
     fun findBinary(customPath: String? = null): File? {
         val candidates = buildList {
             customPath?.trim()?.takeIf { it.isNotEmpty() }?.let { add(File(it)) }
-            val userDir = File(System.getProperty("user.dir"))
-            add(File(userDir, "bin/sing-box.exe"))
-            add(File(userDir, "desktop/bin/sing-box.exe"))
+            val bundled = System.getProperty("compose.application.resources.dir")?.takeIf { it.isNotBlank() }
+            if (bundled != null) {
+                add(File(bundled, "sing-box.exe"))
+            } else {
+                val userDir = File(System.getProperty("user.dir"))
+                add(File(userDir, "bin/sing-box.exe"))
+                add(File(userDir, "desktop/bin/sing-box.exe"))
+            }
             add(File(paths.binDir, "sing-box.exe"))
-            // Check bundled app image resources next to jpackage exe
-            System.getProperty("compose.application.resources.dir")?.let { add(File(it, "sing-box.exe")) }
         }
         candidates.firstOrNull { it.isFile }?.let { return it }
         // Fallback to PATH
@@ -106,7 +109,7 @@ class SingBoxProcessManager(
         onUnexpectedExit: (Int) -> Unit,
     ): Result<RunningCoreSession> = withContext(Dispatchers.IO) {
         mutex.withLock {
-            stopLocked()
+            if (!stopLocked()) return@withLock Result.failure(IllegalStateException("无法停止原内核"))
             val binary = findBinary(settings.singBoxPath)
                 ?: return@withLock Result.failure(
                     IllegalStateException("未找到 sing-box.exe，请运行 scripts/fetch-singbox-windows.ps1 或在设置中指定内核路径"),
@@ -181,13 +184,11 @@ class SingBoxProcessManager(
 
             if (useTunService) {
                 val svc = tunService!!
-                val started = svc.startCore(compiled.configJson, compiled.ruleSetFiles, apiAddr)
-                if (started.isFailure) {
-                    apiClient.close()
-                    return@withLock Result.failure(started.exceptionOrNull() ?: IllegalStateException("TUN 服务启动内核失败"))
-                }
                 var published = false
                 try {
+                    val started = svc.startCore(compiled.configJson, compiled.ruleSetFiles, apiAddr).getOrElse {
+                        return@withLock Result.failure(it)
+                    }
                     var version: String? = null
                     val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4)
                     while (System.nanoTime() < deadline) {
@@ -211,6 +212,7 @@ class SingBoxProcessManager(
                     currentSession.set(session)
                     thread(isDaemon = true, name = "wisp-tun-svc-watch") {
                         var seq = 0L
+                        var missed = 0
                         while (!session.serviceStopped.get() && currentSession.get() === session) {
                             val logs = kotlinx.coroutines.runBlocking { svc.fetchLogs(seq) }
                             if (logs != null) {
@@ -218,7 +220,9 @@ class SingBoxProcessManager(
                                 logs.lines.forEach { onLogLine(sanitizeLogLine(it)) }
                             }
                             val st = kotlinx.coroutines.runBlocking { svc.status() }
-                            if (st == null || !st.running) {
+                            missed = if (st == null) missed + 1 else 0
+                            val unreachable = missed >= 3 && kotlinx.coroutines.runBlocking { apiClient.fetchVersion() } == null
+                            if (unreachable || (st != null && (!st.running || st.clashApiAddr != apiAddr || st.pid != started.pid))) {
                                 if (currentSession.compareAndSet(session, null)) {
                                     session.serviceStopped.set(true)
                                     session.apiClient.close()
@@ -237,8 +241,8 @@ class SingBoxProcessManager(
                     return@withLock Result.success(session)
                 } finally {
                     if (!published) {
-                        svc.stopCore()
                         apiClient.close()
+                        withContext(kotlinx.coroutines.NonCancellable) { svc.stopCore(apiAddr) }
                     }
                 }
             }
@@ -246,7 +250,7 @@ class SingBoxProcessManager(
             // Materialize compiled rule_sets and config.json
             for ((relPath, bytes) in compiled.ruleSetFiles) {
                 val target = File(workRoot, relPath).canonicalFile
-                require(target.path.startsWith(workRoot.canonicalPath)) { "Illegal ruleset path: $relPath" }
+                require(target.toPath().startsWith(workRoot.canonicalFile.toPath())) { "Illegal ruleset path: $relPath" }
                 target.parentFile?.mkdirs()
                 target.writeBytes(bytes)
             }
@@ -314,23 +318,23 @@ class SingBoxProcessManager(
 
     fun current(): RunningCoreSession? = currentSession.get()
 
-    private suspend fun stopLocked() {
-        val sess = currentSession.getAndSet(null) ?: return
-        sess.serviceStopped.set(true)
-        runCatching { sess.apiClient.close() }
-        if (sess.managedByTunService) {
-            runCatching { tunService?.stopCore() }
-            return
-        }
-        runCatching {
-            val proc = sess.process ?: return@runCatching
-            if (proc.isAlive) {
-                proc.destroy()
-                if (!proc.waitFor(2, TimeUnit.SECONDS)) {
-                    proc.destroyForcibly()
-                }
+    private suspend fun stopLocked(): Boolean {
+        val sess = currentSession.get() ?: return true
+        val stopped = runCatching {
+            if (sess.managedByTunService) {
+                tunService?.stopCore(sess.clashApiAddr) == true
+            } else {
+                val proc = sess.process ?: return@runCatching true
+                if (proc.isAlive) proc.destroy()
+                proc.waitFor(2, TimeUnit.SECONDS) || proc.destroyForcibly().waitFor(2, TimeUnit.SECONDS)
             }
+        }.getOrDefault(false)
+        if (!stopped) return currentSession.get() !== sess
+        if (currentSession.compareAndSet(sess, null)) {
+            sess.serviceStopped.set(true)
+            runCatching { sess.apiClient.close() }
         }
+        return true
     }
 
     private fun allocateLoopbackPort(mixedPort: Int): Int {

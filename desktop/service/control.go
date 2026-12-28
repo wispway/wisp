@@ -118,6 +118,9 @@ func defaultProcessStarter(singBoxPath, configPath, workDir string, onLog func(s
 		for scanner.Scan() {
 			onLog(sanitizeLogLine(scanner.Text()))
 		}
+		if scanner.Err() != nil {
+			_, _ = io.Copy(io.Discard, pr)
+		}
 		_ = pr.Close()
 	}()
 	go func() {
@@ -135,6 +138,8 @@ type ControlServer struct {
 	workDir     string
 	starter     ProcessStarter
 
+	lifecycle    sync.Mutex // serializes stop, work file replacement, launch and shutdown
+	closed       bool
 	mu           sync.Mutex
 	proc         ManagedProcess
 	clashAPIAddr string
@@ -223,19 +228,49 @@ func (s *ControlServer) handleLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *ControlServer) handleStop(w http.ResponseWriter, r *http.Request) {
-	s.StopCore()
+	if err := s.stopSession(r.Header.Get("X-Wisp-Expected-Controller")); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to stop core"})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (s *ControlServer) StopCore() {
+func (s *ControlServer) StopCore() error { return s.stopSession("") }
+
+func (s *ControlServer) stopSession(expected string) error {
+	s.lifecycle.Lock()
+	defer s.lifecycle.Unlock()
+	s.mu.Lock()
+	replaced := expected != "" && expected != s.clashAPIAddr
+	s.mu.Unlock()
+	if replaced {
+		return nil
+	} // A delayed cleanup must not stop a newer session.
+	return s.stopLocked()
+}
+
+func (s *ControlServer) shutdown() error {
+	s.lifecycle.Lock()
+	defer s.lifecycle.Unlock()
+	s.closed = true
+	return s.stopLocked()
+}
+
+func (s *ControlServer) stopLocked() error {
 	s.mu.Lock()
 	proc := s.proc
-	s.proc = nil
-	s.clashAPIAddr = ""
 	s.mu.Unlock()
+	// Stop can block on logging/Wait. Never hold mu across it or forget a live child.
 	if proc != nil {
-		_ = proc.Stop(2 * time.Second)
+		if err := proc.Stop(2 * time.Second); err != nil {
+			return err
+		}
+		s.mu.Lock()
+		s.proc = nil
+		s.clashAPIAddr = ""
+		s.mu.Unlock()
 	}
+	return nil
 }
 
 func (s *ControlServer) handleStart(w http.ResponseWriter, r *http.Request) {
@@ -263,15 +298,19 @@ func (s *ControlServer) handleStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.lifecycle.Lock()
+	defer s.lifecycle.Unlock()
+	if s.closed || r.Context().Err() != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "service shutting down"})
+		return
+	}
+	if err := s.stopLocked(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to stop previous core"})
+		return
+	}
 	s.mu.Lock()
-	oldProc := s.proc
-	s.proc = nil
-	s.clashAPIAddr = ""
 	s.logs = nil
 	s.mu.Unlock()
-	if oldProc != nil {
-		_ = oldProc.Stop(2 * time.Second)
-	}
 
 	configPath, err := s.materializeWorkFiles(req.ConfigJSON, decodedRuleSets)
 	if err != nil {
@@ -335,25 +374,15 @@ func validateStartRequest(req *StartRequest) error {
 	if err := json.Unmarshal([]byte(req.ConfigJSON), &root); err != nil {
 		return errors.New("configJson must be a valid JSON object")
 	}
-	// Reject external_ui to prevent SYSTEM process from serving arbitrary local directories.
-	if exp, ok := root["experimental"].(map[string]any); ok {
-		if clash, ok := exp["clash_api"].(map[string]any); ok {
-			if ui, exists := clash["external_ui"]; exists && ui != nil && fmt.Sprint(ui) != "" {
-				return errors.New("external_ui is not permitted")
-			}
-			ctrl, _ := clash["external_controller"].(string)
-			if err := validateLoopbackHostPort(ctrl); err != nil {
-				return errors.New("clash_api external_controller must be 127.0.0.1:<port>")
-			}
-			if strings.TrimSpace(ctrl) != strings.TrimSpace(req.ClashAPIAddr) {
-				return errors.New("clash_api external_controller must match clashApiAddr")
-			}
-		} else {
-			return errors.New("missing experimental.clash_api")
-		}
-	} else {
-		return errors.New("missing experimental section")
+	if err := validateCompiledConfig(root, req); err != nil {
+		return err
 	}
+	// Only pass the validated representation to the core, never ambiguous duplicate keys.
+	encoded, err := json.Marshal(root)
+	if err != nil {
+		return err
+	}
+	req.ConfigJSON = string(encoded)
 	return nil
 }
 
@@ -363,13 +392,15 @@ func decodeAndValidateRuleSets(files map[string]string) (map[string][]byte, erro
 	}
 	out := make(map[string][]byte, len(files))
 	total := 0
+	seen := map[string]bool{}
 	for rawRel, b64 := range files {
-		clean := strings.ReplaceAll(strings.TrimSpace(rawRel), "\\", "/")
+		clean := strings.ReplaceAll(rawRel, "\\", "/")
 		if !strings.HasPrefix(clean, "session/rule_sets/") || strings.Contains(clean, "..") {
 			return nil, fmt.Errorf("illegal rule-set path: %s", rawRel)
 		}
 		base := strings.TrimPrefix(clean, "session/rule_sets/")
-		if strings.Contains(base, "/") || !ruleSetNameRe.MatchString(base) {
+		key := strings.ToLower(base)
+		if !filepath.IsLocal(base) || seen[key] || strings.Contains(base, "/") || !ruleSetNameRe.MatchString(base) {
 			return nil, fmt.Errorf("illegal rule-set filename: %s", rawRel)
 		}
 		data, err := base64.StdEncoding.DecodeString(b64)
@@ -380,6 +411,7 @@ func decodeAndValidateRuleSets(files map[string]string) (map[string][]byte, erro
 		if total > maxRuleSetTotal {
 			return nil, errors.New("rule-set files exceed size limit")
 		}
+		seen[key] = true
 		out[base] = data
 	}
 	return out, nil
@@ -446,14 +478,13 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	_ = json.NewEncoder(w).Encode(payload)
 }
 
-func runControlHTTP(ctx context.Context, listenAddr string, ctrl *ControlServer) error {
-	ln, err := net.Listen("tcp", listenAddr)
-	if err != nil {
-		return err
-	}
+func runControlHTTP(ctx context.Context, ln net.Listener, ctrl *ControlServer) error {
 	srv := &http.Server{
 		Handler:           ctrl.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      20 * time.Second,
+		IdleTimeout:       30 * time.Second,
 	}
 	errCh := make(chan error, 1)
 	go func() {
@@ -465,13 +496,15 @@ func runControlHTTP(ctx context.Context, listenAddr string, ctrl *ControlServer)
 	}()
 	select {
 	case <-ctx.Done():
-		ctrl.StopCore()
+		stopErr := ctrl.shutdown()
 		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		_ = srv.Shutdown(shutCtx)
-		return nil
+		if err := srv.Shutdown(shutCtx); err != nil {
+			_ = srv.Close()
+		}
+		return stopErr
 	case err := <-errCh:
-		ctrl.StopCore()
+		_ = ctrl.shutdown()
 		return err
 	}
 }

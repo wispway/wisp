@@ -827,8 +827,9 @@ fun RulesScreen(
                                             },
                                         )
                                         TextActionLink("删除", color = c.red) {
-                                            graph.ruleSetManager.deleteCache(rs)
-                                            save { cur -> cur.copy(customRuleSets = cur.customRuleSets.filterNot { it.id == rs.id }) }
+                                            save(onSaved = { graph.ruleSetManager.deleteCache(rs) }) { cur ->
+                                                cur.copy(customRuleSets = cur.customRuleSets.filterNot { it.id == rs.id })
+                                            }
                                         }
                                     }
                                 }

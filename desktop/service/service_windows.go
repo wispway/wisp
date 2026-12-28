@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	_ "embed"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,11 +16,19 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 )
+
+//go:embed sing-box-windows-amd64.sha256
+var engineDigest string
+
+func verifiedEngine(data []byte) bool {
+	return fmt.Sprintf("%x", sha256.Sum256(data)) == strings.TrimSpace(engineDigest)
+}
 
 var validUserSIDRe = regexp.MustCompile(`^S-1-5-21(-\d+){3,6}$`)
 
@@ -31,32 +41,71 @@ func isRunningAsWindowsService() bool {
 	return err == nil && inService
 }
 
-func ensureAuthToken(dataDir, userSID string) (string, error) {
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return "", err
+func defaultDataDir() string {
+	// ProgramData permits standard users to pre-create a directory and fake the
+	// client credential file before the first install. Use the protected parent.
+	base, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(base, "WispTunService")
+}
+
+func privateDir(dataDir string, create bool) error {
+	if !filepath.IsAbs(dataDir) || !strings.EqualFold(filepath.Clean(dataDir), defaultDataDir()) {
+		return errors.New("unexpected service directory")
+	}
+	return checkPrivateDir(dataDir, create)
+}
+
+// Protect the directory at creation, including temp files. Never adopt a writable tree.
+func checkPrivateDir(dataDir string, create bool) error {
+	name, err := windows.UTF16PtrFromString(dataDir)
+	if err != nil {
+		return err
+	}
+	sd, err := windows.SecurityDescriptorFromString("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+	if err != nil {
+		return err
+	}
+	if create {
+		sa := windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}
+		if err := windows.CreateDirectory(name, &sa); err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+			return err
+		}
+	}
+	attrs, err := windows.GetFileAttributes(name)
+	if err != nil {
+		return err
+	}
+	if attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || attrs&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
+		return errors.New("unsafe service directory")
+	}
+	actual, err := windows.GetNamedSecurityInfo(dataDir, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return err
+	}
+	if !matchesProtectedACL(actual, sd) {
+		return errors.New("unexpected service directory owner or ACL")
+	}
+	return nil
+}
+
+// Windows may retain the auto-inheritance processing marker (AI) when
+// protecting a DACL. Still require P, the exact ACEs and any requested owner.
+func matchesProtectedACL(actual, expected *windows.SECURITY_DESCRIPTOR) bool {
+	return strings.Replace(actual.String(), "D:PAI(", "D:P(", 1) == expected.String()
+}
+
+func writeCredentials(dataDir, userSID string, credentials []byte) error {
+	if err := privateDir(dataDir, true); err != nil {
+		return err
 	}
 	tokenPath := filepath.Join(dataDir, "auth.token")
-	var token string
-	if raw, err := os.ReadFile(tokenPath); err == nil {
-		trimmed := strings.TrimSpace(string(raw))
-		if len(trimmed) >= 32 {
-			token = trimmed
-		}
+	if err := writeFileAtomic(tokenPath, credentials); err != nil {
+		return err
 	}
-	if token == "" {
-		gen, err := generateRandomToken()
-		if err != nil {
-			return "", err
-		}
-		token = gen
-		if err := writeFileAtomic(tokenPath, []byte(token)); err != nil {
-			return "", err
-		}
-	}
-	if err := applyTokenACL(tokenPath, userSID); err != nil {
-		return "", err
-	}
-	return token, nil
+	return applyTokenACL(tokenPath, userSID)
 }
 
 func applyTokenACL(tokenPath, userSID string) error {
@@ -96,7 +145,22 @@ func installWindowsService(singBoxPath, userSID, dataDir string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := ensureAuthToken(dataDir, userSID); err != nil {
+	// Verify the same bytes that will be staged, before replacing a working service.
+	if !strings.EqualFold(filepath.Join(filepath.Dir(exe), "sing-box.exe"), singBoxPath) {
+		return errors.New("service requires bundled sing-box.exe")
+	}
+	engineBytes, err := os.ReadFile(singBoxPath)
+	if err != nil {
+		return err
+	}
+	if !verifiedEngine(engineBytes) {
+		return errors.New("bundled engine digest mismatch")
+	}
+	helperBytes, err := os.ReadFile(exe)
+	if err != nil {
+		return err
+	}
+	if err := privateDir(dataDir, true); err != nil {
 		return err
 	}
 	m, err := mgr.Connect()
@@ -104,20 +168,23 @@ func installWindowsService(singBoxPath, userSID, dataDir string) error {
 		return err
 	}
 	defer m.Disconnect()
-
-	if existing, err := m.OpenService(ServiceName); err == nil {
-		_, _ = existing.Control(svc.Stop)
-		_ = waitServiceState(existing, svc.Stopped, 5*time.Second)
-		_ = existing.Delete()
-		_ = existing.Close()
-		time.Sleep(400 * time.Millisecond)
+	if err := removeService(m); err != nil {
+		return err
 	}
-
-	args := []string{"run", "-singbox", singBoxPath, "-data-dir", dataDir}
+	// SCM must not depend on files in the per-user desktop installation.
+	installed := filepath.Join(dataDir, "wisp-service.exe")
+	engine := filepath.Join(dataDir, "sing-box.exe")
+	if err := writeFileAtomic(engine, engineBytes); err != nil {
+		return err
+	}
+	if err := writeFileAtomic(installed, helperBytes); err != nil {
+		return err
+	}
+	args := []string{"run", "-singbox", engine, "-data-dir", dataDir}
 	if userSID != "" {
 		args = append(args, "-user-sid", userSID)
 	}
-	s, err := m.CreateService(ServiceName, exe, mgr.Config{
+	s, err := m.CreateService(ServiceName, installed, mgr.Config{
 		DisplayName: ServiceDisplay,
 		Description: ServiceDesc,
 		StartType:   mgr.StartAutomatic,
@@ -133,23 +200,41 @@ func installWindowsService(singBoxPath, userSID, dataDir string) error {
 }
 
 func uninstallWindowsService(dataDir string) error {
+	if !filepath.IsAbs(dataDir) || !strings.EqualFold(filepath.Clean(dataDir), defaultDataDir()) {
+		return errors.New("unexpected service directory")
+	}
 	m, err := mgr.Connect()
 	if err != nil {
 		return err
 	}
 	defer m.Disconnect()
 
-	if s, err := m.OpenService(ServiceName); err == nil {
-		_, _ = s.Control(svc.Stop)
-		_ = waitServiceState(s, svc.Stopped, 6*time.Second)
-		if err := s.Delete(); err != nil {
-			_ = s.Close()
-			return err
-		}
-		_ = s.Close()
+	if err := removeService(m); err != nil {
+		return err
 	}
-	_ = os.RemoveAll(dataDir)
-	return nil
+	if err := privateDir(dataDir, false); err != nil {
+		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
+			return nil
+		}
+		return err
+	}
+	return os.RemoveAll(dataDir)
+}
+
+func removeService(m *mgr.Mgr) error {
+	s, err := m.OpenService(ServiceName)
+	if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	_, _ = s.Control(svc.Stop)
+	if err := waitServiceState(s, svc.Stopped, 8*time.Second); err != nil {
+		return err
+	}
+	return s.Delete()
 }
 
 func waitServiceState(s *mgr.Service, want svc.State, timeout time.Duration) error {
@@ -175,7 +260,7 @@ func (h *wispSvcHandler) Execute(args []string, r <-chan svc.ChangeRequest, chan
 	const accepts = svc.AcceptStop | svc.AcceptShutdown
 	changes <- svc.Status{State: svc.StartPending}
 
-	token, err := ensureAuthToken(h.dataDir, h.userSID)
+	ln, token, err := listenControl(h.listenAddr, h.dataDir, h.userSID)
 	if err != nil {
 		return false, 1
 	}
@@ -185,7 +270,7 @@ func (h *wispSvcHandler) Execute(args []string, r <-chan svc.ChangeRequest, chan
 
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- runControlHTTP(ctx, h.listenAddr, ctrl)
+		errCh <- runControlHTTP(ctx, ln, ctrl)
 	}()
 
 	changes <- svc.Status{State: svc.Running, Accepts: accepts}

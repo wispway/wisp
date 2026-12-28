@@ -440,7 +440,7 @@ func (s *Server) handleAdminRevokeUserDevice(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, "缺少参数")
 		return
 	}
-	if err := s.store.RevokeDevice(r.Context(), targetUserID, targetDeviceID, s.nowFn().UTC()); err != nil {
+	if err := s.store.RevokeDevice(r.Context(), targetUserID, targetDeviceID, nil, s.nowFn().UTC()); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "未找到该设备")
 			return
