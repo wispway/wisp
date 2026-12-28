@@ -7,6 +7,7 @@ import java.awt.Color
 import java.awt.GradientPaint
 import java.awt.GraphicsConfiguration
 import java.awt.GraphicsEnvironment
+import java.awt.Image
 import java.awt.MouseInfo
 import java.awt.Point
 import java.awt.RenderingHints
@@ -14,10 +15,13 @@ import java.awt.SystemTray
 import java.awt.TrayIcon
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import java.awt.geom.Ellipse2D
 import java.awt.geom.Path2D
 import java.awt.geom.RoundRectangle2D
+import java.awt.image.BaseMultiResolutionImage
 import java.awt.image.BufferedImage
 import javax.swing.SwingUtilities
+import kotlin.math.roundToInt
 
 // Keep the event and the monitor together. On mixed-DPI Windows desktops the
 // logical bounds of two devices can overlap, so containment alone is ambiguous.
@@ -36,7 +40,10 @@ internal data class TrayIconKey(
 )
 
 internal object WispTrayIconRenderer {
-    private val cache = HashMap<TrayIconKey, BufferedImage>()
+    // Render exact native pixel sizes for Windows 100%..400% taskbar DPI scaling
+    // so WTrayIconPeer selects a 1:1 bitmap instead of double-scaling a single 64px image.
+    private val multiResSizes = intArrayOf(16, 20, 24, 32, 40, 48, 64)
+    private val cache = HashMap<TrayIconKey, Image>()
 
     fun resolveState(running: Boolean, mode: ProxyMode): TrayVisualState = when {
         mode == ProxyMode.DIRECT -> TrayVisualState.DIRECT
@@ -45,66 +52,46 @@ internal object WispTrayIconRenderer {
         else -> TrayVisualState.RULE_PROXY
     }
 
-    fun iconFor(running: Boolean, mode: ProxyMode, tunEnabled: Boolean, size: Int = 64): BufferedImage {
+    fun iconFor(running: Boolean, mode: ProxyMode, tunEnabled: Boolean): Image {
         val state = resolveState(running, mode)
         val tunActive = running && tunEnabled && state != TrayVisualState.DIRECT
         val key = TrayIconKey(state, tunActive)
-        return if (size == 64) {
-            cache.getOrPut(key) { render(state, tunActive, 64) }
-        } else {
-            render(state, tunActive, size)
+        return cache.getOrPut(key) {
+            val variants = multiResSizes.map { sz -> render(state, tunActive, sz) }.toTypedArray()
+            BaseMultiResolutionImage(*variants)
         }
     }
 
-    internal fun render(state: TrayVisualState, tunActive: Boolean, size: Int = 64): BufferedImage {
+    internal fun render(state: TrayVisualState, tunActive: Boolean, size: Int = 32): BufferedImage {
         val img = BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB)
         val g = img.createGraphics()
         try {
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
             g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
             g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE)
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
 
+            // Slate Gray (Stopped) | Wisp Cobalt (Smart Rule) | Warm Amber (Global) | Crisp Emerald (Direct)
             val (topColor, bottomColor, strokeAlpha) = when (state) {
-                TrayVisualState.STOPPED -> Triple(Color(0x7D, 0x8F, 0xA3), Color(0x47, 0x55, 0x69), 0.88f)
-                TrayVisualState.RULE_PROXY -> Triple(Color(0x4D, 0xA8, 0xFF), Color(0x0A, 0x48, 0xB8), 1.0f)
-                TrayVisualState.GLOBAL_PROXY -> Triple(Color(0xA7, 0x8B, 0xFA), Color(0x5B, 0x21, 0xB6), 1.0f)
-                TrayVisualState.DIRECT -> Triple(Color(0x34, 0xD3, 0x99), Color(0x04, 0x78, 0x57), 1.0f)
+                TrayVisualState.STOPPED -> Triple(Color(0x88, 0x99, 0xAC), Color(0x47, 0x55, 0x69), 0.92f)
+                TrayVisualState.RULE_PROXY -> Triple(Color(0x3B, 0x9B, 0xFF), Color(0x0B, 0x56, 0xD0), 1.0f)
+                TrayVisualState.GLOBAL_PROXY -> Triple(Color(0xFB, 0xBF, 0x24), Color(0xD9, 0x77, 0x06), 1.0f)
+                TrayVisualState.DIRECT -> Triple(Color(0x34, 0xD3, 0x99), Color(0x05, 0x96, 0x69), 1.0f)
             }
 
-            val pad = if (tunActive) size * 0.055f else size * 0.03f
+            // Full-bleed pixel-aligned squircle (zero muddy semi-transparent halo) for razor-sharp edges at 16..24px.
+            val pad = if (size <= 24) 0.5f else (size * 0.025f)
             val box = size - pad * 2f
-            val arc = box * 0.54f
+            val arc = box * 0.52f
             val squircle = RoundRectangle2D.Float(pad, pad, box, box, arc, arc)
 
             g.paint = GradientPaint(pad, pad, topColor, pad + box, pad + box, bottomColor)
             g.fill(squircle)
 
-            // Subtle specular glass sheen matching WispBrandMark
-            g.paint = GradientPaint(
-                pad,
-                pad,
-                Color(255, 255, 255, 76),
-                pad,
-                pad + box * 0.65f,
-                Color(255, 255, 255, 0),
-            )
-            g.fill(squircle)
-
-            // Perimeter ring: crisp bright rim when TUN virtual NIC is active; subtle highlight otherwise.
-            if (tunActive) {
-                g.color = Color(0xE0, 0xF2, 0xFE, 245)
-                g.stroke = BasicStroke((size * 0.072f).coerceAtLeast(2.2f))
-                g.draw(squircle)
-            } else {
-                g.color = Color(255, 255, 255, 92)
-                g.stroke = BasicStroke((size * 0.032f).coerceAtLeast(1.0f))
-                g.draw(squircle)
-            }
-
-            // Signature Wisp W mark mapped cleanly into the squircle
-            val scale = (box / 108f) * 2.55f
-            val ox = pad + (23.4f / 108f) * box
-            val oy = pad + (24.2f / 108f) * box
+            // Signature Wisp W mark tuned with slightly bolder relative weight at 16..24px for crisp legibility.
+            val scale = (box / 108f) * 2.68f
+            val ox = pad + (21.8f / 108f) * box
+            val oy = pad + (23.2f / 108f) * box
             fun px(vx: Float) = ox + vx * scale
             fun py(vy: Float) = oy + vy * scale
 
@@ -115,13 +102,27 @@ internal object WispTrayIconRenderer {
                 lineTo(px(16.4f), py(17.6f))
                 lineTo(px(19.7f), py(6.8f))
             }
-            g.color = Color(255, 255, 255, (strokeAlpha * 255).toInt().coerceIn(0, 255))
+            val weightBoost = if (size <= 20) 3.55f else if (size <= 28) 3.35f else 3.15f
+            g.color = Color(255, 255, 255, (strokeAlpha * 255).roundToInt().coerceIn(0, 255))
             g.stroke = BasicStroke(
-                (3.15f * scale).coerceAtLeast(1.8f),
+                (weightBoost * scale).coerceAtLeast(1.65f),
                 BasicStroke.CAP_ROUND,
                 BasicStroke.JOIN_ROUND,
             )
             g.draw(path)
+
+            // Crisp bottom-right high-contrast dot when TUN virtual adapter is active (sharp even at 16px).
+            if (tunActive) {
+                val dot = (size * 0.30f).coerceAtLeast(5.0f)
+                val ring = (size * 0.08f).coerceAtLeast(1.25f)
+                val cx = size - dot * 0.52f - 0.5f
+                val cy = size - dot * 0.52f - 0.5f
+                val outer = dot + ring * 2f
+                g.color = Color(0x0F, 0x17, 0x2A, 235)
+                g.fill(Ellipse2D.Float(cx - outer / 2f, cy - outer / 2f, outer, outer))
+                g.color = Color(0x38, 0xBD, 0xF8)
+                g.fill(Ellipse2D.Float(cx - dot / 2f, cy - dot / 2f, dot, dot))
+            }
         } finally {
             g.dispose()
         }
@@ -142,10 +143,10 @@ private fun trayAnchor(event: MouseEvent): TrayAnchor {
 /**
  * Lightweight Windows System Tray icon bridge.
  * Strictly separates left-click (show/focus main window) from right-click (open Compose tray panel/menu),
- * and color-codes Wisp's squircle mark by runtime state (Stopped / Smart Rule / Global / Direct + TUN rim).
+ * and color-codes Wisp's HiDPI multi-resolution squircle mark by runtime state.
  */
 internal class WindowsTrayController(
-    private val iconImage: BufferedImage,
+    private val iconImage: Image,
     private val onShowMainWindow: () -> Unit,
     private val onToggleTrayUi: (TrayAnchor) -> Unit,
 ) {

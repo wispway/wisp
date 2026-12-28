@@ -133,7 +133,7 @@ class SingBoxProcessManager(
                 return@withLock Result.failure(IllegalArgumentException("E-APP-001: 没有可用的所选进程"))
             }
             val effectiveSettings = EffectiveSettings(
-                fakeIp = settings.fakeIp,
+                fakeIp = settings.fakeIp && settings.tunEnabled,
                 directDns = settings.directDns.ifBlank { "223.5.5.5" },
                 remoteDoh = settings.remoteDoh.ifBlank { "https://1.1.1.1/dns-query" },
                 dnsMappings = policyState.dnsMappings,

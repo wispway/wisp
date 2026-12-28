@@ -85,10 +85,10 @@ val ZhAppStrings = AppStrings(
     hasAccountAction = "返回登录",
     orContinueWith = "或使用以下方式继续",
     whatsNewHighlights = listOf(
-        "已登录设备极简重构" to "移除冗余圆底与嵌套样式，设备名、平台与活跃状态清晰利落",
-        "远程规则集与 DNS 映射跨端同步" to "全局规则集与按域名上游 DNS 映射在 Windows 与 Android 间自动同步",
-        "核心测速与故障策略增强" to "支持自定义探测目标地址与跨端一致的策略组编排能力",
-        "全仓稳定性与安全加固" to "围绕内核编译、账号同步与持久化流程完成全项目深度审计",
+        "通用协议嗅探与连接稳定性优化" to "收紧协议嗅探范围与超时，提升聊天、游戏及自定义长连接客户端的连通速度",
+        "IPv4 出站解析策略加固" to "未启用 IPv6 时强制节点域名按 IPv4 解析，减少双栈节点在弱 IPv6 环境下的超时",
+        "跨端策略编译一致性提升" to "与 Windows 桌面端共享最新内核编译规则，分流与解析行为更稳定一致",
+        "细节修复与体验打磨" to "同步跟进核心稳定性修复与边界校验增强",
     ),
 )
 
@@ -127,10 +127,10 @@ val EnAppStrings = AppStrings(
     hasAccountAction = "Sign in",
     orContinueWith = "Or continue with",
     whatsNewHighlights = listOf(
-        "Flat Signed-In Devices UI" to "Removed nested badges for a crisp, scannable multi-device list",
-        "Synced Rule-Sets & DNS Mappings" to "Global rule-sets and per-domain DNS rules sync across Android & Windows",
-        "Core Probe & Strategy Upgrades" to "Custom latency probe URL and unified routing strategy support",
-        "Full-Repo Security Hardening" to "End-to-end audit across core compiler, sync engine, and storage",
+        "Scoped Protocol Sniffing" to "Faster handshakes and fewer stalls for messaging, gaming, and custom TCP apps",
+        "IPv4-Only Outbound Resolution" to "Avoids broken-IPv6 dial timeouts when IPv6 is disabled on dual-stack nodes",
+        "Unified Core Compiler Rules" to "Consistent smart routing and DNS behavior across Android and Windows",
+        "Stability & Reliability Polish" to "Targeted routing and error-handling improvements",
     ),
 )
 

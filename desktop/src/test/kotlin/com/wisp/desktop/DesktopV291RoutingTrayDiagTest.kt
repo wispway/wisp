@@ -83,7 +83,12 @@ class DesktopV291RoutingTrayDiagTest {
         val compiled = Compiler.compile(
             config = sampleConfig(),
             mode = ProxyMode.RULE,
-            settings = EffectiveSettings(enableTun = false, enableMixedInbound = true, tunStack = settings.tunStack),
+            settings = EffectiveSettings(
+                enableTun = false,
+                enableMixedInbound = true,
+                tunStack = settings.tunStack,
+                ipv6Enabled = settings.ipv6Enabled,
+            ),
             scheme = Scheme.normalize(settings.routingScheme),
         )
         val root = Json.parseToJsonElement(compiled.configJson).jsonObject
@@ -97,6 +102,23 @@ class DesktopV291RoutingTrayDiagTest {
         val ruleSets = root["route"]!!.jsonObject["rule_set"]!!.jsonArray.map { it.jsonObject["tag"]!!.jsonPrimitive.content }
         assertTrue(Compiler.POLICY_DOMESTIC_DOMAINS_TAG in ruleSets)
         assertTrue(Compiler.POLICY_DOMESTIC_IPS_TAG in ruleSets)
+
+        // Pure System Proxy mode (enableTun = false) omits auto_detect_interface and enforces ipv4_only resolver.
+        val route = root["route"]!!.jsonObject
+        assertFalse(route.containsKey("auto_detect_interface"))
+        val defaultResolver = route["default_domain_resolver"]!!.jsonObject
+        assertEquals(Compiler.DNS_DIRECT, defaultResolver["server"]?.jsonPrimitive?.content)
+        assertEquals("ipv4_only", defaultResolver["strategy"]?.jsonPrimitive?.content)
+
+        // TUN mode keeps auto_detect_interface = true to prevent routing loops.
+        val tunCompiled = Compiler.compile(
+            config = sampleConfig(),
+            mode = ProxyMode.RULE,
+            settings = EffectiveSettings(enableTun = true, enableMixedInbound = true, tunStack = settings.tunStack),
+            scheme = Scheme.normalize(settings.routingScheme),
+        )
+        val tunRoute = Json.parseToJsonElement(tunCompiled.configJson).jsonObject["route"]!!.jsonObject
+        assertEquals("true", tunRoute["auto_detect_interface"]?.jsonPrimitive?.content)
     }
 
     @Test
@@ -135,8 +157,12 @@ class DesktopV291RoutingTrayDiagTest {
         assertNotEquals(stopped.getRGB(8, 8), rule.getRGB(8, 8))
         assertNotEquals(rule.getRGB(8, 8), global.getRGB(8, 8))
         assertNotEquals(global.getRGB(8, 8), direct.getRGB(8, 8))
-        // Perimeter edge pixel differs when TUN luminous rim is active.
-        assertNotEquals(rule.getRGB(16, 2), ruleTun.getRGB(16, 2))
+        // Bottom-right corner dot pixel differs when TUN virtual adapter is active.
+        assertNotEquals(rule.getRGB(26, 26), ruleTun.getRGB(26, 26))
+
+        val multi = WispTrayIconRenderer.iconFor(running = true, mode = ProxyMode.GLOBAL, tunEnabled = true)
+        assertTrue(multi is java.awt.image.MultiResolutionImage)
+        assertEquals(7, (multi as java.awt.image.MultiResolutionImage).resolutionVariants.size)
     }
 
     @Test

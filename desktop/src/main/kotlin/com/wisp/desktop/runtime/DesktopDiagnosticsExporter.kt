@@ -20,7 +20,7 @@ object DesktopDiagnosticsExporter {
     // Kernel output contains arbitrary server responses, node labels and multi-line JSON.
     // Export only diagnostic vocabulary, never a partially masked free-form message.
     private val signals = Regex(
-        """(?i)\b(?:trace|debug|info|warn|error|fatal|panic|inbound|outbound|dns|tcp|udp|tls|tun|timeout|connection refused|connection reset|network unreachable|no route to host|permission denied|address already in use|certificate|handshake|failed|closed|started)\b""",
+        """(?i)(?:\boutbound/(?:direct|shadowsocks|vmess|vless|trojan|hysteria2|tuic|anytls|wireguard)\b|\b(?:trace|debug|info|warn|error|fatal|panic|inbound|outbound|dns|dial|tcp|udp|tls|tun|i/o timeout|deadline exceeded|timeout|connection refused|connection reset|reset by peer|broken pipe|eof|network unreachable|no route to host|permission denied|address already in use|certificate|handshake|failed|closed|started)\b)""",
     )
     private val localOrigin = Regex("""(?:^|\s)(http://(?:127\.0\.0\.1|localhost):[0-9]{1,5})(?=\s|$)""")
     private val version = Regex("""[0-9]{1,6}(?:[.-][0-9]{1,6}){1,4}""")
