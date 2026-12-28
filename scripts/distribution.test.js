@@ -13,7 +13,7 @@ test('clean Linux builds fetch libbox before Gradle and releases use signed ABI 
     assert.doesNotMatch(workflow, /if:.*secrets\./);
   }
   assert.match(release, /refs\/tags\/\{0\}.*github\.event\.inputs\.tag/);
-  assert.equal(release.match(/ref: .*needs\.resolve-tag\.outputs\.commit/g)?.length, 3);
+  assert.equal(release.match(/ref: .*needs\.resolve-tag\.outputs\.commit/g)?.length, 4);
   assert.match(release, /-PwispRequireReleaseSigning .*?-PwispAbiSplits .*?:app:assembleRelease/);
   const abiList = read('app/build.gradle.kts').match(/include\(("arm64-v8a".+)\)/)[1];
   for (const abi of JSON.parse(`[${abiList}]`)) assert.ok(release.includes(abi));
