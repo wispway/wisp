@@ -139,6 +139,10 @@
             android:name=".service.NotificationActionReceiver"
             android:exported="false" />
 
+        <receiver
+            android:name=".service.update.AppInstallReceiver"
+            android:exported="false" />
+
         <service
             android:name=".service.WispTileService"
             android:exported="true"

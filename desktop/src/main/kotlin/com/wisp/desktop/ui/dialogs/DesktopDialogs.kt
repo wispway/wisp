@@ -94,10 +94,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.LocalNetworkOptions
+import com.wisp.core.compile.PerAppMode
 import com.wisp.core.compile.ProbeSpec
 import com.wisp.core.compile.ProxyMode
 import com.wisp.core.parse.NodeRenameRule
 import com.wisp.core.util.NetUtil
+import com.wisp.desktop.data.windowsProcessName
+import com.wisp.desktop.runtime.DesktopPolicyUpdateResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.wisp.desktop.cloud.DesktopAuthConfig
 import com.wisp.desktop.cloud.DesktopAuthProvider
 import com.wisp.desktop.cloud.DesktopCloudResult
@@ -1024,6 +1029,7 @@ fun SettingsDialog(
     availableUpdate: DesktopUpdateInfo?,
     checkingUpdate: Boolean,
     onCheckUpdate: () -> Unit,
+    onQuitForUpdate: () -> Unit = {},
     visibilityScope: AnimatedVisibilityScope? = null,
     onDismiss: () -> Unit,
 ) {
@@ -1053,6 +1059,8 @@ fun SettingsDialog(
     var detectedNet by remember { mutableStateOf(DesktopNetworkInfo()) }
     var newWifiSsid by remember { mutableStateOf("") }
     var newWifiMode by remember { mutableStateOf(ProxyMode.DIRECT) }
+    var newProcessName by remember { mutableStateOf("") }
+    val policyDataState by graph.policyDataUpdater.state.collectAsState()
     LaunchedEffect(section) {
         if (section == SettingsSection.NETWORK) {
             detectedNet = DesktopNetworkSceneMonitor.detectCurrentNetwork()
@@ -1735,6 +1743,118 @@ fun SettingsDialog(
                                     }
                                 }
 
+                                SettingsGroupPanel(title = "进程接管模式") {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text("代理范围", style = WispDesktopType.bodyMedium, color = c.ink)
+                                        SlidingSegmentedControl(
+                                            items = listOf(
+                                                PerAppMode.ALL to "全部进程",
+                                                PerAppMode.ALLOW to "仅代理指定",
+                                                PerAppMode.DISALLOW to "绕过指定",
+                                            ),
+                                            selected = settings.processProxyMode,
+                                            onSelect = { nextMode ->
+                                                if (nextMode == PerAppMode.ALLOW && settings.allowProcesses.isEmpty()) {
+                                                    toast.info("请先添加至少一个要代理的进程名")
+                                                    scope.launch { graph.settingsStore.update { it.copy(processProxyMode = nextMode) } }
+                                                } else {
+                                                    applySettings { it.copy(processProxyMode = nextMode) }
+                                                }
+                                            },
+                                        )
+                                    }
+                                    if (settings.processProxyMode != PerAppMode.ALL) {
+                                        val isAllow = settings.processProxyMode == PerAppMode.ALLOW
+                                        val currentList = if (isAllow) settings.allowProcesses else settings.disallowProcesses
+                                        SettingsInsetDivider()
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            DesktopTextField(
+                                                value = newProcessName,
+                                                onValueChange = { newProcessName = it },
+                                                placeholder = if (isAllow) "添加仅代理进程（如 chrome.exe）" else "添加绕过进程（如 steam.exe）",
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            DesktopButton("添加", accentSoft = true, enabled = newProcessName.trim().isNotEmpty()) {
+                                                val clean = windowsProcessName(newProcessName)
+                                                if (clean == null) {
+                                                    toast.warning("进程名格式无效")
+                                                    return@DesktopButton
+                                                }
+                                                newProcessName = ""
+                                                applySettings { cur ->
+                                                    if (isAllow) cur.copy(allowProcesses = (cur.allowProcesses + clean).distinct())
+                                                    else cur.copy(disallowProcesses = (cur.disallowProcesses + clean).distinct())
+                                                }
+                                            }
+                                        }
+                                        if (currentList.isEmpty()) {
+                                            Text(
+                                                if (isAllow) "尚未添加进程，添加后即对所选进程生效" else "尚未添加绕过进程",
+                                                style = WispDesktopType.small,
+                                                color = c.quiet,
+                                            )
+                                        } else {
+                                            currentList.forEach { proc ->
+                                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                                    Text(proc, style = WispDesktopType.monoStrong, color = c.ink)
+                                                    TextActionLink("移除", color = c.red) {
+                                                        applySettings { cur ->
+                                                            if (isAllow) {
+                                                                val next = cur.allowProcesses - proc
+                                                                cur.copy(
+                                                                    allowProcesses = next,
+                                                                    processProxyMode = if (next.isEmpty()) PerAppMode.ALL else cur.processProxyMode,
+                                                                )
+                                                            } else {
+                                                                cur.copy(disallowProcesses = cur.disallowProcesses - proc)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsGroupPanel(title = "策略规则库") {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text("版本 ${policyDataState.version}", style = WispDesktopType.bodyStrong, color = c.ink)
+                                            Text(
+                                                "直连域名 ${policyDataState.domesticDomainsCount} · 广告规则 ${policyDataState.adDomainsCount}",
+                                                style = WispDesktopType.small,
+                                                color = c.mid,
+                                            )
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            if (policyDataState.isOverridden) {
+                                                TextActionLink("恢复随包", color = c.mid) {
+                                                    scope.launch {
+                                                        if (graph.policyDataUpdater.resetToBundled()) toast.info("已恢复随包规则库")
+                                                    }
+                                                }
+                                            }
+                                            DesktopButton(
+                                                text = if (policyDataState.checking) "更新中…" else "检查规则库",
+                                                accentSoft = true,
+                                                enabled = !policyDataState.checking,
+                                            ) {
+                                                scope.launch {
+                                                    when (val r = graph.policyDataUpdater.checkAndUpdate()) {
+                                                        is DesktopPolicyUpdateResult.Updated -> toast.success("规则库已更新至 ${r.version}")
+                                                        is DesktopPolicyUpdateResult.UpToDate -> toast.info("规则库已是最新版本")
+                                                        is DesktopPolicyUpdateResult.Error -> toast.warning(r.message)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
                                 SettingsGroupPanel(title = "端口与 DNS") {
                                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                         DesktopTextField(portText, { if (!saving) portText = it.filter(Char::isDigit).take(5) }, "端口（7890）", modifier = Modifier.width(116.dp))
@@ -1866,8 +1986,16 @@ fun SettingsDialog(
                                                                     updateDownloadProgress = p
                                                                 }.onSuccess { installer ->
                                                                     updateDownloadProgress = null
-                                                                    DesktopUpdateChecker.launchInstaller(installer)
-                                                                        .onSuccess { toast.success("校验通过，正在启动安装程序") }
+                                                                    val isExe = installer.name.endsWith(".exe", ignoreCase = true)
+                                                                    DesktopUpdateChecker.launchInstaller(installer, silent = isExe)
+                                                                        .onSuccess {
+                                                                            if (isExe) {
+                                                                                toast.success("正在静默安装更新并自动重启…")
+                                                                                onQuitForUpdate()
+                                                                            } else {
+                                                                                toast.success("校验通过，正在启动安装程序")
+                                                                            }
+                                                                        }
                                                                         .onFailure { toast.warning(it.message ?: "无法启动安装程序") }
                                                                 }.onFailure { err ->
                                                                     updateDownloadProgress = null
@@ -1915,6 +2043,30 @@ fun SettingsDialog(
                                                     Desktop.getDesktop().open(graph.paths.rootDir)
                                                 } else error("unsupported")
                                             }.onFailure { toast.warning("未能打开数据目录") }
+                                        },
+                                    )
+                                    SettingsInsetDivider()
+                                    AboutLinkRow(
+                                        icon = Icons.Outlined.BugReport,
+                                        title = "导出脱敏诊断包（.zip）",
+                                        onClick = {
+                                            scope.launch {
+                                                val chosen = withContext(Dispatchers.IO) {
+                                                    val dialog = FileDialog(null as Frame?, "导出脱敏诊断包", FileDialog.SAVE)
+                                                    dialog.file = "wisp-diagnostics.zip"
+                                                    try {
+                                                        dialog.isVisible = true
+                                                        dialog.files.firstOrNull()
+                                                    } finally {
+                                                        dialog.dispose()
+                                                    }
+                                                } ?: return@launch
+                                                val target = if (chosen.name.endsWith(".zip", ignoreCase = true)) chosen
+                                                else File(chosen.parentFile, "${chosen.name}.zip")
+                                                graph.exportSanitizedDiagnostics(target)
+                                                    .onSuccess { toast.success("已导出脱敏诊断包") }
+                                                    .onFailure { toast.error(it.message ?: "导出诊断包失败") }
+                                            }
                                         },
                                     )
                                 }

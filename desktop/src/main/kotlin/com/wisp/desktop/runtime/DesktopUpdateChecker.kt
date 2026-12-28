@@ -306,14 +306,25 @@ object DesktopUpdateChecker {
         }
     }
 
-    fun launchInstaller(file: File): Result<Unit> = runCatching {
-        require(file.isFile) { "安装包不存在" }
+    internal fun installerCommand(file: File, silent: Boolean = true): List<String> {
         val name = file.name.lowercase()
-        when {
-            name.endsWith(".msi") -> ProcessBuilder("msiexec", "/i", file.absolutePath).start()
-            name.endsWith(".exe") -> ProcessBuilder(file.absolutePath).start()
+        return when {
+            name.endsWith(".msi") -> listOf("msiexec", "/i", file.absolutePath)
+            name.endsWith(".exe") && silent -> listOf(
+                file.absolutePath,
+                "/SILENT",
+                "/SUPPRESSMSGBOXES",
+                "/NORESTART",
+                "/CLOSEAPPLICATIONS",
+            )
+            name.endsWith(".exe") -> listOf(file.absolutePath)
             else -> error("不支持的安装包类型")
         }
+    }
+
+    fun launchInstaller(file: File, silent: Boolean = true): Result<Unit> = runCatching {
+        require(file.isFile) { "安装包不存在" }
+        ProcessBuilder(installerCommand(file, silent)).start()
         Unit
     }
 }

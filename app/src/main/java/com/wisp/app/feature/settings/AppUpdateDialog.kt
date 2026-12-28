@@ -26,7 +26,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -84,8 +86,17 @@ fun AppUpdateDialog(
     var readyFile by remember(release.tag) { mutableStateOf<File?>(null) }
     var canInstall by remember { mutableStateOf(graph.updater.canRequestInstall()) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { canInstall = graph.updater.canRequestInstall() }
+    val installEvent by com.wisp.app.service.update.AppInstallBus.event.collectAsStateWithLifecycle()
     var errorMsg by remember(release.tag) { mutableStateOf<String?>(null) }
     var downloadViaProxy by remember(release.tag) { mutableStateOf<String?>(null) }
+    LaunchedEffect(release.tag) {
+        com.wisp.app.service.update.AppInstallBus.clear()
+    }
+    LaunchedEffect(installEvent) {
+        if (installEvent is com.wisp.app.service.update.AppInstallEvent.Failed) {
+            errorMsg = (installEvent as com.wisp.app.service.update.AppInstallEvent.Failed).message
+        }
+    }
 
     fun openExternalRelease() {
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.htmlUrl))) }
@@ -265,6 +276,12 @@ fun AppUpdateDialog(
                 }
             } else if (readyFile != null) {
                 Spacer(Modifier.height(12.dp))
+                val readyLabel = when (installEvent) {
+                    is com.wisp.app.service.update.AppInstallEvent.Installing -> "正在提交系统安装，请稍候…"
+                    is com.wisp.app.service.update.AppInstallEvent.PendingUserAction -> "请在系统弹窗中确认安装"
+                    is com.wisp.app.service.update.AppInstallEvent.Success -> "更新安装完成"
+                    else -> "已校验签名与完整性，可覆盖安装"
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -272,7 +289,7 @@ fun AppUpdateDialog(
                     StatusDot(tone = StatusTone.ACCENT, size = 6.dp)
                     Spacer(Modifier.width(7.dp))
                     Text(
-                        text = "已校验签名与完整性，可覆盖安装",
+                        text = readyLabel,
                         style = WispType.caption.copy(fontSize = 12.sp),
                         color = c.accent,
                     )

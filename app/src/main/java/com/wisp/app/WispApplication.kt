@@ -130,6 +130,9 @@ class AppGraph(val app: Application) {
     )
     val policyDataUpdater = com.wisp.app.data.PolicyDataUpdater(
         filesDir = app.filesDir,
+        cloudManifestResolver = {
+            cloudService.fetchPolicyBundleMeta()?.let { it.downloadUrl to it.sha256 }
+        },
         probeTransport = probeTransport,
         activeProxyNodeId = { controller.activeProxyForDiagnostics()?.nodeId },
         onDataApplied = controller::applyPolicyData,
@@ -146,46 +149,104 @@ class AppGraph(val app: Application) {
                 repository.exportVaultPayload(),
             )
         },
-        vaultImportHandler = { entries ->
-            var imported = 0
-            for (entry in entries) {
-                if (entry.deleted) continue
-                val existing = repository.index.value.profiles
-                val urlNorm = entry.sourceUrl?.trim()?.takeIf { it.isNotEmpty() }
-                if (existing.any { entry.matches(it.vaultId ?: it.id, it.sourceUrl) }) continue
-                val ok = if (urlNorm != null) {
-                    val fetched = try {
-                        http.fetchSubscriptionWithHeader(urlNorm)
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        null
-                    }
-                    if (fetched != null && fetched.text.isNotBlank()) {
-                        controller.importProfile(
-                            vaultEntry = entry,
-                            text = fetched.text,
-                            name = entry.name,
-                            sourceUrl = urlNorm,
-                            userinfo = com.wisp.app.data.SubscriptionUserinfo.parse(fetched.userinfoHeader),
-                            refreshUserinfo = true,
-                            contentType = fetched.contentType,
-                            headerAnnounce = fetched.announce,
-                            headerWebUrl = fetched.webPageUrl,
-                            suggestedIntervalHours = fetched.updateIntervalHours,
-                        ).ok
-                    } else false
-                } else if (!entry.rawContent.isNullOrBlank()) {
-                    controller.importProfile(text = entry.rawContent!!, name = entry.name, sourceUrl = null, vaultEntry = entry).ok
-                } else false
-                if (ok) imported++
-            }
-            imported
-        },
+        vaultImportHandler = ::importVaultEntries,
         onLocalPolicySynced = {
             controller.reapplySettings()
         },
     )
+
+    suspend fun importVaultEntries(entries: List<com.wisp.core.sync.VaultProfileEntry>): Int {
+        var imported = 0
+        for (entry in entries) {
+            if (entry.deleted) continue
+            val existing = repository.index.value.profiles
+            val urlNorm = entry.sourceUrl?.trim()?.takeIf { it.isNotEmpty() }
+            if (existing.any { entry.matches(it.vaultId ?: it.id, it.sourceUrl) }) continue
+            val ok = if (urlNorm != null) {
+                val fetched = try {
+                    http.fetchSubscriptionWithHeader(urlNorm)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (fetched != null && fetched.text.isNotBlank()) {
+                    controller.importProfile(
+                        vaultEntry = entry,
+                        text = fetched.text,
+                        name = entry.name,
+                        sourceUrl = urlNorm,
+                        userinfo = com.wisp.app.data.SubscriptionUserinfo.parse(fetched.userinfoHeader),
+                        refreshUserinfo = true,
+                        contentType = fetched.contentType,
+                        headerAnnounce = fetched.announce,
+                        headerWebUrl = fetched.webPageUrl,
+                        suggestedIntervalHours = fetched.updateIntervalHours,
+                    ).ok
+                } else false
+            } else if (!entry.rawContent.isNullOrBlank()) {
+                controller.importProfile(text = entry.rawContent!!, name = entry.name, sourceUrl = null, vaultEntry = entry).ok
+            } else false
+            if (ok) imported++
+        }
+        return imported
+    }
+
+    suspend fun exportOfflineWispBackup(passphrase: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val now = System.currentTimeMillis()
+            val deviceId = accountStore.current().deviceId.ifBlank { "android-local" }
+            val syncPayload = com.wisp.app.service.cloud.WispCloudService.buildLocalPayload(
+                policyState = policyStore.current(),
+                sceneState = networkSceneStore.current(),
+                previous = null,
+                deviceId = deviceId,
+                nowMs = now,
+            )
+            val vault = repository.exportVaultPayload()
+            val snapshot = com.wisp.core.sync.WispOfflineSnapshot(
+                exportedAtMs = now,
+                platform = "android",
+                syncPayload = syncPayload,
+                vault = vault,
+            )
+            com.wisp.core.sync.WispOfflineBackupCrypto.seal(snapshot, passphrase)
+        }
+    }
+
+    suspend fun importOfflineWispBackup(rawText: String, passphrase: String): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val snapshot = com.wisp.core.sync.WispOfflineBackupCrypto.open(rawText, passphrase).getOrThrow()
+            val now = System.currentTimeMillis()
+            val deviceId = accountStore.current().deviceId.ifBlank { "android-local" }
+            val expectedPolicy = policyStore.current()
+            val expectedScenes = networkSceneStore.current()
+            val localPayload = com.wisp.app.service.cloud.WispCloudService.buildLocalPayload(
+                policyState = expectedPolicy,
+                sceneState = expectedScenes,
+                previous = null,
+                deviceId = deviceId,
+                nowMs = now,
+            )
+            val merged = snapshot.mergePolicyInto(localPayload)
+            check(
+                com.wisp.app.service.cloud.WispCloudService.applyMergedPayload(
+                    merged = merged,
+                    policyStore = policyStore,
+                    sceneStore = networkSceneStore,
+                    expectedPolicy = expectedPolicy,
+                    curSceneState = expectedScenes,
+                ),
+            ) { "本地规则写入失败" }
+            val localVault = repository.exportVaultPayload()
+            val mergedVault = com.wisp.core.sync.VaultMergeEngine.merge(localVault, snapshot.vault)
+            try {
+                importVaultEntries(mergedVault.profiles)
+            } finally {
+                runCatching { controller.reapplySettings() }
+            }
+        }
+    }
     val updateCoordinator = com.wisp.app.service.update.AppUpdateCoordinator(
         scope = scope,
         client = updater,

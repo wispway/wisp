@@ -1329,6 +1329,7 @@ internal fun WindowScope.WispDesktopApp(
                     availableUpdate = updates.available,
                     checkingUpdate = updates.checking,
                     onCheckUpdate = updates.refresh,
+                    onQuitForUpdate = { lifecycle.quit() },
                     visibilityScope = this,
                 ) { lifecycle.settingsVisible = false }
             }

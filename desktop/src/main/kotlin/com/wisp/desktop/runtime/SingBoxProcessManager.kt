@@ -131,6 +131,9 @@ class SingBoxProcessManager(private val paths: DesktopPaths) {
                 clashApiAddress = apiAddr,
                 clashApiSecret = apiSecret,
                 useProcessNameForApps = true,
+                perAppMode = settings.processProxyMode,
+                allowPackages = settings.allowProcesses.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+                disallowPackages = settings.disallowProcesses.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
             )
 
             val compileMode = if (settings.mode == ProxyMode.DIRECT) ProxyMode.RULE else settings.mode

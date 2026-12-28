@@ -54,7 +54,36 @@ import java.util.concurrent.TimeUnit
  * custom self-hosted URL in Account settings activates the full REST auth + sync pipeline immediately.
  */
 data class WispCloudConfig(
-    val officialBaseUrl: String? = null,
+    val officialBaseUrl: String? = DEFAULT_OFFICIAL_BASE_URL,
+) {
+    companion object {
+        const val DEFAULT_OFFICIAL_BASE_URL = "https://wisp.papicure.de"
+    }
+}
+
+@Serializable
+data class CloudAnnouncement(
+    val id: String = "",
+    val title: String = "",
+    val body: String = "",
+    val level: String = "info",
+    val active: Boolean = true,
+    val updatedAt: String = "",
+) {
+    val dismissKey: String get() = "$id|$updatedAt"
+}
+
+@Serializable
+data class CloudPolicyBundleMeta(
+    val version: String = "",
+    val sha256: String = "",
+    val downloadUrl: String = "",
+    val notes: String = "",
+)
+
+@Serializable
+private data class AnnouncementsResponseBody(
+    val announcements: List<CloudAnnouncement> = emptyList(),
 )
 
 sealed interface CloudResult<out T> {
@@ -246,6 +275,28 @@ class WispCloudService(
             is HttpOutcome.Success -> runCatching {
                 WispJson.json.decodeFromString(CloudAuthConfig.serializer(), res.body)
             }.getOrNull()
+            is HttpOutcome.Failure -> null
+        }
+    }
+
+    suspend fun fetchAnnouncements(): List<CloudAnnouncement> = withContext(Dispatchers.IO) {
+        val baseUrl = effectiveBaseUrl(accountStore.current()) ?: return@withContext emptyList()
+        when (val res = executeRequest("GET", "$baseUrl/v1/announcements", bodyJson = null, token = null)) {
+            is HttpOutcome.Success -> runCatching {
+                WispJson.json.decodeFromString(AnnouncementsResponseBody.serializer(), res.body)
+                    .announcements
+                    .filter { it.active && it.id.isNotBlank() && it.title.isNotBlank() }
+            }.getOrDefault(emptyList())
+            is HttpOutcome.Failure -> emptyList()
+        }
+    }
+
+    suspend fun fetchPolicyBundleMeta(): CloudPolicyBundleMeta? = withContext(Dispatchers.IO) {
+        val baseUrl = effectiveBaseUrl(accountStore.current()) ?: return@withContext null
+        when (val res = executeRequest("GET", "$baseUrl/v1/policy-data/latest", bodyJson = null, token = null)) {
+            is HttpOutcome.Success -> runCatching {
+                WispJson.json.decodeFromString(CloudPolicyBundleMeta.serializer(), res.body)
+            }.getOrNull()?.takeIf { it.version.isNotBlank() && it.downloadUrl.startsWith("https://") }
             is HttpOutcome.Failure -> null
         }
     }

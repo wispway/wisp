@@ -74,6 +74,7 @@ sealed interface PolicyDataUpdateResult {
 class PolicyDataUpdater(
     filesDir: File,
     private val manifestUrls: List<String> = listOf(WISP_POLICY_DATA_MANIFEST_URL),
+    private val cloudManifestResolver: (suspend () -> Pair<String, String>?)? = null,
     probeTransport: ProbeTransport? = null,
     activeProxyNodeId: () -> String? = { null },
     private val onDataApplied: suspend () -> Boolean = { true },
@@ -113,16 +114,27 @@ class PolicyDataUpdater(
     }
 
     private suspend fun updateLocked(allowed: () -> Boolean): PolicyDataUpdateResult {
-        if (manifestUrls.isEmpty()) {
+        val cloudCandidate = runCatching { cloudManifestResolver?.invoke() }.getOrNull()
+        val sources = buildList<Pair<String, String?>> {
+            if (cloudCandidate != null && cloudCandidate.first.startsWith("https://")) {
+                add(cloudCandidate.first to cloudCandidate.second.takeIf { sha256Regex.matches(it) })
+            }
+            manifestUrls.forEach { add(it to null) }
+        }
+        if (sources.isEmpty()) {
             val msg = "未配置规则数据更新源"
             _state.value = _state.value.copy(checking = false, statusMessage = msg, isError = true)
             return PolicyDataUpdateResult.Error(msg)
         }
         _state.value = _state.value.copy(checking = true, statusMessage = null, isError = false)
         var lastErr = "无法获取最新规则数据，请检查网络或代理"
-        for (manifestUrl in manifestUrls) {
-            val manifestText = fetchBytes(manifestUrl, allowed)?.toString(Charsets.UTF_8)
-            if (manifestText == null) continue
+        for ((manifestUrl, expectedManifestSha) in sources) {
+            val rawBytes = fetchBytes(manifestUrl, allowed) ?: continue
+            if (expectedManifestSha != null && !Hashing.sha256Hex(rawBytes).equals(expectedManifestSha, ignoreCase = true)) {
+                lastErr = "规则数据清单校验未通过"
+                continue
+            }
+            val manifestText = rawBytes.toString(Charsets.UTF_8)
             val manifest = parseManifest(manifestText)
             if (manifest == null) {
                 lastErr = "规则数据清单格式无效"

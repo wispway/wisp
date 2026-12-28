@@ -123,6 +123,11 @@ fun PolicyTransferScreen(
     var includeProfile by rememberSaveable(activeProfileId) { mutableStateOf(false) }
     var copiedFeedback by remember { mutableStateOf(false) }
     var pendingSaveJson by remember { mutableStateOf<String?>(null) }
+    var pendingSaveWisp by remember { mutableStateOf<String?>(null) }
+    var wispMode by remember { mutableStateOf<String?>(null) } // "export" | "import"
+    var wispPassphrase by remember { mutableStateOf("") }
+    var wispBusy by remember { mutableStateOf(false) }
+    var pendingImportWispRaw by remember { mutableStateOf<String?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var statusNotice by remember { mutableStateOf<Pair<String, String?>?>(null) }
 
@@ -241,6 +246,38 @@ fun PolicyTransferScreen(
         }
     }
 
+    val saveWispLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val sealed = pendingSaveWisp
+        pendingSaveWisp = null
+        if (uri != null && sealed != null) {
+            scope.launch {
+                if (writeTextToUri(context, uri, sealed)) {
+                    wispMode = null
+                    wispPassphrase = ""
+                    statusNotice = "已导出离线加密备份（.wisp）" to "可与 Windows 桌面端直接互通恢复"
+                } else {
+                    errorMsg = "写入 .wisp 备份文件失败"
+                }
+            }
+        }
+    }
+
+    val openWispLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val raw = readTextFromUri(context, uri, com.wisp.core.sync.WispOfflineBackupEnvelope.MAX_BACKUP_BYTES)
+                if (raw == null) {
+                    errorMsg = "无法读取所选 .wisp 备份文件，或文件超过 4 MB 上限"
+                } else {
+                    pendingImportWispRaw = raw
+                    wispMode = "import"
+                    wispPassphrase = ""
+                    errorMsg = null
+                }
+            }
+        }
+    }
+
     WispPage(
         title = "个人策略迁移",
         onBack = onBack,
@@ -274,8 +311,93 @@ fun PolicyTransferScreen(
             )
         }
 
+        // ---- Cross-platform .wisp Offline Encrypted Backup (Android <-> Windows) ----
+        GroupTitle("离线加密备份（.wisp）", top = 2.dp)
+        Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 12.dp)) {
+            WispRow(
+                title = "导出加密备份（含规则与订阅）",
+                subtitle = "与 Windows 桌面端完全互通，使用 AES-256-GCM 加密",
+                leading = { RowIconBadge(WispIcons.Lock, tint = c.accent, containerColor = c.focus) },
+                onClick = {
+                    errorMsg = null
+                    pendingImportWispRaw = null
+                    wispPassphrase = ""
+                    wispMode = if (wispMode == "export") null else "export"
+                },
+            )
+            InsetDivider(16.dp)
+            WispRow(
+                title = "从 .wisp 文件恢复",
+                leading = { RowIconBadge(WispIcons.FolderOutline, tint = c.mid, containerColor = c.neutralBg) },
+                onClick = {
+                    errorMsg = null
+                    runCatching { openWispLauncher.launch(arrayOf("*/*")) }.onFailure {
+                        errorMsg = "无法打开系统文件选择器"
+                    }
+                },
+            )
+            if (wispMode != null) {
+                InsetDivider(16.dp)
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    com.wisp.app.ui.WispTextField(
+                        value = wispPassphrase,
+                        onValueChange = { if (!wispBusy) wispPassphrase = it },
+                        placeholder = if (wispMode == "export") "设置加密口令（至少 6 位）" else "输入备份加密口令",
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        PrimaryButton(
+                            text = if (wispBusy) "处理中…" else if (wispMode == "export") "加密并保存" else "解密并恢复",
+                            enabled = !wispBusy && (if (wispMode == "export") wispPassphrase.length >= 6 else wispPassphrase.isNotEmpty()),
+                            onClick = {
+                                errorMsg = null
+                                wispBusy = true
+                                scope.launch {
+                                    if (wispMode == "export") {
+                                        val res = graph.exportOfflineWispBackup(wispPassphrase)
+                                        wispBusy = false
+                                        res.onSuccess { sealed ->
+                                            pendingSaveWisp = sealed
+                                            val stamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+                                            runCatching { saveWispLauncher.launch("wisp-backup-$stamp.wisp") }.onFailure {
+                                                pendingSaveWisp = null
+                                                errorMsg = "无法打开系统文件保存器"
+                                            }
+                                        }.onFailure { err ->
+                                            errorMsg = err.message ?: "导出加密备份失败"
+                                        }
+                                    } else {
+                                        val raw = pendingImportWispRaw
+                                        if (raw == null) {
+                                            wispBusy = false
+                                            errorMsg = "请先选择 .wisp 备份文件"
+                                            return@launch
+                                        }
+                                        val res = graph.importOfflineWispBackup(raw, wispPassphrase)
+                                        wispBusy = false
+                                        res.onSuccess { importedCount ->
+                                            wispMode = null
+                                            wispPassphrase = ""
+                                            pendingImportWispRaw = null
+                                            statusNotice = "已恢复离线加密备份" to (if (importedCount > 0) "同步导入 $importedCount 个订阅配置" else "已合并全部规则与策略")
+                                        }.onFailure { err ->
+                                            errorMsg = err.message ?: "解密或恢复失败"
+                                        }
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+
         // ---- Export panel ----
-        GroupTitle("导出备份", top = 2.dp)
+        GroupTitle("仅导出策略（不含订阅凭据）", top = 2.dp)
         val globalRulesCount = policyState.global.personalRules.size
         val globalAppsCount = policyState.global.appPolicies.size
         val groupsCount = policyState.customGroups.size

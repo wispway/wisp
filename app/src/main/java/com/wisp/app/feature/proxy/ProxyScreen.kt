@@ -9,8 +9,14 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,6 +29,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -48,9 +55,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -238,6 +249,9 @@ fun ProxyScreen(
         })
     }
 
+    val measuredCount = remember(speed) { speed.values.count { it is SpeedState.Success || it is SpeedState.Failed } }
+    val totalCount = config.nodes.size.coerceAtLeast(1)
+
     WispLazyPage(
         title = "代理",
         actions = {
@@ -245,12 +259,9 @@ fun ProxyScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                // Single unified in-page delay ping (tests current profile + any cross-profile custom group members)
-                WispTopIconButton(
-                    icon = WispIcons.Gauge,
-                    contentDescription = if (connectivity.running) "取消测速" else "测速全部节点",
-                    active = connectivity.running,
-                    tint = c.accent,
+                // Animated delay-ping button: smooth rotating Cobalt arc + center stop square while running
+                ProxySpeedtestTopButton(
+                    running = connectivity.running,
                     onClick = {
                         if (connectivity.running) {
                             graph.connectivityTester.cancel()
@@ -275,7 +286,7 @@ fun ProxyScreen(
                         }
                     },
                 )
-                // FlClash-inspired card density switcher (2-column grid <-> compact list)
+                // Layout switcher: toggles 2-column cards <-> compact single-column list in BOTH Policy Groups & All Nodes
                 WispTopIconButton(
                     icon = if (compactList) WispIcons.GridView else WispIcons.ListView,
                     contentDescription = if (compactList) "切换为双列卡片" else "切换为紧凑列表",
@@ -294,6 +305,46 @@ fun ProxyScreen(
                     onSelect = onSectionChange,
                     modifier = Modifier.padding(bottom = 12.dp),
                 )
+            }
+        }
+
+        if (connectivity.running) {
+            item(key = "proxy-speedtest-progress") {
+                val frac = (measuredCount.toFloat() / totalCount.toFloat()).coerceIn(0.06f, 1f)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (connectivity.preparing) "准备测速中…" else "正在测速  $measuredCount / ${config.nodes.size}",
+                            style = WispType.caption.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                            color = c.accent,
+                        )
+                        RowAction("取消", onClick = { graph.connectivityTester.cancel() })
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(CircleShape)
+                            .background(c.focus),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(frac)
+                                .fillMaxHeight()
+                                .clip(CircleShape)
+                                .background(c.accent.copy(alpha = 0.72f)),
+                        )
+                    }
+                }
             }
         }
 
@@ -821,33 +872,37 @@ private fun GroupsSection(
         mutableStateOf(if (groups.size == 1) groups.first().id else null)
     }
 
-    val blocks = remember(groups, expandedGroupId) {
-        val out = mutableListOf<List<Group>>()
-        var pending: Group? = null
-        for (g in groups) {
-            if (g.id == expandedGroupId) {
-                if (pending != null) {
-                    out += listOf(pending)
-                    pending = null
-                }
-                out += listOf(g)
-            } else {
-                if (pending == null) pending = g
-                else {
-                    out += listOf(pending, g)
-                    pending = null
+    val blocks = remember(groups, expandedGroupId, compactList) {
+        if (compactList) {
+            groups.map { listOf(it) }
+        } else {
+            val out = mutableListOf<List<Group>>()
+            var pending: Group? = null
+            for (g in groups) {
+                if (g.id == expandedGroupId) {
+                    if (pending != null) {
+                        out += listOf(pending)
+                        pending = null
+                    }
+                    out += listOf(g)
+                } else {
+                    if (pending == null) pending = g
+                    else {
+                        out += listOf(pending, g)
+                        pending = null
+                    }
                 }
             }
+            if (pending != null) out += listOf(pending)
+            out
         }
-        if (pending != null) out += listOf(pending)
-        out
     }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (anims) Modifier.animateContentSize(spring(stiffness = 420f, dampingRatio = 0.88f)) else Modifier),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compactList) 8.dp else 10.dp),
     ) {
         blocks.forEach { rowGroups ->
             if (rowGroups.size == 1 && rowGroups.first().id == expandedGroupId) {
@@ -867,6 +922,26 @@ private fun GroupsSection(
                     sheets = sheets,
                     canCollapse = groups.size > 1,
                     onCollapse = { expandedGroupId = null },
+                )
+            } else if (compactList) {
+                val group = rowGroups.first()
+                val kernelGroup = state.groups.firstOrNull { it.tag == group.id }
+                val actual = if (connected) resolveFromGroup(config, state.groups, group.id) else null
+                val effectiveSelected = kernelGroup?.selected?.takeIf { it.isNotBlank() }
+                    ?: saved[group.id]
+                    ?: group.members.firstOrNull()
+                val selectedLabel = actual?.let { kernelTargetName(config, it) }
+                    ?: effectiveSelected?.let { kernelTargetName(config, it) }
+                    ?: "未选择"
+                val gStrategy = strategies[GroupStrategy.keyFor(config.id, group.id)] ?: GroupStrategy()
+                CompactCollapsedPolicyGroupRow(
+                    group = group,
+                    selectedLabel = selectedLabel,
+                    isDefault = group.id == config.defaultProxy,
+                    isAuto = group.type == GroupType.URL_TEST,
+                    strategy = gStrategy,
+                    allDown = groupSelectionUi[group.id]?.allDown == true,
+                    onClick = { expandedGroupId = group.id },
                 )
             } else {
                 Row(
@@ -910,6 +985,136 @@ internal fun displayGroups(config: WispConfig): List<Group> {
     if (default.name !in others) return groups
     val label = if ("默认代理" !in others) "默认代理" else "${default.name} · 默认"
     return groups.map { if (it.id == default.id) it.copy(name = label) else it }
+}
+
+@Composable
+private fun ProxySpeedtestTopButton(
+    running: Boolean,
+    onClick: () -> Unit,
+) {
+    val c = LocalWispColors.current
+    val anims = LocalWispAnimationsEnabled.current
+    val shape = CircleShape
+    val bg by animateColorAsState(if (running) c.focus else c.panel, tween(180), label = "speedBtnBg")
+    val border by animateColorAsState(if (running) c.accent.copy(alpha = 0.34f) else c.cardBorder, tween(180), label = "speedBtnBorder")
+    val desc = if (running) "取消测速" else "测速全部节点"
+
+    Pressable(
+        onClick = onClick,
+        role = Role.Button,
+        stateDescription = desc,
+        modifier = Modifier
+            .size(40.dp)
+            .clip(shape)
+            .background(bg)
+            .border(0.5.dp, border, shape)
+            .semantics { this.contentDescription = desc },
+    ) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            if (running) {
+                if (anims) {
+                    val inf = rememberInfiniteTransition(label = "proxySpeedRing")
+                    val angle by inf.animateFloat(
+                        initialValue = 0f,
+                        targetValue = 360f,
+                        animationSpec = infiniteRepeatable(tween(920, easing = LinearEasing), RepeatMode.Restart),
+                        label = "ringAngle",
+                    )
+                    val trackColor = c.accent.copy(alpha = 0.16f)
+                    val sweepColor = c.accent
+                    Canvas(Modifier.size(26.dp)) {
+                        val stroke = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
+                        drawCircle(color = trackColor, style = stroke)
+                        drawArc(
+                            color = sweepColor,
+                            startAngle = angle - 90f,
+                            sweepAngle = 108f,
+                            useCenter = false,
+                            style = stroke,
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(8.5.dp)
+                        .clip(RoundedCornerShape(2.5.dp))
+                        .background(c.accent),
+                )
+            } else {
+                Icon(
+                    WispIcons.Gauge,
+                    contentDescription = null,
+                    tint = c.accent,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactCollapsedPolicyGroupRow(
+    group: Group,
+    selectedLabel: String,
+    isDefault: Boolean,
+    isAuto: Boolean,
+    strategy: GroupStrategy,
+    allDown: Boolean,
+    onClick: () -> Unit,
+) {
+    val c = LocalWispColors.current
+    val icon = when {
+        isAuto || strategy.mode == GroupStrategy.MODE_AUTO -> WispIcons.Bolt
+        strategy.mode == GroupStrategy.MODE_FALLBACK -> WispIcons.Layers
+        isDefault -> WispIcons.Globe
+        else -> WispIcons.NodesOutline
+    }
+    val iconBg = when {
+        allDown -> c.warnBg
+        isAuto || strategy.isAutoManaged || isDefault -> c.focus
+        else -> c.neutralBg
+    }
+    val iconTint = when {
+        allDown -> c.warn
+        isAuto || strategy.isAutoManaged || isDefault -> c.accent
+        else -> c.mid
+    }
+    Panel(padding = PaddingValues(0.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .rowPressFeedback(onClick = onClick)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier.size(30.dp).clip(RoundedCornerShape(9.dp)).background(iconBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(16.dp))
+            }
+            Spacer(Modifier.width(11.dp))
+            Text(
+                text = group.name,
+                style = WispType.bodyStrong,
+                color = c.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = if (allDown) "不可用" else selectedLabel,
+                style = WispType.caption,
+                color = if (allDown) c.warn else c.mid,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(0.9f, fill = false),
+            )
+            Spacer(Modifier.width(4.dp))
+            com.wisp.app.ui.Chevron()
+        }
+    }
 }
 
 @Composable

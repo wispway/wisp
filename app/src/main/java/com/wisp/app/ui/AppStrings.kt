@@ -84,10 +84,10 @@ val ZhAppStrings = AppStrings(
     hasAccountAction = "返回登录",
     orContinueWith = "或使用以下方式继续",
     whatsNewItems = listOf(
-        "全新多层流体引导动效",
-        "第三方 OAuth 快捷登录",
-        "跨端网络场景与云同步增强",
-        "多语言与精简更新体验",
+        "开箱即用云端同步与服务公告",
+        "离线加密备份（.wisp）双端互通",
+        "代理页测速动效与视图切换修复",
+        "策略规则库热更新与系统安装器升级",
     ),
 )
 
@@ -126,10 +126,10 @@ val EnAppStrings = AppStrings(
     hasAccountAction = "Sign in",
     orContinueWith = "Or continue with",
     whatsNewItems = listOf(
-        "Multi-layer fluid launch motion",
-        "GitHub & Google OAuth sign-in",
-        "Cross-device scenes & sync",
-        "Multi-language & crisp updates",
+        "Built-in cloud sync & announcements",
+        "Cross-platform .wisp encrypted backup",
+        "Refined proxy speedtest & layout toggle",
+        "Policy hot-updates & session installer",
     ),
 )
 

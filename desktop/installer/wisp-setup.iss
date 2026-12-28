@@ -65,3 +65,4 @@ Name: "{autodesktop}\Wisp"; Filename: "{app}\Wisp.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\Wisp.exe"; Description: "{cm:LaunchAfterInstall}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Wisp.exe"; Flags: nowait skipifnotsilent

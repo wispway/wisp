@@ -289,10 +289,10 @@ val ZhDesktopStrings = DesktopStrings(
     hasAccountAction = "返回登录",
     orContinueWith = "或使用以下方式继续",
     whatsNewItems = listOf(
-        "规则命中测试与订阅覆写",
-        "全局热键与桌面网络场景",
-        "第三方 OAuth 快捷登录",
-        "全新流体启动与多语言安装",
+        "开箱即用云端同步与服务公告",
+        "规则库热更新与无感静默升级",
+        "进程白名单与一键脱敏诊断包",
+        "跨端离线加密备份完全互通",
     ),
 )
 
@@ -421,10 +421,10 @@ val EnDesktopStrings = DesktopStrings(
     hasAccountAction = "Sign in",
     orContinueWith = "Or continue with",
     whatsNewItems = listOf(
-        "Rule match inspector & overrides",
-        "Global hotkeys & network scenes",
-        "GitHub & Google OAuth sign-in",
-        "Fluid launch & multi-lang setup",
+        "Built-in cloud sync & announcements",
+        "Policy hot-updates & silent upgrade",
+        "Process scope & sanitized diagnostics",
+        "Cross-platform .wisp encrypted backup",
     ),
 )
 
