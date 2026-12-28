@@ -275,7 +275,10 @@
                   <button type="button" class="seg-btn" data-platform="macos">macOS</button>
                   <button type="button" class="seg-btn" data-platform="ios">iOS</button>
                 </div>
-                <button id="btn-open-release-drawer" type="button" class="btn btn-primary">+ 发布版本</button>
+                <div class="head-actions">
+                  <button id="btn-sync-github-release" type="button" class="btn btn-soft">同步 GitHub 最新版</button>
+                  <button id="btn-open-release-drawer" type="button" class="btn btn-primary">+ 发布版本</button>
+                </div>
               </div>
               <div id="releases-list" class="feed-list"></div>
             </article>
@@ -323,6 +326,7 @@
                     <option value="admin.settings.update">注册策略</option>
                     <option value="admin.announcement.">服务公告</option>
                     <option value="admin.release.upsert">版本发布</option>
+                    <option value="admin.release.sync_github">同步 GitHub 版本</option>
                     <option value="admin.policy_data.create">策略数据包</option>
                   </select>
                   <button type="submit" class="btn btn-soft">筛选</button>

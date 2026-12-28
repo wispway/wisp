@@ -135,6 +135,7 @@ import com.wisp.desktop.ui.components.DesktopButton
 import com.wisp.desktop.ui.components.DesktopTextField
 import com.wisp.desktop.ui.components.GitHubBrandVector
 import com.wisp.desktop.ui.components.LocalDesktopToast
+import com.wisp.desktop.ui.components.OAuthProviderIcon
 import com.wisp.desktop.ui.components.SlidingSegmentedControl
 import com.wisp.desktop.ui.components.TextActionLink
 import com.wisp.desktop.ui.components.ThirdPartyProviderSlot
@@ -152,9 +153,56 @@ import java.net.URI
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
+import com.wisp.core.parse.ProfileParser
+import com.wisp.desktop.data.DesktopHttp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+
+internal data class ClipboardImportMatch(
+    val tab: Int,
+    val content: String,
+    val label: String,
+)
+
+private val shareLinkPrefixRegex = Regex(
+    """(?i)\b(vless|vmess|trojan|ss|ssr|hy2|hysteria2|tuic|wireguard|anytls|socks5?)://""",
+)
+
+internal fun classifyClipboardImport(raw: String?): ClipboardImportMatch? {
+    val trimmed = raw?.trim().orEmpty()
+    if (trimmed.isEmpty() || ProfileParser.exceedsInputLimit(trimmed)) return null
+    val nonCommentLines = trimmed.lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && !it.startsWith("#") }
+        .toList()
+    if (nonCommentLines.isEmpty()) return null
+
+    fun isHttpSubUrl(value: String): Boolean =
+        ProfileParser.httpLinkKind(value) == ProfileParser.HttpLinkKind.SUBSCRIPTION &&
+            (value.startsWith("https://", true) || DesktopHttp.isLoopbackUrl(value))
+
+    // HTTPS proxy share links are node configuration, never subscription fetches.
+    if (nonCommentLines.any { ProfileParser.httpLinkKind(it) == ProfileParser.HttpLinkKind.PROXY }) {
+        return ClipboardImportMatch(tab = 2, content = trimmed, label = "已识别节点配置")
+    }
+    if (nonCommentLines.size == 1 && isHttpSubUrl(nonCommentLines[0])) {
+        return ClipboardImportMatch(tab = 0, content = nonCommentLines[0], label = "已识别订阅链接")
+    }
+    if (nonCommentLines.size >= 2) {
+        val batch = parseBatchSubscriptions(trimmed)
+        if (batch.size == nonCommentLines.size && batch.all { isHttpSubUrl(it.url) }) {
+            return ClipboardImportMatch(tab = 1, content = trimmed, label = "已识别 ${batch.size} 条批量订阅")
+        }
+    }
+    if (shareLinkPrefixRegex.containsMatchIn(ProfileParser.shareLinkContent(trimmed)) ||
+        trimmed.contains("proxies:", ignoreCase = true) ||
+        trimmed.contains("\"outbounds\"", ignoreCase = true)
+    ) {
+        return ClipboardImportMatch(tab = 2, content = trimmed, label = "已识别节点配置")
+    }
+    return null
+}
 
 internal data class BatchSubscriptionEntry(
     val rawLine: String,
@@ -336,6 +384,7 @@ fun ProfilesDialog(
 ) {
     val c = LocalDesktopColors.current
     val toast = LocalDesktopToast.current
+    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     var draft by remember { mutableStateOf(ImportDraft()) }
     val (tab, name, url, batchText, rawText) = draft
@@ -545,7 +594,29 @@ fun ProfilesDialog(
             else -> "导入配置"
         }
 
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DesktopButton(
+                text = "从剪贴板识别",
+                enabled = progress == null,
+                onClick = {
+                    val clip = runCatching { clipboard.getText()?.text }.getOrNull()
+                    val match = classifyClipboardImport(clip)
+                    if (match == null) {
+                        toast.warning("剪贴板中未识别到有效订阅或节点")
+                    } else {
+                        draft = when (match.tab) {
+                            0 -> draft.copy(tab = 0, url = match.content)
+                            1 -> draft.copy(tab = 1, batch = match.content)
+                            else -> draft.copy(tab = 2, raw = match.content)
+                        }
+                        toast.info(match.label)
+                    }
+                },
+            )
             DesktopButton(
                 text = submitLabel,
                 primary = true,
@@ -839,10 +910,32 @@ fun AccountCloudDialog(
                         avatarUrl = session.avatarUrl,
                         size = 42.dp,
                     )
-                    Column {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(session.username, style = WispDesktopType.heading, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (!session.email.isNullOrBlank()) {
                             Text(session.email, style = WispDesktopType.caption, color = c.mid, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (session.oauthProviders.isNotEmpty()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(top = 2.dp),
+                            ) {
+                                session.oauthProviders.forEach { providerId ->
+                                    val label = when (providerId.lowercase()) {
+                                        "github" -> "GitHub"
+                                        "google" -> "Google"
+                                        else -> providerId
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        OAuthProviderIcon(providerId = providerId, size = 12.dp)
+                                        Text(label, style = WispDesktopType.small, color = c.quiet)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1060,8 +1153,16 @@ fun AccountCloudDialog(
                 }
             }
 
+            val hasPw = session.hasPassword
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                TextActionLink(if (showChangePw) "取消修改密码" else "修改密码", color = c.mid) {
+                TextActionLink(
+                    text = if (showChangePw) {
+                        if (hasPw) "取消修改密码" else "取消设置密码"
+                    } else {
+                        if (hasPw) "修改密码" else "设置登录密码"
+                    },
+                    color = c.mid,
+                ) {
                     showChangePw = !showChangePw
                 }
                 TextActionLink("退出登录", color = c.red) {
@@ -1077,16 +1178,28 @@ fun AccountCloudDialog(
 
             if (showChangePw) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    DesktopTextField(oldPw, { oldPw = it }, "当前密码", visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                    DesktopTextField(newPw, { newPw = it }, "新密码（8–128 字节）", visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                    DesktopButton("确认更新密码", primary = true, enabled = oldPw.isNotEmpty() && DesktopCloudService.validNewPassword(newPw)) {
+                    if (hasPw) {
+                        DesktopTextField(oldPw, { oldPw = it }, "当前密码", visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                    }
+                    DesktopTextField(
+                        newPw,
+                        { newPw = it },
+                        if (hasPw) "新密码（8–128 字节）" else "登录密码（8–128 字节）",
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    DesktopButton(
+                        text = if (hasPw) "确认更新密码" else "确认设置密码",
+                        primary = true,
+                        enabled = (!hasPw || oldPw.isNotEmpty()) && DesktopCloudService.validNewPassword(newPw),
+                    ) {
                         scope.launch {
-                            when (val r = graph.cloudService.changePassword(oldPw, newPw)) {
+                            when (val r = graph.cloudService.changePassword(if (hasPw) oldPw else "", newPw)) {
                                 is DesktopCloudResult.Success -> {
                                     oldPw = ""
                                     newPw = ""
                                     showChangePw = false
-                                    toast.success("密码已更新，其余设备已下线")
+                                    toast.success(if (hasPw) "密码已更新，其余设备已下线" else "已设置登录密码")
                                 }
                                 is DesktopCloudResult.Error -> toast.error(r.message)
                             }
@@ -1787,6 +1900,16 @@ fun SettingsDialog(
                                             selected = settings.tunStack,
                                             onSelect = { st -> applySettings { it.copy(tunStack = st) } },
                                         )
+                                    }
+                                }
+
+                                SettingsGroupPanel(title = "节点巡检") {
+                                    SettingSwitchRow("节点故障自动切换", settings.autoFailover) { on ->
+                                        scope.launch {
+                                            if (!graph.settingsStore.update { it.copy(autoFailover = on) }) {
+                                                toast.error("未能保存自动切换开关")
+                                            }
+                                        }
                                     }
                                 }
 

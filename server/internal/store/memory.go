@@ -111,6 +111,7 @@ func (m *MemoryStore) EnsureBootstrapAdmin(_ context.Context, user model.User) (
 		}
 	}
 	user.Role = model.RoleAdmin
+	user.PasswordSet = true
 	m.users[user.ID] = user
 	return true, nil
 }
@@ -148,14 +149,24 @@ func (m *MemoryStore) GetUserByID(_ context.Context, userID string) (model.User,
 	return u, nil
 }
 
-func (m *MemoryStore) ChangePassword(_ context.Context, userID, newPasswordHash, keepDeviceID string, now time.Time) error {
+func (m *MemoryStore) ChangePassword(_ context.Context, userID, expectedPasswordHash, newPasswordHash, keepDeviceID string, generation int64, now time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	u, ok := m.users[userID]
 	if !ok {
 		return ErrNotFound
 	}
+	if u.Disabled || u.PasswordHash != expectedPasswordHash {
+		return ErrRevisionConflict
+	}
+	if keepDeviceID != "" {
+		d, ok := m.devices[userID][keepDeviceID]
+		if !ok || d.Revoked || d.Generation != generation {
+			return ErrTokenInvalid
+		}
+	}
 	u.PasswordHash = newPasswordHash
+	u.PasswordSet = true
 	u.UpdatedAt = now
 	m.users[userID] = u
 	for did, d := range m.devices[userID] {
@@ -454,17 +465,35 @@ func (m *MemoryStore) ListReleases(_ context.Context, platform string, limit int
 func (m *MemoryStore) UpsertRelease(_ context.Context, rel model.AppRelease) (model.AppRelease, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.upsertReleaseLocked(rel), nil
+}
+
+func (m *MemoryStore) UpsertReleases(ctx context.Context, releases []model.AppRelease) ([]model.AppRelease, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	saved := make([]model.AppRelease, 0, len(releases))
+	for _, rel := range releases {
+		saved = append(saved, m.upsertReleaseLocked(rel))
+	}
+	return saved, nil
+}
+
+func (m *MemoryStore) upsertReleaseLocked(rel model.AppRelease) model.AppRelease {
 	for i, r := range m.releases {
 		if r.Platform == rel.Platform && r.VersionName == rel.VersionName {
 			rel.ID = r.ID
+			rel.CreatedAt = r.CreatedAt
 			m.releases[i] = rel
-			return rel, nil
+			return rel
 		}
 	}
 	m.nextSeq++
 	rel.ID = m.nextSeq
 	m.releases = append(m.releases, rel)
-	return rel, nil
+	return rel
 }
 
 func (m *MemoryStore) LatestPolicyBundle(_ context.Context) (model.PolicyBundle, error) {
@@ -567,10 +596,14 @@ func (m *MemoryStore) UpdateUser(_ context.Context, userID string, patch UserPat
 	}
 	if patch.PasswordHash != nil {
 		u.PasswordHash = *patch.PasswordHash
+		u.PasswordSet = true
 		revoke = true
 	}
 	if patch.AvatarURL != nil && !u.Disabled {
 		u.AvatarURL = *patch.AvatarURL
+	}
+	if patch.AddOAuthProvider != nil && !u.Disabled {
+		u.OAuthProviders = model.MergeOAuthProviders(u.OAuthProviders, *patch.AddOAuthProvider)
 	}
 	u.UpdatedAt = now
 	m.users[userID] = u

@@ -27,6 +27,9 @@ import com.wisp.desktop.data.DesktopSyncStatus
 import com.wisp.core.util.AvatarPolicy
 import kotlinx.coroutines.CancellationException
 import com.wisp.desktop.runtime.DesktopUpdateChecker
+import com.wisp.desktop.runtime.DesktopUpdateHttp
+import com.wisp.desktop.runtime.SystemProxySnapshot
+import com.wisp.desktop.runtime.readUpdateNetwork
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -133,6 +136,8 @@ private data class AuthResp(
     val refreshToken: String? = null,
     val createdAtMs: Long = 0L,
     val devices: List<DesktopDeviceSession> = emptyList(),
+    val hasPassword: Boolean = true,
+    val oauthProviders: List<String> = emptyList(),
 )
 
 @Serializable
@@ -142,6 +147,8 @@ private data class AccountMeResp(
     val email: String? = null,
     val avatarUrl: String? = null,
     val role: String? = null,
+    val hasPassword: Boolean? = null,
+    val oauthProviders: List<String>? = null,
 )
 
 @Serializable
@@ -238,6 +245,8 @@ class DesktopCloudService(
     private val onLocalPolicySynced: suspend () -> Unit = {},
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val deviceNameProvider: () -> String = { defaultHostName() },
+    private val localMixedPortProvider: () -> Int? = { null },
+    private val systemProxyProvider: () -> SystemProxySnapshot? = DesktopUpdateChecker::readWindowsSystemProxy,
 ) {
     private val profileMutex = Mutex()
     private val syncMutex = Mutex()
@@ -247,6 +256,7 @@ class DesktopCloudService(
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .callTimeout(45, TimeUnit.SECONDS)
+        .followRedirects(false)
         .followSslRedirects(false)
         .build()
 
@@ -359,6 +369,8 @@ class DesktopCloudService(
                     role = parsed.role.ifBlank { "user" },
                     createdAtMs = parsed.createdAtMs.takeIf { it > 0L } ?: clock(),
                     devices = devices,
+                    hasPassword = parsed.hasPassword,
+                    oauthProviders = parsed.oauthProviders.filter { it.isNotBlank() }.distinct(),
                 )
                 if (!accountStore.saveSession(sess, parsed.token, parsed.refreshToken, snapshot)) {
                     return@withContext DesktopCloudResult.Error("保存会话失败")
@@ -410,6 +422,8 @@ class DesktopCloudService(
                     role = parsed.role.ifBlank { "user" },
                     createdAtMs = parsed.createdAtMs.takeIf { it > 0L } ?: clock(),
                     devices = devices,
+                    hasPassword = parsed.hasPassword,
+                    oauthProviders = parsed.oauthProviders.filter { it.isNotBlank() }.distinct(),
                 )
                 if (!accountStore.saveSession(sess, parsed.token, parsed.refreshToken, snapshot)) {
                     return@withContext DesktopCloudResult.Error("保存会话失败")
@@ -434,13 +448,22 @@ class DesktopCloudService(
         withContext(Dispatchers.IO) {
             val state = accountStore.current()
             val baseUrl = effectiveBaseUrl(state) ?: return@withContext DesktopCloudResult.Error("云服务暂未开放，请退出登录后重试")
+            if (state.session?.hasPassword != false && currentPassword.isEmpty()) {
+                return@withContext DesktopCloudResult.Error("请输入当前密码")
+            }
             if (!validNewPassword(newPassword)) return@withContext DesktopCloudResult.Error("新密码长度需为 8 至 128 字节")
             val body = WispJson.compact.encodeToString(
                 ChangePasswordReq.serializer(),
                 ChangePasswordReq(currentPassword, newPassword),
             )
             when (val res = executeAuthed(state, "POST", "$baseUrl/v1/auth/change-password", body)) {
-                is HttpOutcome.Success -> DesktopCloudResult.Success(Unit)
+                is HttpOutcome.Success -> {
+                    if (withContext(NonCancellable) { accountStore.markPasswordSet(state) }) {
+                        DesktopCloudResult.Success(Unit)
+                    } else {
+                        DesktopCloudResult.Error("密码已更新，但本机账号信息保存失败，请刷新账号信息")
+                    }
+                }
                 is HttpOutcome.Failure -> DesktopCloudResult.Error(res.message)
             }
         }
@@ -461,6 +484,8 @@ class DesktopCloudService(
                         email = parsed.email?.takeIf { it.isNotBlank() },
                         avatarUrl = parsed.avatarUrl?.let { AvatarPolicy.trustedUrl(it).orEmpty() },
                         role = parsed.role?.takeIf { it == "user" || it == "admin" },
+                        hasPassword = parsed.hasPassword,
+                        oauthProviders = parsed.oauthProviders?.filter { it.isNotBlank() }?.distinct(),
                         expected = state,
                     )
                     if (!saved) return@withContext DesktopCloudResult.Error("无法保存账号信息")
@@ -775,9 +800,11 @@ class DesktopCloudService(
                     }
                 }
                 .build()
-            client.newCall(req).execute().use { resp ->
-                val text = resp.body?.let { DesktopHttp.readLimitedText(it, 16L * 1024L * 1024L) }
-                    ?: if (resp.body != null) return HttpOutcome.Failure("服务器返回数据过大", statusCode = resp.code) else ""
+            val http = DesktopUpdateHttp(client, localMixedPortProvider(), systemProxyProvider)
+            http.execute(req, allowRedirects = false) { resp ->
+                val text = resp.body?.let { body ->
+                    readUpdateNetwork { DesktopHttp.readLimitedText(body, 16L * 1024L * 1024L) }
+                } ?: if (resp.body != null) return@execute HttpOutcome.Failure("服务器返回数据过大", statusCode = resp.code) else ""
                 if (resp.isSuccessful) {
                     HttpOutcome.Success(text)
                 } else {

@@ -100,6 +100,7 @@ fun ProxiesScreen(
     runtime: DesktopRuntimeState,
     initialGroupId: String? = null,
     onOpenImportProfile: () -> Unit,
+    onShareNode: (Node, String) -> Unit = { _, _ -> },
 ) {
     val c = LocalDesktopColors.current
     val s = LocalDesktopStrings.current
@@ -404,19 +405,34 @@ fun ProxiesScreen(
                             modifier = Modifier.fillMaxWidth(),
                             onClick = { graph.controller.testSingleNode(inspectedNode.id) },
                         )
-                        TextActionLink(
-                            text = "复制分享链接",
-                            color = c.mid,
-                            onClick = {
-                                val link = ShareLinkEncoder.encode(inspectedNode)
-                                if (link != null) {
-                                    clipboard.setText(AnnotatedString(link))
-                                    toast.success("已复制分享链接")
-                                } else {
-                                    toast.warning("当前节点协议暂不支持分享链接")
-                                }
-                            },
-                        )
+                        val shareLink = remember(inspectedNode) { ShareLinkEncoder.encode(inspectedNode) }
+                        if (shareLink != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                TextActionLink(
+                                    text = "二维码分享",
+                                    color = c.accent,
+                                    onClick = { onShareNode(inspectedNode, shareLink) },
+                                )
+                                TextActionLink(
+                                    text = "复制链接",
+                                    color = c.mid,
+                                    onClick = {
+                                        try {
+                                            clipboard.setText(AnnotatedString(shareLink))
+                                            toast.success("已复制分享链接")
+                                        } catch (_: IllegalStateException) {
+                                            toast.warning("剪贴板暂不可用")
+                                        }
+                                    },
+                                )
+                            }
+                        } else {
+                            Text("该协议暂不支持分享", style = WispDesktopType.small, color = c.quiet)
+                        }
                     }
                 }
             }

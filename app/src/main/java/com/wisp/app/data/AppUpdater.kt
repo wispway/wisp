@@ -9,6 +9,7 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import com.wisp.app.BuildConfig
+import com.wisp.app.service.cloud.WispCloudConfig
 import com.wisp.core.compile.LocalNetworkOptions
 import com.wisp.core.policy.parseIpAddress
 import com.wisp.app.service.update.AppInstallBus
@@ -21,6 +22,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNames
 import okhttp3.ConnectionPool
 import okhttp3.Dns
 import okhttp3.OkHttpClient
@@ -40,27 +42,25 @@ import javax.net.SocketFactory
 const val WISP_GITHUB_REPO = "wispway/wisp"
 const val WISP_GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/$WISP_GITHUB_REPO/releases/latest"
 
-/**
- * Pluggable update feed configuration (v1.7.0):
- * - Today: queries GitHub Releases directly (`primaryUrl = WISP_GITHUB_LATEST_RELEASE_API`).
- * - Future self-hosted server / admin backend: set `primaryUrl` to your server's JSON manifest
- *   endpoint and keep `fallbackUrl = WISP_GITHUB_LATEST_RELEASE_API` for zero-downtime fallback.
- */
+/** Keep GitHub primary; custom endpoints never implicitly fall back to the official cloud. */
 data class UpdateEndpointConfig(
     val primaryUrl: String = WISP_GITHUB_LATEST_RELEASE_API,
-    val fallbackUrl: String? = null,
+    val fallbackUrl: String? = if (primaryUrl == WISP_GITHUB_LATEST_RELEASE_API) {
+        "${WispCloudConfig.DEFAULT_OFFICIAL_BASE_URL}/v1/releases/latest?platform=android"
+    } else null,
 ) {
     fun orderedUrls(): List<String> = listOfNotNull(primaryUrl, fallbackUrl).map { it.trim() }.filter {
         it.startsWith("https://") || (it.startsWith("http://") && WispHttp.isLoopbackUrl(it))
     }.distinct()
 }
 
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable
 data class ServerUpdatePackage(
     val abi: String = "",
     val name: String = "",
-    val url: String = "",
-    val size: Long = 0L,
+    @JsonNames("downloadUrl") val url: String = "",
+    @JsonNames("sizeBytes") val size: Long = 0L,
     val sha256: String? = null,
     val checksumUrl: String? = null,
 )
@@ -69,18 +69,21 @@ data class ServerUpdatePackage(
  * Canonical self-hosted / admin-server update manifest schema (v1.7.0).
  * Recognized automatically alongside GitHub Releases JSON by [AppUpdateLogic.parseFeedResponse].
  */
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable
 data class ServerUpdateManifest(
-    val version: String = "",
+    @JsonNames("versionName") val version: String = "",
     val tag: String? = null,
     val title: String? = null,
     val notes: List<String> = emptyList(),
-    val notesMarkdown: String? = null,
+    @JsonNames("releaseNotes") val notesMarkdown: String? = null,
     val releaseUrl: String? = null,
-    val publishedAt: String? = null,
+    @JsonNames("createdAt") val publishedAt: String? = null,
     val minSupportedVersion: String? = null,
     val forceUpdate: Boolean = false,
-    val packages: List<ServerUpdatePackage> = emptyList(),
+    @JsonNames("assets") val packages: List<ServerUpdatePackage> = emptyList(),
+    val platform: String? = null,
+    val published: Boolean = true,
 )
 
 @Serializable
@@ -333,6 +336,7 @@ object AppUpdateLogic {
         supportedAbis: List<String> = listOf("arm64-v8a"),
     ): UpdateReleaseInfo? {
         val m = runCatching { json.decodeFromString(ServerUpdateManifest.serializer(), rawJson) }.getOrNull() ?: return null
+        if (!m.published || (m.platform != null && m.platform != "android")) return null
         val ver = normalizeVersion(m.version)
         if (ver.isBlank() || parseVersionParts(ver).isEmpty()) return null
         val validPackages = m.packages.filter {
@@ -341,6 +345,7 @@ object AppUpdateLogic {
         val selected = selectServerPackage(validPackages, supportedAbis)
         val sha = selected?.sha256?.trim()?.lowercase()?.takeIf { sha256Regex.matches(it) }
         if (selected?.sha256 != null && sha == null) return null
+        if (m.platform == "android" && selected != null && (sha == null || selected.size < 0L)) return null
         val notes = when {
             m.notes.isNotEmpty() -> m.notes.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n") { "- $it" }
             else -> m.notesMarkdown.orEmpty().trim()
@@ -360,8 +365,8 @@ object AppUpdateLogic {
             apkSizeBytes = selected?.size ?: 0L,
             checksumUrl = selected?.checksumUrl?.takeIf { it.startsWith("https://") },
             inlineSha256 = sha,
-            minSupportedVersion = minVer,
-            forceUpdateFlag = m.forceUpdate,
+            minSupportedVersion = minVer ?: parseMinSupportedVersion(notes),
+            forceUpdateFlag = m.forceUpdate || forceFlagDirectiveRegex.containsMatchIn(notes),
         )
     }
 

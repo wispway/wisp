@@ -2,6 +2,7 @@ package com.wisp.desktop.runtime
 
 import com.wisp.core.compile.ProxyMode
 import com.wisp.core.compile.LocalNetworkOptions
+import com.wisp.core.model.Group
 import com.wisp.core.model.GroupType
 import com.wisp.core.model.RuleTypes
 import com.wisp.core.policy.PersonalRule
@@ -25,6 +26,7 @@ import com.wisp.desktop.data.DesktopSettingsStore
 import com.wisp.desktop.data.DnsLogEntry
 import com.wisp.desktop.data.EgressInfo
 import com.wisp.desktop.data.EnginePhase
+import com.wisp.desktop.data.LoadedDesktopProfile
 import com.wisp.desktop.data.TrafficRankEntry
 import com.wisp.desktop.data.TrafficSample
 import com.wisp.desktop.data.windowsProcessName
@@ -70,7 +72,10 @@ import java.util.concurrent.atomic.AtomicLong
 class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaultRoot())) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val settingsStore = DesktopSettingsStore(paths)
-    val profileStore = DesktopProfileStore(paths)
+    val profileStore = DesktopProfileStore(
+        paths = paths,
+        localMixedPortProvider = { if (::controller.isInitialized) controller.runningMixedPort() else null },
+    )
     internal val profileOperations = ProfileOperations(scope)
     val accountStore = DesktopAccountStore(paths)
     private val autoSync = PolicyAutoSync(accountStore::current) { state ->
@@ -123,6 +128,7 @@ class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaul
             vaultExportProvider = { profileStore.exportVaultPayload() },
             vaultImportHandler = { entries -> profileOperations.whenIdle { profileStore.importVaultEntries(entries) } },
             onLocalPolicySynced = { controller.reloadIfRunning() },
+            localMixedPortProvider = { controller.runningMixedPort() },
         )
         policyDataUpdater = DesktopPolicyDataUpdater(
             rootDir = paths.rootDir,
@@ -130,6 +136,7 @@ class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaul
                 cloudService.fetchPolicyBundleMeta()?.let { it.downloadUrl to it.sha256 }
             },
             onDataApplied = { check(controller.reloadPolicyIfRunning()) },
+            localMixedPortProvider = { controller.runningMixedPort() },
         )
         policyDataUpdater.initialize()
         controller.refreshBinaryStatus()
@@ -240,6 +247,7 @@ class DesktopEngineController(
 
     private var trafficJob: Job? = null
     private var pollJob: Job? = null
+    private var failoverJob: Job? = null
     private var closed = false
     @Volatile private var generation = 0L
     @Volatile private var historyEpoch = 0L
@@ -346,7 +354,7 @@ class DesktopEngineController(
                     totalDownloadBytes = 0, totalUploadBytes = 0, coreMemoryBytes = 0,
                 )
             }
-            startObservers(session)
+            startObservers(session, active.meta)
             scope.launch {
                 delay(600L)
                 if (processManager.current() === session) {
@@ -429,24 +437,27 @@ class DesktopEngineController(
     }
 
     fun selectNode(expected: DesktopProfileMeta, groupTag: String, targetTag: String) {
+        scope.launch { transition { selectNodeLocked(expected, groupTag, targetTag) } }
+    }
+
+    private suspend fun selectNodeLocked(
+        expected: DesktopProfileMeta,
+        groupTag: String,
+        targetTag: String,
+        automatic: Boolean = false,
+    ): Boolean {
+        val active = profileStore.current().activeProfile ?: return false
+        if (active.meta.id != expected.id || active.meta.configVersion != expected.configVersion) return false
+        val group = active.config.groups.firstOrNull { it.id == groupTag } ?: return false
+        if (group.type == GroupType.URL_TEST || targetTag !in group.members) return false
+        if (!profileStore.updateSelection(active.meta.id, groupTag, targetTag, expected, automatic)) return false
+        val sess = processManager.current() ?: return false
+        if (!sess.apiClient.selectGroupProxy(groupTag, targetTag)) return startLocked()
         scope.launch {
-            transition {
-                val active = profileStore.current().activeProfile ?: return@transition
-                if (active.meta.id != expected.id || active.meta.configVersion != expected.configVersion) return@transition
-                val group = active.config.groups.firstOrNull { it.id == groupTag } ?: return@transition
-                if (group.type == GroupType.URL_TEST || targetTag !in group.members) return@transition
-                if (!profileStore.updateSelection(active.meta.id, groupTag, targetTag, expected)) return@transition
-                val sess = processManager.current() ?: return@transition
-                if (!sess.apiClient.selectGroupProxy(groupTag, targetTag)) {
-                    startLocked()
-                } else {
-                    scope.launch {
-                        delay(350L)
-                        if (processManager.current() === sess) refreshEgressInfo()
-                    }
-                }
-            }
+            delay(350L)
+            if (processManager.current() === sess) refreshEgressInfo()
         }
+        return processManager.current() === sess
     }
 
     fun clearActivityStats() {
@@ -622,7 +633,7 @@ class DesktopEngineController(
         return builder.build()
     }
 
-    private fun startObservers(session: RunningCoreSession) {
+    private fun startObservers(session: RunningCoreSession, runningProfile: DesktopProfileMeta) {
         trafficJob = scope.launch {
             while (isActive && processManager.current() === session && _state.value.isRunning) {
                 val disconnected = CompletableDeferred<Unit>()
@@ -710,6 +721,95 @@ class DesktopEngineController(
                 delay(1500L)
             }
         }
+        failoverJob = scope.launch {
+            var previousFailure: DesktopProfileMeta? = null
+            var candidateOffset = 0
+            delay(30_000L)
+            while (isActive && processManager.current() === session && _state.value.isRunning) {
+                if (!settingsStore.current().autoFailover) {
+                    previousFailure = null
+                    delay(15_000L)
+                    continue
+                }
+                val active = profileStore.current().activeProfile
+                val primaryGroup = active?.failoverGroup()
+                if (active == null || primaryGroup == null || active.meta.id != runningProfile.id ||
+                    active.meta.configVersion != runningProfile.configVersion
+                ) {
+                    previousFailure = null
+                    delay(45_000L)
+                    continue
+                }
+                val nodesById = active.config.nodes.associateBy { it.id }
+                val nodeMembers = primaryGroup.members.filter { it in nodesById }.distinct()
+                val currentNodeId = primaryGroup.members
+                    .firstOrNull { it == active.meta.selections[primaryGroup.id] }
+                    ?: primaryGroup.members.firstOrNull()
+                if (nodeMembers.size < 2 || currentNodeId == null || currentNodeId !in nodesById) {
+                    previousFailure = null
+                    delay(45_000L)
+                    continue
+                }
+                val currentDelay = withContext(Dispatchers.IO) { session.apiClient.testProxyDelay(currentNodeId) }
+                if (processManager.current() !== session || !_state.value.isRunning) break
+                if (currentDelay != null && currentDelay > 0) {
+                    previousFailure = null
+                    _state.update { cur ->
+                        if (processManager.current() !== session) cur
+                        else cur.copy(nodeDelays = cur.nodeDelays + (currentNodeId to currentDelay))
+                    }
+                    delay(45_000L)
+                    continue
+                }
+                _state.update { cur ->
+                    if (processManager.current() !== session) cur
+                    else cur.copy(nodeDelays = cur.nodeDelays + (currentNodeId to -1))
+                }
+                if (previousFailure !== active.meta) {
+                    previousFailure = active.meta
+                    candidateOffset = 0
+                    delay(15_000L)
+                    continue
+                }
+                // Keep each sweep bounded without permanently ignoring nodes after the first twelve.
+                val alternatives = nodeMembers.filter { it != currentNodeId }
+                val candidates = alternatives.drop(candidateOffset).take(12)
+                candidateOffset = (candidateOffset + candidates.size) % alternatives.size
+                val sem = Semaphore(4)
+                val measured = coroutineScope {
+                    candidates.map { candidateId ->
+                        async(Dispatchers.IO) {
+                            sem.withPermit {
+                                if (processManager.current() !== session) candidateId to -1
+                                else candidateId to (session.apiClient.testProxyDelay(candidateId) ?: -1)
+                            }
+                        }
+                    }.awaitAll().toMap()
+                }
+                if (processManager.current() !== session || !_state.value.isRunning) break
+                _state.update { cur ->
+                    if (processManager.current() !== session) cur
+                    else cur.copy(nodeDelays = cur.nodeDelays + measured)
+                }
+                val bestId = pickFailoverCandidate(currentNodeId, nodeMembers, measured)
+                if (bestId != null) transition {
+                    if (processManager.current() !== session || !_state.value.isRunning ||
+                        !settingsStore.current().autoFailover
+                    ) return@transition
+                    if (!selectNodeLocked(active.meta, primaryGroup.id, bestId, automatic = true)) return@transition
+                    val failedName = nodesById[currentNodeId]?.name ?: currentNodeId
+                    val bestName = nodesById[bestId]?.name ?: bestId
+                    _state.update { cur ->
+                        cur.copy(
+                            failoverNotice = "节点「$failedName」无响应，已自动切换至「$bestName」",
+                            failoverSequence = cur.failoverSequence + 1,
+                        )
+                    }
+                    previousFailure = null
+                }
+                delay(45_000L)
+            }
+        }
     }
 
     private fun stopObservers() {
@@ -717,8 +817,35 @@ class DesktopEngineController(
         trafficJob = null
         pollJob?.cancel()
         pollJob = null
+        failoverJob?.cancel()
+        failoverJob = null
     }
 }
+
+// Follow the actual selector chain. Never change an unrelated selector when
+// the default outbound is a URL test, a direct route or an individual node.
+internal fun LoadedDesktopProfile.failoverGroup(): Group? {
+    val groups = config.groups.associateBy { it.id }
+    val visited = mutableSetOf<String>()
+    var group = groups[config.defaultProxy] ?: return null
+    while (group.type == GroupType.SELECT && visited.add(group.id)) {
+        val selected = meta.selections[group.id]?.takeIf { it in group.members }
+            ?: group.members.firstOrNull() ?: return null
+        group = groups[selected] ?: return group.takeIf { config.nodes.any { node -> node.id == selected } }
+    }
+    return null
+}
+
+internal fun pickFailoverCandidate(
+    currentNodeId: String,
+    memberIds: List<String>,
+    measuredDelays: Map<String, Int>,
+): String? = memberIds
+    .asSequence()
+    .filter { it != currentNodeId }
+    .mapNotNull { id -> measuredDelays[id]?.takeIf { it > 0 }?.let { id to it } }
+    .minByOrNull { it.second }
+    ?.first
 
 private val dnsExchangedRegex = Regex("""dns:\s+(?:exchanged|cached|lookup)\s+([A-Za-z0-9._-]+?)\.?\s+(?:\d+\s+)?(?:IN\s+)?(A|AAAA|HTTPS|CNAME|TXT|SRV|MX|PTR)\b(.*)$""", RegexOption.IGNORE_CASE)
 private val dnsGenericRegex = Regex("""dns:.*?([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)\.?\s+->\s+([^\s,]+)""")

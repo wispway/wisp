@@ -43,16 +43,18 @@ type changePasswordRequest struct {
 }
 
 type authResponse struct {
-	AccountID    string         `json:"accountId"`
-	Username     string         `json:"username"`
-	Email        string         `json:"email"`
-	AvatarURL    string         `json:"avatarUrl,omitempty"`
-	Role         string         `json:"role"`
-	Token        string         `json:"token"`
-	RefreshToken string         `json:"refreshToken"`
-	ExpiresAtMs  int64          `json:"expiresAtMs"`
-	CreatedAtMs  int64          `json:"createdAtMs"`
-	Devices      []model.Device `json:"devices,omitempty"`
+	AccountID      string         `json:"accountId"`
+	Username       string         `json:"username"`
+	Email          string         `json:"email"`
+	AvatarURL      string         `json:"avatarUrl,omitempty"`
+	HasPassword    bool           `json:"hasPassword"`
+	OAuthProviders []string       `json:"oauthProviders,omitempty"`
+	Role           string         `json:"role"`
+	Token          string         `json:"token"`
+	RefreshToken   string         `json:"refreshToken"`
+	ExpiresAtMs    int64          `json:"expiresAtMs"`
+	CreatedAtMs    int64          `json:"createdAtMs"`
+	Devices        []model.Device `json:"devices,omitempty"`
 }
 
 func (s *Server) handleAuthConfig(w http.ResponseWriter, r *http.Request) {
@@ -142,6 +144,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		Email:         email,
 		Username:      username,
 		PasswordHash:  pwHash,
+		PasswordSet:   true,
 		Role:          model.RoleUser,
 		Disabled:      false,
 		InvitedByCode: invPtr,
@@ -207,16 +210,18 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	})
 
 	writeJSON(w, http.StatusCreated, authResponse{
-		AccountID:    created.ID,
-		Username:     created.Username,
-		Email:        created.Email,
-		AvatarURL:    created.AvatarURL,
-		Role:         created.Role,
-		Token:        accessToken,
-		RefreshToken: rawRefresh,
-		ExpiresAtMs:  exp.UnixMilli(),
-		CreatedAtMs:  created.CreatedAt.UnixMilli(),
-		Devices:      devices,
+		AccountID:      created.ID,
+		Username:       created.Username,
+		Email:          created.Email,
+		AvatarURL:      created.AvatarURL,
+		HasPassword:    created.PasswordSet,
+		OAuthProviders: created.OAuthProviders,
+		Role:           created.Role,
+		Token:          accessToken,
+		RefreshToken:   rawRefresh,
+		ExpiresAtMs:    exp.UnixMilli(),
+		CreatedAtMs:    created.CreatedAt.UnixMilli(),
+		Devices:        devices,
 	})
 }
 
@@ -251,7 +256,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !crypto.VerifyPassword(req.Password, user.PasswordHash) {
+	if !crypto.VerifyPassword(req.Password, user.PasswordHash) || !user.PasswordSet {
 		uid := user.ID
 		s.recordAudit(r, &uid, user.Role, "auth.login_failed", "user", user.ID, map[string]any{"reason": "bad_password"})
 		writeError(w, http.StatusUnauthorized, "邮箱或密码错误")
@@ -326,16 +331,18 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	})
 
 	writeJSON(w, http.StatusOK, authResponse{
-		AccountID:    user.ID,
-		Username:     user.Username,
-		Email:        user.Email,
-		AvatarURL:    user.AvatarURL,
-		Role:         user.Role,
-		Token:        accessToken,
-		RefreshToken: rawRefresh,
-		ExpiresAtMs:  exp.UnixMilli(),
-		CreatedAtMs:  user.CreatedAt.UnixMilli(),
-		Devices:      devices,
+		AccountID:      user.ID,
+		Username:       user.Username,
+		Email:          user.Email,
+		AvatarURL:      user.AvatarURL,
+		HasPassword:    user.PasswordSet,
+		OAuthProviders: user.OAuthProviders,
+		Role:           user.Role,
+		Token:          accessToken,
+		RefreshToken:   rawRefresh,
+		ExpiresAtMs:    exp.UnixMilli(),
+		CreatedAtMs:    user.CreatedAt.UnixMilli(),
+		Devices:        devices,
 	})
 }
 
@@ -389,15 +396,17 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, authResponse{
-		AccountID:    user.ID,
-		Username:     user.Username,
-		Email:        user.Email,
-		AvatarURL:    user.AvatarURL,
-		Role:         user.Role,
-		Token:        accessToken,
-		RefreshToken: rawNext,
-		ExpiresAtMs:  exp.UnixMilli(),
-		CreatedAtMs:  user.CreatedAt.UnixMilli(),
+		AccountID:      user.ID,
+		Username:       user.Username,
+		Email:          user.Email,
+		AvatarURL:      user.AvatarURL,
+		HasPassword:    user.PasswordSet,
+		OAuthProviders: user.OAuthProviders,
+		Role:           user.Role,
+		Token:          accessToken,
+		RefreshToken:   rawNext,
+		ExpiresAtMs:    exp.UnixMilli(),
+		CreatedAtMs:    user.CreatedAt.UnixMilli(),
 	})
 }
 
@@ -423,17 +432,23 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		handleDecodeErr(w, err)
 		return
 	}
-	if req.CurrentPassword == "" || len(req.NewPassword) < 8 || len(req.NewPassword) > 128 {
+	if len(req.NewPassword) < 8 || len(req.NewPassword) > 128 {
 		writeError(w, http.StatusBadRequest, "新密码长度需为 8 至 128 位")
 		return
 	}
-	if req.CurrentPassword == req.NewPassword {
-		writeError(w, http.StatusBadRequest, "新密码不能与当前密码相同")
-		return
-	}
-	if !crypto.VerifyPassword(req.CurrentPassword, auth.User.PasswordHash) {
-		writeError(w, http.StatusUnauthorized, "当前密码不正确")
-		return
+	if auth.User.PasswordSet {
+		if req.CurrentPassword == "" {
+			writeError(w, http.StatusBadRequest, "请输入当前密码")
+			return
+		}
+		if req.CurrentPassword == req.NewPassword {
+			writeError(w, http.StatusBadRequest, "新密码不能与当前密码相同")
+			return
+		}
+		if !crypto.VerifyPassword(req.CurrentPassword, auth.User.PasswordHash) {
+			writeError(w, http.StatusUnauthorized, "当前密码不正确")
+			return
+		}
 	}
 
 	newHash, err := crypto.HashPassword(req.NewPassword)
@@ -443,7 +458,15 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := s.nowFn().UTC()
-	if err := s.store.ChangePassword(r.Context(), auth.User.ID, newHash, auth.DeviceID, now); err != nil {
+	if err := s.store.ChangePassword(r.Context(), auth.User.ID, auth.User.PasswordHash, newHash, auth.DeviceID, auth.DeviceGeneration, now); err != nil {
+		if errors.Is(err, store.ErrTokenInvalid) {
+			writeError(w, http.StatusUnauthorized, "当前设备登录态已失效，请重新登录")
+			return
+		}
+		if errors.Is(err, store.ErrRevisionConflict) {
+			writeError(w, http.StatusConflict, "密码状态已变更，请刷新账号信息后重试")
+			return
+		}
 		s.logger.Error("change password failed", "err", err)
 		writeError(w, http.StatusInternalServerError, "修改密码失败")
 		return
@@ -452,11 +475,17 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	uid := auth.User.ID
 	s.recordAudit(r, &uid, auth.User.Role, "auth.change_password", "user", auth.User.ID, map[string]any{
 		"keptDeviceId": auth.DeviceID,
+		"initialSet":   !auth.User.PasswordSet,
 	})
 
+	msg := "密码已更新，其余设备已退出登录"
+	if !auth.User.PasswordSet {
+		msg = "登录密码已设置"
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":      true,
-		"message": "密码已更新，其余设备已退出登录",
+		"ok":          true,
+		"hasPassword": true,
+		"message":     msg,
 	})
 }
 

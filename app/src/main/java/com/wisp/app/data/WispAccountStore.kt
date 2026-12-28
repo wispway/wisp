@@ -36,6 +36,8 @@ data class WispAccountSession(
     val lastSyncedAtMs: Long = 0L,
     val lastSyncRevision: Long = 0L,
     val devices: List<WispDeviceSession> = emptyList(),
+    val hasPassword: Boolean = true,
+    val oauthProviders: List<String> = emptyList(),
 )
 
 enum class SyncUiStatus { IDLE, SYNCING, SYNCED, ERROR }
@@ -72,6 +74,7 @@ class WispAccountStore(filesDir: File) {
     private val tokenFile = File(dir, "session.tok")
     private val refreshTokenFile = File(dir, "refresh.tok")
     private val mutex = Mutex()
+    private var passwordWritePending = false
 
     private val _state = MutableStateFlow(WispAccountState())
     val state: StateFlow<WispAccountState> = _state.asStateFlow()
@@ -229,6 +232,8 @@ class WispAccountStore(filesDir: File) {
         avatarUrl: String?,
         expected: WispAccountState = current(),
         role: String? = null,
+        hasPassword: Boolean? = null,
+        oauthProviders: List<String>? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             val cur = _state.value
@@ -240,9 +245,29 @@ class WispAccountStore(filesDir: File) {
                 // Omission from older servers preserves the photo; an explicit empty value clears it.
                 avatarUrl = (avatarUrl ?: sess.avatarUrl)?.takeIf { it.isNotBlank() },
                 role = role ?: sess.role,
+                // A profile read started before initial password setup may finish after it.
+                hasPassword = if (expected.session?.hasPassword != sess.hasPassword) sess.hasPassword
+                    else hasPassword ?: sess.hasPassword,
+                oauthProviders = oauthProviders ?: sess.oauthProviders,
             )
-            if (updated == sess) return@withLock true
+            if (updated == sess && !passwordWritePending) return@withLock true
             persistStateLocked(cur.copy(session = updated))
+        }
+    }
+
+    suspend fun markPasswordSet(expected: WispAccountState = current()): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val cur = _state.value
+            val sess = cur.session ?: return@withLock false
+            if (cur.sessionEpoch != expected.sessionEpoch) return@withLock false
+            if (sess.hasPassword && !passwordWritePending) return@withLock true
+            // The server has already committed. Never offer initial setup again in this
+            // session, even if the metadata write fails (the next read will reconcile it).
+            val next = cur.copy(session = sess.copy(hasPassword = true))
+            if (persistStateLocked(next)) return@withLock true
+            passwordWritePending = true
+            _state.value = next
+            false
         }
     }
 
@@ -322,7 +347,10 @@ class WispAccountStore(filesDir: File) {
             lastSyncPayload = state.lastSyncPayload,
         )
         val ok = persistLocked(fileObj)
-        if (ok) _state.value = state
+        if (ok) {
+            passwordWritePending = false
+            _state.value = state
+        }
         return ok
     }
 

@@ -29,6 +29,7 @@
     "admin.user.update": { label: "更新用户", cls: "accent" },
     "admin.device.revoke": { label: "强制下线设备", cls: "danger" },
     "admin.release.upsert": { label: "发布客户端版本", cls: "ok" },
+    "admin.release.sync_github": { label: "同步 GitHub 版本", cls: "ok" },
     "admin.policy_data.create": { label: "发布策略数据包", cls: "ok" },
     "admin.announcement.upsert": { label: "保存服务公告", cls: "accent" },
     "admin.announcement.delete": { label: "删除服务公告", cls: "danger" },
@@ -504,6 +505,11 @@
         return "用户移除了授权设备";
       case "admin.release.upsert":
         return (d.published === false ? "保存草稿" : "正式发布") + (d.versionCode ? "（构建号 " + d.versionCode + "）" : "");
+      case "admin.release.sync_github": {
+        const tag = d.tag || "";
+        const count = Number(d.platforms) || 0;
+        return "从 GitHub 同步 " + (tag || "最新版本") + (count > 0 ? "（" + count + " 个平台）" : "");
+      }
       case "admin.policy_data.create":
         return "发布了新的路由策略数据包";
       default:
@@ -1438,6 +1444,34 @@
     $("btn-open-release-drawer").addEventListener("click", () => openDrawer("drawer-release"));
     $("btn-open-policy-drawer").addEventListener("click", () => openDrawer("drawer-policy"));
     $("btn-open-ann-drawer").addEventListener("click", () => openAnnouncementDrawer(null));
+
+    // One-click sync latest GitHub Release into local distribution feed
+    $("btn-sync-github-release").addEventListener("click", async () => {
+      const btn = $("btn-sync-github-release");
+      const owner = state;
+      if (btn.disabled) return;
+      btn.disabled = true;
+      const orig = btn.textContent;
+      btn.textContent = "同步中…";
+      try {
+        const resp = await apiFetch("/admin/releases/sync-github", {
+          method: "POST",
+          body: "{}",
+        });
+        if (state !== owner) return;
+        const ver = resp.versionName || resp.tag || "";
+        const cnt = Array.isArray(resp.releases) ? resp.releases.length : 0;
+        showToast("已同步 " + (ver ? "v" + ver : "最新版本") + (cnt > 0 ? "（" + cnt + " 个平台）" : ""), "success");
+        loadReleases();
+      } catch (err) {
+        if (state === owner) reportError(err);
+      } finally {
+        if (state === owner) {
+          btn.disabled = false;
+          btn.textContent = orig;
+        }
+      }
+    });
 
     // Invite expiry presets
     document.querySelectorAll("#inv-expiry-presets .preset-btn").forEach((btn) => {

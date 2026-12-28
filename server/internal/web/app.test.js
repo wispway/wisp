@@ -544,3 +544,39 @@ test('audit targets prefer the recorded title and rollback details render as tex
   assert.equal(rows[0].children[3].textContent, '公告「<b>original</b>」');
   assert.equal(rows[1].children[5].textContent, '回滚至修订版 3，新修订版 7');
 });
+
+test('GitHub sync is single-flight and reloads the release feed only on success', async () => {
+  const { $, requests } = await ready();
+  const btn = $('btn-sync-github-release');
+  const first = btn.emit('click');
+  await btn.emit('click');
+  assert.equal(requests.length, 1);
+  const post = requests.shift();
+  assert.equal(post.path, '/admin/releases/sync-github');
+  assert.equal(post.method, 'POST');
+  assert.equal(post.body, '{}');
+  post.reply(502, { message: 'failed' });
+  await first;
+  assert.equal(btn.disabled, false);
+  assert.equal(requests.length, 0);
+  const retry = btn.emit('click');
+  requests.shift().reply(200, { versionName: '2.8.0', releases: [{}] });
+  await retry;
+  assert.equal(btn.disabled, false);
+  assert.deepEqual(requests.map(r => r.path), ['/admin/releases?limit=50', '/v1/policy-data/latest']);
+  requests.splice(0).forEach(req => req.reply(200));
+  await tick();
+});
+
+test('GitHub release audit filter queries the exact sync action and displays its result', async () => {
+  const { $, requests } = await ready();
+  const action = 'admin.release.sync_github';
+  assert.ok(html.includes(`<option value="${action}">`));
+  $('audit-action-input').value = action;
+  $('audit-action-input').emit('change');
+  const req = requests.shift();
+  assert.equal(req.path, `/admin/audit-logs?action=${action}&limit=100`);
+  req.reply(200, { logs: [{ action, detail: { tag: 'v2.8.0', platforms: 2 } }] });
+  await tick();
+  assert.equal($('audit-tbody').firstChild.children[5].textContent, '从 GitHub 同步 v2.8.0（2 个平台）');
+});

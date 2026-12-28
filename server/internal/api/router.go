@@ -35,6 +35,7 @@ type Server struct {
 	generalLimiter  *middleware.RateLimiter
 	oauth           *oauthMemStore
 	oauthHTTPClient *http.Client
+	githubAPIBase   string
 }
 
 // Options allows tests to override clock, rate limits, or outbound OAuth HTTP client.
@@ -43,6 +44,7 @@ type Options struct {
 	AuthLimiter     *middleware.RateLimiter
 	GeneralLimiter  *middleware.RateLimiter
 	OAuthHTTPClient *http.Client
+	GitHubAPIBase   string
 }
 
 // NewServer constructs an API server ready to serve traffic.
@@ -78,6 +80,7 @@ func NewServer(cfg config.Config, st store.Store, logger *slog.Logger, opts ...O
 		generalLimiter:  opt.GeneralLimiter,
 		oauth:           newOAuthMemStore(),
 		oauthHTTPClient: oauthClient,
+		githubAPIBase:   opt.GitHubAPIBase,
 	}
 }
 
@@ -163,6 +166,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("DELETE /admin/users/{userId}/devices/{deviceId}", adminOnly(s.handleAdminRevokeUserDevice))
 	mux.Handle("GET /admin/releases", adminOnly(s.handleAdminListReleases))
 	mux.Handle("POST /admin/releases", adminOnly(s.handleAdminUpsertRelease))
+	mux.Handle("POST /admin/releases/sync-github", adminOnly(s.handleAdminSyncGitHubRelease))
 	mux.Handle("POST /admin/policy-data", adminOnly(s.handleAdminCreatePolicyData))
 	mux.Handle("GET /admin/announcements", adminOnly(s.handleAdminListAnnouncements))
 	mux.Handle("POST /admin/announcements", adminOnly(s.handleAdminUpsertAnnouncement))

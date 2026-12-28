@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/mail"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 )
@@ -35,16 +36,43 @@ var validReleasePlatforms = map[string]bool{
 }
 
 type User struct {
-	ID            string    `json:"accountId"`
-	Email         string    `json:"email"`
-	Username      string    `json:"username"`
-	AvatarURL     string    `json:"avatarUrl,omitempty"`
-	PasswordHash  string    `json:"-"`
-	Role          string    `json:"role"`
-	Disabled      bool      `json:"disabled"`
-	InvitedByCode *string   `json:"invitedByCode,omitempty"`
-	CreatedAt     time.Time `json:"createdAt"`
-	UpdatedAt     time.Time `json:"updatedAt"`
+	ID             string    `json:"accountId"`
+	Email          string    `json:"email"`
+	Username       string    `json:"username"`
+	AvatarURL      string    `json:"avatarUrl,omitempty"`
+	PasswordHash   string    `json:"-"`
+	PasswordSet    bool      `json:"hasPassword"`
+	OAuthProviders []string  `json:"oauthProviders,omitempty"`
+	Role           string    `json:"role"`
+	Disabled       bool      `json:"disabled"`
+	InvitedByCode  *string   `json:"invitedByCode,omitempty"`
+	CreatedAt      time.Time `json:"createdAt"`
+	UpdatedAt      time.Time `json:"updatedAt"`
+}
+
+func DecodeOAuthProviders(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	seen := make(map[string]bool)
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		p := strings.ToLower(strings.TrimSpace(part))
+		if (p == "github" || p == "google") && !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func EncodeOAuthProviders(list []string) string {
+	return strings.Join(DecodeOAuthProviders(strings.Join(list, ",")), ",")
+}
+
+func MergeOAuthProviders(existing []string, provider string) []string {
+	return DecodeOAuthProviders(strings.Join(append(append([]string(nil), existing...), provider), ","))
 }
 
 type InviteCode struct {

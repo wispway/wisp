@@ -20,6 +20,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,10 +45,17 @@ import com.wisp.core.model.GroupType
 import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.WispDesktopType
 import com.wisp.core.util.AvatarPolicy
+import com.wisp.core.util.Hashing
+import com.wisp.desktop.data.writeBytesAtomic
+import com.wisp.desktop.runtime.DesktopUpdateChecker
+import com.wisp.desktop.runtime.DesktopUpdateHttp
+import com.wisp.desktop.runtime.SystemProxySnapshot
+import com.wisp.desktop.runtime.readUpdateNetwork
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.File
 import java.util.Locale
 import java.util.Collections
 import java.util.concurrent.TimeUnit
@@ -278,8 +286,16 @@ fun OAuthProviderIcon(
     }
 }
 
+data class DesktopAvatarContext(
+    val avatarsDir: File? = null,
+    val localMixedPort: Int? = null,
+)
+
+val LocalDesktopAvatarContext = compositionLocalOf { DesktopAvatarContext() }
+
 internal object DesktopAvatarCache {
     private const val MAX_BYTES = 2 * 1024 * 1024
+    private const val MAX_DISK_ENTRIES = 8
     private val cache = Collections.synchronizedMap(object : LinkedHashMap<String, ImageBitmap>(8, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?) = size > 8
     })
@@ -289,38 +305,91 @@ internal object DesktopAvatarCache {
             .readTimeout(10, TimeUnit.SECONDS)
             .callTimeout(15, TimeUnit.SECONDS)
             .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 
     fun get(url: String): ImageBitmap? = cache[url]
 
-    suspend fun load(url: String): ImageBitmap? = withContext(Dispatchers.IO) {
-        if (AvatarPolicy.trustedUrl(url) == null) return@withContext null
-        cache[url]?.let { return@withContext it }
-        val bytes = runCatching {
-            val req = Request.Builder().url(url).get().build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val body = resp.body ?: return@use null
-                val stream = body.byteStream()
-                val buf = java.io.ByteArrayOutputStream()
-                val chunk = ByteArray(8192)
-                var total = 0
-                while (true) {
-                    val read = stream.read(chunk)
-                    if (read <= 0) break
-                    total += read
-                    if (total > MAX_BYTES) return@use null
-                    buf.write(chunk, 0, read)
-                }
-                buf.toByteArray()
-            }
-        }.getOrNull() ?: return@withContext null
-        val bitmap = runCatching {
+    internal fun clearMemoryForTests() {
+        cache.clear()
+    }
+
+    internal fun diskFileFor(avatarsDir: File, url: String): File =
+        File(avatarsDir, "${Hashing.sha256Hex(url.toByteArray(Charsets.UTF_8))}.img")
+
+    private fun decodeTrustedBytes(bytes: ByteArray): ImageBitmap? {
+        if (bytes.isEmpty() || bytes.size > MAX_BYTES) return null
+        return runCatching {
             org.jetbrains.skia.Image.makeFromEncoded(bytes).use { image ->
                 if (AvatarPolicy.canDecode(image.width, image.height)) image.toComposeImageBitmap() else null
             }
-        }.getOrNull() ?: return@withContext null
+        }.getOrNull()
+    }
+
+    private fun pruneDiskCache(avatarsDir: File) {
+        val files = avatarsDir.listFiles { f -> f.isFile && f.name.endsWith(".img") } ?: return
+        if (files.size <= MAX_DISK_ENTRIES) return
+        files.sortedBy { it.lastModified() }
+            .take(files.size - MAX_DISK_ENTRIES)
+            .forEach { runCatching { it.delete() } }
+    }
+
+    suspend fun load(
+        url: String,
+        localMixedPort: Int? = null,
+        avatarsDir: File? = null,
+        baseClient: OkHttpClient = client,
+        systemProxy: () -> SystemProxySnapshot? = DesktopUpdateChecker::readWindowsSystemProxy,
+    ): ImageBitmap? = withContext(Dispatchers.IO) {
+        if (AvatarPolicy.trustedUrl(url) == null) return@withContext null
+        cache[url]?.let { return@withContext it }
+
+        if (avatarsDir != null) {
+            val cachedFile = diskFileFor(avatarsDir, url)
+            if (cachedFile.isFile && cachedFile.length() in 1..MAX_BYTES) {
+                val diskBytes = runCatching { cachedFile.readBytes() }.getOrNull()
+                val diskBitmap = diskBytes?.let(::decodeTrustedBytes)
+                if (diskBitmap != null) {
+                    runCatching { cachedFile.setLastModified(System.currentTimeMillis()) }
+                    cache[url] = diskBitmap
+                    return@withContext diskBitmap
+                } else {
+                    runCatching { cachedFile.delete() }
+                }
+            }
+        }
+
+        val http = DesktopUpdateHttp(baseClient, localMixedPort, systemProxy)
+        val bytes = runCatching {
+            val req = Request.Builder().url(url).get().build()
+            http.execute(req, allowRedirects = false) { resp ->
+                if (!resp.isSuccessful) return@execute ByteArray(0)
+                val body = resp.body ?: return@execute ByteArray(0)
+                readUpdateNetwork {
+                    val stream = body.byteStream()
+                    val buf = java.io.ByteArrayOutputStream()
+                    val chunk = ByteArray(8192)
+                    var total = 0
+                    while (true) {
+                        val read = stream.read(chunk)
+                        if (read <= 0) break
+                        total += read
+                        if (total > MAX_BYTES) return@readUpdateNetwork ByteArray(0)
+                        buf.write(chunk, 0, read)
+                    }
+                    buf.toByteArray()
+                }
+            }
+        }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return@withContext null
+
+        val bitmap = decodeTrustedBytes(bytes) ?: return@withContext null
+        if (avatarsDir != null) {
+            runCatching {
+                writeBytesAtomic(diskFileFor(avatarsDir, url), bytes)
+                pruneDiskCache(avatarsDir)
+            }
+        }
         cache[url] = bitmap
         bitmap
     }
@@ -338,11 +407,16 @@ fun DesktopAccountAvatar(
     modifier: Modifier = Modifier,
 ) {
     val c = LocalDesktopColors.current
+    val avatarCtx = LocalDesktopAvatarContext.current
     val cleanUrl = AvatarPolicy.trustedUrl(avatarUrl)
     var bitmap by remember(cleanUrl) { mutableStateOf(cleanUrl?.let(DesktopAvatarCache::get)) }
-    LaunchedEffect(cleanUrl) {
+    LaunchedEffect(cleanUrl, avatarCtx.localMixedPort, avatarCtx.avatarsDir) {
         if (cleanUrl != null && bitmap == null) {
-            bitmap = DesktopAvatarCache.load(cleanUrl)
+            bitmap = DesktopAvatarCache.load(
+                url = cleanUrl,
+                localMixedPort = avatarCtx.localMixedPort,
+                avatarsDir = avatarCtx.avatarsDir,
+            )
         }
     }
     Box(

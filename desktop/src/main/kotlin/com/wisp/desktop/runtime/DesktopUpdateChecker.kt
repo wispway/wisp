@@ -108,6 +108,8 @@ object DesktopUpdateChecker {
             ?: entries["socks"]?.let { parseEndpoint(it, Proxy.Type.SOCKS) }
     }
 
+    internal fun readWindowsSystemProxy(): SystemProxySnapshot? = windowsSettings()
+
     private fun windowsSettings(): SystemProxySnapshot? {
         if (!WindowsSystemProxy.isWindows()) return null
         return runCatching {

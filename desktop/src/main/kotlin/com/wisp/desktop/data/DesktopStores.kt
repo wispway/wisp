@@ -10,6 +10,9 @@ import com.wisp.core.sync.SyncPayload
 import com.wisp.core.sync.VaultPayload
 import com.wisp.core.sync.VaultProfileEntry
 import com.wisp.desktop.runtime.DesktopUpdateChecker
+import com.wisp.desktop.runtime.DesktopUpdateHttp
+import com.wisp.desktop.runtime.SystemProxySnapshot
+import com.wisp.desktop.runtime.readUpdateNetwork
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -77,13 +80,18 @@ private data class ProfileIndexFile(
     val profiles: List<DesktopProfileMeta> = emptyList(),
 )
 
-class DesktopProfileStore(private val paths: DesktopPaths) {
+class DesktopProfileStore(
+    private val paths: DesktopPaths,
+    private val localMixedPortProvider: () -> Int? = { null },
+    private val systemProxyProvider: () -> SystemProxySnapshot? = DesktopUpdateChecker::readWindowsSystemProxy,
+) {
     private val mutex = Mutex()
     private val indexFile = File(paths.profilesDir, "index.json")
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .callTimeout(45, TimeUnit.SECONDS)
+        .followRedirects(false)
         .followSslRedirects(false)
         .build()
 
@@ -284,8 +292,8 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
     ): Result<LoadedDesktopProfile> =
         withContext(Dispatchers.IO) {
             val cleanUrl = url.trim()
-            if (!cleanUrl.startsWith("https://", ignoreCase = true) &&
-                !(cleanUrl.startsWith("http://", ignoreCase = true) && DesktopHttp.isLoopbackUrl(cleanUrl))
+            if (ProfileParser.httpLinkKind(cleanUrl, preferSubscription = true) != ProfileParser.HttpLinkKind.SUBSCRIPTION ||
+                (!cleanUrl.startsWith("https://", ignoreCase = true) && !DesktopHttp.isLoopbackUrl(cleanUrl))
             ) {
                 return@withContext Result.failure(IllegalArgumentException("订阅地址需使用 HTTPS"))
             }
@@ -295,10 +303,17 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
                     .header("User-Agent", "Wisp-Desktop/${DesktopUpdateChecker.CURRENT_VERSION} clash-verge")
                     .get()
                     .build()
-                httpClient.newCall(req).execute().use { resp ->
+                val http = DesktopUpdateHttp(httpClient, localMixedPortProvider(), systemProxyProvider)
+                http.execute(
+                    request = req,
+                    allowRedirects = true,
+                    redirectValidator = { DesktopUpdateChecker.isSafeHttpsUrl(it.toString()) },
+                ) { resp ->
                     if (!resp.isSuccessful) error("订阅拉取失败（HTTP ${resp.code}）")
                     val b = resp.body ?: error("订阅返回为空")
-                    val text = DesktopHttp.readLimitedText(b, ProfileParser.MAX_INPUT_BYTES.toLong()) ?: error("订阅文件过大（超过 10 MB）")
+                    val text = readUpdateNetwork {
+                        DesktopHttp.readLimitedText(b, ProfileParser.MAX_INPUT_BYTES.toLong())
+                    } ?: error("订阅文件过大（超过 10 MB）")
                     val parsedQuota = SubscriptionQuota.parse(resp.header("Subscription-Userinfo"))
                     text to parsedQuota
                 }
@@ -326,12 +341,15 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
         groupTag: String,
         targetTag: String,
         expected: DesktopProfileMeta? = null,
+        automatic: Boolean = false,
     ): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             val cur = _state.value
             // A queued tray click may cross a batch activation or subscription refresh.
             if (expected != null) {
                 val active = cur.activeProfile?.meta ?: return@withLock false
+                // Automatic probes are valid only for the exact selection snapshot they measured.
+                if (automatic && active !== expected) return@withLock false
                 if (active.id != profileId || active.id != expected.id || active.configVersion != expected.configVersion) {
                     return@withLock false
                 }
@@ -493,6 +511,7 @@ class DesktopAccountStore(private val paths: DesktopPaths) {
     private val tokenFile = File(paths.accountDir, "session.tok")
     private val refreshFile = File(paths.accountDir, "refresh.tok")
     private val mutex = Mutex()
+    private var passwordWritePending = false
 
     private val _state = MutableStateFlow(DesktopAccountState())
     val state: StateFlow<DesktopAccountState> = _state.asStateFlow()
@@ -616,6 +635,8 @@ class DesktopAccountStore(private val paths: DesktopPaths) {
         avatarUrl: String?,
         expected: DesktopAccountState = current(),
         role: String? = null,
+        hasPassword: Boolean? = null,
+        oauthProviders: List<String>? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             val cur = _state.value
@@ -627,9 +648,29 @@ class DesktopAccountStore(private val paths: DesktopPaths) {
                 // Omission from older servers preserves the photo; an explicit empty value clears it.
                 avatarUrl = (avatarUrl ?: sess.avatarUrl)?.takeIf { it.isNotBlank() },
                 role = role ?: sess.role,
+                // A profile read started before initial password setup may finish after it.
+                hasPassword = if (expected.session?.hasPassword != sess.hasPassword) sess.hasPassword
+                    else hasPassword ?: sess.hasPassword,
+                oauthProviders = oauthProviders ?: sess.oauthProviders,
             )
-            if (updated == sess) return@withLock true
+            if (updated == sess && !passwordWritePending) return@withLock true
             persistStateLocked(cur.copy(session = updated))
+        }
+    }
+
+    suspend fun markPasswordSet(expected: DesktopAccountState = current()): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val cur = _state.value
+            if (cur.sessionEpoch != expected.sessionEpoch) return@withLock false
+            val sess = cur.session ?: return@withLock false
+            if (sess.hasPassword && !passwordWritePending) return@withLock true
+            // The server has already committed. Never offer initial setup again in this
+            // session, even if the metadata write fails (the next read will reconcile it).
+            val next = cur.copy(session = sess.copy(hasPassword = true))
+            if (persistStateLocked(next)) return@withLock true
+            passwordWritePending = true
+            _state.value = next
+            false
         }
     }
 
@@ -724,7 +765,10 @@ class DesktopAccountStore(private val paths: DesktopPaths) {
             lastSyncPayload = state.lastSyncPayload,
         )
         val ok = persistLocked(fileObj)
-        if (ok) _state.value = state
+        if (ok) {
+            passwordWritePending = false
+            _state.value = state
+        }
         return ok
     }
 

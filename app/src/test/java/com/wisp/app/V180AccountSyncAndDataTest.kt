@@ -12,6 +12,7 @@ import com.wisp.app.data.SyncUiStatus
 import com.wisp.app.data.WispAccountSession
 import com.wisp.app.data.WispAccountStore
 import com.wisp.app.data.WispDeviceSession
+import com.wisp.app.feature.account.writeAvatarAtomic
 import com.wisp.app.service.cloud.CloudResult
 import com.wisp.app.service.cloud.WispCloudConfig
 import com.wisp.app.service.cloud.WispCloudService
@@ -54,6 +55,53 @@ class V180AccountSyncAndDataTest {
     @After
     fun resetPolicyData() {
         BundledPolicyData.clearOverride()
+    }
+
+    @Test fun avatarReplacementCleansTemporaryFilesOnSuccessAndFailure() {
+        val dir = Files.createTempDirectory("wisp-avatar").toFile()
+        try {
+            val file = dir.resolve("photo.img")
+            writeAvatarAtomic(file, byteArrayOf(1))
+            writeAvatarAtomic(file, byteArrayOf(2, 3))
+            assertTrue(file.readBytes().contentEquals(byteArrayOf(2, 3)))
+            assertTrue(file.delete() && file.mkdir())
+            file.resolve("keep").writeText("old")
+            assertTrue(runCatching { writeAvatarAtomic(file, byteArrayOf(4)) }.isFailure)
+            assertEquals("old", file.resolve("keep").readText())
+            assertEquals(listOf(file), dir.listFiles()?.toList())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun initialPasswordSurvivesStaleProfileAndReportsMetadataFailure() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-password").toFile()
+        val server = LoopbackHttpServer { _, path, _, _ ->
+            if (path == "/v1/auth/change-password") 200 to """{"hasPassword":true}""" else 404 to "{}"
+        }
+        try {
+            val store = WispAccountStore(dir).apply { initialize() }
+            assertTrue(store.setCustomServerUrl(server.baseUrl))
+            val session = WispAccountSession(accountId = "oauth", hasPassword = false, oauthProviders = listOf("google"))
+            assertTrue(store.saveSession(session, "test"))
+            val service = WispCloudService(store, PolicyStore(dir), NetworkSceneStore(dir))
+            val before = store.current()
+            assertTrue(service.changePassword("", "new-password") is CloudResult.Success)
+            assertTrue(store.updateProfile(null, null, null, expected = before, hasPassword = false))
+            assertEquals(session.copy(hasPassword = true), WispAccountStore(dir).apply { initialize() }.current().session)
+            assertTrue(store.saveSession(session.copy(accountId = "other"), "next"))
+            assertFalse(store.markPasswordSet(before))
+            val meta = File(dir, "account/account.json")
+            assertTrue(meta.delete() && meta.mkdir())
+            assertTrue(service.changePassword("", "new-password") is CloudResult.Error)
+            assertTrue(store.current().session!!.hasPassword)
+            assertTrue(meta.delete())
+            assertTrue(store.updateProfile(null, null, null, hasPassword = true))
+            assertTrue(WispAccountStore(dir).apply { initialize() }.current().session!!.hasPassword)
+        } finally {
+            server.close()
+            dir.deleteRecursively()
+        }
     }
 
     @Test fun profileRefreshValidatesIdentityAndDistinguishesMissingAndEmptyPhotos() = runBlocking {
