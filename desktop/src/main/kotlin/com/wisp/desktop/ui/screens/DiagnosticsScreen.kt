@@ -1,5 +1,10 @@
 package com.wisp.desktop.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,13 +18,16 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.rounded.Search
@@ -51,11 +59,18 @@ import com.wisp.core.policy.CustomGroupResolver
 import com.wisp.core.policy.PolicyQuery
 import com.wisp.core.policy.PolicyQueryInput
 import com.wisp.core.policy.ProxyChainResolver
+import com.wisp.core.policy.Scheme
 import com.wisp.desktop.data.DesktopPolicyState
 import com.wisp.desktop.data.DesktopProfileState
 import com.wisp.desktop.data.DesktopRuntimeState
 import com.wisp.desktop.data.DesktopSettings
 import com.wisp.desktop.runtime.DesktopAppGraph
+import com.wisp.desktop.runtime.DesktopDiagnosticsExporter
+import com.wisp.desktop.runtime.DesktopSelfCheck
+import com.wisp.desktop.runtime.SelfCheckFixAction
+import com.wisp.desktop.runtime.SelfCheckItem
+import com.wisp.desktop.runtime.SelfCheckReport
+import com.wisp.desktop.runtime.SelfCheckSeverity
 import com.wisp.desktop.ui.components.DesktopButton
 import com.wisp.desktop.ui.components.DesktopQrCodePlate
 import com.wisp.desktop.ui.components.DesktopTextField
@@ -64,6 +79,7 @@ import com.wisp.desktop.ui.components.SlidingSegmentedControl
 import com.wisp.desktop.ui.components.SoftSurface
 import com.wisp.desktop.ui.components.TextActionLink
 import com.wisp.desktop.ui.components.WispDesktopSwitch
+import com.wisp.desktop.ui.dialogs.backupDestination
 import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.WispDesktopType
 import kotlinx.coroutines.Dispatchers
@@ -71,6 +87,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.File
+import javax.swing.JFileChooser
+import javax.swing.JOptionPane
+import javax.swing.filechooser.FileNameExtensionFilter
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -129,7 +149,9 @@ fun DiagnosticsScreen(
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
-    var tab by remember { mutableIntStateOf(0) } // 0=内核日志, 1=全链路诊断, 2=局域网共享
+    var tab by remember { mutableIntStateOf(0) } // 0=全链路诊断, 1=内核日志, 2=局域网共享
+    var selfCheckRunning by remember { mutableStateOf(false) }
+    var selfCheckReport by remember { mutableStateOf<SelfCheckReport?>(null) }
     var logLevelFilter by remember { mutableStateOf("ALL") }
     var logSearch by remember { mutableStateOf("") }
     var logsPaused by remember { mutableStateOf(false) }
@@ -152,6 +174,30 @@ fun DiagnosticsScreen(
         }
     }
 
+    fun triggerSelfCheck(fix: SelfCheckItem? = null) {
+        if (selfCheckRunning) return
+        selfCheckRunning = true
+        scope.launch {
+            try {
+                if (fix != null) {
+                    if (graph.controller.applySelfCheckFix(fix.fixAction)) toast.info("已处理：${fix.fixLabel}")
+                    else toast.warning("未能自动处理，正在重新检查")
+                }
+                // The composition that received the click still has the pre-fix values.
+                selfCheckReport = withContext(Dispatchers.IO) {
+                    DesktopSelfCheck.run(
+                        settings = graph.settingsStore.current(),
+                        profiles = graph.profileStore.current(),
+                        runtime = graph.controller.state.value,
+                        runningMixedPort = graph.controller.runningMixedPort(),
+                    )
+                }
+            } finally {
+                selfCheckRunning = false
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -164,12 +210,51 @@ fun DiagnosticsScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             SlidingSegmentedControl(
-                items = listOf(0 to "内核日志", 1 to "全链路诊断", 2 to "局域网共享"),
+                items = listOf(0 to "全链路诊断", 1 to "内核日志", 2 to "局域网共享"),
                 selected = tab,
                 onSelect = { tab = it },
             )
 
             if (tab == 0) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    TextActionLink("复制诊断信息", color = c.mid) {
+                        val text = DesktopDiagnosticsExporter.buildShareableReport(
+                            settings = graph.settingsStore.current(),
+                            profiles = graph.profileStore.current(),
+                            runtime = graph.controller.state.value,
+                            selfCheck = selfCheckReport,
+                            logs = graph.controller.state.value.logs,
+                        )
+                        runCatching { clipboard.setText(AnnotatedString(text)) }
+                            .onSuccess { toast.success("已复制诊断信息") }
+                            .onFailure { toast.warning("剪贴板暂不可用") }
+                    }
+                    TextActionLink("导出日志包", color = c.mid) {
+                        scope.launch {
+                            val chosen = withContext(Dispatchers.Main) {
+                                val chooser = JFileChooser().apply {
+                                    dialogTitle = "导出诊断日志包"
+                                    selectedFile = File("wisp-diagnostics.zip")
+                                    fileFilter = FileNameExtensionFilter("ZIP 诊断包 (*.zip)", "zip")
+                                }
+                                if (chooser.showSaveDialog(null) == JFileChooser.APPROVE_OPTION) {
+                                    backupDestination(chooser.selectedFile, ".zip", exactPathConfirmed = false) { file ->
+                                        JOptionPane.showConfirmDialog(
+                                            null, "覆盖 ${file.name}？", chooser.dialogTitle, JOptionPane.YES_NO_OPTION,
+                                        ) == JOptionPane.YES_OPTION
+                                    }
+                                } else null
+                            } ?: return@launch
+                            graph.exportSanitizedDiagnostics(chosen, selfCheckReport)
+                                .onSuccess { toast.success("已导出 ${it.name}") }
+                                .onFailure { toast.error(it.message ?: "导出失败") }
+                        }
+                    }
+                }
+            } else if (tab == 1) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -209,7 +294,7 @@ fun DiagnosticsScreen(
         }
 
         when (tab) {
-            0 -> {
+            1 -> {
                 val sourceLogs = if (logsPaused) pausedSnapshot else runtime.logs
                 val q = logSearch.trim()
                 val visibleLogs = remember(sourceLogs, logLevelFilter, q) {
@@ -225,7 +310,7 @@ fun DiagnosticsScreen(
                     if (visibleLogs.isEmpty()) {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text(
-                                if (runtime.isRunning) "暂无匹配的内核日志" else "启动代理后将实时呈现 sing-box 内核日志",
+                                if (runtime.isRunning) "暂无匹配的内核日志" else "启动代理后将实时呈现内核日志",
                                 style = WispDesktopType.caption,
                                 color = c.quiet,
                             )
@@ -254,12 +339,118 @@ fun DiagnosticsScreen(
                 }
             }
 
-            1 -> {
+            0 -> {
                 Column(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    SoftSurface(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(18.dp)) {
+                    // Compact, consumer-friendly Network Self-Check bar (expands cleanly only after running)
+                    SoftSurface(
+                        modifier = Modifier.fillMaxWidth(),
+                        padding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
+                    ) {
+                        val rep = selfCheckReport
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    val statusColor = when {
+                                        rep == null -> c.accent
+                                        rep.hasError -> c.red
+                                        rep.hasWarning -> c.amber
+                                        else -> c.success
+                                    }
+                                    Box(Modifier.size(8.dp).clip(CircleShape).background(statusColor))
+                                    Text("网络自检", style = WispDesktopType.bodyStrong, color = c.ink)
+                                    Text(
+                                        text = when {
+                                            selfCheckRunning -> "正在检查连接状态…"
+                                            rep == null -> "快速检查网络接管、线路连通与应用状态"
+                                            rep.hasError -> "发现异常项"
+                                            rep.hasWarning -> "发现可优化项"
+                                            else -> "网络连接正常"
+                                        },
+                                        style = WispDesktopType.caption,
+                                        color = when {
+                                            rep == null || selfCheckRunning -> c.quiet
+                                            rep.hasError -> c.red
+                                            rep.hasWarning -> c.amber
+                                            else -> c.success
+                                        },
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    if (rep != null && !selfCheckRunning) {
+                                        TextActionLink("收起", color = c.quiet) { selfCheckReport = null }
+                                    }
+                                    DesktopButton(
+                                        text = if (selfCheckRunning) "检查中…" else if (rep == null) "开始检查" else "重新检查",
+                                        primary = rep == null,
+                                        accentSoft = rep != null,
+                                        enabled = !selfCheckRunning,
+                                        onClick = { triggerSelfCheck() },
+                                    )
+                                }
+                            }
+
+                            AnimatedVisibility(
+                                visible = rep != null,
+                                enter = expandVertically() + fadeIn(),
+                                exit = shrinkVertically() + fadeOut(),
+                            ) {
+                                val current = rep ?: return@AnimatedVisibility
+                                Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                                    Box(Modifier.fillMaxWidth().height(0.75.dp).background(c.surfaceBorder))
+                                    current.items.forEachIndexed { idx, item ->
+                                        if (idx > 0) Box(Modifier.fillMaxWidth().height(0.5.dp).background(c.surfaceBorder.copy(alpha = 0.6f)))
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            val dotColor = when (item.severity) {
+                                                SelfCheckSeverity.OK -> c.success
+                                                SelfCheckSeverity.WARN -> c.amber
+                                                SelfCheckSeverity.ERROR -> c.red
+                                            }
+                                            Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+                                            Text(
+                                                text = item.title,
+                                                style = WispDesktopType.caption,
+                                                color = c.mid,
+                                                modifier = Modifier.width(72.dp),
+                                            )
+                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                                Text(item.summary, style = WispDesktopType.bodyMedium, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                if (item.advice.isNotBlank()) {
+                                                    Text(item.advice, style = WispDesktopType.small, color = c.quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                }
+                                            }
+                                            if (item.fixAction != SelfCheckFixAction.NONE && item.fixLabel.isNotBlank()) {
+                                                DesktopButton(item.fixLabel, accentSoft = true, enabled = !selfCheckRunning) {
+                                                    triggerSelfCheck(item)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    SoftSurface(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(16.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -306,24 +497,24 @@ fun DiagnosticsScreen(
                     }
 
                     SoftSurface(
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 240.dp),
                         padding = PaddingValues(22.dp),
                     ) {
                         val rep = diagReport
                         if (rep == null) {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Box(Modifier.fillMaxWidth().heightIn(min = 196.dp), contentAlignment = Alignment.Center) {
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Text("一键全链路诊断", style = WispDesktopType.heading, color = c.ink)
-                                    Text("输入任意域名，串联检查分流规则命中、DNS 解析、HTTPS 握手耗时与当前出口归属", style = WispDesktopType.caption, color = c.mid)
+                                    Text("域名链路诊断", style = WispDesktopType.heading, color = c.ink)
+                                    Text("输入任意域名，串联检查分流命中、解析记录、连接耗时与当前出口", style = WispDesktopType.caption, color = c.mid)
                                 }
                             }
                         } else {
                             Column(
-                                modifier = Modifier.fillMaxSize(),
-                                verticalArrangement = Arrangement.spacedBy(18.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(16.dp),
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -543,7 +734,7 @@ private fun runChainDiagnostic(
         val res = PolicyQuery.evaluate(
             config = cfg,
             mode = settings.mode,
-            scheme = null,
+            scheme = Scheme.normalize(settings.routingScheme),
             policy = com.wisp.core.policy.ProfilePolicy(),
             adSettings = policy.adSettings,
             settings = EffectiveSettings(fakeIp = settings.fakeIp, appRoutingSupported = true),

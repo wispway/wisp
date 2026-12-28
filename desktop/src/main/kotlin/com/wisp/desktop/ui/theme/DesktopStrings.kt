@@ -296,10 +296,10 @@ val ZhDesktopStrings = DesktopStrings(
     hasAccountAction = "返回登录",
     orContinueWith = "或使用以下方式继续",
     whatsNewHighlights = listOf(
-        "全新六栏桌面架构与全宽页面" to "订阅、诊断与设置全面升级为全宽工作区，支持拖放导入与单节点录入",
-        "Windows 免提权 TUN 系统服务" to "一键安装轻量系统服务后，普通权限即可静默开关 TUN 虚拟网卡",
-        "全链路诊断、日志与局域网二维码" to "实时彩色内核日志、域名全链路排查与手机扫码共享电脑节点",
-        "远程规则集与 DNS 映射跨端同步" to "桌面端补齐规则集与自定义测速地址，双端设备管理界面零嵌套重构",
+        "桌面智能分流与多应用连接修复" to "修复桌面端默认分流与非标准协议嗅探，优化多网卡与 IPv4 出口稳定性",
+        "高清多状态托盘色标" to "按未连接、智能分流、全局代理与直连状态实时变色，高分屏点对点锐利渲染",
+        "轻量化网络自检与一键修复" to "内置紧凑型网络自检条与脱敏诊断信息复制，连接异常可快速定位与恢复",
+        "双源版本比对与 TUN 兼容升级" to "默认启用更稳健的 GVISOR 虚拟网卡协议栈，自动比对自建源与 GitHub 最新版",
     ),
 )
 
@@ -431,10 +431,10 @@ val EnDesktopStrings = DesktopStrings(
     hasAccountAction = "Sign in",
     orContinueWith = "Or continue with",
     whatsNewHighlights = listOf(
-        "Full-Width Profiles, Diagnostics & Settings" to "Six-item sidebar with drag-and-drop import and single-node builder",
-        "Privilege-Free Windows TUN Service" to "Install once to toggle TUN silently without UAC prompts or restarts",
-        "Live Logs, Chain Diagnostics & LAN QR" to "Real-time sing-box logs, 4-stage domain diagnostics, and LAN share QR",
-        "Synced Rule-Sets, DNS & Clean Devices UI" to "Remote rule-sets, per-domain DNS routing, and flat device management",
+        "Smarter Desktop Routing & Stability" to "Fixed default smart routing, scoped protocol sniffing, and Windows multi-NIC dialing",
+        "Crisp Multi-DPI Color Tray Icons" to "Pixel-sharp state colors for Idle, Smart, Global, Direct, and active TUN indicator",
+        "Streamlined Network Self-Check" to "Compact self-check bar with one-click fixes and sanitized diagnostics export",
+        "Dual-Source Updates & GVISOR TUN" to "Safer GVISOR TUN default and automatic latest-version check across server and GitHub",
     ),
 )
 

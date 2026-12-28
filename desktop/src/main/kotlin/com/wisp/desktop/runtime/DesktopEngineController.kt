@@ -7,6 +7,7 @@ import com.wisp.core.model.GroupType
 import com.wisp.core.model.RuleTypes
 import com.wisp.core.policy.PersonalRule
 import com.wisp.core.policy.PolicyTargets
+import com.wisp.core.policy.Scheme
 import com.wisp.core.sync.PolicyAutoSync
 import com.wisp.core.sync.WispOfflineBackupEnvelope
 import com.wisp.desktop.data.writeTextAtomic
@@ -108,7 +109,7 @@ class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaul
     suspend fun initialize(elevatedHandoff: Boolean = false) = lifecycleMutex.withLock {
         if (!scope.isActive) throw kotlinx.coroutines.CancellationException("Desktop graph closed")
         initializeStores()
-        if (elevatedHandoff && !settingsStore.update { it.copy(tunEnabled = true) }) {
+        if (elevatedHandoff && !settingsStore.update { it.copy(tunEnabled = true, systemProxy = false) }) {
             throw java.io.IOException("无法保存 TUN 设置")
         }
     }
@@ -155,7 +156,7 @@ class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaul
         }
     }
 
-    suspend fun exportSanitizedDiagnostics(targetFile: File): Result<File> = withContext(Dispatchers.IO) {
+    suspend fun exportSanitizedDiagnostics(targetFile: File, selfCheck: SelfCheckReport? = null): Result<File> = withContext(Dispatchers.IO) {
         val runtime = controller.state.value
         DesktopDiagnosticsExporter.exportZip(
             destination = targetFile,
@@ -164,6 +165,7 @@ class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaul
             policy = policyStore.current(),
             runtime = runtime,
             logs = runtime.logs,
+            selfCheck = selfCheck,
         )
     }
 
@@ -370,6 +372,7 @@ class DesktopEngineController(
                     lastError = null,
                     singBoxVersion = session.version.removePrefix("sing-box "),
                     singBoxFound = true,
+                    compileWarnings = session.compileResult.warnings.map { it.message }.distinct(),
                     egress = EgressInfo(), probes = DesktopRuntimeState.defaultProbes(),
                     connections = emptyList(), nodeDelays = emptyMap(),
                     recentHistory = emptyList(),
@@ -414,6 +417,7 @@ class DesktopEngineController(
                 upBps = 0L,
                 connections = emptyList(),
                 coreMemoryBytes = 0L,
+                compileWarnings = emptyList(),
                 egress = EgressInfo(), probes = DesktopRuntimeState.defaultProbes(),
                 lastError = error,
                 errorSequence = if (error == null) it.errorSequence else it.errorSequence + 1,
@@ -443,23 +447,55 @@ class DesktopEngineController(
     }
 
     fun setSystemProxy(enabled: Boolean) {
-        scope.launch {
-            transition {
-                if (!settingsStore.update { it.copy(systemProxy = enabled) }) return@transition
-                if (_state.value.isRunning) {
-                    val ok = if (enabled) systemProxy.enable(settingsStore.current().mixedPort) else systemProxy.disable()
-                    if (!ok) reportProxyFailure() else _state.update { it.copy(lastError = null) }
-                }
-            }
-        }
+        scope.launch { transition { setSystemProxyLocked(enabled) } }
+    }
+
+    private suspend fun setSystemProxyLocked(enabled: Boolean): Boolean {
+        if (settingsStore.current().systemProxy != enabled &&
+            !settingsStore.update { it.copy(systemProxy = enabled) }
+        ) return false
+        if (!_state.value.isRunning) return true
+        val ok = if (enabled) runningMixedPort()?.let { systemProxy.enable(it) } == true else systemProxy.disable()
+        if (!ok) reportProxyFailure() else _state.update { it.copy(lastError = null) }
+        return ok
     }
 
     fun setTunEnabled(enabled: Boolean) {
         scope.launch {
             transition {
-                if (settingsStore.update { it.copy(tunEnabled = enabled) } && _state.value.isRunning) startLocked()
+                val updated = settingsStore.update { cur ->
+                    if (enabled) cur.copy(tunEnabled = true, systemProxy = false)
+                    else cur.copy(tunEnabled = false, systemProxy = true)
+                }
+                if (!updated) return@transition
+                if (_state.value.isRunning) {
+                    startLocked()
+                }
             }
         }
+    }
+
+    // The report may predate a stop, mode change or TUN toggle. Revalidate and
+    // finish the requested operation under the same lock before rechecking.
+    internal suspend fun applySelfCheckFix(action: SelfCheckFixAction): Boolean {
+        var ok = false
+        transition {
+            val s = settingsStore.current()
+            ok = when (action) {
+                SelfCheckFixAction.START_PROXY ->
+                    s.mode != ProxyMode.DIRECT && !_state.value.isRunning && startLocked()
+                SelfCheckFixAction.SWITCH_SMART_RULE ->
+                    s.mode == ProxyMode.DIRECT &&
+                        settingsStore.update { it.copy(mode = ProxyMode.RULE, routingScheme = Scheme.SMART) } &&
+                        (!_state.value.isRunning || startLocked())
+                SelfCheckFixAction.REPAIR_SYSTEM_PROXY ->
+                    !s.tunEnabled && runningMixedPort() != null && setSystemProxyLocked(true)
+                SelfCheckFixAction.DISABLE_CONFLICTING_SYSTEM_PROXY ->
+                    s.tunEnabled && s.systemProxy && runningMixedPort() != null && setSystemProxyLocked(false)
+                SelfCheckFixAction.NONE -> false
+            }
+        }
+        return ok
     }
 
     fun selectNode(expected: DesktopProfileMeta, groupTag: String, targetTag: String) {

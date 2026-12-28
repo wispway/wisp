@@ -11,6 +11,7 @@ import com.wisp.core.policy.CustomGroupResolution
 import com.wisp.core.policy.CustomGroupResolver
 import com.wisp.core.policy.ProxyChainResolution
 import com.wisp.core.policy.ProxyChainResolver
+import com.wisp.core.policy.Scheme
 import com.wisp.desktop.data.DesktopPaths
 import com.wisp.desktop.data.DesktopPolicyState
 import com.wisp.desktop.data.DesktopSettings
@@ -132,7 +133,7 @@ class SingBoxProcessManager(
                 return@withLock Result.failure(IllegalArgumentException("E-APP-001: 没有可用的所选进程"))
             }
             val effectiveSettings = EffectiveSettings(
-                fakeIp = settings.fakeIp,
+                fakeIp = settings.fakeIp && settings.tunEnabled,
                 directDns = settings.directDns.ifBlank { "223.5.5.5" },
                 remoteDoh = settings.remoteDoh.ifBlank { "https://1.1.1.1/dns-query" },
                 dnsMappings = policyState.dnsMappings,
@@ -167,6 +168,7 @@ class SingBoxProcessManager(
                     selections = selections,
                     resources = resources,
                     adSettings = policyState.adSettings,
+                    scheme = Scheme.normalize(settings.routingScheme),
                     globalPolicy = policyState.global,
                     customRuleSets = policyState.customRuleSets,
                     customGroups = customGroupsRes,

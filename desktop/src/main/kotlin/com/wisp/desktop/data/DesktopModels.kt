@@ -15,6 +15,7 @@ import com.wisp.core.policy.PolicyTargets
 import com.wisp.core.policy.SERVICE_FOLLOW
 import com.wisp.core.policy.ProfilePolicy
 import com.wisp.core.policy.ProxyChainDef
+import com.wisp.core.policy.Scheme
 import com.wisp.core.policy.ServicePolicy
 import com.wisp.core.sync.SyncPayload
 import kotlinx.serialization.Serializable
@@ -28,6 +29,7 @@ data class DesktopSettings(
     val accentTheme: String = ACCENT_BLUE,
     val language: String = LANG_SYSTEM,
     val mode: ProxyMode = ProxyMode.RULE,
+    val routingScheme: String = Scheme.SMART,
     val systemProxy: Boolean = true,
     val tunEnabled: Boolean = false,
     val mixedPort: Int = 7890,
@@ -35,7 +37,8 @@ data class DesktopSettings(
     val fakeIp: Boolean = true,
     val directDns: String = "223.5.5.5",
     val remoteDoh: String = "https://1.1.1.1/dns-query",
-    val tunStack: String = EffectiveSettings.TUN_STACK_MIXED,
+    val tunStack: String = EffectiveSettings.TUN_STACK_GVISOR,
+    val tunStackMigratedV291: Boolean = false,
     val tunMtu: Int = 1500,
     val ipv6Enabled: Boolean = false,
     val logLevel: String = "info",
@@ -304,6 +307,7 @@ data class DesktopRuntimeState(
     val singBoxVersion: String = "1.14.10",
     val singBoxFound: Boolean = false,
     val tunServiceInstalled: Boolean = false,
+    val compileWarnings: List<String> = emptyList(),
     val logs: List<String> = emptyList(),
 ) {
     val isRunning: Boolean get() = phase == EnginePhase.RUNNING

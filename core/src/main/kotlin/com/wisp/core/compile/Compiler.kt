@@ -448,8 +448,8 @@ object Compiler {
             put("tag", Reserved.DIRECT_OUTBOUND)
         }
         for (node in config.nodes) {
-            if (node.type == NodeTypes.WIREGUARD) endpoints += compileWireGuardEndpoint(node)
-            else outbounds += compileNode(node)
+            if (node.type == NodeTypes.WIREGUARD) endpoints += compileWireGuardEndpoint(node, ipv6Enabled = settings.ipv6Enabled)
+            else outbounds += compileNode(node, ipv6Enabled = settings.ipv6Enabled)
         }
         val defaultProbeUrl = settings.probeUrl.trim().takeIf { NetUtil.isValidHttpsUrl(it) } ?: DEFAULT_URLTEST_URL
         for (group in config.groups) outbounds += compileGroup(group, effectiveSelections, defaultProbeUrl)
@@ -497,7 +497,16 @@ object Compiler {
                 put("action", "reject")
             }
         }
-        routeRules += buildJsonObject { put("action", "sniff") }
+        routeRules += buildJsonObject {
+            put("action", "sniff")
+            putJsonArray("sniffer") {
+                add(JsonPrimitive("http"))
+                add(JsonPrimitive("tls"))
+                add(JsonPrimitive("quic"))
+                add(JsonPrimitive("dns"))
+            }
+            put("timeout", "100ms")
+        }
         routeRules += buildJsonObject {
             put("protocol", "dns")
             put("action", "hijack-dns")
@@ -581,9 +590,12 @@ object Compiler {
                 put("rules", JsonArray(routeRules))
                 if (routeRuleSets.isNotEmpty()) put("rule_set", JsonArray(routeRuleSets))
                 put("final", finalTag)
-                put("auto_detect_interface", true)
+                // Only pin outbound sockets to a detected physical interface when TUN is active
+                // (prevents TUN routing loops). In pure System Proxy mode on Windows, letting the
+                // OS routing table choose the NIC avoids false interface pinning on multi-NIC hosts.
+                if (settings.enableTun) put("auto_detect_interface", true)
                 if (settings.useProcessNameForApps) put("find_process", true)
-                put("default_domain_resolver", DNS_DIRECT)
+                putDomainResolver("default_domain_resolver", DNS_DIRECT, settings.ipv6Enabled)
             })
         }
         return CompileResult(
@@ -766,7 +778,26 @@ object Compiler {
         if (p.invert) put("invert", true)
     }
 
-    internal fun compileWireGuardEndpoint(node: Node, tag: String = node.id): JsonObject = buildJsonObject {
+    private fun kotlinx.serialization.json.JsonObjectBuilder.putDomainResolver(
+        key: String,
+        serverTag: String,
+        ipv6Enabled: Boolean,
+    ) {
+        if (ipv6Enabled) {
+            put(key, serverTag)
+        } else {
+            putJsonObject(key) {
+                put("server", serverTag)
+                put("strategy", "ipv4_only")
+            }
+        }
+    }
+
+    internal fun compileWireGuardEndpoint(
+        node: Node,
+        tag: String = node.id,
+        ipv6Enabled: Boolean = true,
+    ): JsonObject = buildJsonObject {
         val p = node.params
         put("type", "wireguard")
         put("tag", tag)
@@ -777,7 +808,7 @@ object Compiler {
         p.mtu?.takeIf { it in 1280..9000 }?.let { put("mtu", it) }
         val detourTag = node.detour?.takeIf { it.isNotBlank() }
         if (detourTag != null) put("detour", detourTag)
-        else put("domain_resolver", DNS_DIRECT)
+        else putDomainResolver("domain_resolver", DNS_DIRECT, ipv6Enabled)
         putJsonArray("peers") {
             add(buildJsonObject {
                 put("address", node.server)
@@ -795,7 +826,11 @@ object Compiler {
         }
     }
 
-    internal fun compileNode(node: Node, tag: String = node.id): JsonObject = buildJsonObject {
+    internal fun compileNode(
+        node: Node,
+        tag: String = node.id,
+        ipv6Enabled: Boolean = true,
+    ): JsonObject = buildJsonObject {
         put("type", node.type)
         put("tag", tag)
         put("server", node.server)
@@ -811,10 +846,10 @@ object Compiler {
         if (detourTag != null) {
             put("detour", detourTag)
             if (node.type in setOf(NodeTypes.HYSTERIA2, NodeTypes.TUIC)) {
-                put("domain_resolver", DNS_DIRECT)
+                putDomainResolver("domain_resolver", DNS_DIRECT, ipv6Enabled)
             }
         } else {
-            put("domain_resolver", DNS_DIRECT)
+            putDomainResolver("domain_resolver", DNS_DIRECT, ipv6Enabled)
         }
         when (node.type) {
             NodeTypes.SHADOWSOCKS -> {
