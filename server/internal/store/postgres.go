@@ -162,9 +162,9 @@ func (s *PostgresStore) RegisterUser(ctx context.Context, params RegisterUserPar
 	u.CreatedAt = params.Now
 	u.UpdatedAt = params.Now
 	_, err = tx.Exec(ctx, `
-		INSERT INTO users (id, email, username, password_hash, role, disabled, invited_by_code, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-	`, u.ID, u.Email, u.Username, u.PasswordHash, u.Role, u.Disabled, u.InvitedByCode, u.CreatedAt, u.UpdatedAt)
+		INSERT INTO users (id, email, username, avatar_url, password_hash, role, disabled, invited_by_code, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+	`, u.ID, u.Email, u.Username, u.AvatarURL, u.PasswordHash, u.Role, u.Disabled, u.InvitedByCode, u.CreatedAt, u.UpdatedAt)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return model.User{}, ErrAlreadyExists
@@ -213,9 +213,9 @@ func (s *PostgresStore) EnsureBootstrapAdmin(ctx context.Context, user model.Use
 func (s *PostgresStore) FindUserByEmail(ctx context.Context, email string) (model.User, error) {
 	var u model.User
 	err := s.pool.QueryRow(ctx, `
-        SELECT id, email, username, password_hash, role, disabled, invited_by_code, created_at, updated_at
+        SELECT id, email, username, avatar_url, password_hash, role, disabled, invited_by_code, created_at, updated_at
         FROM users WHERE email = $1
-    `, email).Scan(&u.ID, &u.Email, &u.Username, &u.PasswordHash, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt)
+    `, email).Scan(&u.ID, &u.Email, &u.Username, &u.AvatarURL, &u.PasswordHash, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.User{}, ErrNotFound
 	}
@@ -226,11 +226,11 @@ func (s *PostgresStore) FindUserByEmailOrUsername(ctx context.Context, identifie
 	lower := strings.ToLower(strings.TrimSpace(identifier))
 	var u model.User
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, email, username, password_hash, role, disabled, invited_by_code, created_at, updated_at
+		SELECT id, email, username, avatar_url, password_hash, role, disabled, invited_by_code, created_at, updated_at
 		FROM users
 		WHERE email = $1 OR LOWER(username) = $1
 		LIMIT 1
-	`, lower).Scan(&u.ID, &u.Email, &u.Username, &u.PasswordHash, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt)
+	`, lower).Scan(&u.ID, &u.Email, &u.Username, &u.AvatarURL, &u.PasswordHash, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.User{}, ErrNotFound
 	}
@@ -240,9 +240,9 @@ func (s *PostgresStore) FindUserByEmailOrUsername(ctx context.Context, identifie
 func (s *PostgresStore) GetUserByID(ctx context.Context, userID string) (model.User, error) {
 	var u model.User
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, email, username, password_hash, role, disabled, invited_by_code, created_at, updated_at
+		SELECT id, email, username, avatar_url, password_hash, role, disabled, invited_by_code, created_at, updated_at
 		FROM users WHERE id = $1
-	`, userID).Scan(&u.ID, &u.Email, &u.Username, &u.PasswordHash, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt)
+	`, userID).Scan(&u.ID, &u.Email, &u.Username, &u.AvatarURL, &u.PasswordHash, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.User{}, ErrNotFound
 	}
@@ -408,9 +408,9 @@ func (s *PostgresStore) RotateRefreshToken(ctx context.Context, oldTokenHash str
 
 	var u model.User
 	err = tx.QueryRow(ctx, `
-		SELECT id, email, username, password_hash, role, disabled, invited_by_code, created_at, updated_at
+		SELECT id, email, username, avatar_url, password_hash, role, disabled, invited_by_code, created_at, updated_at
 		FROM users WHERE id = $1
-	`, cur.UserID).Scan(&u.ID, &u.Email, &u.Username, &u.PasswordHash, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt)
+	`, cur.UserID).Scan(&u.ID, &u.Email, &u.Username, &u.AvatarURL, &u.PasswordHash, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt)
 	if err != nil {
 		return model.User{}, model.Device{}, err
 	}
@@ -778,7 +778,7 @@ func (s *PostgresStore) ListUsers(ctx context.Context, query string, limit, offs
 	}
 	q := "%" + strings.ToLower(strings.TrimSpace(query)) + "%"
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, email, username, password_hash, role, disabled, invited_by_code, created_at, updated_at
+		SELECT id, email, username, avatar_url, password_hash, role, disabled, invited_by_code, created_at, updated_at
 		FROM users
 		WHERE ($1 = '%%' OR email LIKE $1 OR LOWER(username) LIKE $1)
 		ORDER BY created_at DESC LIMIT $2 OFFSET $3
@@ -790,7 +790,7 @@ func (s *PostgresStore) ListUsers(ctx context.Context, query string, limit, offs
 	out := make([]model.User, 0)
 	for rows.Next() {
 		var u model.User
-		if err := rows.Scan(&u.ID, &u.Email, &u.Username, &u.PasswordHash, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt); err != nil {
+		if err := rows.Scan(&u.ID, &u.Email, &u.Username, &u.AvatarURL, &u.PasswordHash, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, u)
@@ -807,9 +807,9 @@ func (s *PostgresStore) UpdateUser(ctx context.Context, userID string, patch Use
 
 	var u model.User
 	err = tx.QueryRow(ctx, `
-		SELECT id, email, username, password_hash, role, disabled, invited_by_code, created_at, updated_at
+		SELECT id, email, username, avatar_url, password_hash, role, disabled, invited_by_code, created_at, updated_at
 		FROM users WHERE id = $1 FOR UPDATE
-	`, userID).Scan(&u.ID, &u.Email, &u.Username, &u.PasswordHash, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt)
+	`, userID).Scan(&u.ID, &u.Email, &u.Username, &u.AvatarURL, &u.PasswordHash, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.User{}, ErrNotFound
 	}
@@ -830,10 +830,13 @@ func (s *PostgresStore) UpdateUser(ctx context.Context, userID string, patch Use
 		u.PasswordHash = *patch.PasswordHash
 		revokeSessions = true
 	}
+	if patch.AvatarURL != nil {
+		u.AvatarURL = *patch.AvatarURL
+	}
 	u.UpdatedAt = now
 	if _, err := tx.Exec(ctx, `
-		UPDATE users SET disabled = $2, role = $3, password_hash = $4, updated_at = $5 WHERE id = $1
-	`, u.ID, u.Disabled, u.Role, u.PasswordHash, u.UpdatedAt); err != nil {
+		UPDATE users SET disabled = $2, role = $3, password_hash = $4, avatar_url = $5, updated_at = $6 WHERE id = $1
+	`, u.ID, u.Disabled, u.Role, u.PasswordHash, u.AvatarURL, u.UpdatedAt); err != nil {
 		return model.User{}, err
 	}
 	if revokeSessions {
@@ -966,12 +969,26 @@ func (s *PostgresStore) ListAuditLogs(ctx context.Context, filter AuditFilter) (
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
+	actionPrefix := strings.HasSuffix(filter.Action, ".")
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, actor_user_id, actor_role, action, target_type, target_id, ip_address, detail_json, created_at
-		FROM audit_logs
-		WHERE ($1 = '' OR actor_user_id = $1) AND ($2 = '' OR action = $2)
-		ORDER BY id DESC LIMIT $3 OFFSET $4
-	`, filter.ActorUserID, filter.Action, limit, filter.Offset)
+		SELECT a.id, a.actor_user_id, COALESCE(au.username, ''), a.actor_role, a.action, a.target_type, a.target_id,
+			COALESCE(
+				CASE
+					WHEN a.target_type = 'user' THEN tu.username
+					WHEN a.target_type = 'announcement' THEN ta.title
+					ELSE ''
+				END,
+				''
+			),
+			a.ip_address, a.detail_json, a.created_at
+		FROM audit_logs a
+		LEFT JOIN users au ON au.id = a.actor_user_id
+		LEFT JOIN users tu ON a.target_type = 'user' AND tu.id = a.target_id
+		LEFT JOIN announcements ta ON a.target_type = 'announcement' AND ta.id = a.target_id
+		WHERE ($1 = '' OR a.actor_user_id = $1)
+		  AND ($2 = '' OR ($3 = TRUE AND a.action LIKE $2 || '%') OR ($3 = FALSE AND a.action = $2))
+		ORDER BY a.id DESC LIMIT $4 OFFSET $5
+	`, filter.ActorUserID, filter.Action, actionPrefix, limit, filter.Offset)
 	if err != nil {
 		return nil, err
 	}
@@ -980,7 +997,7 @@ func (s *PostgresStore) ListAuditLogs(ctx context.Context, filter AuditFilter) (
 	for rows.Next() {
 		var l model.AuditLog
 		var detail []byte
-		if err := rows.Scan(&l.ID, &l.ActorUserID, &l.ActorRole, &l.Action, &l.TargetType, &l.TargetID, &l.IPAddress, &detail, &l.CreatedAt); err != nil {
+		if err := rows.Scan(&l.ID, &l.ActorUserID, &l.ActorUsername, &l.ActorRole, &l.Action, &l.TargetType, &l.TargetID, &l.TargetLabel, &l.IPAddress, &detail, &l.CreatedAt); err != nil {
 			return nil, err
 		}
 		l.Detail = json.RawMessage(detail)

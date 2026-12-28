@@ -82,6 +82,7 @@ function consoleApp(session = admin, blocked = false) {
 test('announcement publishing is single-flight and reloads only the announcement list', async () => {
   const { $, requests } = await ready();
   const form = $('announcement-form');
+  $('ann-id').value = '';
   $('ann-title').value = ' Maintenance ';
   $('ann-body').value = ' Tonight ';
   $('ann-active').checked = true;
@@ -99,7 +100,7 @@ test('announcement publishing is single-flight and reloads only the announcement
   requests.shift().reply(200, { announcements: [{ id: 'ann_1', title: 'Maintenance', body: 'Tonight', active: true }] });
   await tick();
   assert.equal($('ann-count').textContent, '1 条');
-  assert.equal($('announcements-list').firstChild.firstChild.firstChild.textContent, 'Maintenance');
+  assert.equal($('announcements-list').firstChild.firstChild.firstChild.firstChild.textContent, 'Maintenance');
 });
 
 async function ready() {
@@ -111,7 +112,7 @@ async function ready() {
 
 test('parallel and late 401s share one rotation and retry with the new access token', async () => {
   const { requests, stored } = consoleApp();
-  const [stats, logs, releases] = requests.splice(0);
+  const [stats, logs, releases, settings] = requests.splice(0);
   stats.reply(401);
   logs.reply(401);
   await tick();
@@ -121,9 +122,10 @@ test('parallel and late 401s share one rotation and retry with the new access to
   refresh.reply(200, rotated);
   await tick();
   releases.reply(401);
+  settings.reply(401);
   await tick();
-  assert.deepEqual(stored(), rotated);
-  assert.deepEqual(requests.map(r => r.path).sort(), [stats.path, logs.path, releases.path].sort());
+  assert.deepEqual(stored(), { ...rotated, avatarUrl: '' });
+  assert.deepEqual(requests.map(r => r.path).sort(), [stats.path, logs.path, releases.path, settings.path].sort());
   for (const req of requests) {
     assert.equal(req.headers.Authorization, 'Bearer new');
     req.reply(200);
@@ -159,8 +161,8 @@ test('logout detaches pending rotation, clears drafts and retries remote logout 
   logs.reply(401);
   releases.reply(403);
   await tick();
-  assert.equal(requests.length, 3);
-  assert.deepEqual(stored(), next);
+  assert.equal(requests.length, 4);
+  assert.deepEqual(stored(), { ...next, avatarUrl: '' });
 });
 
 test('transient refresh errors retain the session; admin denial or missing rotation ends it', async () => {
@@ -168,7 +170,7 @@ test('transient refresh errors retain the session; admin denial or missing rotat
     const { $, requests, stored } = consoleApp();
     requests[0].reply(401);
     await tick();
-    requests[3].reply(status, status === 200 ? { ...rotated, refreshToken: undefined } : {});
+    requests[4].reply(status, status === 200 ? { ...rotated, refreshToken: undefined } : {});
     await tick();
     const transient = status === 503 || status === 429;
     assert.deepEqual(stored(), transient ? admin : null);
@@ -283,7 +285,7 @@ test('latest release platform wins even when the independent policy feed fails',
   firstPolicy.reply(404);
   old.reply(200, { releases: [] });
   await tick();
-  assert.match($('releases-list').firstChild.firstChild.firstChild.textContent, /WINDOWS/);
+  assert.match($('releases-list').firstChild.firstChild.firstChild.firstChild.textContent, /Windows/);
   assert.equal($('toast-host').children.length, 1);
 });
 
@@ -404,4 +406,47 @@ test('detached settings PATCH cannot revert a new admin’s policy', async () =>
   await patch;
   assert.equal($('reg-require-invite').checked, false);
   assert.equal($('reg-policy-tag').textContent, '开放注册');
+});
+
+test('audit logs render human-readable actor, target and summary without raw JSON', async () => {
+  const { $, requests, click } = await ready();
+  click('audit');
+  const req = requests.shift();
+  assert.match(req.path, /\/admin\/audit-logs/);
+  req.reply(200, {
+    logs: [
+      {
+        id: 1,
+        actorUserId: 'usr_abc',
+        actorUsername: 'is_debug',
+        action: 'auth.oauth_login',
+        targetType: 'device',
+        targetId: 'win_1234',
+        ipAddress: '60.179.81.57',
+        detail: { platform: 'windows', provider: 'google' },
+        createdAt: '2026-12-28T03:26:00Z',
+      },
+      {
+        id: 2,
+        actorUserId: 'usr_admin',
+        actorUsername: 'admin',
+        action: 'admin.settings.update',
+        targetType: 'settings',
+        targetId: 'registration',
+        ipAddress: '2605:52c0:2:6bb9:be24:11ff:fe80:42a8',
+        detail: { requireInvite: false },
+        createdAt: '2026-12-28T03:25:00Z',
+      },
+    ],
+  });
+  await tick();
+  const rows = $('audit-tbody').children;
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].children[2].textContent, 'is_debug');
+  assert.equal(rows[0].children[3].textContent, 'Windows 客户端');
+  assert.equal(rows[0].children[5].textContent, '通过 Google 登录，Windows');
+  assert.equal(rows[1].children[2].textContent, 'admin');
+  assert.equal(rows[1].children[3].textContent, '注册策略');
+  assert.equal(rows[1].children[5].textContent, '关闭强制邀请码，开放注册');
+  assert.ok(!rows[0].children[5].textContent.includes('{'));
 });

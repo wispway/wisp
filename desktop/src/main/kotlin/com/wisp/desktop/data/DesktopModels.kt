@@ -182,6 +182,7 @@ data class DesktopAccountSession(
     val accountId: String = "",
     val username: String = "",
     val email: String? = null,
+    val avatarUrl: String? = null,
     val role: String = "user",
     val createdAtMs: Long = 0L,
     val syncEnabled: Boolean = true,

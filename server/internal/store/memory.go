@@ -560,6 +560,9 @@ func (m *MemoryStore) UpdateUser(_ context.Context, userID string, patch UserPat
 		u.PasswordHash = *patch.PasswordHash
 		revoke = true
 	}
+	if patch.AvatarURL != nil {
+		u.AvatarURL = *patch.AvatarURL
+	}
 	u.UpdatedAt = now
 	m.users[userID] = u
 	if revoke {
@@ -694,8 +697,28 @@ func (m *MemoryStore) ListAuditLogs(_ context.Context, filter AuditFilter) ([]mo
 		if filter.ActorUserID != "" && (l.ActorUserID == nil || *l.ActorUserID != filter.ActorUserID) {
 			continue
 		}
-		if filter.Action != "" && l.Action != filter.Action {
-			continue
+		if filter.Action != "" {
+			if strings.HasSuffix(filter.Action, ".") {
+				if !strings.HasPrefix(l.Action, filter.Action) {
+					continue
+				}
+			} else if l.Action != filter.Action {
+				continue
+			}
+		}
+		if l.ActorUserID != nil {
+			if u, ok := m.users[*l.ActorUserID]; ok {
+				l.ActorUsername = u.Username
+			}
+		}
+		if l.TargetType == "user" && l.TargetID != "" {
+			if u, ok := m.users[l.TargetID]; ok {
+				l.TargetLabel = u.Username
+			}
+		} else if l.TargetType == "announcement" && l.TargetID != "" {
+			if a, ok := m.announcements[l.TargetID]; ok {
+				l.TargetLabel = a.Title
+			}
 		}
 		out = append(out, l)
 	}

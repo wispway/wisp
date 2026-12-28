@@ -46,6 +46,7 @@ type UserPatch struct {
 	Disabled     *bool
 	Role         *string
 	PasswordHash *string
+	AvatarURL    *string
 }
 
 type AuditFilter struct {

@@ -172,11 +172,21 @@ private data class AuthResponseBody(
     val accountId: String = "",
     val username: String = "",
     val email: String? = null,
+    val avatarUrl: String? = null,
     val role: String = "user",
     val token: String = "",
     val refreshToken: String? = null,
     val createdAtMs: Long = 0L,
     val devices: List<WispDeviceSession> = emptyList(),
+)
+
+@Serializable
+private data class AccountMeResponseBody(
+    val accountId: String = "",
+    val username: String = "",
+    val email: String? = null,
+    val avatarUrl: String? = null,
+    val role: String = "user",
 )
 
 @Serializable
@@ -371,6 +381,7 @@ class WispCloudService(
                     accountId = parsed.accountId,
                     username = parsed.username.ifBlank { parsed.email?.substringBefore("@").orEmpty().ifBlank { "Wisp" } },
                     email = parsed.email,
+                    avatarUrl = parsed.avatarUrl?.takeIf { it.isNotBlank() },
                     role = parsed.role.ifBlank { "user" },
                     createdAtMs = parsed.createdAtMs.takeIf { it > 0L } ?: clock(),
                     syncEnabled = true,
@@ -458,6 +469,7 @@ class WispCloudService(
                     accountId = parsed.accountId,
                     username = parsed.username.ifBlank { fallbackName },
                     email = parsed.email ?: cleanEmail,
+                    avatarUrl = parsed.avatarUrl?.takeIf { it.isNotBlank() },
                     role = parsed.role.ifBlank { "user" },
                     createdAtMs = parsed.createdAtMs.takeIf { it > 0L } ?: clock(),
                     syncEnabled = true,
@@ -468,6 +480,28 @@ class WispCloudService(
                     return@withContext CloudResult.Error("本机保存登录状态失败")
                 }
                 CloudResult.Success(session)
+            }
+            is HttpOutcome.Failure -> CloudResult.Error(res.message)
+        }
+    }
+
+    suspend fun refreshProfile(): CloudResult<Unit> = withContext(Dispatchers.IO) {
+        val state = accountStore.current()
+        val baseUrl = effectiveBaseUrl(state) ?: return@withContext CloudResult.Unavailable("云端服务未配置")
+        if (!state.isSignedIn) return@withContext CloudResult.Error("未登录")
+        when (val res = executeAuthedRequest(state, "GET", "$baseUrl/v1/account/me", bodyJson = null)) {
+            is HttpOutcome.Success -> {
+                val parsed = runCatching { WispJson.json.decodeFromString(AccountMeResponseBody.serializer(), res.body) }.getOrNull()
+                    ?: return@withContext CloudResult.Error("无法解析账号信息")
+                if (parsed.accountId == state.session?.accountId) {
+                    accountStore.updateProfile(
+                        username = parsed.username.takeIf { it.isNotBlank() },
+                        email = parsed.email?.takeIf { it.isNotBlank() },
+                        avatarUrl = parsed.avatarUrl?.takeIf { it.isNotBlank() },
+                        expected = state,
+                    )
+                }
+                CloudResult.Success(Unit)
             }
             is HttpOutcome.Failure -> CloudResult.Error(res.message)
         }

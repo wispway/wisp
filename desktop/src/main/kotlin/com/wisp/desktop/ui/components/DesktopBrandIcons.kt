@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -16,20 +17,40 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.wisp.core.model.Group
 import com.wisp.core.model.GroupType
 import com.wisp.desktop.ui.theme.LocalDesktopColors
+import com.wisp.desktop.ui.theme.WispDesktopType
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.net.URI
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 /** Official 24x24 GitHub Octocat vector silhouette. */
 val GitHubBrandVector: ImageVector by lazy {
@@ -225,5 +246,139 @@ fun ProxyGroupSemanticIcon(
             tint = tint,
             modifier = Modifier.size(size * 0.56f),
         )
+    }
+}
+
+/** Official vector logo for third-party OAuth buttons (GitHub / Google). */
+@Composable
+fun OAuthProviderIcon(
+    providerId: String,
+    size: Dp = 16.dp,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalDesktopColors.current
+    when (providerId.trim().lowercase(Locale.US)) {
+        "google" -> Image(
+            imageVector = GoogleBrandVector,
+            contentDescription = "Google",
+            modifier = modifier.size(size),
+        )
+        "github" -> Icon(
+            imageVector = GitHubBrandVector,
+            contentDescription = "GitHub",
+            tint = c.ink,
+            modifier = modifier.size(size),
+        )
+        else -> Icon(
+            imageVector = Icons.Rounded.Public,
+            contentDescription = providerId,
+            tint = c.mid,
+            modifier = modifier.size(size),
+        )
+    }
+}
+
+internal object DesktopAvatarCache {
+    private const val MAX_BYTES = 2 * 1024 * 1024
+    private val cache = ConcurrentHashMap<String, ImageBitmap>()
+    private val client by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
+            .followSslRedirects(false)
+            .build()
+    }
+
+    internal fun isTrustedAvatarUrl(raw: String?): Boolean {
+        val trimmed = raw?.trim()?.takeIf { it.length in 1..512 } ?: return false
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
+        if (!uri.scheme.equals("https", ignoreCase = true) || uri.userInfo != null) return false
+        val host = uri.host?.lowercase(Locale.US) ?: return false
+        return host == "avatars.githubusercontent.com" || host == "googleusercontent.com" || host.endsWith(".googleusercontent.com")
+    }
+
+    fun get(url: String): ImageBitmap? = cache[url]
+
+    suspend fun load(url: String): ImageBitmap? = withContext(Dispatchers.IO) {
+        if (!isTrustedAvatarUrl(url)) return@withContext null
+        cache[url]?.let { return@withContext it }
+        val bytes = runCatching {
+            val req = Request.Builder().url(url).get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val body = resp.body ?: return@use null
+                val stream = body.byteStream()
+                val buf = java.io.ByteArrayOutputStream()
+                val chunk = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val read = stream.read(chunk)
+                    if (read <= 0) break
+                    total += read
+                    if (total > MAX_BYTES) return@use null
+                    buf.write(chunk, 0, read)
+                }
+                buf.toByteArray()
+            }
+        }.getOrNull() ?: return@withContext null
+        val bitmap = runCatching {
+            org.jetbrains.skia.Image.makeFromEncoded(bytes).toComposeImageBitmap()
+        }.getOrNull() ?: return@withContext null
+        if (cache.size >= 32) cache.clear()
+        cache[url] = bitmap
+        bitmap
+    }
+}
+
+/**
+ * Circular user avatar displaying real OAuth profile photo when available,
+ * gracefully falling back to a Cobalt gradient initial monogram.
+ */
+@Composable
+fun DesktopAccountAvatar(
+    username: String,
+    avatarUrl: String?,
+    size: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalDesktopColors.current
+    val cleanUrl = avatarUrl?.trim()?.takeIf { DesktopAvatarCache.isTrustedAvatarUrl(it) }
+    var bitmap by remember(cleanUrl) { mutableStateOf(cleanUrl?.let(DesktopAvatarCache::get)) }
+    LaunchedEffect(cleanUrl) {
+        if (cleanUrl != null && bitmap == null) {
+            bitmap = DesktopAvatarCache.load(cleanUrl)
+        }
+    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(
+                Brush.linearGradient(
+                    listOf(Color(0xFF56B2FF), Color(0xFF0A7AFF), Color(0xFF004EC4)),
+                ),
+            )
+            .border(0.75.dp, Color.White.copy(alpha = if (c.dark) 0.16f else 0.35f), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        val img = bitmap
+        if (img != null) {
+            Image(
+                bitmap = img,
+                contentDescription = username,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(size).clip(CircleShape),
+            )
+        } else {
+            Text(
+                text = username.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "W",
+                style = WispDesktopType.caption.copy(
+                    fontSize = (size.value * 0.42f).sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = Color.White,
+            )
+        }
     }
 }

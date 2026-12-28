@@ -571,7 +571,7 @@ internal fun WindowScope.DesktopWelcomeOverlay(
                             )
                         }
                     } else {
-                        // Post-update screen: title "更新内容" (no subtitle), breathable non-scrolling 2x2 grid
+                        // Post-update screen: frameless Apple-style editorial list (no card-on-card, zero awkward wraps)
                         val highlightIcons = remember {
                             listOf(
                                 Icons.AutoMirrored.Outlined.AltRoute,
@@ -580,7 +580,7 @@ internal fun WindowScope.DesktopWelcomeOverlay(
                                 Icons.Outlined.Language,
                             )
                         }
-                        val items = s.whatsNewItems
+                        val highlights = s.whatsNewHighlights
                         Column(
                             modifier = Modifier
                                 .weight(1f)
@@ -591,7 +591,7 @@ internal fun WindowScope.DesktopWelcomeOverlay(
                         ) {
                             Column(
                                 modifier = Modifier
-                                    .widthIn(max = 436.dp)
+                                    .widthIn(max = 420.dp)
                                     .fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(26.dp),
                             ) {
@@ -605,29 +605,17 @@ internal fun WindowScope.DesktopWelcomeOverlay(
                                     color = c.ink,
                                 )
 
-                                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                                    for (rowIdx in 0 until items.size step 2) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                        ) {
-                                            for (colOffset in 0..1) {
-                                                val idx = rowIdx + colOffset
-                                                if (idx < items.size) {
-                                                    UpdateHighlightTile(
-                                                        icon = highlightIcons[idx % highlightIcons.size],
-                                                        title = items[idx],
-                                                        modifier = Modifier.weight(1f),
-                                                    )
-                                                } else {
-                                                    Spacer(Modifier.weight(1f))
-                                                }
-                                            }
-                                        }
+                                Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+                                    highlights.forEachIndexed { idx, (title, subtitle) ->
+                                        UpdateEditorialRow(
+                                            icon = highlightIcons[idx % highlightIcons.size],
+                                            title = title,
+                                            subtitle = subtitle,
+                                        )
                                     }
                                 }
 
-                                Spacer(Modifier.height(2.dp))
+                                Spacer(Modifier.height(4.dp))
 
                                 CraftedAuthButton(
                                     text = s.continueUsing,
@@ -997,31 +985,22 @@ private fun SkipForNowPill(
 }
 
 @Composable
-private fun UpdateHighlightTile(
+private fun UpdateEditorialRow(
     icon: ImageVector,
     title: String,
+    subtitle: String,
     modifier: Modifier = Modifier,
 ) {
     val c = LocalDesktopColors.current
-    val shape = RoundedCornerShape(15.dp)
-    Column(
-        modifier = modifier
-            .shadow(
-                elevation = if (c.dark) 0.dp else 3.dp,
-                shape = shape,
-                ambientColor = Color.Black.copy(alpha = 0.06f),
-                spotColor = Color.Black.copy(alpha = 0.06f),
-            )
-            .clip(shape)
-            .background(c.surface)
-            .border(0.85.dp, c.surfaceBorder, shape)
-            .padding(horizontal = 17.dp, vertical = 17.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(15.dp),
     ) {
         Box(
             modifier = Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .size(38.dp)
+                .clip(RoundedCornerShape(11.dp))
                 .background(c.accentSoft),
             contentAlignment = Alignment.Center,
         ) {
@@ -1029,16 +1008,28 @@ private fun UpdateHighlightTile(
                 imageVector = icon,
                 contentDescription = null,
                 tint = c.accent,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(19.dp),
             )
         }
-        Text(
-            text = title,
-            style = WispDesktopType.bodyStrong.copy(fontSize = 14.sp),
-            color = c.ink,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = WispDesktopType.bodyStrong.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
+                color = c.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = WispDesktopType.caption.copy(fontSize = 12.5.sp),
+                color = c.mid,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -1062,17 +1053,59 @@ internal fun ThirdPartyProviderSlot(
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             providers.forEach { provider ->
-                DesktopButton(
-                    text = provider.label,
+                OAuthProviderButton(
+                    provider = provider,
                     enabled = enabled,
                     modifier = Modifier.weight(1f),
                     onClick = { onSelect(provider) },
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun OAuthProviderButton(
+    provider: DesktopAuthProvider,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val c = LocalDesktopColors.current
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.975f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 500f),
+    )
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        modifier = modifier
+            .height(42.dp)
+            .scale(scale)
+            .clip(shape)
+            .background(if (hovered && enabled) c.rowHover else c.surfaceSubtle)
+            .border(0.85.dp, if (hovered && enabled) c.accent.copy(alpha = 0.30f) else c.surfaceBorder, shape)
+            .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
+            .hoverable(interaction)
+            .clickable(enabled = enabled, interactionSource = interaction, indication = null, onClick = onClick)
+            .padding(horizontal = 14.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        OAuthProviderIcon(providerId = provider.id, size = 16.dp)
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = provider.label,
+            style = WispDesktopType.bodyStrong.copy(fontSize = 13.5.sp),
+            color = if (enabled) c.ink else c.quiet,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

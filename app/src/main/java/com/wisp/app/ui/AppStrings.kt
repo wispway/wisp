@@ -40,8 +40,9 @@ data class AppStrings(
     val hasAccountPrompt: String,
     val hasAccountAction: String,
     val orContinueWith: String,
-    val whatsNewItems: List<String>,
+    val whatsNewHighlights: List<Pair<String, String>>,
 ) {
+    val whatsNewItems: List<String> get() = whatsNewHighlights.map { it.first }
     fun languageValueLabel(setting: String): String = when (setting.lowercase(Locale.US)) {
         AppSettings.LANG_ZH -> languageZh
         AppSettings.LANG_EN -> languageEn
@@ -83,11 +84,11 @@ val ZhAppStrings = AppStrings(
     hasAccountPrompt = "已有账号？",
     hasAccountAction = "返回登录",
     orContinueWith = "或使用以下方式继续",
-    whatsNewItems = listOf(
-        "开箱即用云端同步与服务公告",
-        "离线加密备份（.wisp）双端互通",
-        "代理页测速动效与视图切换修复",
-        "策略规则库热更新与系统安装器升级",
+    whatsNewHighlights = listOf(
+        "云端同步与服务公告" to "账号跨端同步配置，重要通知直达主界面",
+        "离线备份双端互通" to "Android 与 Windows 加密备份无缝还原",
+        "代理页动效与视图修复" to "优化测速加载动效与分组切换体验",
+        "规则库热更新与升级" to "策略数据在线更新，系统安装器升级更顺滑",
     ),
 )
 
@@ -125,11 +126,11 @@ val EnAppStrings = AppStrings(
     hasAccountPrompt = "Already have an account?",
     hasAccountAction = "Sign in",
     orContinueWith = "Or continue with",
-    whatsNewItems = listOf(
-        "Built-in cloud sync & announcements",
-        "Cross-platform .wisp encrypted backup",
-        "Refined proxy speedtest & layout toggle",
-        "Policy hot-updates & session installer",
+    whatsNewHighlights = listOf(
+        "Cloud Sync & Notices" to "Sync rules across devices with live service alerts",
+        "Cross-Platform Backups" to "Restore encrypted .wisp backups across devices",
+        "Proxy UI Polish" to "Smooth speedtest animation and compact group view",
+        "Policy & Installer Updates" to "Hot-update routing data with session installer",
     ),
 )
 

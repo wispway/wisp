@@ -610,6 +610,26 @@ class DesktopAccountStore(private val paths: DesktopPaths) {
         }
     }
 
+    suspend fun updateProfile(
+        username: String?,
+        email: String?,
+        avatarUrl: String?,
+        expected: DesktopAccountState = current(),
+    ): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val cur = _state.value
+            if (cur.sessionEpoch != expected.sessionEpoch) return@withLock false
+            val sess = cur.session ?: return@withLock false
+            val updated = sess.copy(
+                username = username ?: sess.username,
+                email = email ?: sess.email,
+                avatarUrl = avatarUrl ?: sess.avatarUrl,
+            )
+            if (updated == sess) return@withLock true
+            persistStateLocked(cur.copy(session = updated))
+        }
+    }
+
     suspend fun updateDevices(devices: List<DesktopDeviceSession>, expected: DesktopAccountState = current()): Boolean =
         withContext(Dispatchers.IO) {
             mutex.withLock {

@@ -46,6 +46,7 @@ type authResponse struct {
 	AccountID    string         `json:"accountId"`
 	Username     string         `json:"username"`
 	Email        string         `json:"email"`
+	AvatarURL    string         `json:"avatarUrl,omitempty"`
 	Role         string         `json:"role"`
 	Token        string         `json:"token"`
 	RefreshToken string         `json:"refreshToken"`
@@ -209,6 +210,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		AccountID:    created.ID,
 		Username:     created.Username,
 		Email:        created.Email,
+		AvatarURL:    created.AvatarURL,
 		Role:         created.Role,
 		Token:        accessToken,
 		RefreshToken: rawRefresh,
@@ -322,6 +324,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		AccountID:    user.ID,
 		Username:     user.Username,
 		Email:        user.Email,
+		AvatarURL:    user.AvatarURL,
 		Role:         user.Role,
 		Token:        accessToken,
 		RefreshToken: rawRefresh,
@@ -384,6 +387,7 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		AccountID:    user.ID,
 		Username:     user.Username,
 		Email:        user.Email,
+		AvatarURL:    user.AvatarURL,
 		Role:         user.Role,
 		Token:        accessToken,
 		RefreshToken: rawNext,

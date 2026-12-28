@@ -182,6 +182,7 @@ func (s *Server) handleAdminUpsertAnnouncement(w http.ResponseWriter, r *http.Re
 	}
 	actorID := auth.User.ID
 	s.recordAudit(r, &actorID, auth.User.Role, "admin.announcement.upsert", "announcement", saved.ID, map[string]any{
+		"title":  saved.Title,
 		"level":  saved.Level,
 		"active": saved.Active,
 	})
@@ -383,11 +384,18 @@ func (s *Server) handleAdminPatchUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	actorID := auth.User.ID
-	s.recordAudit(r, &actorID, auth.User.Role, "admin.user.update", "user", targetID, map[string]any{
+	auditDetail := map[string]any{
 		"disabledChanged": req.Disabled != nil,
 		"roleChanged":     req.Role != nil,
 		"passwordReset":   req.NewPassword != nil,
-	})
+	}
+	if req.Disabled != nil {
+		auditDetail["disabled"] = *req.Disabled
+	}
+	if patch.Role != nil {
+		auditDetail["role"] = *patch.Role
+	}
+	s.recordAudit(r, &actorID, auth.User.Role, "admin.user.update", "user", targetID, auditDetail)
 	writeJSON(w, http.StatusOK, updated)
 }
 

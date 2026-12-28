@@ -45,16 +45,20 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.NewReleases
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PersonOutline
+import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -125,6 +129,7 @@ import com.wisp.desktop.runtime.HotkeySpec
 import com.wisp.desktop.runtime.WindowsStartupManager
 import com.wisp.desktop.ui.components.CraftedAuthButton
 import com.wisp.desktop.ui.components.CraftedAuthField
+import com.wisp.desktop.ui.components.DesktopAccountAvatar
 import com.wisp.desktop.ui.components.DesktopButton
 import com.wisp.desktop.ui.components.DesktopTextField
 import com.wisp.desktop.ui.components.GitHubBrandVector
@@ -662,7 +667,10 @@ fun AccountCloudDialog(
 
     val exiting = visibilityScope != null && visibilityScope.transition.targetState != EnterExitState.Visible
     if (session != null && !exiting) {
-        LaunchedEffect(session.accountId) { graph.cloudService.refreshDevices() }
+        LaunchedEffect(session.accountId) {
+            launch { graph.cloudService.refreshProfile() }
+            launch { graph.cloudService.refreshDevices() }
+        }
     }
     val config = if (session == null && !exiting) {
         registrationConfig(registrationAttempt, isRegister) { graph.cloudService.fetchAuthConfig() }
@@ -824,19 +832,11 @@ fun AccountCloudDialog(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.weight(1f),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(Brush.linearGradient(listOf(Color(0xFF56B2FF), Color(0xFF0A7AFF), Color(0xFF004EC4)))),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = session.username.firstOrNull()?.uppercaseChar()?.toString() ?: "W",
-                            style = WispDesktopType.heading.copy(fontWeight = FontWeight.Bold),
-                            color = Color.White,
-                        )
-                    }
+                    DesktopAccountAvatar(
+                        username = session.username,
+                        avatarUrl = session.avatarUrl,
+                        size = 42.dp,
+                    )
                     Column {
                         Text(session.username, style = WispDesktopType.heading, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (!session.email.isNullOrBlank()) {
@@ -878,20 +878,33 @@ fun AccountCloudDialog(
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                SettingSwitchRow("加密配置库（端到端同步订阅）", session.vaultEnabled) { on ->
-                    scope.launch {
-                        if (!graph.accountStore.updateVaultEnabled(on, accountState)) {
-                            toast.error("保存配置库开关失败")
-                        } else if (!on) {
-                            vaultPassphrase = ""
-                        }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("加密配置库", style = WispDesktopType.bodyStrong, color = c.ink)
+                        Text("端到端加密同步订阅", style = WispDesktopType.small, color = c.quiet)
                     }
+                    WispDesktopSwitch(
+                        checked = session.vaultEnabled,
+                        onCheckedChange = { on ->
+                            scope.launch {
+                                if (!graph.accountStore.updateVaultEnabled(on, accountState)) {
+                                    toast.error("保存配置库开关失败")
+                                } else if (!on) {
+                                    vaultPassphrase = ""
+                                }
+                            }
+                        },
+                    )
                 }
                 if (session.vaultEnabled) {
                     DesktopTextField(
                         value = vaultPassphrase,
                         onValueChange = { vaultPassphrase = it },
-                        placeholder = "输入主口令（至少 6 位，仅本机使用）",
+                        placeholder = "输入主口令，至少 6 位，仅本机使用",
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -949,18 +962,87 @@ fun AccountCloudDialog(
                     .clip(RoundedCornerShape(12.dp))
                     .background(c.surfaceSubtle)
                     .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("已登录设备（${session.devices.size}）", style = WispDesktopType.bodyStrong, color = c.ink)
-                session.devices.forEach { dev ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Column {
-                            Text(dev.name.ifBlank { dev.platform }, style = WispDesktopType.bodyMedium, color = c.ink)
-                            Text(
-                                if (dev.current) "${dev.platform} · 当前设备" else dev.platform,
-                                style = WispDesktopType.small,
-                                color = if (dev.current) c.accent else c.quiet,
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("已登录设备", style = WispDesktopType.bodyStrong, color = c.ink)
+                    Text(
+                        text = "${session.devices.size}",
+                        style = WispDesktopType.small.copy(fontWeight = FontWeight.SemiBold),
+                        color = c.mid,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(c.surface)
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+                session.devices.forEachIndexed { idx, dev ->
+                    if (idx > 0) {
+                        Box(Modifier.fillMaxWidth().height(0.75.dp).background(c.surfaceBorder))
+                    }
+                    val platKey = dev.platform.trim().lowercase()
+                    val platLabel = when (platKey) {
+                        "windows" -> "Windows"
+                        "android" -> "Android"
+                        "macos" -> "macOS"
+                        "ios" -> "iOS"
+                        "web" -> "Web"
+                        else -> dev.platform.ifBlank { "设备" }
+                    }
+                    val platIcon = when (platKey) {
+                        "windows", "macos", "linux" -> Icons.Outlined.Computer
+                        "android", "ios" -> Icons.Outlined.Smartphone
+                        "web" -> Icons.Outlined.Language
+                        else -> Icons.Outlined.Devices
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (dev.current) c.accentSoft else c.surface),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = platIcon,
+                                contentDescription = platLabel,
+                                tint = if (dev.current) c.accent else c.mid,
+                                modifier = Modifier.size(16.dp),
                             )
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = dev.name.ifBlank { platLabel },
+                                style = WispDesktopType.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = c.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(platLabel, style = WispDesktopType.small, color = c.quiet)
+                                if (dev.current) {
+                                    Text(
+                                        text = "当前设备",
+                                        style = WispDesktopType.small.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold),
+                                        color = c.accent,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(c.accentSoft)
+                                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                                    )
+                                }
+                            }
                         }
                         if (!dev.current) {
                             TextActionLink("下线", color = c.red) {

@@ -126,11 +126,21 @@ private data class AuthResp(
     val accountId: String = "",
     val username: String = "",
     val email: String? = null,
+    val avatarUrl: String? = null,
     val role: String = "user",
     val token: String = "",
     val refreshToken: String? = null,
     val createdAtMs: Long = 0L,
     val devices: List<DesktopDeviceSession> = emptyList(),
+)
+
+@Serializable
+private data class AccountMeResp(
+    val accountId: String = "",
+    val username: String = "",
+    val email: String? = null,
+    val avatarUrl: String? = null,
+    val role: String = "user",
 )
 
 @Serializable
@@ -343,6 +353,7 @@ class DesktopCloudService(
                     serverUrl = baseUrl,
                     username = parsed.username.ifBlank { parsed.email?.substringBefore("@").orEmpty().ifBlank { "Wisp" } },
                     email = parsed.email,
+                    avatarUrl = parsed.avatarUrl?.takeIf { it.isNotBlank() },
                     role = parsed.role.ifBlank { "user" },
                     createdAtMs = parsed.createdAtMs.takeIf { it > 0L } ?: clock(),
                     devices = devices,
@@ -393,6 +404,7 @@ class DesktopCloudService(
                     serverUrl = baseUrl,
                     username = parsed.username.ifBlank { username ?: email?.substringBefore("@").orEmpty().ifBlank { "Wisp" } },
                     email = parsed.email ?: email,
+                    avatarUrl = parsed.avatarUrl?.takeIf { it.isNotBlank() },
                     role = parsed.role.ifBlank { "user" },
                     createdAtMs = parsed.createdAtMs.takeIf { it > 0L } ?: clock(),
                     devices = devices,
@@ -430,6 +442,27 @@ class DesktopCloudService(
                 is HttpOutcome.Failure -> DesktopCloudResult.Error(res.message)
             }
         }
+
+    suspend fun refreshProfile(): DesktopCloudResult<Unit> = withContext(Dispatchers.IO) {
+        val state = accountStore.current()
+        val baseUrl = effectiveBaseUrl(state) ?: return@withContext DesktopCloudResult.Error("云服务暂未开放")
+        when (val res = executeAuthed(state, "GET", "$baseUrl/v1/account/me", null)) {
+            is HttpOutcome.Success -> {
+                val parsed = runCatching { WispJson.json.decodeFromString(AccountMeResp.serializer(), res.body) }.getOrNull()
+                    ?: return@withContext DesktopCloudResult.Error("无法解析账号信息")
+                if (parsed.accountId == state.session?.accountId) {
+                    accountStore.updateProfile(
+                        username = parsed.username.takeIf { it.isNotBlank() },
+                        email = parsed.email?.takeIf { it.isNotBlank() },
+                        avatarUrl = parsed.avatarUrl?.takeIf { it.isNotBlank() },
+                        expected = state,
+                    )
+                }
+                DesktopCloudResult.Success(Unit)
+            }
+            is HttpOutcome.Failure -> DesktopCloudResult.Error(res.message)
+        }
+    }
 
     suspend fun refreshDevices(): DesktopCloudResult<List<DesktopDeviceSession>> = withContext(Dispatchers.IO) {
         val state = accountStore.current()

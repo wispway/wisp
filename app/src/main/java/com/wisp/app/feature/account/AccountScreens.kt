@@ -1,5 +1,9 @@
 package com.wisp.app.feature.account
 
+import android.content.Intent
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.util.LruCache
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -64,8 +68,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -87,6 +94,8 @@ import com.wisp.app.data.SyncUiStatus
 import com.wisp.app.data.WispAccountState
 import com.wisp.app.data.WispAccountStore
 import com.wisp.app.data.WispDeviceSession
+import com.wisp.app.service.cloud.AndroidOAuthBus
+import com.wisp.app.service.cloud.CloudAuthProvider
 import com.wisp.app.service.cloud.CloudResult
 import com.wisp.app.service.cloud.WispCloudService
 import com.wisp.app.service.cloud.SyncSnapshotItem
@@ -116,9 +125,16 @@ import com.wisp.app.ui.WispTextField
 import com.wisp.app.ui.WispType
 import com.wisp.app.ui.relativeTime
 import com.wisp.app.ui.rowPressFeedback
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.ByteArrayOutputStream
 import java.net.URI
+import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 /**
  * Top Account card shown in Settings once a cloud server is configured or signed in.
@@ -139,7 +155,7 @@ fun AccountSettingsCard(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            AccountAvatar(username = session?.username, size = 48.dp)
+            AccountAvatar(username = session?.username, avatarUrl = session?.avatarUrl, size = 48.dp)
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(
@@ -171,8 +187,58 @@ fun AccountSettingsCard(
     }
 }
 
+private object AndroidAvatarCache {
+    private const val MAX_BYTES = 2 * 1024 * 1024
+    private val cache = LruCache<String, ImageBitmap>(24)
+    private val client by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
+            .followSslRedirects(false)
+            .build()
+    }
+
+    fun isTrustedUrl(raw: String?): Boolean {
+        val trimmed = raw?.trim()?.takeIf { it.length in 1..512 } ?: return false
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
+        if (!uri.scheme.equals("https", ignoreCase = true) || uri.userInfo != null) return false
+        val host = uri.host?.lowercase(Locale.US) ?: return false
+        return host == "avatars.githubusercontent.com" || host == "googleusercontent.com" || host.endsWith(".googleusercontent.com")
+    }
+
+    fun get(url: String): ImageBitmap? = synchronized(cache) { cache.get(url) }
+
+    suspend fun load(url: String): ImageBitmap? = withContext(Dispatchers.IO) {
+        if (!isTrustedUrl(url)) return@withContext null
+        get(url)?.let { return@withContext it }
+        val bytes = runCatching {
+            val req = Request.Builder().url(url).get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val stream = resp.body?.byteStream() ?: return@use null
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val n = stream.read(buf)
+                    if (n <= 0) break
+                    total += n
+                    if (total > MAX_BYTES) return@use null
+                    out.write(buf, 0, n)
+                }
+                out.toByteArray()
+            }
+        }.getOrNull() ?: return@withContext null
+        val bmp = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+            ?: return@withContext null
+        synchronized(cache) { cache.put(url, bmp) }
+        bmp
+    }
+}
+
 @Composable
-private fun AccountAvatar(username: String?, size: Dp) {
+private fun AccountAvatar(username: String?, avatarUrl: String? = null, size: Dp) {
     val c = LocalWispColors.current
     if (username.isNullOrBlank()) {
         val bgTop = if (c.dark) Color(0xFF424A59) else Color(0xFFC9D1DE)
@@ -207,6 +273,13 @@ private fun AccountAvatar(username: String?, size: Dp) {
             }
         }
     } else {
+        val cleanUrl = avatarUrl?.trim()?.takeIf { AndroidAvatarCache.isTrustedUrl(it) }
+        var bitmap by remember(cleanUrl) { mutableStateOf(cleanUrl?.let(AndroidAvatarCache::get)) }
+        LaunchedEffect(cleanUrl) {
+            if (cleanUrl != null && bitmap == null) {
+                bitmap = AndroidAvatarCache.load(cleanUrl)
+            }
+        }
         val initial = username.trim().first().uppercaseChar().toString()
         val rimBrush = Brush.verticalGradient(
             listOf(Color.White.copy(alpha = 0.38f), Color.Transparent),
@@ -223,14 +296,24 @@ private fun AccountAvatar(username: String?, size: Dp) {
                 .border(0.6.dp, rimBrush, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Text(
-                text = initial,
-                style = WispType.heroTitle.copy(
-                    fontSize = (size.value * 0.41f).sp,
-                    fontWeight = FontWeight.SemiBold,
-                ),
-                color = Color.White,
-            )
+            val img = bitmap
+            if (img != null) {
+                Image(
+                    bitmap = img,
+                    contentDescription = username,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(size).clip(CircleShape),
+                )
+            } else {
+                Text(
+                    text = initial,
+                    style = WispType.heroTitle.copy(
+                        fontSize = (size.value * 0.41f).sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = Color.White,
+                )
+            }
         }
     }
 }
@@ -305,6 +388,7 @@ private fun SignedOutAccountScreen(
     onBack: () -> Unit,
 ) {
     val c = LocalWispColors.current
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
 
@@ -317,6 +401,7 @@ private fun SignedOutAccountScreen(
     var password by remember(serverUrl, isRegister) { mutableStateOf("") }
     var inviteCode by remember(serverUrl, isRegister) { mutableStateOf("") }
     var requireInvite by remember(serverUrl, isRegister) { mutableStateOf(false) }
+    var oauthProviders by remember(serverUrl) { mutableStateOf<List<CloudAuthProvider>>(emptyList()) }
     var registrationAttempt by remember { mutableIntStateOf(0) }
     var showPassword by remember(serverUrl, isRegister, step) { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -332,9 +417,12 @@ private fun SignedOutAccountScreen(
     }
 
     LaunchedEffect(isRegister, serverUrl, registrationAttempt) {
-        if (isRegister && serverUrl != null) {
+        if (serverUrl != null) {
             val cfg = graph.cloudService.fetchAuthConfig()
-            if (cfg != null) requireInvite = cfg.requireInvite
+            if (cfg != null) {
+                requireInvite = cfg.requireInvite
+                oauthProviders = cfg.browserProviders
+            }
         }
     }
 
@@ -725,6 +813,52 @@ private fun SignedOutAccountScreen(
                     modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
                 )
             }
+
+            if (oauthProviders.isNotEmpty()) {
+                Spacer(Modifier.height(22.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(Modifier.weight(1f).height(0.75.dp).background(c.cardBorder))
+                    Text("或使用以下方式继续", style = WispType.caption, color = c.mid)
+                    Box(Modifier.weight(1f).height(0.75.dp).background(c.cardBorder))
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    oauthProviders.forEach { provider ->
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(if (c.dark) Color(0xFF15171D) else Color.White)
+                                .border(0.8.dp, c.cardBorder, RoundedCornerShape(13.dp))
+                                .clickable(enabled = !busy) {
+                                    val targetUri = Uri.parse(
+                                        AndroidOAuthBus.begin(provider.authUrl.trim(), graph.accountStore.current().sessionEpoch),
+                                    )
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, targetUri))
+                                    }.onFailure {
+                                        Toast.makeText(context, "未找到可用的浏览器应用", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                                .padding(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AndroidOAuthProviderIcon(providerId = provider.id, size = 18.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(provider.label, style = WispType.bodyStrong, color = c.ink)
+                        }
+                    }
+                }
+            }
         }
 
         Column(
@@ -870,7 +1004,8 @@ private fun SignedInAccountContent(
     }
 
     LaunchedEffect(session.accountId) {
-        graph.cloudService.refreshDevices()
+        launch { graph.cloudService.refreshProfile() }
+        launch { graph.cloudService.refreshDevices() }
     }
 
     fun runSync(passphrase: String? = null) {
@@ -888,7 +1023,7 @@ private fun SignedInAccountContent(
         modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        AccountAvatar(username = session.username, size = 64.dp)
+        AccountAvatar(username = session.username, avatarUrl = session.avatarUrl, size = 64.dp)
         Spacer(Modifier.height(12.dp))
         Text(session.username, style = WispType.heroTitle, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
         val subLine = listOfNotNull(

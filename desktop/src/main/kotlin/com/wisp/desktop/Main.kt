@@ -111,6 +111,7 @@ import com.wisp.desktop.ui.WindowsDwmStyler
 import com.wisp.desktop.ui.WindowsTrayController
 import com.wisp.desktop.ui.WispTrayMenuContent
 import com.wisp.desktop.ui.WispTrayPanelContent
+import com.wisp.desktop.ui.components.DesktopAccountAvatar
 import com.wisp.desktop.ui.components.DesktopCobaltPreloadStage
 import com.wisp.desktop.ui.components.DesktopLaunchCurtain
 import com.wisp.desktop.ui.components.DesktopToastController
@@ -732,6 +733,11 @@ internal fun WindowScope.WispDesktopApp(
         !showProfilesDialog && !accountDialog.visible && !lifecycle.settingsVisible
     var profileDropdownOpen by remember(activeTab, canSwitch) { mutableStateOf(false) }
     val signedInAtLaunch = remember(graph) { accountState.isSignedIn }
+    LaunchedEffect(accountState.session?.accountId) {
+        if (accountState.isSignedIn && accountState.session?.avatarUrl.isNullOrBlank()) {
+            graph.cloudService.refreshProfile()
+        }
+    }
     val welcomeKind = if (lifecycle.welcomeDismissed || curtainVisible) null else resolveDesktopWelcomeKind(
         settings.lastSeenWelcomeVersion, signedIn = signedInAtLaunch,
     )
@@ -1085,23 +1091,11 @@ internal fun WindowScope.WispDesktopApp(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             if (sess != null) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(28.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            Brush.linearGradient(
-                                                listOf(Color(0xFF56B2FF), Color(0xFF0A7AFF), Color(0xFF004EC4)),
-                                            ),
-                                        ),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = sess.username.firstOrNull()?.uppercaseChar()?.toString() ?: "W",
-                                        style = WispDesktopType.caption.copy(fontWeight = FontWeight.Bold),
-                                        color = Color.White,
-                                    )
-                                }
+                                DesktopAccountAvatar(
+                                    username = sess.username,
+                                    avatarUrl = sess.avatarUrl,
+                                    size = 28.dp,
+                                )
                                 Text(
                                     text = sess.username,
                                     style = WispDesktopType.bodyStrong,

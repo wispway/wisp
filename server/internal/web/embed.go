@@ -11,7 +11,7 @@ import (
 //go:embed static/*
 var embeddedFS embed.FS
 
-const adminCSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+const adminCSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://avatars.githubusercontent.com https://*.googleusercontent.com; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
 // Handler serves the embedded Wisp Web Admin console under /admin/ with strict security headers.
 func Handler() http.Handler {
