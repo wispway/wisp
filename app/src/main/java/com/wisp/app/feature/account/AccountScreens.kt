@@ -135,6 +135,8 @@ import okhttp3.Request
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.URI
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.concurrent.TimeUnit
 
 /**
@@ -188,6 +190,17 @@ fun AccountSettingsCard(
     }
 }
 
+// The cache is optional: on a failed atomic replacement keep the old image intact.
+internal fun writeAvatarAtomic(target: File, bytes: ByteArray) {
+    val tmp = File.createTempFile("avatar-", ".tmp", target.parentFile)
+    try {
+        tmp.writeBytes(bytes)
+        Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+    } finally {
+        tmp.delete()
+    }
+}
+
 private object AndroidAvatarCache {
     private const val MAX_BYTES = 2 * 1024 * 1024
     private const val MAX_DISK_ENTRIES = 8
@@ -228,15 +241,7 @@ private object AndroidAvatarCache {
         val dir = diskDir(cacheDir)
         dir.mkdirs()
         val target = diskFile(cacheDir, url)
-        val tmp = File(dir, "${target.name}.${System.nanoTime()}.tmp")
-        try {
-            tmp.writeBytes(bytes)
-            if (!tmp.renameTo(target)) {
-                target.writeBytes(bytes)
-            }
-        } finally {
-            tmp.delete()
-        }
+        writeAvatarAtomic(target, bytes)
         val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".img") } ?: return
         if (files.size > MAX_DISK_ENTRIES) {
             files.sortedBy { it.lastModified() }

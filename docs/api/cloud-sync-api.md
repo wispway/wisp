@@ -21,7 +21,7 @@ Platform-neutral JSON/REST API shared across Android, Windows, macOS, iOS, and W
 | `POST` | `/v1/auth/login` | Public | Sign in with `email` (or `username`), `password`, and device info |
 | `POST` | `/v1/auth/refresh` | Public | Rotate `refreshToken` → fresh Access JWT + new `refreshToken` (reusing old token revokes entire family) |
 | `POST` | `/v1/auth/logout` | Bearer | Revoke current device session and all its refresh tokens |
-| `POST` | `/v1/auth/change-password` | Bearer | Verify `currentPassword`, update password, and revoke all other devices |
+| `POST` | `/v1/auth/change-password` | Bearer | Verify `currentPassword` unless `hasPassword` is false (initial OAuth setup), update password, and revoke all other devices. Concurrent password changes return `409` |
 
 ## Account & Devices
 
@@ -63,5 +63,6 @@ All write actions are appended to `audit_logs`.
 | `DELETE` | `/admin/users/{userId}/devices/{deviceId}` | Force-revoke a user's device |
 | `GET` | `/admin/releases` | List releases (`platform`, `limit`) |
 | `POST` | `/admin/releases` | Publish or update a release record |
+| `POST` | `/admin/releases/sync-github` | Sync verified Windows and Android release metadata atomically (`{}` for latest, optional `repo` and `tag`) |
 | `POST` | `/admin/policy-data` | Publish a new policy data bundle |
 | `GET` | `/admin/audit-logs` | Query audit logs (`actorUserId`, `action`, `limit`, `offset`) |

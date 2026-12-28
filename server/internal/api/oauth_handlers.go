@@ -383,6 +383,11 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		if needPatch {
 			if updated, uErr := s.store.UpdateUser(r.Context(), user.ID, patch, now); uErr == nil {
 				user = updated
+			} else if patch.AddOAuthProvider != nil {
+				// Avatar refresh is best effort, but do not issue a login code
+				// claiming a successful link that did not persist.
+				entry.redirectError(w, r, "server_error")
+				return
 			}
 		}
 	}

@@ -256,21 +256,32 @@ func (s *PostgresStore) GetUserByID(ctx context.Context, userID string) (model.U
 	return u, err
 }
 
-func (s *PostgresStore) ChangePassword(ctx context.Context, userID, newPasswordHash, keepDeviceID string, now time.Time) error {
+func (s *PostgresStore) ChangePassword(ctx context.Context, userID, expectedPasswordHash, newPasswordHash, keepDeviceID string, generation int64, now time.Time) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	tag, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2, password_set = TRUE, updated_at = $3 WHERE id = $1`, userID, newPasswordHash, now)
+	tag, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2, password_set = TRUE, updated_at = $3 WHERE id = $1 AND password_hash = $4 AND NOT disabled`, userID, newPasswordHash, now, expectedPasswordHash)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		return ErrNotFound
+		return ErrRevisionConflict
 	}
 	if keepDeviceID != "" {
+		// Authentication may predate a revocation (or same-ID re-login) while
+		// hashing the password. Revalidate under the user -> device lock order.
+		var valid bool
+		err = tx.QueryRow(ctx, `SELECT NOT revoked AND generation = $3 FROM devices
+			WHERE user_id = $1 AND device_id = $2 FOR UPDATE`, userID, keepDeviceID, generation).Scan(&valid)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && !valid) {
+			return ErrTokenInvalid
+		}
+		if err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `UPDATE devices SET revoked = TRUE WHERE user_id = $1 AND device_id <> $2`, userID, keepDeviceID); err != nil {
 			return err
 		}
@@ -713,11 +724,37 @@ func (s *PostgresStore) ListReleases(ctx context.Context, platform string, limit
 }
 
 func (s *PostgresStore) UpsertRelease(ctx context.Context, rel model.AppRelease) (model.AppRelease, error) {
+	return upsertRelease(ctx, s.pool, rel)
+}
+
+func (s *PostgresStore) UpsertReleases(ctx context.Context, releases []model.AppRelease) ([]model.AppRelease, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	saved := make([]model.AppRelease, 0, len(releases))
+	for _, rel := range releases {
+		row, err := upsertRelease(ctx, tx, rel)
+		if err != nil {
+			return nil, err
+		}
+		saved = append(saved, row)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return saved, nil
+}
+
+func upsertRelease(ctx context.Context, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, rel model.AppRelease) (model.AppRelease, error) {
 	assetsBytes, err := json.Marshal(rel.Assets)
 	if err != nil {
 		return model.AppRelease{}, err
 	}
-	err = s.pool.QueryRow(ctx, `
+	err = db.QueryRow(ctx, `
 		INSERT INTO app_releases (platform, version_name, version_code, release_notes, assets_json, published, created_at)
 		VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7)
 		ON CONFLICT (platform, version_name) DO UPDATE SET

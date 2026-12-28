@@ -41,6 +41,12 @@ func TestOAuthS256Contract(t *testing.T) {
 	}
 }
 
+type failedProviderStore struct{ store.Store }
+
+func (s failedProviderStore) UpdateUser(context.Context, string, store.UserPatch, time.Time) (model.User, error) {
+	return model.User{}, store.ErrRevisionConflict
+}
+
 func TestOAuthClientStateAndStableCallbackURL(t *testing.T) {
 	ctx := context.Background()
 	st := store.NewMemory()
@@ -65,7 +71,12 @@ func TestOAuthClientStateAndStableCallbackURL(t *testing.T) {
 	defer upstream.Close()
 	srv := NewServer(config.Config{TrustProxy: true, OAuthGoogleClientID: "client", OAuthGoogleClientSecret: "test", OAuthGoogleAuthURL: "https://example.org/start", OAuthGoogleTokenURL: upstream.URL + "/token", OAuthGoogleUserURL: upstream.URL + "/user"}, st, nil)
 	handler := srv.Handler()
-	for _, result := range []string{"code=abc", "error=access_denied"} {
+	for _, result := range []string{"code=unsaved", "code=abc", "error=access_denied"} {
+		if result == "code=unsaved" {
+			srv.store = failedProviderStore{st}
+		} else {
+			srv.store = st
+		}
 		req := httptest.NewRequest("GET", "/v1/auth/oauth/google/start?redirect_uri=wisp%3A%2F%2Foauth%2Fcallback&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&client_state=mobile", nil)
 		req.Header.Set("X-Forwarded-Host", "sync.example.org")
 		req.Header.Set("X-Forwarded-Proto", "https")
@@ -79,8 +90,18 @@ func TestOAuthClientStateAndStableCallbackURL(t *testing.T) {
 		w = httptest.NewRecorder()
 		handler.ServeHTTP(w, req)
 		location, err = url.Parse(w.Header().Get("Location"))
+		if result == "code=unsaved" {
+			if err != nil || location.Query().Get("code") != "" || location.Query().Get("error") != "server_error" {
+				t.Fatalf("login despite failed provider persistence: %v", location)
+			}
+			continue
+		}
 		if err != nil || location.Query().Get("client_state") != "mobile" || location.Query().Get(strings.Split(result, "=")[0]) == "" {
 			t.Fatalf("invalid callback %v", location)
 		}
+	}
+	user, err := st.GetUserByID(ctx, "u")
+	if err != nil || strings.Join(user.OAuthProviders, ",") != "google" {
+		t.Fatalf("provider not persisted: %v", err)
 	}
 }

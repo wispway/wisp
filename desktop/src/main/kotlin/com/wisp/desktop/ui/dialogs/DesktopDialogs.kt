@@ -153,6 +153,8 @@ import java.net.URI
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
+import com.wisp.core.parse.ProfileParser
+import com.wisp.desktop.data.DesktopHttp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -169,7 +171,7 @@ private val shareLinkPrefixRegex = Regex(
 
 internal fun classifyClipboardImport(raw: String?): ClipboardImportMatch? {
     val trimmed = raw?.trim().orEmpty()
-    if (trimmed.isEmpty()) return null
+    if (trimmed.isEmpty() || ProfileParser.exceedsInputLimit(trimmed)) return null
     val nonCommentLines = trimmed.lineSequence()
         .map { it.trim() }
         .filter { it.isNotEmpty() && !it.startsWith("#") }
@@ -177,9 +179,13 @@ internal fun classifyClipboardImport(raw: String?): ClipboardImportMatch? {
     if (nonCommentLines.isEmpty()) return null
 
     fun isHttpSubUrl(value: String): Boolean =
-        value.startsWith("https://", ignoreCase = true) ||
-            (value.startsWith("http://", ignoreCase = true) && com.wisp.desktop.data.DesktopHttp.isLoopbackUrl(value))
+        ProfileParser.httpLinkKind(value) == ProfileParser.HttpLinkKind.SUBSCRIPTION &&
+            (value.startsWith("https://", true) || DesktopHttp.isLoopbackUrl(value))
 
+    // HTTPS proxy share links are node configuration, never subscription fetches.
+    if (nonCommentLines.any { ProfileParser.httpLinkKind(it) == ProfileParser.HttpLinkKind.PROXY }) {
+        return ClipboardImportMatch(tab = 2, content = trimmed, label = "已识别节点配置")
+    }
     if (nonCommentLines.size == 1 && isHttpSubUrl(nonCommentLines[0])) {
         return ClipboardImportMatch(tab = 0, content = nonCommentLines[0], label = "已识别订阅链接")
     }
@@ -189,7 +195,7 @@ internal fun classifyClipboardImport(raw: String?): ClipboardImportMatch? {
             return ClipboardImportMatch(tab = 1, content = trimmed, label = "已识别 ${batch.size} 条批量订阅")
         }
     }
-    if (shareLinkPrefixRegex.containsMatchIn(trimmed) ||
+    if (shareLinkPrefixRegex.containsMatchIn(ProfileParser.shareLinkContent(trimmed)) ||
         trimmed.contains("proxies:", ignoreCase = true) ||
         trimmed.contains("\"outbounds\"", ignoreCase = true)
     ) {

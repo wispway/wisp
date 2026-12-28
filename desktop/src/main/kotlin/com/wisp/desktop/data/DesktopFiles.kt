@@ -56,6 +56,8 @@ object DesktopHttp {
         val uri = runCatching { URI(raw) }.getOrNull() ?: return false
         val host = uri.host?.lowercase()?.removeSurrounding("[", "]") ?: return false
         if (host == "localhost" || host == "127.0.0.1" || host == "::1") return true
+        // Clipboard classification runs on the UI thread. Never resolve arbitrary pasted names.
+        if (':' !in host && !host.all { it.isDigit() || it == '.' }) return false
         val addr = runCatching { InetAddress.getByName(host) }.getOrNull() ?: return false
         return addr.isLoopbackAddress
     }

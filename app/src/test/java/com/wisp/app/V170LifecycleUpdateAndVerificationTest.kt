@@ -57,6 +57,30 @@ class V170LifecycleUpdateAndVerificationTest {
 
     // --------------------------------------------------------- 1. Server-ready & GitHub force-update parser
 
+    @Test fun updateFeedAcceptsSyncedAndroidReleaseWithoutLosingIntegrityMetadata() {
+        val endpoints = com.wisp.app.data.UpdateEndpointConfig().orderedUrls()
+        assertEquals(com.wisp.app.data.WISP_GITHUB_LATEST_RELEASE_API, endpoints.first())
+        assertTrue(endpoints.last().endsWith("/v1/releases/latest?platform=android"))
+        assertEquals(1, com.wisp.app.data.UpdateEndpointConfig("https://custom.example/feed").orderedUrls().size)
+        val sha = "a".repeat(64)
+        val raw = """{
+            "platform":"android","published":true,"versionName":"2.8.0","versionCode":20800,
+            "releaseNotes":"Fixes <!-- wisp-min-version: 2.7.0 -->","createdAt":"2026-12-28T00:00:00Z",
+            "assets":[{"name":"Wisp-arm64-v8a.apk","abi":"arm64-v8a","sizeBytes":12345,
+                "downloadUrl":"https://github.com/example/release.apk","sha256":"$sha"}]
+        }"""
+        val info = checkNotNull(AppUpdateLogic.parseFeedResponse(raw))
+        assertEquals("2.8.0", info.versionName)
+        assertEquals("https://github.com/example/release.apk", info.apkUrl)
+        assertEquals(12345L, info.apkSizeBytes)
+        assertEquals(sha, info.inlineSha256)
+        assertEquals("2.7.0", info.minSupportedVersion)
+        assertTrue(info.notes.startsWith("Fixes"))
+        assertNull(AppUpdateLogic.parseFeedResponse(raw.replace(sha, "bad")))
+        assertNull(AppUpdateLogic.parseFeedResponse(raw.replace("android", "windows")))
+        assertNull(AppUpdateLogic.parseFeedResponse(raw.replace("true", "false")))
+    }
+
     @Test
     fun updateFeed_parsesServerManifestAndGitHubForceDirective() {
         val serverJson = """

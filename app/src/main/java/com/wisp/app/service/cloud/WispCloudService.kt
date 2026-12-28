@@ -562,8 +562,11 @@ class WispCloudService(
         )
         when (val res = executeAuthedRequest(state, "POST", "$baseUrl/v1/auth/change-password", body)) {
             is HttpOutcome.Success -> {
-                accountStore.markPasswordSet(state)
-                CloudResult.Success(Unit)
+                if (withContext(NonCancellable) { accountStore.markPasswordSet(state) }) {
+                    CloudResult.Success(Unit)
+                } else {
+                    CloudResult.Error("密码已更新，但本机账号信息保存失败，请刷新账号信息")
+                }
             }
             is HttpOutcome.Failure -> CloudResult.Error(res.message)
         }

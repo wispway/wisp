@@ -68,7 +68,7 @@ type Store interface {
 	FindUserByEmail(ctx context.Context, email string) (model.User, error)
 	FindUserByEmailOrUsername(ctx context.Context, identifier string) (model.User, error)
 	GetUserByID(ctx context.Context, userID string) (model.User, error)
-	ChangePassword(ctx context.Context, userID, newPasswordHash, keepDeviceID string, now time.Time) error
+	ChangePassword(ctx context.Context, userID, expectedPasswordHash, newPasswordHash, keepDeviceID string, generation int64, now time.Time) error
 
 	// Devices & Refresh Tokens
 	UpsertDeviceAndIssueRefresh(ctx context.Context, device model.Device, token model.RefreshToken, expectedPasswordHash string) (int64, error)
@@ -88,6 +88,8 @@ type Store interface {
 	LatestRelease(ctx context.Context, platform string) (model.AppRelease, error)
 	ListReleases(ctx context.Context, platform string, limit int) ([]model.AppRelease, error)
 	UpsertRelease(ctx context.Context, rel model.AppRelease) (model.AppRelease, error)
+	// UpsertReleases publishes all platforms in one transaction.
+	UpsertReleases(ctx context.Context, releases []model.AppRelease) ([]model.AppRelease, error)
 	LatestPolicyBundle(ctx context.Context) (model.PolicyBundle, error)
 	CreatePolicyBundle(ctx context.Context, bundle model.PolicyBundle) (model.PolicyBundle, error)
 

@@ -7,7 +7,9 @@ import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.Response
+import okio.BufferedSink
 import java.io.IOException
 import java.net.ConnectException
 import java.net.InetAddress
@@ -35,6 +37,28 @@ private fun isPreConnectFailure(e: IOException): Boolean =
 
 private fun isIdempotentMethod(method: String): Boolean =
     method.equals("GET", ignoreCase = true) || method.equals("HEAD", ignoreCase = true)
+
+// OkHttp can retry a repeatable POST internally (including 503 Retry-After: 0).
+private fun Request.singleAttempt(): Request {
+    val original = body ?: return this
+    return newBuilder().method(method, object : RequestBody() {
+        override fun isOneShot() = true
+        override fun contentType() = original.contentType()
+        override fun contentLength() = original.contentLength()
+        override fun writeTo(sink: BufferedSink) = original.writeTo(sink)
+    }).build()
+}
+
+private fun InetAddress.isLocalDestination(): Boolean = isLoopbackAddress || isAnyLocalAddress ||
+    isLinkLocalAddress || isSiteLocalAddress || isMulticastAddress ||
+    (address.size == 16 && (address[0].toInt() and 0xfe) == 0xfc)
+
+private fun isLocalRedirect(host: String): Boolean {
+    val name = host.trimEnd('.')
+    if (name == "localhost" || name.endsWith(".localhost")) return true
+    if (':' !in name && !name.all { it.isDigit() || it == '.' }) return false
+    return runCatching { InetAddress.getByName(name).isLocalDestination() }.getOrDefault(true)
+}
 
 private fun isLoopback(host: String): Boolean = host.trimEnd('.').equals("localhost", true) ||
     ((':' in host || host.all { it.isDigit() || it == '.' }) &&
@@ -94,14 +118,36 @@ internal class DesktopUpdateHttp(
     ): T {
         val context = currentCoroutineContext()
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(base.callTimeoutMillis.toLong())
-        var next = request
+        val readOnly = isIdempotentMethod(request.method)
+        var next = if (readOnly) request else request.singleAttempt()
         var redirects = 0
         var directRetry = false
         while (true) {
             context.ensureActive()
             val proxy = if (directRetry) Proxy.NO_PROXY else proxyFor(next.url)
             val builder = base.newBuilder().followRedirects(false).followSslRedirects(false)
+            var started = false
+            if (!readOnly) {
+                builder.retryOnConnectionFailure(false)
+                builder.addNetworkInterceptor { chain ->
+                    started = true
+                    chain.proceed(chain.request())
+                }
+            }
             if (!next.url.isHttps) builder.dns(loopbackDns)
+            if (next.url.host != request.url.host) {
+                // Filter the actual direct dial, not a preliminary DNS lookup. Proxy
+                // endpoints themselves may legitimately be local.
+                val target = next.url.host
+                builder.dns(object : Dns {
+                    override fun lookup(hostname: String): List<InetAddress> {
+                        val addresses = base.dns.lookup(hostname)
+                        if (hostname != target) return addresses
+                        return addresses.filterNot { it.isLocalDestination() }
+                            .ifEmpty { throw UnknownHostException("无效的重定向地址") }
+                    }
+                })
+            }
             if (proxy != null) builder.proxy(proxy)
             val call = builder.build().newCall(next)
             if (base.callTimeoutMillis > 0) call.timeout().deadlineNanoTime(deadline)
@@ -113,13 +159,20 @@ internal class DesktopUpdateHttp(
                         context.ensureActive()
                         readUpdateNetwork { call.execute() }.use { response ->
                             context.ensureActive()
-                            if (!allowRedirects || !response.isRedirect) return@use consume(response)
+                            started = true
+                            if (!readOnly || !allowRedirects || !response.isRedirect) return@use consume(response)
                             // Never carry the loopback HTTP exception to a redirect.
                             val location = response.header("Location")?.let { next.url.resolve(it) }
                             require(next.url.isHttps && location != null && ++redirects <= 10 &&
-                                redirectValidator(location)
+                                location.isHttps && redirectValidator(location) &&
+                                (location.host == next.url.host || !isLocalRedirect(location.host))
                             ) { "无效的更新重定向" }
-                            redirect = next.newBuilder().url(location).build()
+                            redirect = next.newBuilder().url(location).apply {
+                                if (location.host != next.url.host || location.port != next.url.port) {
+                                    removeHeader("Authorization")
+                                    removeHeader("Cookie")
+                                }
+                            }.build()
                             null
                         }
                     })
@@ -133,7 +186,7 @@ internal class DesktopUpdateHttp(
                 val canRetryDirect = !call.isCanceled() &&
                     proxy != null &&
                     proxy != Proxy.NO_PROXY &&
-                    (isIdempotentMethod(next.method) || isPreConnectFailure(failure.error))
+                    (readOnly || (!started && isPreConnectFailure(failure.error)))
                 if (!canRetryDirect) throw failure.error
                 directRetry = true
             }

@@ -256,7 +256,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !crypto.VerifyPassword(req.Password, user.PasswordHash) {
+	if !crypto.VerifyPassword(req.Password, user.PasswordHash) || !user.PasswordSet {
 		uid := user.ID
 		s.recordAudit(r, &uid, user.Role, "auth.login_failed", "user", user.ID, map[string]any{"reason": "bad_password"})
 		writeError(w, http.StatusUnauthorized, "邮箱或密码错误")
@@ -458,7 +458,15 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := s.nowFn().UTC()
-	if err := s.store.ChangePassword(r.Context(), auth.User.ID, newHash, auth.DeviceID, now); err != nil {
+	if err := s.store.ChangePassword(r.Context(), auth.User.ID, auth.User.PasswordHash, newHash, auth.DeviceID, auth.DeviceGeneration, now); err != nil {
+		if errors.Is(err, store.ErrTokenInvalid) {
+			writeError(w, http.StatusUnauthorized, "当前设备登录态已失效，请重新登录")
+			return
+		}
+		if errors.Is(err, store.ErrRevisionConflict) {
+			writeError(w, http.StatusConflict, "密码状态已变更，请刷新账号信息后重试")
+			return
+		}
 		s.logger.Error("change password failed", "err", err)
 		writeError(w, http.StatusInternalServerError, "修改密码失败")
 		return

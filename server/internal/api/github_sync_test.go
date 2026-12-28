@@ -171,6 +171,11 @@ func TestAdminSyncGitHubReleaseAndInitialOAuthPassword(t *testing.T) {
 		t.Fatalf("android release not synced: %d %v", code, andRel)
 	}
 
+	code, _ = doJSON("POST", "/v1/auth/login", "", map[string]any{"email": oauthUser.Email, "password": "random_oauth_secret", "platform": "web"})
+	if code != http.StatusUnauthorized {
+		t.Fatalf("unset placeholder password accepted: %d", code)
+	}
+
 	// 2. OAuth user with PasswordSet=false can set initial password without currentPassword
 	oauthTok, _, err := crypto.SignAccessToken(cfg.JWTSecret, oauthUser.ID, "dev_oauth_1", oauthUser.Role, 0, now, cfg.AccessTTL)
 	if err != nil {

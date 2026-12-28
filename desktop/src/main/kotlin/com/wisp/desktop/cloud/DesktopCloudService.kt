@@ -458,8 +458,11 @@ class DesktopCloudService(
             )
             when (val res = executeAuthed(state, "POST", "$baseUrl/v1/auth/change-password", body)) {
                 is HttpOutcome.Success -> {
-                    accountStore.markPasswordSet(state)
-                    DesktopCloudResult.Success(Unit)
+                    if (withContext(NonCancellable) { accountStore.markPasswordSet(state) }) {
+                        DesktopCloudResult.Success(Unit)
+                    } else {
+                        DesktopCloudResult.Error("密码已更新，但本机账号信息保存失败，请刷新账号信息")
+                    }
                 }
                 is HttpOutcome.Failure -> DesktopCloudResult.Error(res.message)
             }

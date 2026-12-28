@@ -14,9 +14,10 @@ import (
 
 // AuthContext carries verified user and device identity attached to authenticated requests.
 type AuthContext struct {
-	User     model.User
-	DeviceID string
-	TokenID  string
+	User             model.User
+	DeviceID         string
+	DeviceGeneration int64
+	TokenID          string
 }
 
 // AuthFromContext extracts the verified AuthContext if present.
@@ -72,9 +73,10 @@ func Authenticate(secret []byte, st store.Store, nowFn func() time.Time) func(ht
 			}
 
 			ctx := context.WithValue(r.Context(), ctxKeyAuth, AuthContext{
-				User:     user,
-				DeviceID: dev.DeviceID,
-				TokenID:  claims.TokenID,
+				User:             user,
+				DeviceID:         dev.DeviceID,
+				DeviceGeneration: dev.Generation,
+				TokenID:          claims.TokenID,
 			})
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})

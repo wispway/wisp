@@ -60,13 +60,23 @@ func TestPostgresConcurrentUpgradeAndAdminUpdates(t *testing.T) {
 			t.Errorf("concurrent upgrade: %v", err)
 		}
 	}
-	if u, err := s.GetUserByID(ctx, "old"); err != nil || u.AvatarURL != "" {
+	if u, err := s.GetUserByID(ctx, "old"); err != nil || u.AvatarURL != "" || !u.PasswordSet {
 		t.Fatalf("legacy user: %v", err)
 	}
 	if d, err := s.GetDevice(ctx, "old", "phone"); err != nil || d.Generation != 0 {
 		t.Fatalf("legacy device: %v", err)
 	}
 	checkAdminUpdates(t, s)
+	_, err = s.UpsertReleases(ctx, []model.AppRelease{
+		{Platform: "windows", VersionName: "3.0.0", VersionCode: 30000, Published: true, CreatedAt: time.Now()},
+		{Platform: "android", VersionName: "3.0.0", VersionCode: 0, Published: true, CreatedAt: time.Now()},
+	})
+	if err == nil {
+		t.Fatal("expected constraint error on second platform")
+	}
+	if _, err := s.LatestRelease(ctx, "windows"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("partial release committed: %v", err)
+	}
 }
 
 func checkAdminUpdates(t *testing.T, s Store) {
@@ -78,6 +88,17 @@ func checkAdminUpdates(t *testing.T, s Store) {
 	rt := model.RefreshToken{ID: "rt", UserID: u.ID, DeviceID: d.DeviceID, TokenHash: "rt", FamilyID: "family", ExpiresAt: now.Add(time.Hour), CreatedAt: now}
 	if _, err := s.RegisterUser(ctx, RegisterUserParams{User: u, InitialDevice: d, RefreshToken: rt, Now: now}); err != nil {
 		t.Fatal(err)
+	}
+	// Two requests authenticated from the same pre-change snapshot. The loser
+	// must neither overwrite the new password nor revoke the winner's device.
+	if err := s.ChangePassword(ctx, u.ID, u.PasswordHash, "winner", d.DeviceID, 0, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ChangePassword(ctx, u.ID, u.PasswordHash, "stale", "other", 0, now); !errors.Is(err, ErrRevisionConflict) {
+		t.Fatalf("stale password change: %v", err)
+	}
+	if got, err := s.GetUserByID(ctx, u.ID); err != nil || !got.PasswordSet || got.PasswordHash != "winner" {
+		t.Fatalf("password change lost: %v", err)
 	}
 	avatar := "https://lh3.googleusercontent.com/photo"
 	if _, err := s.UpdateUser(ctx, u.ID, UserPatch{AvatarURL: &avatar}, now); err != nil {
@@ -99,6 +120,12 @@ func checkAdminUpdates(t *testing.T, s Store) {
 	}
 	if gen, err := s.UpsertDeviceAndIssueRefresh(ctx, d, rt, password); err != nil || gen != 1 {
 		t.Fatalf("re-login generation %d: %v", gen, err)
+	}
+	if err := s.ChangePassword(ctx, u.ID, password, "stale", d.DeviceID, 0, now); !errors.Is(err, ErrTokenInvalid) {
+		t.Fatalf("revoked device generation accepted: %v", err)
+	}
+	if got, err := s.GetUserByID(ctx, u.ID); err != nil || got.PasswordHash != password {
+		t.Fatalf("revoked password write persisted: %v", err)
 	}
 	rt.ID, rt.TokenHash = "rotated", "rotated"
 	if user, dev, err := s.RotateRefreshToken(ctx, "next", rt, now); err != nil || dev.Generation != 1 || user.AvatarURL != avatar {

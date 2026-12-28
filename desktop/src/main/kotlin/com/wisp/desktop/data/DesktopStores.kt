@@ -292,8 +292,8 @@ class DesktopProfileStore(
     ): Result<LoadedDesktopProfile> =
         withContext(Dispatchers.IO) {
             val cleanUrl = url.trim()
-            if (!cleanUrl.startsWith("https://", ignoreCase = true) &&
-                !(cleanUrl.startsWith("http://", ignoreCase = true) && DesktopHttp.isLoopbackUrl(cleanUrl))
+            if (ProfileParser.httpLinkKind(cleanUrl, preferSubscription = true) != ProfileParser.HttpLinkKind.SUBSCRIPTION ||
+                (!cleanUrl.startsWith("https://", ignoreCase = true) && !DesktopHttp.isLoopbackUrl(cleanUrl))
             ) {
                 return@withContext Result.failure(IllegalArgumentException("订阅地址需使用 HTTPS"))
             }
@@ -341,12 +341,15 @@ class DesktopProfileStore(
         groupTag: String,
         targetTag: String,
         expected: DesktopProfileMeta? = null,
+        automatic: Boolean = false,
     ): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             val cur = _state.value
             // A queued tray click may cross a batch activation or subscription refresh.
             if (expected != null) {
                 val active = cur.activeProfile?.meta ?: return@withLock false
+                // Automatic probes are valid only for the exact selection snapshot they measured.
+                if (automatic && active !== expected) return@withLock false
                 if (active.id != profileId || active.id != expected.id || active.configVersion != expected.configVersion) {
                     return@withLock false
                 }
@@ -508,6 +511,7 @@ class DesktopAccountStore(private val paths: DesktopPaths) {
     private val tokenFile = File(paths.accountDir, "session.tok")
     private val refreshFile = File(paths.accountDir, "refresh.tok")
     private val mutex = Mutex()
+    private var passwordWritePending = false
 
     private val _state = MutableStateFlow(DesktopAccountState())
     val state: StateFlow<DesktopAccountState> = _state.asStateFlow()
@@ -644,10 +648,12 @@ class DesktopAccountStore(private val paths: DesktopPaths) {
                 // Omission from older servers preserves the photo; an explicit empty value clears it.
                 avatarUrl = (avatarUrl ?: sess.avatarUrl)?.takeIf { it.isNotBlank() },
                 role = role ?: sess.role,
-                hasPassword = hasPassword ?: sess.hasPassword,
+                // A profile read started before initial password setup may finish after it.
+                hasPassword = if (expected.session?.hasPassword != sess.hasPassword) sess.hasPassword
+                    else hasPassword ?: sess.hasPassword,
                 oauthProviders = oauthProviders ?: sess.oauthProviders,
             )
-            if (updated == sess) return@withLock true
+            if (updated == sess && !passwordWritePending) return@withLock true
             persistStateLocked(cur.copy(session = updated))
         }
     }
@@ -657,8 +663,14 @@ class DesktopAccountStore(private val paths: DesktopPaths) {
             val cur = _state.value
             if (cur.sessionEpoch != expected.sessionEpoch) return@withLock false
             val sess = cur.session ?: return@withLock false
-            if (sess.hasPassword) return@withLock true
-            persistStateLocked(cur.copy(session = sess.copy(hasPassword = true)))
+            if (sess.hasPassword && !passwordWritePending) return@withLock true
+            // The server has already committed. Never offer initial setup again in this
+            // session, even if the metadata write fails (the next read will reconcile it).
+            val next = cur.copy(session = sess.copy(hasPassword = true))
+            if (persistStateLocked(next)) return@withLock true
+            passwordWritePending = true
+            _state.value = next
+            false
         }
     }
 
@@ -753,7 +765,10 @@ class DesktopAccountStore(private val paths: DesktopPaths) {
             lastSyncPayload = state.lastSyncPayload,
         )
         val ok = persistLocked(fileObj)
-        if (ok) _state.value = state
+        if (ok) {
+            passwordWritePending = false
+            _state.value = state
+        }
         return ok
     }
 

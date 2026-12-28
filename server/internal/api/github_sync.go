@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -15,15 +16,16 @@ import (
 )
 
 const (
-	defaultGitHubRepo       = "wispway/wisp"
-	defaultGitHubAPIBase    = "https://api.github.com"
-	maxGitHubReleaseBytes   = 1 * 1024 * 1024
-	maxGitHubChecksumBytes  = 256 * 1024
+	defaultGitHubRepo      = "wispway/wisp"
+	defaultGitHubAPIBase   = "https://api.github.com"
+	maxGitHubReleaseBytes  = 1 * 1024 * 1024
+	maxGitHubChecksumBytes = 256 * 1024
 )
 
 var (
-	githubRepoPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
-	githubTagPattern  = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,64}$`)
+	githubRepoPattern    = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+	githubVersionPattern = regexp.MustCompile(`^[0-9]+(\.[0-9]+){0,2}(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$`)
+	githubTagPattern     = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,64}$`)
 )
 
 type syncGitHubReleaseRequest struct {
@@ -47,7 +49,7 @@ type githubReleaseAsset struct {
 func (s *Server) handleAdminSyncGitHubRelease(w http.ResponseWriter, r *http.Request) {
 	auth, _ := middleware.AuthFromContext(r.Context())
 	var req syncGitHubReleaseRequest
-	if r.ContentLength > 0 {
+	if r.ContentLength != 0 {
 		if err := decodeJSON(w, r, defaultJSONBodyLimit, &req); err != nil {
 			handleDecodeErr(w, err)
 			return
@@ -57,12 +59,12 @@ func (s *Server) handleAdminSyncGitHubRelease(w http.ResponseWriter, r *http.Req
 	if repo == "" {
 		repo = defaultGitHubRepo
 	}
-	if !githubRepoPattern.MatchString(repo) || strings.Contains(repo, "..") {
+	if !githubRepoPattern.MatchString(repo) || strings.Contains(repo, "..") || strings.HasPrefix(repo, "./") || strings.HasSuffix(repo, "/.") {
 		writeError(w, http.StatusBadRequest, "无效的 GitHub 仓库名称")
 		return
 	}
 	tag := strings.TrimSpace(req.Tag)
-	if tag != "" && (!githubTagPattern.MatchString(tag) || strings.Contains(tag, "..")) {
+	if tag != "" && (!githubTagPattern.MatchString(tag) || strings.Contains(tag, "..") || tag == ".") {
 		writeError(w, http.StatusBadRequest, "无效的发布标签")
 		return
 	}
@@ -83,45 +85,51 @@ func (s *Server) handleAdminSyncGitHubRelease(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	verName := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(relPayload.TagName), "v"), "V")
+	verName := relPayload.TagName
+	if strings.HasPrefix(verName, "v") || strings.HasPrefix(verName, "V") {
+		verName = verName[1:]
+	}
 	verCode := semverToVersionCode(verName)
-	if verName == "" || verCode <= 0 {
+	if (tag != "" && tag != relPayload.TagName) || verCode <= 0 {
 		writeError(w, http.StatusBadGateway, "GitHub Release 版本号格式无效")
 		return
 	}
 
-	checksums := s.fetchGitHubChecksums(r.Context(), relPayload.Assets)
+	var checksums map[string]string
 
 	var winAssets []model.ReleaseAsset
 	var andAssets []model.ReleaseAsset
 	for _, a := range relPayload.Assets {
 		name := strings.TrimSpace(a.Name)
 		dlURL := strings.TrimSpace(a.BrowserDownloadURL)
-		if name == "" || !isHTTPSURL(dlURL) || a.Size < 0 {
+		lower := strings.ToLower(name)
+		android := strings.HasSuffix(lower, ".apk")
+		windows := strings.Contains(lower, "windows") && (strings.HasSuffix(lower, ".exe") || strings.HasSuffix(lower, ".msi") || strings.HasSuffix(lower, ".zip"))
+		if !android && !windows {
 			continue
+		}
+		if !s.githubAssetURL(dlURL) || a.Size <= 0 {
+			writeError(w, http.StatusBadGateway, "GitHub Release 安装包地址或大小无效")
+			return
 		}
 		sha := resolveGitHubAssetSHA(a, checksums)
-		if !validSHA256(sha) {
-			continue
+		if sha == "" && checksums == nil {
+			checksums = s.fetchGitHubChecksums(r.Context(), relPayload.Assets)
+			sha = resolveGitHubAssetSHA(a, checksums)
 		}
-		lower := strings.ToLower(name)
-		switch {
-		case strings.HasSuffix(lower, ".apk"):
-			andAssets = append(andAssets, model.ReleaseAsset{
-				Name:        name,
-				ABI:         inferAndroidABI(lower),
-				DownloadURL: dlURL,
-				SHA256:      sha,
-				SizeBytes:   a.Size,
-			})
-		case strings.Contains(lower, "windows") && (strings.HasSuffix(lower, ".exe") || strings.HasSuffix(lower, ".msi") || strings.HasSuffix(lower, ".zip")):
-			winAssets = append(winAssets, model.ReleaseAsset{
-				Name:        name,
-				ABI:         "x64",
-				DownloadURL: dlURL,
-				SHA256:      sha,
-				SizeBytes:   a.Size,
-			})
+		// A failed checksum download must not replace an existing multi-ABI
+		// release with a partial list of just the assets with inline digests.
+		if !validSHA256(sha) {
+			writeError(w, http.StatusBadGateway, "GitHub Release 安装包缺少有效的 SHA-256")
+			return
+		}
+		asset := model.ReleaseAsset{Name: name, DownloadURL: dlURL, SHA256: sha, SizeBytes: a.Size}
+		if android {
+			asset.ABI = inferAndroidABI(lower)
+			andAssets = append(andAssets, asset)
+		} else {
+			asset.ABI = "x64"
+			winAssets = append(winAssets, asset)
 		}
 	}
 
@@ -132,7 +140,7 @@ func (s *Server) handleAdminSyncGitHubRelease(w http.ResponseWriter, r *http.Req
 
 	now := s.nowFn().UTC()
 	notes := strings.TrimSpace(relPayload.Body)
-	synced := make([]model.AppRelease, 0, 2)
+	releases := make([]model.AppRelease, 0, 2)
 	for _, item := range []struct {
 		platform string
 		assets   []model.ReleaseAsset
@@ -143,7 +151,7 @@ func (s *Server) handleAdminSyncGitHubRelease(w http.ResponseWriter, r *http.Req
 		if len(item.assets) == 0 {
 			continue
 		}
-		saved, err := s.store.UpsertRelease(r.Context(), model.AppRelease{
+		releases = append(releases, model.AppRelease{
 			Platform:     item.platform,
 			VersionName:  verName,
 			VersionCode:  verCode,
@@ -152,12 +160,12 @@ func (s *Server) handleAdminSyncGitHubRelease(w http.ResponseWriter, r *http.Req
 			Published:    true,
 			CreatedAt:    now,
 		})
-		if err != nil {
-			s.logger.Error("sync github release upsert failed", "platform", item.platform, "err", err)
-			writeError(w, http.StatusInternalServerError, "保存同步的发布记录失败")
-			return
-		}
-		synced = append(synced, saved)
+	}
+	synced, err := s.store.UpsertReleases(r.Context(), releases)
+	if err != nil {
+		s.logger.Error("sync github release upsert failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "保存同步的发布记录失败")
+		return
 	}
 
 	actorID := auth.User.ID
@@ -174,6 +182,49 @@ func (s *Server) handleAdminSyncGitHubRelease(w http.ResponseWriter, r *http.Req
 	})
 }
 
+// The API and asset origins are different. A test API override trusts only
+// that exact origin, not arbitrary hosts returned in a release document.
+func (s *Server) githubOrigin(u *url.URL, asset bool) bool {
+	if u == nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" {
+		return false
+	}
+	if s.githubAPIBase != "" {
+		base, err := url.Parse(s.githubAPIBase)
+		return err == nil && u.Host == base.Host
+	}
+	if !asset {
+		return u.Host == "api.github.com"
+	}
+	switch u.Host {
+	case "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com":
+		return true
+	}
+	return false
+}
+
+func (s *Server) githubAssetURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	return err == nil && s.githubOrigin(u, true)
+}
+
+func (s *Server) githubGet(req *http.Request, asset bool) (*http.Response, error) {
+	if !s.githubOrigin(req.URL, asset) {
+		return nil, errors.New("invalid GitHub origin")
+	}
+	// Do not mutate the shared OAuth client's redirect policy.
+	client := *s.oauthHTTPClient
+	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		if len(via) >= 5 || !s.githubOrigin(next.URL, asset) {
+			return http.ErrUseLastResponse
+		}
+		if check := s.oauthHTTPClient.CheckRedirect; check != nil {
+			return check(next, via)
+		}
+		return nil
+	}
+	return client.Do(req)
+}
+
 func (s *Server) fetchGitHubRelease(ctx context.Context, endpoint string) (githubReleasePayload, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -182,7 +233,7 @@ func (s *Server) fetchGitHubRelease(ctx context.Context, endpoint string) (githu
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "Wisp-Server")
 
-	resp, err := s.oauthHTTPClient.Do(req)
+	resp, err := s.githubGet(req, false)
 	if err != nil {
 		return githubReleasePayload{}, err
 	}
@@ -209,7 +260,7 @@ func (s *Server) fetchGitHubChecksums(ctx context.Context, assets []githubReleas
 	var sumURL string
 	for _, a := range assets {
 		lower := strings.ToLower(strings.TrimSpace(a.Name))
-		if (lower == "sha256sums.txt" || lower == "sha256sums") && isHTTPSURL(a.BrowserDownloadURL) {
+		if (lower == "sha256sums.txt" || lower == "sha256sums") && s.githubAssetURL(a.BrowserDownloadURL) {
 			sumURL = strings.TrimSpace(a.BrowserDownloadURL)
 			break
 		}
@@ -222,7 +273,7 @@ func (s *Server) fetchGitHubChecksums(ctx context.Context, assets []githubReleas
 		return out
 	}
 	req.Header.Set("User-Agent", "Wisp-Server")
-	resp, err := s.oauthHTTPClient.Do(req)
+	resp, err := s.githubGet(req, true)
 	if err != nil {
 		return out
 	}
@@ -235,20 +286,24 @@ func (s *Server) fetchGitHubChecksums(ctx context.Context, assets []githubReleas
 		return out
 	}
 	for _, line := range strings.Split(string(body), "\n") {
-		fields := strings.Fields(strings.TrimSpace(line))
-		if len(fields) < 2 {
+		line = strings.TrimSpace(line)
+		if len(line) <= 65 || (line[64] != ' ' && line[64] != '\t') {
 			continue
 		}
-		sha := strings.ToLower(fields[0])
+		sha := strings.ToLower(line[:64])
 		if !validSHA256(sha) {
 			continue
 		}
-		name := strings.TrimPrefix(fields[1], "*")
+		name := strings.TrimPrefix(strings.TrimSpace(line[64:]), "*")
 		if idx := strings.LastIndexAny(name, "/\\"); idx >= 0 {
 			name = name[idx+1:]
 		}
 		if name != "" {
-			out[strings.ToLower(name)] = sha
+			if old, exists := out[name]; exists && old != sha {
+				out[name] = "" // ambiguous basename
+			} else {
+				out[name] = sha
+			}
 		}
 	}
 	return out
@@ -260,32 +315,38 @@ func resolveGitHubAssetSHA(a githubReleaseAsset, checksums map[string]string) st
 	if validSHA256(digest) {
 		return digest
 	}
-	return checksums[strings.ToLower(strings.TrimSpace(a.Name))]
+	return checksums[strings.TrimSpace(a.Name)]
 }
 
 func inferAndroidABI(lowerName string) string {
 	switch {
-	case strings.Contains(lowerName, "arm64-v8a"):
+	case strings.Contains(lowerName, "arm64"), strings.Contains(lowerName, "aarch64"):
 		return "arm64-v8a"
-	case strings.Contains(lowerName, "armeabi-v7a"):
+	case strings.Contains(lowerName, "armeabi-v7a"), strings.Contains(lowerName, "armv7"), strings.Contains(lowerName, "arm32"):
 		return "armeabi-v7a"
-	case strings.Contains(lowerName, "x86_64"):
+	case strings.Contains(lowerName, "x86_64"), strings.Contains(lowerName, "x86-64"), strings.Contains(lowerName, "amd64"):
 		return "x86_64"
+	case strings.Contains(lowerName, "x86"):
+		return "x86"
+	case strings.Contains(lowerName, "armeabi"):
+		return "armeabi"
+	case strings.Contains(lowerName, "riscv"), strings.Contains(lowerName, "mips"):
+		return ""
 	default:
 		return "universal"
 	}
 }
 
 func semverToVersionCode(ver string) int {
-	core := strings.SplitN(strings.SplitN(ver, "+", 2)[0], "-", 2)[0]
-	parts := strings.Split(core, ".")
-	if len(parts) == 0 || len(parts) > 4 {
+	if len(ver) > 64 || !githubVersionPattern.MatchString(ver) {
 		return 0
 	}
+	core := strings.SplitN(strings.SplitN(ver, "+", 2)[0], "-", 2)[0]
+	parts := strings.Split(core, ".")
 	nums := [3]int{}
-	for i := 0; i < len(parts) && i < 3; i++ {
+	for i := range parts {
 		n, err := strconv.Atoi(parts[i])
-		if err != nil || n < 0 || n > 999 {
+		if err != nil || n < 0 || n > 999 || (i > 0 && n > 99) {
 			return 0
 		}
 		nums[i] = n
