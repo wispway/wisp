@@ -361,8 +361,6 @@ fun AccountScreen(
     if (session == null) {
         SignedOutAccountScreen(
             graph = graph,
-            accountState = accountState,
-            sheets = sheets,
             onBack = onBack,
         )
     } else {
@@ -384,8 +382,6 @@ fun AccountScreen(
 @Composable
 private fun SignedOutAccountScreen(
     graph: AppGraph,
-    accountState: WispAccountState,
-    sheets: SheetController,
     onBack: () -> Unit,
 ) {
     val c = LocalWispColors.current
@@ -413,10 +409,6 @@ private fun SignedOutAccountScreen(
     val emailFocus = remember { FocusRequester() }
     val inviteFocus = remember { FocusRequester() }
 
-    val serverHost = remember(serverUrl) {
-        serverUrl?.let { runCatching { URI(it).host }.getOrNull() }
-    }
-
     LaunchedEffect(isRegister, serverUrl, registrationAttempt) {
         if (serverUrl != null) {
             val cfg = graph.cloudService.fetchAuthConfig()
@@ -425,25 +417,6 @@ private fun SignedOutAccountScreen(
                 oauthProviders = cfg.browserProviders
             }
         }
-    }
-
-    fun openServerSheet() {
-        if (busy) return
-        sheets.open(SheetSpec("cloud-server-url") { ctl ->
-            ServerUrlSheet(
-                initialUrl = accountState.customServerUrl.orEmpty(),
-                controller = ctl,
-                onSave = { raw ->
-                    scope.launch {
-                        val ok = graph.accountStore.setCustomServerUrl(raw)
-                        if (ok) {
-                            feedback = null
-                            ctl.close()
-                        }
-                    }
-                },
-            )
-        })
     }
 
     BackHandler {
@@ -521,7 +494,8 @@ private fun SignedOutAccountScreen(
             }
         }
         if (serverUrl == null) {
-            openServerSheet()
+            feedback = "云端服务暂未开放"
+            feedbackIsError = false
             return
         }
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -577,12 +551,6 @@ private fun SignedOutAccountScreen(
                 } else {
                     onBack()
                 }
-            },
-            actions = {
-                RowAction(
-                    text = if (serverHost != null) "服务器" else "配置服务器",
-                    onClick = { openServerSheet() },
-                )
             },
         )
 
@@ -640,7 +608,7 @@ private fun SignedOutAccountScreen(
                     NativeInputRow(
                         value = password,
                         onValueChange = { password = it; feedback = null },
-                        placeholder = "设置密码（建议 8 位以上，含大小写字母、数字或符号）",
+                        placeholder = "8位以上，建议含字母数字与符号",
                         modifier = Modifier.focusRequester(passwordFocus),
                         visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(
@@ -929,7 +897,7 @@ private fun NativeInputRow(
             contentAlignment = Alignment.CenterStart,
         ) {
             if (value.isEmpty()) {
-                Text(placeholder, style = WispType.body.copy(fontSize = 16.sp), color = c.quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(placeholder, style = WispType.body.copy(fontSize = 15.sp), color = c.quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             BasicTextField(
                 value = value,
@@ -1000,10 +968,6 @@ private fun SignedInAccountContent(
     var confirmSignOut by remember { mutableStateOf(false) }
     var revokingId by remember { mutableStateOf<String?>(null) }
 
-    val serverHost = remember(accountState.customServerUrl) {
-        graph.cloudService.effectiveBaseUrl()?.let { runCatching { URI(it).host }.getOrNull() }
-    }
-
     LaunchedEffect(session.accountId) {
         launch { graph.cloudService.refreshProfile() }
         launch { graph.cloudService.refreshDevices() }
@@ -1027,13 +991,10 @@ private fun SignedInAccountContent(
         AccountAvatar(username = session.username, avatarUrl = session.avatarUrl, size = 64.dp)
         Spacer(Modifier.height(12.dp))
         Text(session.username, style = WispType.heroTitle, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        val subLine = listOfNotNull(
-            session.email?.takeIf { it.isNotBlank() },
-            serverHost,
-        ).joinToString("  ")
-        if (subLine.isNotBlank()) {
+        val emailText = session.email?.takeIf { it.isNotBlank() }
+        if (emailText != null) {
             Spacer(Modifier.height(3.dp))
-            Text(subLine, style = WispType.caption, color = c.mid, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(emailText, style = WispType.caption, color = c.mid, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 
@@ -1187,48 +1148,6 @@ private fun SignedInAccountContent(
                 scope.launch { graph.cloudService.logout() }
             },
             onDismiss = { confirmSignOut = false },
-        )
-    }
-}
-
-@Composable
-private fun ServerUrlSheet(
-    initialUrl: String,
-    controller: SheetController,
-    onSave: (String?) -> Unit,
-) {
-    val c = LocalWispColors.current
-    var urlText by remember(initialUrl) { mutableStateOf(initialUrl) }
-    var error by remember { mutableStateOf<String?>(null) }
-
-    SheetHeader(title = "服务器地址", controller = controller)
-    WispTextField(
-        value = urlText,
-        onValueChange = { urlText = it; error = null },
-        label = "云端同步地址",
-        placeholder = "https://sync.yourdomain.com",
-    )
-    if (error != null) {
-        Text(error!!, style = WispType.caption, color = c.warn, modifier = Modifier.padding(start = 2.dp, top = 6.dp))
-    }
-    PrimaryButton(
-        text = "保存",
-        onClick = {
-            val trimmed = urlText.trim()
-            if (trimmed.isEmpty()) {
-                onSave(null)
-            } else if (WispAccountStore.normalizeBaseUrl(trimmed) == null) {
-                error = "请输入有效的 HTTPS 地址"
-            } else {
-                onSave(trimmed)
-            }
-        },
-        modifier = Modifier.padding(top = 14.dp),
-    )
-    if (initialUrl.isNotBlank()) {
-        LaterButton(
-            text = "清除服务器地址",
-            onClick = { onSave(null) },
         )
     }
 }

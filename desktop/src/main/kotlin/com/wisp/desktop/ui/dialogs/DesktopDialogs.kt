@@ -728,7 +728,7 @@ fun AccountCloudDialog(
                         CraftedAuthField(
                             value = password,
                             onValueChange = { if (!busy) password = it },
-                            placeholder = "设置密码（建议 8 位以上，含字母数字或符号）",
+                            placeholder = "8位以上，建议含字母数字与符号",
                             leadingIcon = Icons.Outlined.Lock,
                             visualTransformation = PasswordVisualTransformation(),
                         )
@@ -1076,7 +1076,7 @@ fun AccountCloudDialog(
             if (showChangePw) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     DesktopTextField(oldPw, { oldPw = it }, "当前密码", visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                    DesktopTextField(newPw, { newPw = it }, "新密码（建议 8 位以上，含大小写字母、数字或符号）", visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                    DesktopTextField(newPw, { newPw = it }, "8位以上，建议含字母数字与符号", visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
                     DesktopButton("确认更新密码", primary = true, enabled = oldPw.isNotEmpty() && DesktopCloudService.validNewPassword(newPw)) {
                         scope.launch {
                             when (val r = graph.cloudService.changePassword(oldPw, newPw)) {
@@ -2003,7 +2003,9 @@ fun SettingsDialog(
                             }
 
                             SettingsSection.ABOUT -> {
-                                // CC-Switch-inspired clean brand header + check updates + structured links
+                                // Single unified Brand + Update card (zero redundant second card, progress bar embedded inside)
+                                val found = availableUpdate
+                                val prog = updateDownloadProgress
                                 SettingsGroupPanel {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -2014,7 +2016,7 @@ fun SettingsDialog(
                                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(7.dp),
                                             ) {
                                                 Text("Wisp", style = WispDesktopType.heading, color = c.ink)
                                                 Text(
@@ -2026,79 +2028,83 @@ fun SettingsDialog(
                                                         .background(c.accentSoft)
                                                         .padding(horizontal = 6.dp, vertical = 2.dp),
                                                 )
+                                                if (found != null) {
+                                                    Text(
+                                                        text = "→ v${found.versionName}",
+                                                        style = WispDesktopType.monoStrong.copy(fontSize = 11.sp),
+                                                        color = c.success,
+                                                    )
+                                                }
                                             }
                                             Text(s.brandTagline, style = WispDesktopType.caption, color = c.mid)
                                         }
+                                        val updateBtnText = when {
+                                            prog != null && prog < 0f -> s.downloading
+                                            prog != null -> "${s.downloading} ${(prog * 100).toInt()}%"
+                                            checkingUpdate -> s.checkingUpdate
+                                            found != null -> s.updateNow
+                                            else -> s.checkUpdate
+                                        }
                                         DesktopButton(
-                                            text = when {
-                                                checkingUpdate -> s.checkingUpdate
-                                                availableUpdate != null -> "${s.foundVersionPrefix}${availableUpdate.versionName}"
-                                                else -> s.checkUpdate
+                                            text = updateBtnText,
+                                            primary = found != null,
+                                            accentSoft = found == null,
+                                            enabled = !checkingUpdate && prog == null,
+                                            onClick = {
+                                                if (found == null) {
+                                                    onCheckUpdate()
+                                                } else if (!DesktopUpdateChecker.canInstall(found)) {
+                                                    openExternalUrl(found.downloadUrl)
+                                                } else {
+                                                    updateDownloadProgress = -1f
+                                                    val mixedPort = if (runtime.isRunning) settings.mixedPort else null
+                                                    scope.launch {
+                                                        val updateDir = File(graph.paths.rootDir, "updates")
+                                                        DesktopUpdateChecker.downloadAndVerifyInstaller(
+                                                            info = found,
+                                                            targetDir = updateDir,
+                                                            localMixedPort = mixedPort,
+                                                        ) { p ->
+                                                            updateDownloadProgress = p
+                                                        }.onSuccess { installer ->
+                                                            updateDownloadProgress = null
+                                                            val isExe = installer.name.endsWith(".exe", ignoreCase = true)
+                                                            DesktopUpdateChecker.launchInstaller(installer, silent = isExe)
+                                                                .onSuccess {
+                                                                    if (isExe) {
+                                                                        toast.success("正在安装更新并自动重启…")
+                                                                        onQuitForUpdate()
+                                                                    } else {
+                                                                        toast.success("校验通过，正在启动安装程序")
+                                                                    }
+                                                                }
+                                                                .onFailure { toast.warning(it.message ?: "无法启动安装程序") }
+                                                        }.onFailure { err ->
+                                                            updateDownloadProgress = null
+                                                            toast.error(err.message ?: "下载安装包失败")
+                                                        }
+                                                    }
+                                                }
                                             },
-                                            primary = availableUpdate != null,
-                                            accentSoft = availableUpdate == null,
-                                            enabled = !checkingUpdate,
-                                            onClick = onCheckUpdate,
                                         )
                                     }
-                                }
 
-                                val found = availableUpdate
-                                AnimatedVisibility(visible = found != null) {
-                                    if (found != null) {
-                                        val canDirectInstall = DesktopUpdateChecker.canInstall(found)
-                                        val prog = updateDownloadProgress
-                                        SettingsGroupPanel(title = "v${found.versionName}") {
-                                            if (prog != null) {
-                                                androidx.compose.material3.LinearProgressIndicator(
-                                                    progress = { prog.coerceIn(0.02f, 1f) },
-                                                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
-                                                    color = c.accent,
-                                                    trackColor = c.track,
-                                                )
-                                            }
-                                            Row(
-                                                Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                                            ) {
-                                                if (canDirectInstall) {
-                                                    DesktopButton(s.openDownloadPage, enabled = prog == null) {
-                                                        openExternalUrl(found.downloadUrl)
-                                                    }
-                                                    DesktopButton(
-                                                        text = if (prog != null) "${s.downloading} ${(prog * 100).toInt()}%" else s.downloadAndInstall,
-                                                        primary = true,
-                                                        enabled = prog == null,
-                                                        onClick = {
-                                                            updateDownloadProgress = 0.02f
-                                                            scope.launch {
-                                                                val updateDir = File(graph.paths.rootDir, "updates")
-                                                                DesktopUpdateChecker.downloadAndVerifyInstaller(found, updateDir) { p ->
-                                                                    updateDownloadProgress = p
-                                                                }.onSuccess { installer ->
-                                                                    updateDownloadProgress = null
-                                                                    val isExe = installer.name.endsWith(".exe", ignoreCase = true)
-                                                                    DesktopUpdateChecker.launchInstaller(installer, silent = isExe)
-                                                                        .onSuccess {
-                                                                            if (isExe) {
-                                                                                toast.success("正在静默安装更新并自动重启…")
-                                                                                onQuitForUpdate()
-                                                                            } else {
-                                                                                toast.success("校验通过，正在启动安装程序")
-                                                                            }
-                                                                        }
-                                                                        .onFailure { toast.warning(it.message ?: "无法启动安装程序") }
-                                                                }.onFailure { err ->
-                                                                    updateDownloadProgress = null
-                                                                    toast.error(err.message ?: "下载安装包失败")
-                                                                }
-                                                            }
-                                                        },
+                                    AnimatedVisibility(visible = prog != null) {
+                                        if (prog != null) {
+                                            Box(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                                                if (prog < 0f) {
+                                                    androidx.compose.material3.LinearProgressIndicator(
+                                                        modifier = Modifier.fillMaxWidth().height(3.5.dp).clip(CircleShape),
+                                                        color = c.accent,
+                                                        trackColor = c.track,
                                                     )
                                                 } else {
-                                                    DesktopButton(s.openDownloadPage, primary = true) {
-                                                        openExternalUrl(found.downloadUrl)
-                                                    }
+                                                    androidx.compose.material3.LinearProgressIndicator(
+                                                        progress = { prog.coerceIn(0f, 1f) },
+                                                        modifier = Modifier.fillMaxWidth().height(3.5.dp).clip(CircleShape),
+                                                        color = c.accent,
+                                                        trackColor = c.track,
+                                                    )
                                                 }
                                             }
                                         }

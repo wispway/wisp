@@ -1,5 +1,7 @@
 package com.wisp.desktop.runtime
 
+import com.sun.jna.platform.win32.Advapi32Util
+import com.sun.jna.platform.win32.WinReg
 import com.wisp.core.model.WispJson
 import com.wisp.desktop.data.DesktopHttp
 import kotlinx.coroutines.Dispatchers
@@ -9,6 +11,9 @@ import kotlinx.serialization.Serializable
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -72,6 +77,92 @@ object DesktopUpdateChecker {
             .build()
     }
 
+    internal fun parseWindowsProxyServer(raw: String?): Proxy? {
+        val text = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        fun parseEndpoint(value: String, defaultType: Proxy.Type): Proxy? {
+            var s = value.trim()
+            if (s.isEmpty()) return null
+            var type = defaultType
+            val lower = s.lowercase()
+            when {
+                lower.startsWith("https://") -> { s = s.substring(8); type = Proxy.Type.HTTP }
+                lower.startsWith("http://") -> { s = s.substring(7); type = Proxy.Type.HTTP }
+                lower.startsWith("socks5://") -> { s = s.substring(9); type = Proxy.Type.SOCKS }
+                lower.startsWith("socks4://") -> { s = s.substring(9); type = Proxy.Type.SOCKS }
+                lower.startsWith("socks://") -> { s = s.substring(8); type = Proxy.Type.SOCKS }
+            }
+            s = s.substringBefore('/').trim()
+            val (host, portStr) = if (s.startsWith("[")) {
+                val close = s.indexOf(']')
+                if (close <= 1 || close + 2 >= s.length || s[close + 1] != ':') return null
+                s.substring(1, close) to s.substring(close + 2)
+            } else {
+                val idx = s.lastIndexOf(':')
+                if (idx <= 0 || idx + 1 >= s.length) return null
+                s.substring(0, idx) to s.substring(idx + 1)
+            }
+            val port = portStr.toIntOrNull() ?: return null
+            if (host.isBlank() || port !in 1..65535) return null
+            return Proxy(type, InetSocketAddress.createUnresolved(host, port))
+        }
+
+        if (text.contains('=')) {
+            val entries = text.split(';').mapNotNull { part ->
+                val idx = part.indexOf('=')
+                if (idx <= 0) null else part.substring(0, idx).trim().lowercase() to part.substring(idx + 1).trim()
+            }.toMap()
+            return entries["https"]?.let { parseEndpoint(it, Proxy.Type.HTTP) }
+                ?: entries["http"]?.let { parseEndpoint(it, Proxy.Type.HTTP) }
+                ?: entries["socks"]?.let { parseEndpoint(it, Proxy.Type.SOCKS) }
+        }
+        return parseEndpoint(text, Proxy.Type.HTTP)
+    }
+
+    internal fun detectWindowsSystemProxy(): Proxy? {
+        if (!WindowsSystemProxy.isWindows()) return null
+        return runCatching {
+            val key = "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"
+            val enabled = Advapi32Util.registryGetIntValue(WinReg.HKEY_CURRENT_USER, key, "ProxyEnable")
+            if (enabled == 0) return@runCatching null
+            val server = Advapi32Util.registryGetStringValue(WinReg.HKEY_CURRENT_USER, key, "ProxyServer")
+            parseWindowsProxyServer(server)
+        }.getOrNull()
+    }
+
+    internal fun resolveEffectiveProxy(localMixedPort: Int?): Proxy? {
+        if (localMixedPort != null && localMixedPort in 1..65535) {
+            return Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved("127.0.0.1", localMixedPort))
+        }
+        return detectWindowsSystemProxy()
+    }
+
+    private fun candidateClients(base: OkHttpClient, localMixedPort: Int?, useSystemProxy: Boolean): List<OkHttpClient> {
+        if (!useSystemProxy && localMixedPort == null) return listOf(base)
+        val proxy = resolveEffectiveProxy(localMixedPort) ?: return listOf(base)
+        val proxied = base.newBuilder().proxy(proxy).build()
+        val direct = base.newBuilder().proxy(Proxy.NO_PROXY).build()
+        return listOf(proxied, direct)
+    }
+
+    private fun <T> withProxyFallback(
+        base: OkHttpClient,
+        localMixedPort: Int?,
+        useSystemProxy: Boolean,
+        block: (OkHttpClient) -> T,
+    ): T {
+        val clients = candidateClients(base, localMixedPort, useSystemProxy)
+        var lastErr: Throwable? = null
+        for ((idx, c) in clients.withIndex()) {
+            try {
+                return block(c)
+            } catch (e: IOException) {
+                lastErr = e
+                if (idx == clients.lastIndex) throw e
+            }
+        }
+        throw lastErr ?: IOException("网络连接失败")
+    }
+
     private val sha256Pattern = Regex("[0-9a-fA-F]{64}")
 
     internal fun canInstall(info: DesktopUpdateInfo): Boolean =
@@ -122,27 +213,30 @@ object DesktopUpdateChecker {
     suspend fun checkLatest(
         serverBaseUrl: String?,
         currentVersion: String = CURRENT_VERSION,
+        localMixedPort: Int? = null,
     ): Result<DesktopUpdateInfo> = withContext(Dispatchers.IO) {
         val normServer = DesktopHttp.normalizeServerUrl(serverBaseUrl)
         if (normServer != null) {
-            val fromServer = fetchFromServer(normServer, currentVersion)
+            val fromServer = fetchFromServer(normServer, currentVersion, localMixedPort)
             if (fromServer.isSuccess) return@withContext fromServer
             ensureActive()
         }
-        fetchFromGitHub(currentVersion)
+        fetchFromGitHub(currentVersion, localMixedPort)
     }
 
-    private fun fetchFromServer(baseUrl: String, currentVersion: String): Result<DesktopUpdateInfo> = runCatching {
-        val req = Request.Builder()
-            .url("$baseUrl/v1/releases/latest?platform=windows")
-            .header("Accept", "application/json")
-            .header("User-Agent", "Wisp-Desktop/$currentVersion")
-            .get()
-            .build()
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) error("服务器返回 HTTP ${resp.code}")
-            val text = resp.body?.let { DesktopHttp.readLimitedText(it, 512 * 1024) } ?: error("响应为空")
-            parseServerRelease(text, currentVersion)
+    private fun fetchFromServer(baseUrl: String, currentVersion: String, localMixedPort: Int?): Result<DesktopUpdateInfo> = runCatching {
+        withProxyFallback(client, localMixedPort, useSystemProxy = true) { http ->
+            val req = Request.Builder()
+                .url("$baseUrl/v1/releases/latest?platform=windows")
+                .header("Accept", "application/json")
+                .header("User-Agent", "Wisp-Desktop/$currentVersion")
+                .get()
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("服务器返回 HTTP ${resp.code}")
+                val text = resp.body?.let { DesktopHttp.readLimitedText(it, 512 * 1024) } ?: error("响应为空")
+                parseServerRelease(text, currentVersion)
+            }
         }
     }
 
@@ -163,17 +257,19 @@ object DesktopUpdateChecker {
         )
     }
 
-    private fun fetchFromGitHub(currentVersion: String): Result<DesktopUpdateInfo> = runCatching {
-        val req = Request.Builder()
-            .url(GITHUB_LATEST_URL)
-            .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "Wisp-Desktop/$currentVersion")
-            .get()
-            .build()
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) error("检查更新失败（HTTP ${resp.code}）")
-            val text = resp.body?.let { DesktopHttp.readLimitedText(it, 512 * 1024) } ?: error("响应为空")
-            parseGitHubRelease(text, currentVersion)
+    private fun fetchFromGitHub(currentVersion: String, localMixedPort: Int?): Result<DesktopUpdateInfo> = runCatching {
+        withProxyFallback(client, localMixedPort, useSystemProxy = true) { http ->
+            val req = Request.Builder()
+                .url(GITHUB_LATEST_URL)
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "Wisp-Desktop/$currentVersion")
+                .get()
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("检查更新失败（HTTP ${resp.code}）")
+                val text = resp.body?.let { DesktopHttp.readLimitedText(it, 512 * 1024) } ?: error("响应为空")
+                parseGitHubRelease(text, currentVersion)
+            }
         }
     }
 
@@ -234,24 +330,29 @@ object DesktopUpdateChecker {
         info: DesktopUpdateInfo,
         targetDir: File,
         httpClient: OkHttpClient = client,
+        localMixedPort: Int? = null,
         onProgress: (Float) -> Unit = {},
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             require(isDirectInstallerUrl(info.downloadUrl, info.assetName)) { "当前版本不支持应用内直接安装，请在浏览器下载" }
+            val useSystemProxy = httpClient === client
+            onProgress(-1f)
             val rawName = info.assetName?.takeIf { it.isNotBlank() }
                 ?: URI(info.downloadUrl).path.substringAfterLast('/')
             val safeName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "Wisp-${info.versionName}.msi" }
             val expectedSha = info.sha256?.takeIf { it.matches(sha256Pattern) }
                 ?: info.sha256AssetUrl?.takeIf(::isSafeHttpsUrl)?.let { url ->
-                    val req = Request.Builder().url(url).header("User-Agent", "Wisp-Desktop/$CURRENT_VERSION").get().build()
-                    httpClient.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) error("校验文件下载失败（HTTP ${resp.code}）")
-                        resp.body?.let { DesktopHttp.readLimitedText(it, 256 * 1024) }
-                            ?.let { parseSha256ForFile(it, rawName) }
+                    withProxyFallback(httpClient, localMixedPort, useSystemProxy) { http ->
+                        val req = Request.Builder().url(url).header("User-Agent", "Wisp-Desktop/$CURRENT_VERSION").get().build()
+                        http.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) error("校验文件下载失败（HTTP ${resp.code}）")
+                            resp.body?.let { DesktopHttp.readLimitedText(it, 256 * 1024) }
+                                ?.let { parseSha256ForFile(it, rawName) }
+                        }
                     }
-                } ?: error("未找到安装包的 SHA-256 校验值，请在浏览器下载")
+                } ?: error("未找到安装包的 SHA-256 校验值")
 
-            val dlClient = httpClient.newBuilder()
+            val dlBase = httpClient.newBuilder()
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(45, TimeUnit.SECONDS)
                 .callTimeout(5, TimeUnit.MINUTES)
@@ -259,38 +360,51 @@ object DesktopUpdateChecker {
                 .build()
 
             targetDir.mkdirs()
-            val digest = MessageDigest.getInstance("SHA-256")
             val finalFile = File(targetDir, "${expectedSha.lowercase()}-$safeName")
             val tmpFile = File.createTempFile("wisp-", ".part", targetDir)
             try {
-                val req = Request.Builder()
-                    .url(info.downloadUrl)
-                    .header("User-Agent", "Wisp-Desktop/$CURRENT_VERSION")
-                    .get()
-                    .build()
-                dlClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) error("下载失败（HTTP ${resp.code}）")
-                    val body = resp.body ?: error("安装包响应为空")
-                    val total = body.contentLength()
-                    if (total > MAX_INSTALLER_BYTES) error("安装包体积超出安全限制")
-                    var downloaded = 0L
-                    val buf = ByteArray(32 * 1024)
-                    body.byteStream().use { input ->
-                        tmpFile.outputStream().use { out ->
-                            while (true) {
-                                ensureActive()
-                                val n = input.read(buf)
-                                if (n < 0) break
-                                downloaded += n
-                                if (downloaded > MAX_INSTALLER_BYTES) error("安装包体积超出安全限制")
-                                digest.update(buf, 0, n)
-                                out.write(buf, 0, n)
-                                if (total > 0L) onProgress((downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                val actualSha = withProxyFallback(dlBase, localMixedPort, useSystemProxy) { dlClient ->
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    val req = Request.Builder()
+                        .url(info.downloadUrl)
+                        .header("User-Agent", "Wisp-Desktop/$CURRENT_VERSION")
+                        .get()
+                        .build()
+                    dlClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) error("下载失败（HTTP ${resp.code}）")
+                        val body = resp.body ?: error("安装包响应为空")
+                        val total = body.contentLength()
+                        if (total > MAX_INSTALLER_BYTES) error("安装包体积超出安全限制")
+                        var downloaded = 0L
+                        var lastReportedPct = -1
+                        var lastReportAt = 0L
+                        val buf = ByteArray(32 * 1024)
+                        body.byteStream().use { input ->
+                            tmpFile.outputStream().use { out ->
+                                while (true) {
+                                    ensureActive()
+                                    val n = input.read(buf)
+                                    if (n < 0) break
+                                    downloaded += n
+                                    if (downloaded > MAX_INSTALLER_BYTES) error("安装包体积超出安全限制")
+                                    digest.update(buf, 0, n)
+                                    out.write(buf, 0, n)
+                                    if (total > 0L) {
+                                        val frac = (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                                        val pct = (frac * 100f).toInt()
+                                        val now = System.currentTimeMillis()
+                                        if (pct != lastReportedPct || now - lastReportAt >= 80L) {
+                                            lastReportedPct = pct
+                                            lastReportAt = now
+                                            onProgress(frac)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
+                    digest.digest().joinToString("") { "%02x".format(it) }
                 }
-                val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
                 if (!actualSha.equals(expectedSha, ignoreCase = true)) {
                     error("安装包校验未通过（SHA-256 不匹配）")
                 }

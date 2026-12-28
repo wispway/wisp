@@ -148,7 +148,7 @@ internal fun WelcomeVeilOverlay(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var bloomActive by remember(kind) { mutableStateOf(kind == AppWelcomeKind.FIRST_LAUNCH) }
+    var bloomActive by remember(kind) { mutableStateOf(true) }
     var isRegister by remember { mutableStateOf(false) }
     var identifier by remember { mutableStateOf("") }
     var regUsername by remember { mutableStateOf("") }
@@ -163,10 +163,8 @@ internal fun WelcomeVeilOverlay(
     var bloomPivotTurns by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(kind) {
-        if (kind == AppWelcomeKind.FIRST_LAUNCH) {
-            delay(500L)
-            bloomActive = false
-        }
+        delay(450L)
+        bloomActive = false
     }
 
     LaunchedEffect(kind, isRegister, configAttempt) {
@@ -511,7 +509,7 @@ internal fun WelcomeVeilOverlay(
                                 VeilInputField(
                                     value = password,
                                     onValueChange = { if (!busy) { password = it; feedback = null } },
-                                    placeholder = "设置密码（建议 8 位以上，含字母数字或符号）",
+                                    placeholder = "8位以上，建议含字母数字与符号",
                                     isPassword = true,
                                     imeAction = ImeAction.Next,
                                 )
@@ -726,15 +724,7 @@ internal fun WelcomeVeilOverlay(
                     }
                 }
             } else {
-                // Post-Update First Open: "更新内容" (no subtitle), breathable non-scrolling editorial list
-                val icons = remember {
-                    listOf(
-                        WispIcons.PulseOutline,
-                        WispIcons.NodesOutline,
-                        WispIcons.RoutingOutline,
-                        WispIcons.Refresh,
-                    )
-                }
+                // Post-Update First Open: pure Apple-grade editorial typography (zero icons, zero cards)
                 Column(
                     modifier = Modifier.weight(0.73f).fillMaxWidth(),
                     verticalArrangement = Arrangement.SpaceBetween,
@@ -744,7 +734,7 @@ internal fun WelcomeVeilOverlay(
                             .weight(1f)
                             .fillMaxWidth()
                             .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(22.dp),
+                        verticalArrangement = Arrangement.spacedBy(20.dp),
                     ) {
                         Text(
                             text = s.whatsNewTitle,
@@ -756,13 +746,17 @@ internal fun WelcomeVeilOverlay(
                             color = c.ink,
                         )
 
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(20.dp),
-                        ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
                             s.whatsNewHighlights.forEachIndexed { idx, (title, subtitle) ->
+                                if (idx > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(0.75.dp)
+                                            .background(c.cardBorder),
+                                    )
+                                }
                                 UpdateFeatureRow(
-                                    icon = icons[idx % icons.size],
                                     title = title,
                                     subtitle = subtitle,
                                 )
@@ -896,45 +890,26 @@ internal fun AndroidOAuthProviderIcon(
 
 @Composable
 private fun UpdateFeatureRow(
-    icon: ImageVector,
     title: String,
     subtitle: String,
 ) {
     val c = LocalWispColors.current
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(15.dp),
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(if (c.dark) c.accent.copy(alpha = 0.16f) else c.focus),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = c.accent,
-                modifier = Modifier.size(20.dp),
-            )
-        }
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = title,
-                style = WispType.bodyStrong.copy(fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold),
-                color = c.ink,
-            )
-            Text(
-                text = subtitle,
-                style = WispType.caption.copy(fontSize = 13.sp),
-                color = c.mid,
-            )
-        }
+        Text(
+            text = title,
+            style = WispType.bodyStrong.copy(fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold),
+            color = c.ink,
+        )
+        Text(
+            text = subtitle,
+            style = WispType.caption.copy(fontSize = 13.5.sp),
+            color = c.mid,
+        )
     }
 }
 
