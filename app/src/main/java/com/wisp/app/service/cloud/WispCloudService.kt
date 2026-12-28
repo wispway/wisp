@@ -27,6 +27,7 @@ import com.wisp.core.sync.EncryptedVaultBlob
 import com.wisp.core.sync.SyncMergeEngine
 import com.wisp.core.sync.SyncPayload
 import com.wisp.core.sync.SyncRecord
+import com.wisp.core.sync.SyncRuleSetDef
 import com.wisp.core.sync.SyncSceneRecord
 import com.wisp.core.sync.VaultMergeEngine
 import com.wisp.core.sync.VaultPayload
@@ -1168,6 +1169,39 @@ class WispCloudService(
                 }
             }
 
+            val prevRuleSets = previous?.customRuleSets.orEmpty().associateBy { it.id }
+            val currentGlobalRuleSets = policyState.customRuleSets.filter { it.profileId == null }
+            val currentRuleSetIds = currentGlobalRuleSets.mapTo(HashSet()) { it.id }
+            val ruleSetRecords = buildList<SyncRecord<SyncRuleSetDef>> {
+                for (rs in currentGlobalRuleSets) {
+                    val def = SyncRuleSetDef.from(rs)
+                    if (!def.isValid()) continue
+                    val prev = prevRuleSets[rs.id]
+                    if (prev != null && !prev.deleted && prev.value == def) add(prev)
+                    else add(SyncRecord(id = rs.id, updatedAtMs = nowMs, originDeviceId = deviceId, deleted = false, value = def))
+                }
+                for ((id, prev) in prevRuleSets) {
+                    if (id !in currentRuleSetIds) {
+                        add(if (prev.deleted) prev else SyncRecord(id = id, updatedAtMs = nowMs, originDeviceId = deviceId, deleted = true, value = null))
+                    }
+                }
+            }
+
+            val prevDns = previous?.dnsMappings.orEmpty().associateBy { it.id }
+            val currentDns = policyState.dnsMappings
+            val dnsRecords = buildList<SyncRecord<String>> {
+                for ((dom, srv) in currentDns) {
+                    val prev = prevDns[dom]
+                    if (prev != null && !prev.deleted && prev.value == srv) add(prev)
+                    else add(SyncRecord(id = dom, updatedAtMs = nowMs, originDeviceId = deviceId, deleted = false, value = srv))
+                }
+                for ((dom, prev) in prevDns) {
+                    if (dom !in currentDns) {
+                        add(if (prev.deleted) prev else SyncRecord(id = dom, updatedAtMs = nowMs, originDeviceId = deviceId, deleted = true, value = null))
+                    }
+                }
+            }
+
             return SyncPayload(
                 schemaVersion = SyncPayload.SCHEMA_VERSION,
                 revision = previous?.revision ?: 0L,
@@ -1180,6 +1214,8 @@ class WispCloudService(
                 customGroups = groupRecords,
                 servicePolicies = serviceRecords,
                 proxyChains = chainRecords,
+                customRuleSets = ruleSetRecords,
+                dnsMappings = dnsRecords,
             )
         }
 
@@ -1214,6 +1250,19 @@ class WispCloudService(
             val mergedChains = if (merged.schemaVersion >= 2 || merged.proxyChains.isNotEmpty()) {
                 merged.proxyChains.filter { !it.deleted && it.value != null }.mapNotNull { it.value }
             } else expectedPolicy.proxyChains
+            val existingRuleSetsById = expectedPolicy.customRuleSets.associateBy { it.id }
+            val localProfileRuleSets = expectedPolicy.customRuleSets.filter { it.profileId != null }
+            val mergedRuleSets = if (merged.customRuleSets.isNotEmpty()) {
+                val syncedGlobals = merged.customRuleSets
+                    .filter { !it.deleted && it.value != null && it.value!!.isValid() }
+                    .mapNotNull { rec -> rec.value?.toCustomRuleSet(existingRuleSetsById[rec.id]) }
+                syncedGlobals + localProfileRuleSets
+            } else expectedPolicy.customRuleSets
+            val mergedDns = if (merged.dnsMappings.isNotEmpty()) {
+                merged.dnsMappings
+                    .filter { !it.deleted && !it.value.isNullOrBlank() }
+                    .associate { it.id to it.value!! }
+            } else expectedPolicy.dnsMappings
 
             val nextPolicy = expectedPolicy.copy(
                 global = expectedPolicy.global.copy(
@@ -1224,6 +1273,8 @@ class WispCloudService(
                 customGroups = mergedGroups,
                 servicePolicies = mergedServices,
                 proxyChains = mergedChains,
+                customRuleSets = mergedRuleSets,
+                dnsMappings = mergedDns,
             )
             val existingById = curSceneState.scenes.associateBy { it.id }
             val nextScenes = merged.scenes.filter { !it.deleted && it.value != null }.mapNotNull { rec ->

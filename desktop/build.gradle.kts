@@ -44,7 +44,10 @@ tasks.test {
 
 val bundledResources = layout.buildDirectory.dir("bundledResources")
 val stageWindowsEngine by tasks.registering(Sync::class) {
-    from("bin/sing-box.exe") { into("windows") }
+    from("bin") {
+        include("sing-box.exe", "wisp-service.exe")
+        into("windows")
+    }
     into(bundledResources)
 }
 

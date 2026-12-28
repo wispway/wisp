@@ -83,7 +83,13 @@ class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaul
     }
     val policyStore = DesktopPolicyStore(paths, autoSync::onLocalEdit)
     val systemProxy = WindowsSystemProxy(paths)
-    val processManager = SingBoxProcessManager(paths)
+    val tunService = WindowsTunServiceClient(paths)
+    val ruleSetManager = DesktopRuleSetManager(
+        paths = paths,
+        policyStore = policyStore,
+        localMixedPortProvider = { if (::controller.isInitialized) controller.runningMixedPort() else null },
+    )
+    val processManager = SingBoxProcessManager(paths, tunService, ruleSetManager)
     lateinit var controller: DesktopEngineController
         private set
     lateinit var cloudService: DesktopCloudService
@@ -121,6 +127,7 @@ class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaul
             policyStore = policyStore,
             systemProxy = systemProxy,
             processManager = processManager,
+            tunService = tunService,
         )
         cloudService = DesktopCloudService(
             accountStore = accountStore,
@@ -240,6 +247,7 @@ class DesktopEngineController(
     private val policyStore: DesktopPolicyStore,
     private val systemProxy: WindowsSystemProxy,
     private val processManager: SingBoxProcessManager,
+    private val tunService: WindowsTunServiceClient? = null,
 ) {
     private val opMutex = Mutex()
     private val _state = MutableStateFlow(DesktopRuntimeState())
@@ -256,7 +264,7 @@ class DesktopEngineController(
 
     // Saved settings can already contain the next port while a reload is pending.
     internal fun runningMixedPort(): Int? = if (_state.value.isRunning) {
-        processManager.current()?.takeIf { it.process.isAlive }?.mixedPort
+        processManager.current()?.takeIf { it.isAlive() }?.mixedPort
     } else null
 
     internal fun reportProxyFailure() {
@@ -280,6 +288,22 @@ class DesktopEngineController(
     fun refreshBinaryStatus() {
         val bin = processManager.findBinary(settingsStore.current().singBoxPath)
         _state.update { it.copy(singBoxFound = bin != null) }
+        if (tunService != null) {
+            scope.launch {
+                val ready = tunService.isReady()
+                _state.update { it.copy(tunServiceInstalled = ready) }
+            }
+        }
+    }
+
+    suspend fun refreshTunServiceStatus(): Boolean {
+        val ready = tunService?.isReady() == true
+        _state.update { it.copy(tunServiceInstalled = ready) }
+        return ready
+    }
+
+    fun clearLogs() {
+        _state.update { it.copy(logs = emptyList()) }
     }
 
     // Execute the action the user saw. A process exit while a tray menu is open
@@ -525,10 +549,14 @@ class DesktopEngineController(
         }
     }
 
+    private fun currentProbeUrl(): String =
+        settingsStore.current().probeUrl.trim().takeIf { com.wisp.core.util.NetUtil.isValidHttpsUrl(it) }
+            ?: com.wisp.core.compile.Compiler.DEFAULT_URLTEST_URL
+
     fun testSingleNode(nodeId: String) {
         scope.launch {
             val sess = processManager.current() ?: return@launch
-            val delayMs = sess.apiClient.testProxyDelay(nodeId) ?: -1
+            val delayMs = sess.apiClient.testProxyDelay(nodeId, url = currentProbeUrl()) ?: -1
             _state.update { if (processManager.current() !== sess) it else it.copy(nodeDelays = it.nodeDelays + (nodeId to delayMs)) }
         }
     }
@@ -542,6 +570,7 @@ class DesktopEngineController(
                 return@launch
             }
             if (!batchMutex.tryLock()) return@launch
+            val probeUrl = currentProbeUrl()
             try {
                 _state.update { it.copy(testingNodes = true, testProgress = 0.04f) }
                 val sem = Semaphore(6)
@@ -551,7 +580,7 @@ class DesktopEngineController(
                         async(Dispatchers.IO) {
                             sem.withPermit {
                                 if (processManager.current() !== sess) return@withPermit
-                                val delayMs = sess.apiClient.testProxyDelay(id) ?: -1
+                                val delayMs = sess.apiClient.testProxyDelay(id, url = probeUrl) ?: -1
                                 synchronized(this@DesktopEngineController) {
                                     completed++
                                     _state.update { cur ->
@@ -750,7 +779,7 @@ class DesktopEngineController(
                     delay(45_000L)
                     continue
                 }
-                val currentDelay = withContext(Dispatchers.IO) { session.apiClient.testProxyDelay(currentNodeId) }
+                val currentDelay = withContext(Dispatchers.IO) { session.apiClient.testProxyDelay(currentNodeId, url = currentProbeUrl()) }
                 if (processManager.current() !== session || !_state.value.isRunning) break
                 if (currentDelay != null && currentDelay > 0) {
                     previousFailure = null
@@ -781,7 +810,7 @@ class DesktopEngineController(
                         async(Dispatchers.IO) {
                             sem.withPermit {
                                 if (processManager.current() !== session) candidateId to -1
-                                else candidateId to (session.apiClient.testProxyDelay(candidateId) ?: -1)
+                                else candidateId to (session.apiClient.testProxyDelay(candidateId, url = currentProbeUrl()) ?: -1)
                             }
                         }
                     }.awaitAll().toMap()

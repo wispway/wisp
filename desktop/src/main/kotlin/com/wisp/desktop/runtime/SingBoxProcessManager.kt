@@ -26,6 +26,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
@@ -43,23 +44,32 @@ internal fun sessionOutboundResolver(
 }
 
 data class RunningCoreSession(
-    val process: Process,
+    val process: Process?,
     val clashApiAddr: String,
     val clashApiSecret: String,
     val apiClient: ClashApiClient,
     val compileResult: CompileResult,
     val version: String,
     val mixedPort: Int,
-)
+    val managedByTunService: Boolean = false,
+    internal val serviceStopped: AtomicBoolean = AtomicBoolean(false),
+) {
+    fun isAlive(): Boolean = if (managedByTunService) !serviceStopped.get() else process?.isAlive == true
+}
 
 /**
  * Manages the lifecycle of the external `sing-box.exe` process cleanly:
  * - Resolves binary from custom path, bundled app bin, %LOCALAPPDATA%\Wisp\bin, or PATH.
  * - Compiles deterministic sing-box 1.14 config using shared `:core` [Compiler].
  * - Allocates an ephemeral loopback Clash API port and per-session bearer secret.
+ * - Delegates privileged TUN runs to `WispTunService` when installed so TUN needs zero UAC prompts.
  * - Tears down process cleanly on stop or JVM shutdown so zero orphan processes remain.
  */
-class SingBoxProcessManager(private val paths: DesktopPaths) {
+class SingBoxProcessManager(
+    private val paths: DesktopPaths,
+    private val tunService: WindowsTunServiceClient? = null,
+    private val ruleSetManager: DesktopRuleSetManager? = null,
+) {
     private val mutex = Mutex()
     private val random = SecureRandom()
 
@@ -122,6 +132,8 @@ class SingBoxProcessManager(private val paths: DesktopPaths) {
                 fakeIp = settings.fakeIp,
                 directDns = settings.directDns.ifBlank { "223.5.5.5" },
                 remoteDoh = settings.remoteDoh.ifBlank { "https://1.1.1.1/dns-query" },
+                dnsMappings = policyState.dnsMappings,
+                probeUrl = settings.probeUrl,
                 logLevel = settings.logLevel,
                 enableProbeSlots = false,
                 enableSelectorCache = false,
@@ -141,6 +153,8 @@ class SingBoxProcessManager(private val paths: DesktopPaths) {
                 disallowPackages = settings.processScope(PerAppMode.DISALLOW),
             )
 
+            val resources = ruleSetManager?.buildResourceSnapshot(sessionRel, policyState.customRuleSets)
+                ?: ResourceSnapshot(workDirRel = sessionRel)
             val compileMode = if (settings.mode == ProxyMode.DIRECT) ProxyMode.RULE else settings.mode
             val compiled = runCatching {
                 Compiler.compile(
@@ -148,14 +162,86 @@ class SingBoxProcessManager(private val paths: DesktopPaths) {
                     mode = compileMode,
                     settings = effectiveSettings,
                     selections = selections,
-                    resources = ResourceSnapshot(workDirRel = sessionRel),
+                    resources = resources,
                     adSettings = policyState.adSettings,
                     globalPolicy = policyState.global,
+                    customRuleSets = policyState.customRuleSets,
                     customGroups = customGroupsRes,
                     servicePolicies = policyState.servicePolicies.values.toList(),
                     proxyChains = chainsRes,
                 )
             }.getOrElse { return@withLock Result.failure(it) }
+
+            val useTunService = settings.tunEnabled &&
+                !WindowsPrivilege.isElevated() &&
+                tunService != null &&
+                tunService.isReady()
+
+            val apiClient = ClashApiClient(apiAddr, apiSecret, sessionOutboundResolver(config, customGroupsRes, chainsRes))
+
+            if (useTunService) {
+                val svc = tunService!!
+                val started = svc.startCore(compiled.configJson, compiled.ruleSetFiles, apiAddr)
+                if (started.isFailure) {
+                    apiClient.close()
+                    return@withLock Result.failure(started.exceptionOrNull() ?: IllegalStateException("TUN 服务启动内核失败"))
+                }
+                var published = false
+                try {
+                    var version: String? = null
+                    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4)
+                    while (System.nanoTime() < deadline) {
+                        version = apiClient.fetchVersion(deadline)
+                        if (version != null) break
+                        delay(120L)
+                    }
+                    if (version == null) {
+                        return@withLock Result.failure(IllegalStateException("TUN 服务启动 sing-box 超时"))
+                    }
+                    val session = RunningCoreSession(
+                        process = null,
+                        clashApiAddr = apiAddr,
+                        clashApiSecret = apiSecret,
+                        apiClient = apiClient,
+                        compileResult = compiled,
+                        version = version,
+                        mixedPort = settings.mixedPort,
+                        managedByTunService = true,
+                    )
+                    currentSession.set(session)
+                    thread(isDaemon = true, name = "wisp-tun-svc-watch") {
+                        var seq = 0L
+                        while (!session.serviceStopped.get() && currentSession.get() === session) {
+                            val logs = kotlinx.coroutines.runBlocking { svc.fetchLogs(seq) }
+                            if (logs != null) {
+                                seq = logs.nextSeq
+                                logs.lines.forEach { onLogLine(sanitizeLogLine(it)) }
+                            }
+                            val st = kotlinx.coroutines.runBlocking { svc.status() }
+                            if (st == null || !st.running) {
+                                if (currentSession.compareAndSet(session, null)) {
+                                    session.serviceStopped.set(true)
+                                    session.apiClient.close()
+                                    onUnexpectedExit(1)
+                                }
+                                break
+                            }
+                            try {
+                                Thread.sleep(1200L)
+                            } catch (_: InterruptedException) {
+                                break
+                            }
+                        }
+                    }
+                    published = true
+                    return@withLock Result.success(session)
+                } finally {
+                    if (!published) {
+                        svc.stopCore()
+                        apiClient.close()
+                    }
+                }
+            }
 
             // Materialize compiled rule_sets and config.json
             for ((relPath, bytes) in compiled.ruleSetFiles) {
@@ -176,7 +262,6 @@ class SingBoxProcessManager(private val paths: DesktopPaths) {
                 workRoot.absolutePath,
             )
             pb.redirectErrorStream(true)
-            val apiClient = ClashApiClient(apiAddr, apiSecret, sessionOutboundResolver(config, customGroupsRes, chainsRes))
             val proc = runCatching { pb.start() }.getOrElse {
                 apiClient.close()
                 return@withLock Result.failure(it)
@@ -229,14 +314,20 @@ class SingBoxProcessManager(private val paths: DesktopPaths) {
 
     fun current(): RunningCoreSession? = currentSession.get()
 
-    private fun stopLocked() {
+    private suspend fun stopLocked() {
         val sess = currentSession.getAndSet(null) ?: return
+        sess.serviceStopped.set(true)
         runCatching { sess.apiClient.close() }
+        if (sess.managedByTunService) {
+            runCatching { tunService?.stopCore() }
+            return
+        }
         runCatching {
-            if (sess.process.isAlive) {
-                sess.process.destroy()
-                if (!sess.process.waitFor(2, TimeUnit.SECONDS)) {
-                    sess.process.destroyForcibly()
+            val proc = sess.process ?: return@runCatching
+            if (proc.isAlive) {
+                proc.destroy()
+                if (!proc.waitFor(2, TimeUnit.SECONDS)) {
+                    proc.destroyForcibly()
                 }
             }
         }

@@ -67,6 +67,7 @@ object SettingsResolver {
         settings: AppSettings,
         packageFilter: ((String) -> Boolean)? = null,
         selfPackage: String? = null,
+        dnsMappings: Map<String, String> = emptyMap(),
     ): EffectiveSettings {
         val allow = settings.allowPackages
             .filter { it.isNotBlank() && it != selfPackage && (packageFilter == null || packageFilter(it)) }
@@ -87,6 +88,7 @@ object SettingsResolver {
             allowLan = settings.allowLan,
             mixedPort = settings.mixedPort,
             customHosts = settings.customHosts,
+            dnsMappings = dnsMappings,
             tunStack = settings.tunStack,
             tunMtu = settings.tunMtu,
             ipv6Enabled = settings.ipv6Enabled,

@@ -43,9 +43,11 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -129,9 +131,13 @@ import com.wisp.desktop.ui.dialogs.AccountCloudDialog
 import com.wisp.desktop.ui.dialogs.ProfilesDialog
 import com.wisp.desktop.ui.dialogs.SettingsDialog
 import com.wisp.desktop.ui.screens.ActivityScreen
+import com.wisp.desktop.ui.screens.DiagnosticsScreen
 import com.wisp.desktop.ui.screens.OverviewScreen
+import com.wisp.desktop.ui.screens.ProfilesScreen
 import com.wisp.desktop.ui.screens.ProxiesScreen
 import com.wisp.desktop.ui.screens.RulesScreen
+import com.wisp.desktop.ui.screens.SettingsScreen
+import com.wisp.desktop.ui.screens.isSupportedProfileDropFile
 import com.wisp.desktop.ui.theme.DesktopFormat
 import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.LocalDesktopStrings
@@ -148,6 +154,11 @@ import java.awt.GraphicsEnvironment
 import java.awt.Insets
 import java.awt.Rectangle
 import java.awt.Toolkit
+import java.awt.datatransfer.DataFlavor
+import java.awt.dnd.DnDConstants
+import java.awt.dnd.DropTarget
+import java.awt.dnd.DropTargetAdapter
+import java.awt.dnd.DropTargetDropEvent
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
 import java.awt.event.HierarchyEvent
@@ -163,8 +174,10 @@ import javax.imageio.ImageIO
 internal enum class DesktopTab(val title: String, val icon: ImageVector) {
     OVERVIEW("概览", Icons.Outlined.Home),
     PROXIES("代理", Icons.Outlined.Language),
+    PROFILES("订阅", Icons.Outlined.Layers),
     RULES("分流", Icons.Outlined.Tune),
     ACTIVITY("活动", Icons.AutoMirrored.Outlined.ShowChart),
+    DIAGNOSTICS("诊断", Icons.Outlined.Terminal),
 }
 
 // A quick-view target belongs only to the current visit and source profile.
@@ -415,6 +428,16 @@ fun main(args: Array<String>) {
             val settings by graph.settingsStore.state.collectAsState()
             val runtime by graph.controller.state.collectAsState()
             val account by graph.accountStore.state.collectAsState()
+
+            // Auto-connect on launch when opted in
+            LaunchedEffect(Unit) {
+                if (graph.settingsStore.current().autoConnectOnLaunch &&
+                    !graph.controller.state.value.isRunning &&
+                    graph.profileStore.current().activeProfile != null
+                ) {
+                    graph.controller.setRunning(true)
+                }
+            }
 
             // Silent startup cloud pull when signed in and sync is enabled.
             LaunchedEffect(account.sessionEpoch) {
@@ -744,16 +767,75 @@ internal fun WindowScope.WispDesktopApp(
 
     val navigation = remember { DesktopNavigation() }
     val activeTab = navigation.tab
-    var showProfilesDialog by remember { mutableStateOf(false) }
     var shareTarget by remember { mutableStateOf<Pair<Node, String>?>(null) }
     var lastShareTarget by remember { mutableStateOf<Pair<Node, String>?>(null) }
     if (shareTarget != null) lastShareTarget = shareTarget
     val accountDialog = remember { AccountDialogState() }
     val profileProgress by graph.profileOperations.progress.collectAsState()
     val canSwitch = profileState.profiles.isNotEmpty() && profileProgress == null &&
-        !showProfilesDialog && !accountDialog.visible && !lifecycle.settingsVisible && shareTarget == null
+        !accountDialog.visible && shareTarget == null
     var profileDropdownOpen by remember(activeTab, canSwitch) { mutableStateOf(false) }
     val signedInAtLaunch = remember(graph) { accountState.isSignedIn }
+    val scope = rememberCoroutineScope()
+
+    // Window-level drag & drop import for local .yaml / .json / .txt profile files
+    DisposableEffect(window, graph) {
+        val dropTarget = DropTarget(
+            window,
+            DnDConstants.ACTION_COPY,
+            object : DropTargetAdapter() {
+                override fun drop(dtde: DropTargetDropEvent) {
+                    runCatching {
+                        dtde.acceptDrop(DnDConstants.ACTION_COPY)
+                        val transferable = dtde.transferable
+                        if (!transferable.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) {
+                            dtde.dropComplete(false)
+                            return
+                        }
+                        @Suppress("UNCHECKED_CAST")
+                        val files = (transferable.getTransferData(DataFlavor.javaFileListFlavor) as? List<java.io.File>).orEmpty()
+                        val valid = files.filter(::isSupportedProfileDropFile)
+                        if (valid.isEmpty()) {
+                            toastController.warning("请拖入 10 MB 以内的 .yaml / .json / .txt 配置文件")
+                            dtde.dropComplete(false)
+                            return
+                        }
+                        val pending = graph.profileOperations.submit {
+                            var imported = 0
+                            for (f in valid) {
+                                val text = f.readText(Charsets.UTF_8)
+                                val res = graph.profileStore.importFromText(text, f.nameWithoutExtension)
+                                if (res.isSuccess) imported++
+                            }
+                            if (imported > 0) graph.controller.reloadIfRunning()
+                            imported
+                        }
+                        if (pending != null) {
+                            scope.launch {
+                                val count = pending.await()
+                                if (count > 0) {
+                                    toastController.success("已拖放导入 $count 个配置文件")
+                                    lifecycle.settingsVisible = false
+                                    navigation.select(DesktopTab.PROFILES)
+                                } else {
+                                    toastController.error("未能解析拖入的配置文件")
+                                }
+                            }
+                        }
+                        dtde.dropComplete(true)
+                    }.onFailure {
+                        runCatching { dtde.dropComplete(false) }
+                    }
+                }
+            },
+            true,
+        )
+        onDispose {
+            dropTarget.isActive = false
+            window.dropTarget = null
+        }
+    }
+
     LaunchedEffect(accountState.session?.accountId) {
         if (accountState.isSignedIn) {
             graph.cloudService.refreshProfile()
@@ -762,7 +844,6 @@ internal fun WindowScope.WispDesktopApp(
     val welcomeKind = if (lifecycle.welcomeDismissed || curtainVisible) null else resolveDesktopWelcomeKind(
         settings.lastSeenWelcomeVersion, signedIn = signedInAtLaunch,
     )
-    val scope = rememberCoroutineScope()
 
     val mainContentAlpha by animateFloatAsState(
         targetValue = if (curtainVisible) 0f else 1f,
@@ -855,7 +936,8 @@ internal fun WindowScope.WispDesktopApp(
                                 .pointerHoverIcon(PointerIcon.Hand)
                                 .clickable(interactionSource = profHover, indication = null) {
                                     if (!canSwitch) {
-                                        showProfilesDialog = true
+                                        lifecycle.settingsVisible = false
+                                        navigation.select(DesktopTab.PROFILES)
                                     } else {
                                         profileDropdownOpen = !profileDropdownOpen
                                     }
@@ -900,7 +982,8 @@ internal fun WindowScope.WispDesktopApp(
                                 .pointerHoverIcon(PointerIcon.Hand)
                                 .clickable(interactionSource = addBtnHover, indication = null) {
                                     profileDropdownOpen = false
-                                    showProfilesDialog = true
+                                    lifecycle.settingsVisible = false
+                                    navigation.select(DesktopTab.PROFILES)
                                 }
                                 .scale(addBtnScale)
                                 .clip(RoundedCornerShape(8.dp))
@@ -1021,7 +1104,8 @@ internal fun WindowScope.WispDesktopApp(
                                         .pointerHoverIcon(PointerIcon.Hand)
                                         .clickable(enabled = profileDropdownOpen, interactionSource = manageHover, indication = null) {
                                             profileDropdownOpen = false
-                                            showProfilesDialog = true
+                                            lifecycle.settingsVisible = false
+                                            navigation.select(DesktopTab.PROFILES)
                                         }
                                         .padding(horizontal = 9.dp, vertical = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1042,10 +1126,11 @@ internal fun WindowScope.WispDesktopApp(
                             animationSpec = tween(220, easing = FastOutSlowInEasing),
                         )
                         LiquidGlassSidebarNav(
-                            activeTab = activeTab,
+                            activeTab = if (lifecycle.settingsVisible) null else activeTab,
                             modifier = Modifier.alpha(navAlpha),
                             onSelectTab = { tab ->
                                 profileDropdownOpen = false
+                                lifecycle.settingsVisible = false
                                 navigation.select(tab)
                             },
                         )
@@ -1166,14 +1251,14 @@ internal fun WindowScope.WispDesktopApp(
                                 .pointerHoverIcon(PointerIcon.Hand)
                                 .clickable(interactionSource = gearHover, indication = null) {
                                     profileDropdownOpen = false
-                                    lifecycle.settingsVisible = true
+                                    lifecycle.settingsVisible = !lifecycle.settingsVisible
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Settings,
                                 contentDescription = "设置",
-                                tint = if (gearHovered) c.ink else c.mid,
+                                tint = if (lifecycle.settingsVisible) c.accent else if (gearHovered) c.ink else c.mid,
                                 modifier = Modifier
                                     .size(17.dp)
                                     .rotate(gearRot),
@@ -1219,10 +1304,18 @@ internal fun WindowScope.WispDesktopApp(
                                 .padding(start = 26.dp, end = 16.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(activeTab.title, style = WispDesktopType.topbar, color = c.ink)
+                            val topbarTitle = if (lifecycle.settingsVisible) s.settingsTitle else when (activeTab) {
+                                DesktopTab.OVERVIEW -> s.navOverview
+                                DesktopTab.PROXIES -> s.navProxies
+                                DesktopTab.PROFILES -> s.navProfiles
+                                DesktopTab.RULES -> s.navRules
+                                DesktopTab.ACTIVITY -> s.navActivity
+                                DesktopTab.DIAGNOSTICS -> s.navDiagnostics
+                            }
+                            Text(topbarTitle, style = WispDesktopType.topbar, color = c.ink)
                             Spacer(Modifier.weight(1f))
 
-                            if (activeTab != DesktopTab.OVERVIEW) {
+                            if (lifecycle.settingsVisible || activeTab != DesktopTab.OVERVIEW) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1291,47 +1384,63 @@ internal fun WindowScope.WispDesktopApp(
                     }
 
                     Box(Modifier.weight(1f).fillMaxWidth()) {
-                        when (activeTab) {
-                            DesktopTab.OVERVIEW -> OverviewScreen(
+                        if (lifecycle.settingsVisible) {
+                            SettingsScreen(
                                 graph = graph,
                                 settings = settings,
-                                profileState = profileState,
                                 runtime = runtime,
-                                onOpenProxies = { groupId ->
-                                    navigation.openProxies(profileState.activeProfileId, groupId)
-                                },
-                                onOpenActivity = { navigation.select(DesktopTab.ACTIVITY) },
-                                onOpenImportProfile = { showProfilesDialog = true },
+                                availableUpdate = updates.available,
+                                checkingUpdate = updates.checking,
+                                onCheckUpdate = updates.refresh,
+                                onQuitForUpdate = { lifecycle.quit() },
                             )
-                            DesktopTab.PROXIES -> ProxiesScreen(
-                                graph = graph,
-                                profileState = profileState,
-                                runtime = runtime,
-                                initialGroupId = navigation.initialGroup(profileState.activeProfileId),
-                                onOpenImportProfile = { showProfilesDialog = true },
-                                onShareNode = { node, link -> shareTarget = node to link },
-                            )
-                            DesktopTab.RULES -> RulesScreen(
-                                graph = graph,
-                                policy = policyState,
-                                profileState = profileState,
-                            )
-                            DesktopTab.ACTIVITY -> ActivityScreen(
-                                graph = graph,
-                                runtime = runtime,
-                            )
+                        } else {
+                            when (activeTab) {
+                                DesktopTab.OVERVIEW -> OverviewScreen(
+                                    graph = graph,
+                                    settings = settings,
+                                    profileState = profileState,
+                                    runtime = runtime,
+                                    onOpenProxies = { groupId ->
+                                        navigation.openProxies(profileState.activeProfileId, groupId)
+                                    },
+                                    onOpenActivity = { navigation.select(DesktopTab.ACTIVITY) },
+                                    onOpenImportProfile = { navigation.select(DesktopTab.PROFILES) },
+                                )
+                                DesktopTab.PROXIES -> ProxiesScreen(
+                                    graph = graph,
+                                    profileState = profileState,
+                                    runtime = runtime,
+                                    initialGroupId = navigation.initialGroup(profileState.activeProfileId),
+                                    onOpenImportProfile = { navigation.select(DesktopTab.PROFILES) },
+                                    onShareNode = { node, link -> shareTarget = node to link },
+                                )
+                                DesktopTab.PROFILES -> ProfilesScreen(
+                                    graph = graph,
+                                    profileState = profileState,
+                                )
+                                DesktopTab.RULES -> RulesScreen(
+                                    graph = graph,
+                                    policy = policyState,
+                                    profileState = profileState,
+                                )
+                                DesktopTab.ACTIVITY -> ActivityScreen(
+                                    graph = graph,
+                                    runtime = runtime,
+                                )
+                                DesktopTab.DIAGNOSTICS -> DiagnosticsScreen(
+                                    graph = graph,
+                                    settings = settings,
+                                    policy = policyState,
+                                    profileState = profileState,
+                                    runtime = runtime,
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            AnimatedVisibility(
-                visible = showProfilesDialog,
-                enter = fadeIn(tween(180, easing = FastOutSlowInEasing)),
-                exit = fadeOut(tween(140)),
-            ) {
-                ProfilesDialog(graph, profileState, visibilityScope = this) { showProfilesDialog = false }
-            }
             AnimatedVisibility(
                 visible = accountDialog.visible,
                 enter = fadeIn(tween(180, easing = FastOutSlowInEasing)),
@@ -1354,22 +1463,6 @@ internal fun WindowScope.WispDesktopApp(
                     visibilityScope = this,
                     onDismiss = { shareTarget = null },
                 )
-            }
-            AnimatedVisibility(
-                visible = lifecycle.settingsVisible,
-                enter = fadeIn(tween(180, easing = FastOutSlowInEasing)),
-                exit = fadeOut(tween(140)),
-            ) {
-                SettingsDialog(
-                    graph = graph,
-                    settings = settings,
-                    runtime = runtime,
-                    availableUpdate = updates.available,
-                    checkingUpdate = updates.checking,
-                    onCheckUpdate = updates.refresh,
-                    onQuitForUpdate = { lifecycle.quit() },
-                    visibilityScope = this,
-                ) { lifecycle.settingsVisible = false }
             }
         }
 
@@ -1430,7 +1523,7 @@ internal fun WindowScope.WispDesktopApp(
  */
 @Composable
 private fun LiquidGlassSidebarNav(
-    activeTab: DesktopTab,
+    activeTab: DesktopTab?,
     modifier: Modifier = Modifier,
     onSelectTab: (DesktopTab) -> Unit,
 ) {
@@ -1441,12 +1534,12 @@ private fun LiquidGlassSidebarNav(
     val stride = itemHeight + itemGap
     val pillShape = RoundedCornerShape(12.dp)
 
-    val selectedIndex = DesktopTab.entries.indexOf(activeTab).coerceAtLeast(0)
+    val selectedIndex = activeTab?.let { DesktopTab.entries.indexOf(it) } ?: -1
     var hoveredIndex by remember { mutableStateOf<Int?>(null) }
-    var lastHoveredIndex by remember { mutableStateOf(selectedIndex) }
+    var lastHoveredIndex by remember { mutableStateOf(selectedIndex.coerceAtLeast(0)) }
 
     val activeY by animateDpAsState(
-        targetValue = stride * selectedIndex,
+        targetValue = stride * selectedIndex.coerceAtLeast(0),
         animationSpec = spring(dampingRatio = 0.78f, stiffness = 380f),
     )
     val hoverY by animateDpAsState(
@@ -1478,25 +1571,27 @@ private fun LiquidGlassSidebarNav(
         }
 
         // 2. Shared Floating Liquid-Glass Active Indicator
-        Box(
-            modifier = Modifier
-                .offset(y = activeY)
-                .fillMaxWidth()
-                .height(itemHeight)
-                .shadow(
-                    elevation = if (c.dark) 4.dp else 3.dp,
-                    shape = pillShape,
-                    ambientColor = Color.Black.copy(alpha = if (c.dark) 0.38f else 0.09f),
-                    spotColor = Color.Black.copy(alpha = if (c.dark) 0.38f else 0.09f),
-                )
-                .clip(pillShape)
-                .background(c.navActive)
-                .border(
-                    width = 0.9.dp,
-                    brush = Brush.verticalGradient(listOf(c.glassSpecularTop, c.glassSpecularBot)),
-                    shape = pillShape,
-                ),
-        )
+        if (selectedIndex >= 0) {
+            Box(
+                modifier = Modifier
+                    .offset(y = activeY)
+                    .fillMaxWidth()
+                    .height(itemHeight)
+                    .shadow(
+                        elevation = if (c.dark) 4.dp else 3.dp,
+                        shape = pillShape,
+                        ambientColor = Color.Black.copy(alpha = if (c.dark) 0.38f else 0.09f),
+                        spotColor = Color.Black.copy(alpha = if (c.dark) 0.38f else 0.09f),
+                    )
+                    .clip(pillShape)
+                    .background(c.navActive)
+                    .border(
+                        width = 0.9.dp,
+                        brush = Brush.verticalGradient(listOf(c.glassSpecularTop, c.glassSpecularBot)),
+                        shape = pillShape,
+                    ),
+            )
+        }
 
         // 3. Foreground Nav Labels with Tactile Press Physics (pure icon + label, zero clutter counts)
         Column(verticalArrangement = Arrangement.spacedBy(itemGap)) {
@@ -1543,8 +1638,10 @@ private fun LiquidGlassSidebarNav(
                     val tabLabel = when (tab) {
                         DesktopTab.OVERVIEW -> s.navOverview
                         DesktopTab.PROXIES -> s.navProxies
+                        DesktopTab.PROFILES -> s.navProfiles
                         DesktopTab.RULES -> s.navRules
                         DesktopTab.ACTIVITY -> s.navActivity
+                        DesktopTab.DIAGNOSTICS -> s.navDiagnostics
                     }
                     Text(
                         text = tabLabel,

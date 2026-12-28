@@ -1171,49 +1171,76 @@ private fun SignedInAccountContent(
             )
         }
         devices.forEachIndexed { idx, device ->
-            if (idx > 0) InsetDivider(52.dp)
+            if (idx > 0) InsetDivider(46.dp)
             val platformName = when (device.platform.lowercase()) {
                 "android" -> "Android"
                 "windows" -> "Windows"
                 "macos" -> "macOS"
                 "ios" -> "iOS"
+                "web" -> "Web"
                 else -> device.platform.ifBlank { "设备" }
             }
-            val sub = if (device.current) {
-                "$platformName  当前设备"
-            } else if (device.lastSeenAtMs > 0L) {
-                "$platformName  ${relativeTime(java.time.Instant.ofEpochMilli(device.lastSeenAtMs).toString())}"
-            } else {
-                platformName
+            val seenText = if (device.lastSeenAtMs > 0L) {
+                relativeTime(java.time.Instant.ofEpochMilli(device.lastSeenAtMs).toString())
+            } else null
+            val sub = listOfNotNull(platformName, seenText).joinToString("  ")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(
+                    imageVector = WispIcons.Devices,
+                    contentDescription = platformName,
+                    tint = if (device.current) c.accent else c.mid,
+                    modifier = Modifier.size(18.dp),
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = device.name.ifBlank { platformName },
+                        style = WispType.bodyStrong,
+                        color = c.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = sub,
+                        style = WispType.caption,
+                        color = c.quiet,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (device.current) {
+                    Text(
+                        text = "当前",
+                        style = WispType.caption.copy(fontWeight = FontWeight.SemiBold),
+                        color = c.accent,
+                    )
+                } else if (revokingId == device.deviceId) {
+                    SmallSpinner(size = 16.dp)
+                } else {
+                    RowAction(
+                        text = "下线",
+                        onClick = {
+                            revokingId = device.deviceId
+                            scope.launch {
+                                val r = graph.cloudService.revokeDevice(device.deviceId)
+                                revokingId = null
+                                if (r is CloudResult.Error) {
+                                    Toast.makeText(context, r.message, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        color = c.red,
+                    )
+                }
             }
-            WispRow(
-                title = device.name.ifBlank { platformName },
-                subtitle = sub,
-                leading = { RowSymbol(WispIcons.Devices, tint = if (device.current) c.accent else c.mid) },
-                chevron = false,
-                trailing = if (!device.current) {
-                    {
-                        if (revokingId == device.deviceId) {
-                            SmallSpinner(size = 16.dp)
-                        } else {
-                            RowAction(
-                                text = "下线",
-                                onClick = {
-                                    revokingId = device.deviceId
-                                    scope.launch {
-                                        val r = graph.cloudService.revokeDevice(device.deviceId)
-                                        revokingId = null
-                                        if (r is CloudResult.Error) {
-                                            Toast.makeText(context, r.message, Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
-                                },
-                                color = c.red,
-                            )
-                        }
-                    }
-                } else null,
-            )
         }
     }
 

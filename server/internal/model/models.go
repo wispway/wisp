@@ -313,6 +313,8 @@ type syncPayloadEnvelope struct {
 	CustomGroups       []syncRecordEnvelope `json:"customGroups"`
 	ServicePolicies    []syncRecordEnvelope `json:"servicePolicies"`
 	ProxyChains        []syncRecordEnvelope `json:"proxyChains"`
+	CustomRuleSets     []syncRecordEnvelope `json:"customRuleSets"`
+	DnsMappings        []syncRecordEnvelope `json:"dnsMappings"`
 }
 
 type encryptedVaultEnvelope struct {
@@ -340,6 +342,7 @@ func ValidateSyncPayload(raw json.RawMessage) (schemaVersion int, revision int64
 	p := &syncPayloadEnvelope{
 		SchemaVersion: &sv, GlobalRules: empty, AndroidAppPolicies: empty, WindowsAppPolicies: empty,
 		Scenes: empty, CustomGroups: empty, ServicePolicies: empty, ProxyChains: empty,
+		CustomRuleSets: empty, DnsMappings: empty,
 	}
 	if err := json.Unmarshal(raw, &p); err != nil || p == nil {
 		return 0, 0, errors.New("invalid sync payload JSON")
@@ -356,6 +359,7 @@ func ValidateSyncPayload(raw json.RawMessage) (schemaVersion int, revision int64
 	}{
 		{p.GlobalRules, "rule"}, {p.AndroidAppPolicies, "app"}, {p.WindowsAppPolicies, "app"},
 		{p.Scenes, "scene"}, {p.CustomGroups, "group"}, {p.ServicePolicies, "service"}, {p.ProxyChains, "chain"},
+		{p.CustomRuleSets, "ruleset"}, {p.DnsMappings, "dns"},
 	} {
 		if list.records == nil {
 			return 0, 0, errors.New("sync records must be an array")
@@ -384,9 +388,9 @@ func validateRecord(rec syncRecordEnvelope, kind string) error {
 		}
 		return errors.New("non-deleted sync record must carry a value")
 	}
-	if kind == "app" {
+	if kind == "app" || kind == "dns" {
 		if rec.Value[0] != '"' {
-			return errors.New("app policy must be a string")
+			return errors.New("sync record value must be a string")
 		}
 		return nil
 	}
@@ -413,6 +417,8 @@ func validateRecord(rec syncRecordEnvelope, kind string) error {
 		fields = []string{"name", "trigger"}
 	case "group", "chain":
 		fields = []string{"name"}
+	case "ruleset":
+		fields = []string{"name", "url", "format", "target"}
 	}
 	for _, field := range fields {
 		if raw := obj[field]; len(raw) == 0 || raw[0] != '"' {

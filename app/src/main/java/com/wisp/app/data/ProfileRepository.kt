@@ -1353,10 +1353,13 @@ class ProfileRepository(
         val (customGroupsResolution, proxyChainsResolution) = resolveOrchestrationSync(
             config.id, appliedConfig, bindings.customGroups, bindings.proxyChains,
         )
+        val effectiveSettings = if (settings.dnsMappings.isEmpty() && bindings.dnsMappings.isNotEmpty()) {
+            settings.copy(dnsMappings = bindings.dnsMappings)
+        } else settings
         val result: CompileResult = Compiler.compile(
             config = appliedConfig,
             mode = mode,
-            settings = settings,
+            settings = effectiveSettings,
             selections = selections,
             resources = ResourceSnapshot(
                 workDirRel = slot.path,

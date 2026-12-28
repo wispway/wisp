@@ -83,6 +83,19 @@ jobs:
           distribution: temurin
           java-version: 21
           cache: gradle
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: desktop/service/go.mod
+          cache-dependency-path: desktop/service/go.sum
+      - name: Build bundled wisp-service.exe
+        shell: pwsh
+        working-directory: desktop/service
+        run: |
+          New-Item -ItemType Directory -Force -Path ..\bin | Out-Null
+          go test -count=1 ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go build -trimpath -ldflags="-s -w" -o ..\bin\wisp-service.exe .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Ensure bundled sing-box.exe
         shell: pwsh
         run: |

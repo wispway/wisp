@@ -1,0 +1,607 @@
+package com.wisp.desktop.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.wisp.core.compile.EffectiveSettings
+import com.wisp.core.compile.LocalNetworkOptions
+import com.wisp.core.policy.CustomGroupResolver
+import com.wisp.core.policy.PolicyQuery
+import com.wisp.core.policy.PolicyQueryInput
+import com.wisp.core.policy.ProxyChainResolver
+import com.wisp.desktop.data.DesktopPolicyState
+import com.wisp.desktop.data.DesktopProfileState
+import com.wisp.desktop.data.DesktopRuntimeState
+import com.wisp.desktop.data.DesktopSettings
+import com.wisp.desktop.runtime.DesktopAppGraph
+import com.wisp.desktop.ui.components.DesktopButton
+import com.wisp.desktop.ui.components.DesktopQrCodePlate
+import com.wisp.desktop.ui.components.DesktopTextField
+import com.wisp.desktop.ui.components.LocalDesktopToast
+import com.wisp.desktop.ui.components.SlidingSegmentedControl
+import com.wisp.desktop.ui.components.SoftSurface
+import com.wisp.desktop.ui.components.TextActionLink
+import com.wisp.desktop.ui.components.WispDesktopSwitch
+import com.wisp.desktop.ui.theme.LocalDesktopColors
+import com.wisp.desktop.ui.theme.WispDesktopType
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.NetworkInterface
+import java.net.Proxy
+import java.util.concurrent.TimeUnit
+
+internal data class ChainDiagReport(
+    val host: String,
+    val ruleSummary: String,
+    val ruleTarget: String,
+    val dnsSummary: String,
+    val dnsMs: Long,
+    val httpSummary: String,
+    val httpMs: Long,
+    val httpOk: Boolean,
+    val egressSummary: String,
+)
+
+internal fun enumerateLanIpv4Addresses(): List<String> = runCatching {
+    NetworkInterface.getNetworkInterfaces()
+        ?.toList()
+        .orEmpty()
+        .asSequence()
+        .filter { runCatching { it.isUp && !it.isLoopback && !it.isVirtual }.getOrDefault(false) }
+        .flatMap { it.inetAddresses.toList().asSequence() }
+        .filterIsInstance<Inet4Address>()
+        .filter { !it.isLoopbackAddress && !it.isLinkLocalAddress && it.isSiteLocalAddress }
+        .map { it.hostAddress }
+        .distinct()
+        .toList()
+}.getOrDefault(emptyList())
+
+internal fun buildLanProxyShareUri(ip: String, port: Int): String = "http://$ip:$port"
+
+internal fun classifyLogLevel(line: String): String {
+    val u = line.uppercase()
+    return when {
+        "ERROR" in u || "FATAL" in u || "PANIC" in u -> "ERROR"
+        "WARN" in u -> "WARN"
+        "DEBUG" in u || "TRACE" in u -> "DEBUG"
+        else -> "INFO"
+    }
+}
+
+@Composable
+fun DiagnosticsScreen(
+    graph: DesktopAppGraph,
+    settings: DesktopSettings,
+    policy: DesktopPolicyState,
+    profileState: DesktopProfileState,
+    runtime: DesktopRuntimeState,
+) {
+    val c = LocalDesktopColors.current
+    val toast = LocalDesktopToast.current
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+
+    var tab by remember { mutableIntStateOf(0) } // 0=内核日志, 1=全链路诊断, 2=局域网共享
+    var logLevelFilter by remember { mutableStateOf("ALL") }
+    var logSearch by remember { mutableStateOf("") }
+    var logsPaused by remember { mutableStateOf(false) }
+    var pausedSnapshot by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    var diagHost by remember { mutableStateOf("github.com") }
+    var diagProcess by remember { mutableStateOf("") }
+    var diagRunning by remember { mutableStateOf(false) }
+    var diagReport by remember { mutableStateOf<ChainDiagReport?>(null) }
+
+    var lanIps by remember { mutableStateOf<List<String>>(emptyList()) }
+    var selectedLanIp by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(tab) {
+        if (tab == 2) {
+            val found = withContext(Dispatchers.IO) { enumerateLanIpv4Addresses() }
+            lanIps = found
+            if (selectedLanIp == null || selectedLanIp !in found) {
+                selectedLanIp = found.firstOrNull()
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(start = 24.dp, end = 24.dp, top = 2.dp, bottom = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            SlidingSegmentedControl(
+                items = listOf(0 to "内核日志", 1 to "全链路诊断", 2 to "局域网共享"),
+                selected = tab,
+                onSelect = { tab = it },
+            )
+
+            if (tab == 0) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SlidingSegmentedControl(
+                        items = listOf("ALL" to "全部", "INFO" to "INFO", "WARN" to "WARN", "ERROR" to "ERROR"),
+                        selected = logLevelFilter,
+                        onSelect = { logLevelFilter = it },
+                    )
+                    DesktopTextField(
+                        value = logSearch,
+                        onValueChange = { logSearch = it },
+                        placeholder = "筛选日志…",
+                        modifier = Modifier.width(172.dp),
+                        leading = { Icon(Icons.Rounded.Search, contentDescription = null, tint = c.quiet, modifier = Modifier.size(14.dp)) },
+                    )
+                    DesktopButton(if (logsPaused) "继续" else "暂停") {
+                        if (!logsPaused) pausedSnapshot = runtime.logs
+                        logsPaused = !logsPaused
+                    }
+                    DesktopButton("复制") {
+                        val lines = if (logsPaused) pausedSnapshot else runtime.logs
+                        if (lines.isEmpty()) {
+                            toast.info("当前没有日志可复制")
+                        } else {
+                            runCatching { clipboard.setText(AnnotatedString(lines.joinToString("\n"))) }
+                                .onSuccess { toast.success("已复制 ${lines.size} 条日志") }
+                                .onFailure { toast.warning("剪贴板暂不可用") }
+                        }
+                    }
+                    TextActionLink("清空", color = c.mid) {
+                        pausedSnapshot = emptyList()
+                        graph.controller.clearLogs()
+                    }
+                }
+            }
+        }
+
+        when (tab) {
+            0 -> {
+                val sourceLogs = if (logsPaused) pausedSnapshot else runtime.logs
+                val q = logSearch.trim()
+                val visibleLogs = remember(sourceLogs, logLevelFilter, q) {
+                    sourceLogs.asReversed().filter { line ->
+                        (logLevelFilter == "ALL" || classifyLogLevel(line) == logLevelFilter) &&
+                            (q.isEmpty() || line.contains(q, ignoreCase = true))
+                    }
+                }
+                SoftSurface(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    padding = PaddingValues(16.dp),
+                ) {
+                    if (visibleLogs.isEmpty()) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                if (runtime.isRunning) "暂无匹配的内核日志" else "启动代理后将实时呈现 sing-box 内核日志",
+                                style = WispDesktopType.caption,
+                                color = c.quiet,
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            itemsIndexed(visibleLogs, key = { idx, line -> "$idx:${line.hashCode()}" }) { _, line ->
+                                val lvl = classifyLogLevel(line)
+                                val color = when (lvl) {
+                                    "ERROR" -> c.red
+                                    "WARN" -> c.amber
+                                    "DEBUG" -> c.quiet
+                                    else -> c.ink.copy(alpha = 0.88f)
+                                }
+                                Text(
+                                    text = line,
+                                    style = WispDesktopType.mono.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
+                                    color = color,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            1 -> {
+                Column(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    SoftSurface(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(18.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            DesktopTextField(
+                                value = diagHost,
+                                onValueChange = { diagHost = it },
+                                placeholder = "目标域名（如 claude.ai、github.com）",
+                                modifier = Modifier.weight(1.4f),
+                            )
+                            DesktopTextField(
+                                value = diagProcess,
+                                onValueChange = { diagProcess = it },
+                                placeholder = "进程名（选填，如 chrome.exe）",
+                                modifier = Modifier.weight(1f),
+                            )
+                            DesktopButton(
+                                text = if (diagRunning) "诊断中…" else "开始诊断",
+                                primary = true,
+                                enabled = !diagRunning && LocalNetworkOptions.host(diagHost) != null,
+                                onClick = {
+                                    val host = LocalNetworkOptions.host(diagHost) ?: return@DesktopButton
+                                    val proc = diagProcess.trim().takeIf { it.isNotEmpty() }
+                                    diagRunning = true
+                                    scope.launch {
+                                        val report = withContext(Dispatchers.IO) {
+                                            runChainDiagnostic(
+                                                host = host,
+                                                process = proc,
+                                                settings = settings,
+                                                policy = policy,
+                                                profileState = profileState,
+                                                runtime = runtime,
+                                                runningMixedPort = graph.controller.runningMixedPort(),
+                                            )
+                                        }
+                                        diagReport = report
+                                        diagRunning = false
+                                    }
+                                },
+                            )
+                        }
+                    }
+
+                    SoftSurface(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        padding = PaddingValues(22.dp),
+                    ) {
+                        val rep = diagReport
+                        if (rep == null) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text("一键全链路诊断", style = WispDesktopType.heading, color = c.ink)
+                                    Text("输入任意域名，串联检查分流规则命中、DNS 解析、HTTPS 握手耗时与当前出口归属", style = WispDesktopType.caption, color = c.mid)
+                                }
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.spacedBy(18.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(rep.host, style = WispDesktopType.heading, color = c.ink)
+                                    Text(
+                                        text = if (rep.httpOk) "链路可达" else "链路异常",
+                                        style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (rep.httpOk) c.success else c.red,
+                                    )
+                                }
+
+                                DiagStepRow(
+                                    step = "01",
+                                    title = "分流规则命中",
+                                    primary = rep.ruleTarget,
+                                    detail = rep.ruleSummary,
+                                    accentColor = c.accent,
+                                )
+                                Box(Modifier.fillMaxWidth().height(0.75.dp).background(c.surfaceBorder))
+                                DiagStepRow(
+                                    step = "02",
+                                    title = "DNS 解析",
+                                    primary = rep.dnsSummary,
+                                    detail = "耗时 ${rep.dnsMs} ms",
+                                    accentColor = c.ink,
+                                )
+                                Box(Modifier.fillMaxWidth().height(0.75.dp).background(c.surfaceBorder))
+                                DiagStepRow(
+                                    step = "03",
+                                    title = "HTTPS 链路探测",
+                                    primary = rep.httpSummary,
+                                    detail = "握手与首包 ${rep.httpMs} ms",
+                                    accentColor = if (rep.httpOk) c.success else c.red,
+                                )
+                                Box(Modifier.fillMaxWidth().height(0.75.dp).background(c.surfaceBorder))
+                                DiagStepRow(
+                                    step = "04",
+                                    title = "当前出口归属",
+                                    primary = rep.egressSummary,
+                                    detail = if (runtime.isRunning) "代理端口 127.0.0.1:${settings.mixedPort}" else "未运行代理（直连测试）",
+                                    accentColor = c.mid,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                val activeIp = selectedLanIp ?: "127.0.0.1"
+                val shareUri = buildLanProxyShareUri(activeIp, settings.mixedPort)
+                Row(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    SoftSurface(modifier = Modifier.weight(1.2f).fillMaxHeight(), padding = PaddingValues(22.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text("允许局域网设备接入", style = WispDesktopType.bodyStrong, color = c.ink)
+                                    Text("开启后同一 Wi-Fi 下的手机或电脑可通过本机代理上网", style = WispDesktopType.caption, color = c.mid)
+                                }
+                                WispDesktopSwitch(
+                                    checked = settings.allowLan,
+                                    onCheckedChange = { on ->
+                                        val res = graph.controller.saveAndReload { graph.settingsStore.update { it.copy(allowLan = on) } }
+                                        scope.launch {
+                                            if (res.await()) toast.info(if (on) "已开启局域网共享" else "已关闭局域网共享")
+                                            else toast.error("保存局域网设置失败")
+                                        }
+                                    },
+                                )
+                            }
+
+                            Box(Modifier.fillMaxWidth().height(0.75.dp).background(c.surfaceBorder))
+
+                            if (lanIps.size > 1) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("选择局域网网卡", style = WispDesktopType.eyebrow, color = c.mid)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        lanIps.forEach { ip ->
+                                            val sel = ip == activeIp
+                                            val chipShape = RoundedCornerShape(9.dp)
+                                            Text(
+                                                text = ip,
+                                                style = WispDesktopType.monoStrong,
+                                                color = if (sel) c.accent else c.mid,
+                                                modifier = Modifier
+                                                    .clip(chipShape)
+                                                    .background(if (sel) c.accentSoft else c.surfaceSubtle)
+                                                    .border(0.75.dp, if (sel) c.accent.copy(alpha = 0.45f) else c.surfaceBorder, chipShape)
+                                                    .pointerHoverIcon(PointerIcon.Hand)
+                                                    .clickable { selectedLanIp = ip }
+                                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("服务器地址", style = WispDesktopType.caption, color = c.mid)
+                                    Text(activeIp, style = WispDesktopType.monoStrong, color = c.ink)
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("混合端口（HTTP / SOCKS5）", style = WispDesktopType.caption, color = c.mid)
+                                    Text("${settings.mixedPort}", style = WispDesktopType.monoStrong, color = c.ink)
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("共享地址", style = WispDesktopType.caption, color = c.mid)
+                                    Text(shareUri, style = WispDesktopType.monoStrong, color = c.accent)
+                                }
+                            }
+
+                            Spacer(Modifier.weight(1f))
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                DesktopButton(
+                                    text = "复制代理地址",
+                                    primary = true,
+                                    leading = { Icon(Icons.Outlined.ContentCopy, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp)) },
+                                    onClick = {
+                                        runCatching { clipboard.setText(AnnotatedString(shareUri)) }
+                                            .onSuccess { toast.success("已复制 $shareUri") }
+                                            .onFailure { toast.warning("剪贴板暂不可用") }
+                                    },
+                                )
+                                DesktopButton("复制 IP:端口") {
+                                    val hp = "$activeIp:${settings.mixedPort}"
+                                    runCatching { clipboard.setText(AnnotatedString(hp)) }
+                                        .onSuccess { toast.success("已复制 $hp") }
+                                        .onFailure { toast.warning("剪贴板暂不可用") }
+                                }
+                            }
+                        }
+                    }
+
+                    SoftSurface(modifier = Modifier.width(320.dp).fillMaxHeight(), padding = PaddingValues(22.dp)) {
+                        Column(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            DesktopQrCodePlate(content = shareUri, size = 212.dp)
+                            Spacer(Modifier.height(16.dp))
+                            Text(
+                                text = if (settings.allowLan && runtime.isRunning) "局域网共享运行中" else "开启局域网共享并连接后可用",
+                                style = WispDesktopType.bodyStrong,
+                                color = if (settings.allowLan && runtime.isRunning) c.success else c.mid,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "同一局域网设备扫描二维码或填入地址即可接入",
+                                style = WispDesktopType.small,
+                                color = c.quiet,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagStepRow(
+    step: String,
+    title: String,
+    primary: String,
+    detail: String,
+    accentColor: Color,
+) {
+    val c = LocalDesktopColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Text(
+            text = step,
+            style = WispDesktopType.monoStrong.copy(fontSize = 13.sp),
+            color = c.quiet,
+            modifier = Modifier.width(26.dp),
+        )
+        Column(Modifier.width(124.dp)) {
+            Text(title, style = WispDesktopType.caption, color = c.mid)
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(primary, style = WispDesktopType.bodyStrong, color = accentColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(detail, style = WispDesktopType.small, color = c.quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+private fun runChainDiagnostic(
+    host: String,
+    process: String?,
+    settings: DesktopSettings,
+    policy: DesktopPolicyState,
+    profileState: DesktopProfileState,
+    runtime: DesktopRuntimeState,
+    runningMixedPort: Int?,
+): ChainDiagReport {
+    val activeProfile = profileState.activeProfile
+    val cfg = activeProfile?.config
+    val rulePair = if (cfg != null) {
+        val groupsRes = CustomGroupResolver.resolve(cfg.id, cfg, policy.customGroups, mapOf(cfg.id to cfg))
+        val chainsRes = ProxyChainResolver.resolve(cfg.id, cfg, policy.proxyChains, groupsRes, mapOf(cfg.id to cfg))
+        val res = PolicyQuery.evaluate(
+            config = cfg,
+            mode = settings.mode,
+            scheme = null,
+            policy = com.wisp.core.policy.ProfilePolicy(),
+            adSettings = policy.adSettings,
+            settings = EffectiveSettings(fakeIp = settings.fakeIp, appRoutingSupported = true),
+            input = PolicyQueryInput(host = host, appPackage = process),
+            globalPolicy = policy.global,
+            customRuleSets = policy.customRuleSets,
+            customGroups = groupsRes,
+            servicePolicies = policy.servicePolicies.values.toList(),
+            proxyChains = chainsRes,
+        )
+        val exitNode = res.target?.let { resolveStaticExit(cfg, it, activeProfile.meta.selections) }
+        val tgt = exitNode?.name ?: res.targetLabel.ifBlank { "代理" }
+        val sum = res.source.ifBlank { "默认兜底路由" }
+        tgt to sum
+    } else {
+        "未导入配置" to "请先导入节点配置"
+    }
+
+    val dnsStart = System.nanoTime()
+    val dnsSummary = runCatching {
+        val addrs = InetAddress.getAllByName(host).map { it.hostAddress }.distinct().take(3)
+        if (addrs.isEmpty()) "无解析记录" else addrs.joinToString(", ")
+    }.getOrElse { "解析失败（${it.message ?: "超时"}）" }
+    val dnsMs = ((System.nanoTime() - dnsStart) / 1_000_000L).coerceAtLeast(1L)
+
+    val httpStart = System.nanoTime()
+    val builder = OkHttpClient.Builder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
+        .callTimeout(8, TimeUnit.SECONDS)
+        .followRedirects(false)
+    if (runningMixedPort != null) {
+        builder.proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", runningMixedPort)))
+    }
+    val httpRes = runCatching {
+        builder.build().newCall(Request.Builder().url("https://$host/").head().build()).execute().use { resp ->
+            true to "HTTP ${resp.code}"
+        }
+    }.getOrElse { err ->
+        false to "连接失败（${err.javaClass.simpleName}）"
+    }
+    val httpMs = ((System.nanoTime() - httpStart) / 1_000_000L).coerceAtLeast(1L)
+
+    val egressSummary = buildString {
+        if (runtime.egress.countryCode.isNotBlank()) append(runtime.egress.countryCode).append("  ")
+        if (runtime.egress.org.isNotBlank()) append(runtime.egress.org).append("  ")
+        if (runtime.egress.ip.isNotBlank()) append(runtime.egress.ip)
+    }.ifBlank { if (runtime.isRunning) "运行中（等待出口检测）" else "本机直连" }
+
+    return ChainDiagReport(
+        host = host,
+        ruleSummary = rulePair.second,
+        ruleTarget = rulePair.first,
+        dnsSummary = dnsSummary,
+        dnsMs = dnsMs,
+        httpSummary = httpRes.second,
+        httpMs = httpMs,
+        httpOk = httpRes.first,
+        egressSummary = egressSummary,
+    )
+}

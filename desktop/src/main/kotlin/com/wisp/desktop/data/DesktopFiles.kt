@@ -35,6 +35,7 @@ data class DesktopPaths(val rootDir: File) {
     val profilesDir: File get() = File(rootDir, "profiles")
     val accountDir: File get() = File(rootDir, "account")
     val avatarsDir: File get() = File(accountDir, "avatars")
+    val ruleSetsDir: File get() = File(rootDir, "rulesets")
     val workDir: File get() = File(rootDir, "work")
     val binDir: File get() = File(rootDir, "bin")
     val proxyBackupFile: File get() = File(rootDir, "system-proxy-backup.json")
