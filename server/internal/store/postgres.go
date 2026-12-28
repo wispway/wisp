@@ -163,9 +163,9 @@ func (s *PostgresStore) RegisterUser(ctx context.Context, params RegisterUserPar
 	u.CreatedAt = params.Now
 	u.UpdatedAt = params.Now
 	_, err = tx.Exec(ctx, `
-		INSERT INTO users (id, email, username, avatar_url, password_hash, role, disabled, invited_by_code, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-	`, u.ID, u.Email, u.Username, u.AvatarURL, u.PasswordHash, u.Role, u.Disabled, u.InvitedByCode, u.CreatedAt, u.UpdatedAt)
+		INSERT INTO users (id, email, username, avatar_url, password_hash, password_set, oauth_providers, role, disabled, invited_by_code, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+	`, u.ID, u.Email, u.Username, u.AvatarURL, u.PasswordHash, u.PasswordSet, model.EncodeOAuthProviders(u.OAuthProviders), u.Role, u.Disabled, u.InvitedByCode, u.CreatedAt, u.UpdatedAt)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return model.User{}, ErrAlreadyExists
@@ -213,40 +213,46 @@ func (s *PostgresStore) EnsureBootstrapAdmin(ctx context.Context, user model.Use
 
 func (s *PostgresStore) FindUserByEmail(ctx context.Context, email string) (model.User, error) {
 	var u model.User
+	var providersRaw string
 	err := s.pool.QueryRow(ctx, `
-        SELECT id, email, username, avatar_url, password_hash, role, disabled, invited_by_code, created_at, updated_at
+        SELECT id, email, username, avatar_url, password_hash, password_set, oauth_providers, role, disabled, invited_by_code, created_at, updated_at
         FROM users WHERE email = $1
-    `, email).Scan(&u.ID, &u.Email, &u.Username, &u.AvatarURL, &u.PasswordHash, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt)
+    `, email).Scan(&u.ID, &u.Email, &u.Username, &u.AvatarURL, &u.PasswordHash, &u.PasswordSet, &providersRaw, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.User{}, ErrNotFound
 	}
+	u.OAuthProviders = model.DecodeOAuthProviders(providersRaw)
 	return u, err
 }
 
 func (s *PostgresStore) FindUserByEmailOrUsername(ctx context.Context, identifier string) (model.User, error) {
 	lower := strings.ToLower(strings.TrimSpace(identifier))
 	var u model.User
+	var providersRaw string
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, email, username, avatar_url, password_hash, role, disabled, invited_by_code, created_at, updated_at
+		SELECT id, email, username, avatar_url, password_hash, password_set, oauth_providers, role, disabled, invited_by_code, created_at, updated_at
 		FROM users
 		WHERE email = $1 OR LOWER(username) = $1
 		LIMIT 1
-	`, lower).Scan(&u.ID, &u.Email, &u.Username, &u.AvatarURL, &u.PasswordHash, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt)
+	`, lower).Scan(&u.ID, &u.Email, &u.Username, &u.AvatarURL, &u.PasswordHash, &u.PasswordSet, &providersRaw, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.User{}, ErrNotFound
 	}
+	u.OAuthProviders = model.DecodeOAuthProviders(providersRaw)
 	return u, err
 }
 
 func (s *PostgresStore) GetUserByID(ctx context.Context, userID string) (model.User, error) {
 	var u model.User
+	var providersRaw string
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, email, username, avatar_url, password_hash, role, disabled, invited_by_code, created_at, updated_at
+		SELECT id, email, username, avatar_url, password_hash, password_set, oauth_providers, role, disabled, invited_by_code, created_at, updated_at
 		FROM users WHERE id = $1
-	`, userID).Scan(&u.ID, &u.Email, &u.Username, &u.AvatarURL, &u.PasswordHash, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt)
+	`, userID).Scan(&u.ID, &u.Email, &u.Username, &u.AvatarURL, &u.PasswordHash, &u.PasswordSet, &providersRaw, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.User{}, ErrNotFound
 	}
+	u.OAuthProviders = model.DecodeOAuthProviders(providersRaw)
 	return u, err
 }
 
@@ -257,7 +263,7 @@ func (s *PostgresStore) ChangePassword(ctx context.Context, userID, newPasswordH
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	tag, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2, updated_at = $3 WHERE id = $1`, userID, newPasswordHash, now)
+	tag, err := tx.Exec(ctx, `UPDATE users SET password_hash = $2, password_set = TRUE, updated_at = $3 WHERE id = $1`, userID, newPasswordHash, now)
 	if err != nil {
 		return err
 	}
@@ -427,13 +433,15 @@ func (s *PostgresStore) RotateRefreshToken(ctx context.Context, oldTokenHash str
 	}
 
 	var u model.User
+	var providersRaw string
 	err = tx.QueryRow(ctx, `
-		SELECT id, email, username, avatar_url, password_hash, role, disabled, invited_by_code, created_at, updated_at
+		SELECT id, email, username, avatar_url, password_hash, password_set, oauth_providers, role, disabled, invited_by_code, created_at, updated_at
 		FROM users WHERE id = $1
-	`, cur.UserID).Scan(&u.ID, &u.Email, &u.Username, &u.AvatarURL, &u.PasswordHash, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt)
+	`, cur.UserID).Scan(&u.ID, &u.Email, &u.Username, &u.AvatarURL, &u.PasswordHash, &u.PasswordSet, &providersRaw, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt)
 	if err != nil {
 		return model.User{}, model.Device{}, err
 	}
+	u.OAuthProviders = model.DecodeOAuthProviders(providersRaw)
 	if u.Disabled {
 		return model.User{}, model.Device{}, ErrUserDisabled
 	}
@@ -798,7 +806,7 @@ func (s *PostgresStore) ListUsers(ctx context.Context, query string, limit, offs
 	}
 	q := "%" + strings.ToLower(strings.TrimSpace(query)) + "%"
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, email, username, avatar_url, password_hash, role, disabled, invited_by_code, created_at, updated_at
+		SELECT id, email, username, avatar_url, password_hash, password_set, oauth_providers, role, disabled, invited_by_code, created_at, updated_at
 		FROM users
 		WHERE ($1 = '%%' OR email LIKE $1 OR LOWER(username) LIKE $1)
 		ORDER BY created_at DESC LIMIT $2 OFFSET $3
@@ -810,9 +818,11 @@ func (s *PostgresStore) ListUsers(ctx context.Context, query string, limit, offs
 	out := make([]model.User, 0)
 	for rows.Next() {
 		var u model.User
-		if err := rows.Scan(&u.ID, &u.Email, &u.Username, &u.AvatarURL, &u.PasswordHash, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt); err != nil {
+		var providersRaw string
+		if err := rows.Scan(&u.ID, &u.Email, &u.Username, &u.AvatarURL, &u.PasswordHash, &u.PasswordSet, &providersRaw, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt); err != nil {
 			return nil, err
 		}
+		u.OAuthProviders = model.DecodeOAuthProviders(providersRaw)
 		out = append(out, u)
 	}
 	return out, rows.Err()
@@ -826,16 +836,18 @@ func (s *PostgresStore) UpdateUser(ctx context.Context, userID string, patch Use
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var u model.User
+	var providersRaw string
 	err = tx.QueryRow(ctx, `
-		SELECT id, email, username, avatar_url, password_hash, role, disabled, invited_by_code, created_at, updated_at
+		SELECT id, email, username, avatar_url, password_hash, password_set, oauth_providers, role, disabled, invited_by_code, created_at, updated_at
 		FROM users WHERE id = $1 FOR NO KEY UPDATE
-	`, userID).Scan(&u.ID, &u.Email, &u.Username, &u.AvatarURL, &u.PasswordHash, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt)
+	`, userID).Scan(&u.ID, &u.Email, &u.Username, &u.AvatarURL, &u.PasswordHash, &u.PasswordSet, &providersRaw, &u.Role, &u.Disabled, &u.InvitedByCode, &u.CreatedAt, &u.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.User{}, ErrNotFound
 	}
 	if err != nil {
 		return model.User{}, err
 	}
+	u.OAuthProviders = model.DecodeOAuthProviders(providersRaw)
 	revokeSessions := false
 	if patch.Disabled != nil {
 		u.Disabled = *patch.Disabled
@@ -848,15 +860,19 @@ func (s *PostgresStore) UpdateUser(ctx context.Context, userID string, patch Use
 	}
 	if patch.PasswordHash != nil {
 		u.PasswordHash = *patch.PasswordHash
+		u.PasswordSet = true
 		revokeSessions = true
 	}
 	if patch.AvatarURL != nil && !u.Disabled {
 		u.AvatarURL = *patch.AvatarURL
 	}
+	if patch.AddOAuthProvider != nil && !u.Disabled {
+		u.OAuthProviders = model.MergeOAuthProviders(u.OAuthProviders, *patch.AddOAuthProvider)
+	}
 	u.UpdatedAt = now
 	if _, err := tx.Exec(ctx, `
-		UPDATE users SET disabled = $2, role = $3, password_hash = $4, avatar_url = $5, updated_at = $6 WHERE id = $1
-	`, u.ID, u.Disabled, u.Role, u.PasswordHash, u.AvatarURL, u.UpdatedAt); err != nil {
+		UPDATE users SET disabled = $2, role = $3, password_hash = $4, password_set = $5, oauth_providers = $6, avatar_url = $7, updated_at = $8 WHERE id = $1
+	`, u.ID, u.Disabled, u.Role, u.PasswordHash, u.PasswordSet, model.EncodeOAuthProviders(u.OAuthProviders), u.AvatarURL, u.UpdatedAt); err != nil {
 		return model.User{}, err
 	}
 	if revokeSessions {

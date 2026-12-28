@@ -125,6 +125,7 @@ import com.wisp.app.ui.WispType
 import com.wisp.app.ui.relativeTime
 import com.wisp.app.ui.rowPressFeedback
 import com.wisp.core.util.AvatarPolicy
+import com.wisp.core.util.Hashing
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -132,6 +133,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.net.URI
 import java.util.concurrent.TimeUnit
 
@@ -188,6 +190,7 @@ fun AccountSettingsCard(
 
 private object AndroidAvatarCache {
     private const val MAX_BYTES = 2 * 1024 * 1024
+    private const val MAX_DISK_ENTRIES = 8
     private val cache = LruCache<String, ImageBitmap>(24)
     private val client by lazy {
         OkHttpClient.Builder()
@@ -195,14 +198,72 @@ private object AndroidAvatarCache {
             .readTimeout(10, TimeUnit.SECONDS)
             .callTimeout(15, TimeUnit.SECONDS)
             .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 
     fun get(url: String): ImageBitmap? = synchronized(cache) { cache.get(url) }
 
-    suspend fun load(url: String): ImageBitmap? = withContext(Dispatchers.IO) {
+    private fun diskDir(cacheDir: File): File = File(cacheDir, "wisp_avatars")
+
+    private fun diskFile(cacheDir: File, url: String): File =
+        File(diskDir(cacheDir), "${Hashing.sha256Hex(url.toByteArray(Charsets.UTF_8))}.img")
+
+    private fun decodeTrustedBytes(bytes: ByteArray): ImageBitmap? {
+        if (bytes.isEmpty() || bytes.size > MAX_BYTES) return null
+        return runCatching {
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+            if (!AvatarPolicy.canDecode(options.outWidth, options.outHeight)) return@runCatching null
+            options.inJustDecodeBounds = false
+            options.inSampleSize = 1
+            while (maxOf(options.outWidth, options.outHeight) > 256 * options.inSampleSize) {
+                options.inSampleSize *= 2
+            }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
+        }.getOrNull()
+    }
+
+    private fun saveToDisk(cacheDir: File, url: String, bytes: ByteArray) {
+        val dir = diskDir(cacheDir)
+        dir.mkdirs()
+        val target = diskFile(cacheDir, url)
+        val tmp = File(dir, "${target.name}.${System.nanoTime()}.tmp")
+        try {
+            tmp.writeBytes(bytes)
+            if (!tmp.renameTo(target)) {
+                target.writeBytes(bytes)
+            }
+        } finally {
+            tmp.delete()
+        }
+        val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".img") } ?: return
+        if (files.size > MAX_DISK_ENTRIES) {
+            files.sortedBy { it.lastModified() }
+                .take(files.size - MAX_DISK_ENTRIES)
+                .forEach { runCatching { it.delete() } }
+        }
+    }
+
+    suspend fun load(url: String, cacheDir: File? = null): ImageBitmap? = withContext(Dispatchers.IO) {
         if (AvatarPolicy.trustedUrl(url) == null) return@withContext null
         get(url)?.let { return@withContext it }
+
+        if (cacheDir != null) {
+            val file = diskFile(cacheDir, url)
+            if (file.isFile && file.length() in 1..MAX_BYTES) {
+                val diskBytes = runCatching { file.readBytes() }.getOrNull()
+                val diskBmp = diskBytes?.let(::decodeTrustedBytes)
+                if (diskBmp != null) {
+                    runCatching { file.setLastModified(System.currentTimeMillis()) }
+                    synchronized(cache) { cache.put(url, diskBmp) }
+                    return@withContext diskBmp
+                } else {
+                    runCatching { file.delete() }
+                }
+            }
+        }
+
         val bytes = runCatching {
             val req = Request.Builder().url(url).get().build()
             client.newCall(req).execute().use { resp ->
@@ -221,17 +282,10 @@ private object AndroidAvatarCache {
                 out.toByteArray()
             }
         }.getOrNull() ?: return@withContext null
-        val bmp = runCatching {
-            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-            if (!AvatarPolicy.canDecode(options.outWidth, options.outHeight)) return@runCatching null
-            options.inJustDecodeBounds = false
-            options.inSampleSize = 1
-            while (maxOf(options.outWidth, options.outHeight) > 256 * options.inSampleSize) {
-                options.inSampleSize *= 2
-            }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
-        }.getOrNull() ?: return@withContext null
+        val bmp = decodeTrustedBytes(bytes) ?: return@withContext null
+        if (cacheDir != null) {
+            runCatching { saveToDisk(cacheDir, url, bytes) }
+        }
         synchronized(cache) { cache.put(url, bmp) }
         bmp
     }
@@ -273,11 +327,12 @@ private fun AccountAvatar(username: String?, avatarUrl: String? = null, size: Dp
             }
         }
     } else {
+        val context = LocalContext.current
         val cleanUrl = AvatarPolicy.trustedUrl(avatarUrl)
         var bitmap by remember(cleanUrl) { mutableStateOf(cleanUrl?.let(AndroidAvatarCache::get)) }
         LaunchedEffect(cleanUrl) {
             if (cleanUrl != null && bitmap == null) {
-                bitmap = AndroidAvatarCache.load(cleanUrl)
+                bitmap = AndroidAvatarCache.load(cleanUrl, context.cacheDir)
             }
         }
         val initial = username.trim().first().uppercaseChar().toString()
@@ -1013,6 +1068,28 @@ private fun SignedInAccountContent(
             Spacer(Modifier.height(3.dp))
             Text(emailText, style = WispType.caption, color = c.mid, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        if (session.oauthProviders.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                session.oauthProviders.forEach { providerId ->
+                    val label = when (providerId.lowercase()) {
+                        "github" -> "GitHub"
+                        "google" -> "Google"
+                        else -> providerId
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        AndroidOAuthProviderIcon(providerId = providerId, size = 14.dp)
+                        Text(label, style = WispType.caption, color = c.mid)
+                    }
+                }
+            }
+        }
     }
 
     GroupTitle("云同步", top = 2.dp, bottom = 6.dp)
@@ -1138,10 +1215,10 @@ private fun SignedInAccountContent(
     GroupTitle("账号安全", top = 2.dp, bottom = 6.dp)
     Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
         WispRow(
-            title = "修改密码",
+            title = if (session.hasPassword) "修改密码" else "设置登录密码",
             onClick = {
                 sheets.open(SheetSpec("account-change-password") { ctl ->
-                    ChangePasswordSheet(graph = graph, controller = ctl)
+                    ChangePasswordSheet(graph = graph, hasPassword = session.hasPassword, controller = ctl)
                 })
             },
         )
@@ -1172,6 +1249,7 @@ private fun SignedInAccountContent(
 @Composable
 private fun ChangePasswordSheet(
     graph: AppGraph,
+    hasPassword: Boolean,
     controller: SheetController,
 ) {
     val c = LocalWispColors.current
@@ -1183,19 +1261,21 @@ private fun ChangePasswordSheet(
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    SheetHeader(title = "修改密码", controller = controller)
-    WispTextField(
-        value = currentPw,
-        onValueChange = { currentPw = it; error = null },
-        label = "当前密码",
-        placeholder = "输入当前密码",
-        visualTransformation = PasswordVisualTransformation(),
-    )
-    Spacer(Modifier.height(10.dp))
+    SheetHeader(title = if (hasPassword) "修改密码" else "设置登录密码", controller = controller)
+    if (hasPassword) {
+        WispTextField(
+            value = currentPw,
+            onValueChange = { currentPw = it; error = null },
+            label = "当前密码",
+            placeholder = "输入当前密码",
+            visualTransformation = PasswordVisualTransformation(),
+        )
+        Spacer(Modifier.height(10.dp))
+    }
     WispTextField(
         value = newPw,
         onValueChange = { newPw = it; error = null },
-        label = "新密码",
+        label = if (hasPassword) "新密码" else "登录密码",
         placeholder = "8–128 字节",
         visualTransformation = PasswordVisualTransformation(),
     )
@@ -1203,28 +1283,28 @@ private fun ChangePasswordSheet(
     WispTextField(
         value = confirmPw,
         onValueChange = { confirmPw = it; error = null },
-        label = "确认新密码",
-        placeholder = "再次输入新密码",
+        label = if (hasPassword) "确认新密码" else "确认密码",
+        placeholder = if (hasPassword) "再次输入新密码" else "再次输入密码",
         visualTransformation = PasswordVisualTransformation(),
     )
     if (error != null) {
         Text(error!!, style = WispType.caption, color = c.warn, modifier = Modifier.padding(start = 2.dp, top = 8.dp))
     }
     PrimaryButton(
-        text = "更新密码",
+        text = if (hasPassword) "更新密码" else "设置密码",
         busy = busy,
-        enabled = currentPw.isNotEmpty() && WispCloudService.validNewPassword(newPw) && confirmPw.isNotEmpty(),
+        enabled = (!hasPassword || currentPw.isNotEmpty()) && WispCloudService.validNewPassword(newPw) && confirmPw.isNotEmpty(),
         onClick = {
             if (newPw != confirmPw) {
-                error = "两次输入的新密码不一致"
+                error = "两次输入的密码不一致"
                 return@PrimaryButton
             }
             busy = true
             error = null
             scope.launch {
-                when (val res = graph.cloudService.changePassword(currentPw, newPw)) {
+                when (val res = graph.cloudService.changePassword(if (hasPassword) currentPw else "", newPw)) {
                     is CloudResult.Success -> {
-                        Toast.makeText(context, "密码已更新", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, if (hasPassword) "密码已更新" else "已设置登录密码", Toast.LENGTH_SHORT).show()
                         controller.close()
                     }
                     is CloudResult.Unavailable -> error = res.message

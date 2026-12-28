@@ -9,7 +9,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
+import java.net.ConnectException
 import java.net.InetAddress
+import java.net.NoRouteToHostException
 import java.net.ProtocolException
 import java.net.Proxy
 import java.net.UnknownHostException
@@ -27,6 +29,12 @@ internal fun <T> readUpdateNetwork(block: () -> T): T = try {
         }) throw e
     throw TransportFailure(e)
 }
+
+private fun isPreConnectFailure(e: IOException): Boolean =
+    generateSequence<Throwable>(e) { it.cause }.any { it is ConnectException || it is NoRouteToHostException }
+
+private fun isIdempotentMethod(method: String): Boolean =
+    method.equals("GET", ignoreCase = true) || method.equals("HEAD", ignoreCase = true)
 
 private fun isLoopback(host: String): Boolean = host.trimEnd('.').equals("localhost", true) ||
     ((':' in host || host.all { it.isDigit() || it == '.' }) &&
@@ -70,7 +78,20 @@ internal class DesktopUpdateHttp(
         return DesktopUpdateChecker.parseWindowsProxyServer(settings.proxyServer) ?: Proxy.NO_PROXY
     }
 
-    suspend fun <T : Any> get(request: Request, consume: (Response) -> T): T {
+    suspend fun <T : Any> get(request: Request, consume: (Response) -> T): T =
+        execute(
+            request = request,
+            allowRedirects = true,
+            redirectValidator = { DesktopUpdateChecker.isSafeHttpsUrl(it.toString()) },
+            consume = consume,
+        )
+
+    suspend fun <T : Any> execute(
+        request: Request,
+        allowRedirects: Boolean = false,
+        redirectValidator: (HttpUrl) -> Boolean = { DesktopUpdateChecker.isSafeHttpsUrl(it.toString()) },
+        consume: (Response) -> T,
+    ): T {
         val context = currentCoroutineContext()
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(base.callTimeoutMillis.toLong())
         var next = request
@@ -92,11 +113,11 @@ internal class DesktopUpdateHttp(
                         context.ensureActive()
                         readUpdateNetwork { call.execute() }.use { response ->
                             context.ensureActive()
-                            if (!response.isRedirect) return@use consume(response)
+                            if (!allowRedirects || !response.isRedirect) return@use consume(response)
                             // Never carry the loopback HTTP exception to a redirect.
                             val location = response.header("Location")?.let { next.url.resolve(it) }
                             require(next.url.isHttps && location != null && ++redirects <= 10 &&
-                                DesktopUpdateChecker.isSafeHttpsUrl(location.toString())
+                                redirectValidator(location)
                             ) { "无效的更新重定向" }
                             redirect = next.newBuilder().url(location).build()
                             null
@@ -109,7 +130,11 @@ internal class DesktopUpdateHttp(
                 directRetry = false
             } catch (failure: TransportFailure) {
                 context.ensureActive()
-                if (call.isCanceled() || proxy == null || proxy == Proxy.NO_PROXY) throw failure.error
+                val canRetryDirect = !call.isCanceled() &&
+                    proxy != null &&
+                    proxy != Proxy.NO_PROXY &&
+                    (isIdempotentMethod(next.method) || isPreConnectFailure(failure.error))
+                if (!canRetryDirect) throw failure.error
                 directRetry = true
             }
         }

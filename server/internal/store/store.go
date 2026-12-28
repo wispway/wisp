@@ -43,10 +43,11 @@ type SaveSyncParams struct {
 }
 
 type UserPatch struct {
-	Disabled     *bool
-	Role         *string
-	PasswordHash *string
-	AvatarURL    *string
+	Disabled         *bool
+	Role             *string
+	PasswordHash     *string
+	AvatarURL        *string
+	AddOAuthProvider *string
 }
 
 type AuditFilter struct {

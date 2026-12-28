@@ -15,14 +15,16 @@ func (s *Server) handleAccountMe(w http.ResponseWriter, r *http.Request) {
 	syncState, _ := s.store.GetSyncState(r.Context(), auth.User.ID)
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"accountId":    auth.User.ID,
-		"email":        auth.User.Email,
-		"username":     auth.User.Username,
-		"avatarUrl":    auth.User.AvatarURL,
-		"role":         auth.User.Role,
-		"createdAtMs":  auth.User.CreatedAt.UnixMilli(),
-		"deviceCount":  len(devices),
-		"syncRevision": syncState.Revision,
+		"accountId":      auth.User.ID,
+		"email":          auth.User.Email,
+		"username":       auth.User.Username,
+		"avatarUrl":      auth.User.AvatarURL,
+		"hasPassword":    auth.User.PasswordSet,
+		"oauthProviders": auth.User.OAuthProviders,
+		"role":           auth.User.Role,
+		"createdAtMs":    auth.User.CreatedAt.UnixMilli(),
+		"deviceCount":    len(devices),
+		"syncRevision":   syncState.Revision,
 	})
 }
 

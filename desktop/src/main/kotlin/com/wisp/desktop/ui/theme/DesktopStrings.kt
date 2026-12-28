@@ -292,10 +292,10 @@ val ZhDesktopStrings = DesktopStrings(
     hasAccountAction = "返回登录",
     orContinueWith = "或使用以下方式继续",
     whatsNewHighlights = listOf(
-        "云端同步与服务公告" to "账号跨端同步配置，重要通知直达主界面",
-        "规则库与静默升级" to "路由规则在线热更新，版本更新自动完成",
-        "进程白名单与诊断" to "精细控制应用流量范围，一键导出脱敏诊断包",
-        "离线备份双端互通" to "Windows 与 Android 加密备份无缝还原",
+        "统一代理通道与离线头像缓存" to "头像、订阅与云同步优先走本机或系统代理并本地缓存",
+        "节点故障自动切换" to "可选开启自动巡检，当前节点失效时无缝切换至低延迟备选",
+        "节点二维码分享与剪贴板识别" to "支持生成高清节点分享二维码及一键识别剪贴板导入",
+        "第三方账号密码管理" to "查看已绑定登录方式，支持为第三方账号补设独立登录密码",
     ),
 )
 
@@ -425,10 +425,10 @@ val EnDesktopStrings = DesktopStrings(
     hasAccountAction = "Sign in",
     orContinueWith = "Or continue with",
     whatsNewHighlights = listOf(
-        "Cloud Sync & Notices" to "Sync rules across devices with live service alerts",
-        "Policy & Silent Updates" to "Hot-update routing data with smooth background upgrades",
-        "Process Scope & Diagnostics" to "Control per-app routing and export sanitized bundles",
-        "Cross-Platform Backups" to "Restore encrypted .wisp backups on Windows and Android",
+        "Unified Proxy & Avatar Cache" to "Avatars, profiles, and sync route via active proxy with offline cache",
+        "Auto Node Failover" to "Optional background health check switches to the fastest backup node",
+        "QR Sharing & Smart Clipboard" to "Share nodes via crisp QR codes and auto-detect clipboard imports",
+        "OAuth Password Management" to "View linked sign-in providers and set a standalone login password",
     ),
 )
 

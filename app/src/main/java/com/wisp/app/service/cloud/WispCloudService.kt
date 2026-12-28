@@ -179,6 +179,8 @@ private data class AuthResponseBody(
     val refreshToken: String? = null,
     val createdAtMs: Long = 0L,
     val devices: List<WispDeviceSession> = emptyList(),
+    val hasPassword: Boolean = true,
+    val oauthProviders: List<String> = emptyList(),
 )
 
 @Serializable
@@ -188,6 +190,8 @@ private data class AccountMeResponseBody(
     val email: String? = null,
     val avatarUrl: String? = null,
     val role: String? = null,
+    val hasPassword: Boolean? = null,
+    val oauthProviders: List<String>? = null,
 )
 
 @Serializable
@@ -389,6 +393,8 @@ class WispCloudService(
                     syncEnabled = true,
                     vaultEnabled = false,
                     devices = devices,
+                    hasPassword = parsed.hasPassword,
+                    oauthProviders = parsed.oauthProviders.filter { it.isNotBlank() }.distinct(),
                 )
                 if (!accountStore.saveSession(session, parsed.token, parsed.refreshToken, state)) {
                     return@withContext CloudResult.Error("本机保存登录状态失败")
@@ -477,6 +483,8 @@ class WispCloudService(
                     syncEnabled = true,
                     vaultEnabled = false,
                     devices = devices,
+                    hasPassword = parsed.hasPassword,
+                    oauthProviders = parsed.oauthProviders.filter { it.isNotBlank() }.distinct(),
                 )
                 if (!accountStore.saveSession(session, parsed.token, parsed.refreshToken, state)) {
                     return@withContext CloudResult.Error("本机保存登录状态失败")
@@ -504,6 +512,8 @@ class WispCloudService(
                         email = parsed.email?.takeIf { it.isNotBlank() },
                         avatarUrl = parsed.avatarUrl?.let { AvatarPolicy.trustedUrl(it).orEmpty() },
                         role = parsed.role?.takeIf { it == "user" || it == "admin" },
+                        hasPassword = parsed.hasPassword,
+                        oauthProviders = parsed.oauthProviders?.filter { it.isNotBlank() }?.distinct(),
                         expected = state,
                     )
                     if (!saved) return@withContext CloudResult.Error("无法保存账号信息")
@@ -530,21 +540,31 @@ class WispCloudService(
     }
 
     suspend fun changePassword(currentPassword: String, newPassword: String): CloudResult<Unit> = withContext(Dispatchers.IO) {
-        if (currentPassword.isEmpty() || !validNewPassword(newPassword)) {
+        val state = accountStore.current()
+        val hasPassword = state.session?.hasPassword != false
+        if (!validNewPassword(newPassword)) {
             return@withContext CloudResult.Error("新密码长度需为 8 至 128 字节")
         }
-        if (currentPassword == newPassword) {
+        if (hasPassword && currentPassword.isEmpty()) {
+            return@withContext CloudResult.Error("请输入当前密码")
+        }
+        if (hasPassword && currentPassword == newPassword) {
             return@withContext CloudResult.Error("新密码不能与当前密码相同")
         }
-        val state = accountStore.current()
         val baseUrl = effectiveBaseUrl(state)
             ?: return@withContext CloudResult.Unavailable("未配置云端服务器")
         val body = WispJson.json.encodeToString(
             ChangePasswordRequestBody.serializer(),
-            ChangePasswordRequestBody(currentPassword = currentPassword, newPassword = newPassword),
+            ChangePasswordRequestBody(
+                currentPassword = if (hasPassword) currentPassword else "",
+                newPassword = newPassword,
+            ),
         )
         when (val res = executeAuthedRequest(state, "POST", "$baseUrl/v1/auth/change-password", body)) {
-            is HttpOutcome.Success -> CloudResult.Success(Unit)
+            is HttpOutcome.Success -> {
+                accountStore.markPasswordSet(state)
+                CloudResult.Success(Unit)
+            }
             is HttpOutcome.Failure -> CloudResult.Error(res.message)
         }
     }

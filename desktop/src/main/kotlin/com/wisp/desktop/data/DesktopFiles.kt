@@ -11,10 +11,14 @@ import java.nio.file.StandardCopyOption
 
 /** Atomic write helper (temp file + atomic move fallback) matching Android's persistence discipline. */
 fun writeTextAtomic(target: File, text: String) {
+    writeBytesAtomic(target, text.toByteArray(Charsets.UTF_8))
+}
+
+fun writeBytesAtomic(target: File, bytes: ByteArray) {
     target.parentFile?.mkdirs()
     val tmp = Files.createTempFile(target.absoluteFile.parentFile.toPath(), target.name, ".tmp")
     try {
-        Files.writeString(tmp, text)
+        Files.write(tmp, bytes)
         try {
             Files.move(tmp, target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
         } catch (_: AtomicMoveNotSupportedException) {
@@ -30,6 +34,7 @@ data class DesktopPaths(val rootDir: File) {
     val policyFile: File get() = File(rootDir, "policy.json")
     val profilesDir: File get() = File(rootDir, "profiles")
     val accountDir: File get() = File(rootDir, "account")
+    val avatarsDir: File get() = File(accountDir, "avatars")
     val workDir: File get() = File(rootDir, "work")
     val binDir: File get() = File(rootDir, "bin")
     val proxyBackupFile: File get() = File(rootDir, "system-proxy-backup.json")

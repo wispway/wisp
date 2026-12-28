@@ -70,7 +70,10 @@ import java.util.concurrent.atomic.AtomicLong
 class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaultRoot())) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val settingsStore = DesktopSettingsStore(paths)
-    val profileStore = DesktopProfileStore(paths)
+    val profileStore = DesktopProfileStore(
+        paths = paths,
+        localMixedPortProvider = { if (::controller.isInitialized) controller.runningMixedPort() else null },
+    )
     internal val profileOperations = ProfileOperations(scope)
     val accountStore = DesktopAccountStore(paths)
     private val autoSync = PolicyAutoSync(accountStore::current) { state ->
@@ -123,6 +126,7 @@ class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaul
             vaultExportProvider = { profileStore.exportVaultPayload() },
             vaultImportHandler = { entries -> profileOperations.whenIdle { profileStore.importVaultEntries(entries) } },
             onLocalPolicySynced = { controller.reloadIfRunning() },
+            localMixedPortProvider = { controller.runningMixedPort() },
         )
         policyDataUpdater = DesktopPolicyDataUpdater(
             rootDir = paths.rootDir,
@@ -130,6 +134,7 @@ class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaul
                 cloudService.fetchPolicyBundleMeta()?.let { it.downloadUrl to it.sha256 }
             },
             onDataApplied = { check(controller.reloadPolicyIfRunning()) },
+            localMixedPortProvider = { controller.runningMixedPort() },
         )
         policyDataUpdater.initialize()
         controller.refreshBinaryStatus()
@@ -240,6 +245,7 @@ class DesktopEngineController(
 
     private var trafficJob: Job? = null
     private var pollJob: Job? = null
+    private var failoverJob: Job? = null
     private var closed = false
     @Volatile private var generation = 0L
     @Volatile private var historyEpoch = 0L
@@ -710,6 +716,94 @@ class DesktopEngineController(
                 delay(1500L)
             }
         }
+        failoverJob = scope.launch {
+            var consecutiveFailures = 0
+            delay(30_000L)
+            while (isActive && processManager.current() === session && _state.value.isRunning) {
+                if (!settingsStore.current().autoFailover) {
+                    consecutiveFailures = 0
+                    delay(15_000L)
+                    continue
+                }
+                val active = profileStore.current().activeProfile
+                val primaryGroup = active?.config?.groups?.firstOrNull {
+                    it.id == active.config.defaultProxy && it.type != GroupType.URL_TEST
+                } ?: active?.config?.groups?.firstOrNull { it.type != GroupType.URL_TEST }
+                if (active == null || primaryGroup == null) {
+                    consecutiveFailures = 0
+                    delay(45_000L)
+                    continue
+                }
+                val nodesById = active.config.nodes.associateBy { it.id }
+                val nodeMembers = primaryGroup.members.filter { it in nodesById }
+                val currentNodeId = primaryGroup.members
+                    .firstOrNull { it == active.meta.selections[primaryGroup.id] }
+                    ?: primaryGroup.members.firstOrNull()
+                if (nodeMembers.size < 2 || currentNodeId == null || currentNodeId !in nodesById) {
+                    consecutiveFailures = 0
+                    delay(45_000L)
+                    continue
+                }
+                val currentDelay = withContext(Dispatchers.IO) { session.apiClient.testProxyDelay(currentNodeId) }
+                if (processManager.current() !== session || !_state.value.isRunning) break
+                if (currentDelay != null && currentDelay > 0) {
+                    consecutiveFailures = 0
+                    _state.update { cur ->
+                        if (processManager.current() !== session) cur
+                        else cur.copy(nodeDelays = cur.nodeDelays + (currentNodeId to currentDelay))
+                    }
+                    delay(45_000L)
+                    continue
+                }
+                consecutiveFailures++
+                _state.update { cur ->
+                    if (processManager.current() !== session) cur
+                    else cur.copy(nodeDelays = cur.nodeDelays + (currentNodeId to -1))
+                }
+                if (consecutiveFailures < 2) {
+                    delay(15_000L)
+                    continue
+                }
+                val candidates = nodeMembers.filter { it != currentNodeId }.take(12)
+                val sem = Semaphore(4)
+                val measured = coroutineScope {
+                    candidates.map { candidateId ->
+                        async(Dispatchers.IO) {
+                            sem.withPermit {
+                                if (processManager.current() !== session) candidateId to -1
+                                else candidateId to (session.apiClient.testProxyDelay(candidateId) ?: -1)
+                            }
+                        }
+                    }.awaitAll().toMap()
+                }
+                if (processManager.current() !== session || !_state.value.isRunning) break
+                _state.update { cur ->
+                    if (processManager.current() !== session) cur
+                    else cur.copy(nodeDelays = cur.nodeDelays + measured)
+                }
+                val bestId = pickFailoverCandidate(currentNodeId, nodeMembers, measured)
+                val latestActive = profileStore.current().activeProfile
+                if (bestId != null &&
+                    latestActive != null &&
+                    latestActive.meta.id == active.meta.id &&
+                    latestActive.meta.configVersion == active.meta.configVersion &&
+                    (latestActive.meta.selections[primaryGroup.id] ?: primaryGroup.members.firstOrNull()) == currentNodeId
+                ) {
+                    selectNode(latestActive.meta, primaryGroup.id, bestId)
+                    val failedName = nodesById[currentNodeId]?.name ?: currentNodeId
+                    val bestName = nodesById[bestId]?.name ?: bestId
+                    _state.update { cur ->
+                        if (processManager.current() !== session) cur
+                        else cur.copy(
+                            failoverNotice = "节点「$failedName」无响应，已自动切换至「$bestName」",
+                            failoverSequence = cur.failoverSequence + 1,
+                        )
+                    }
+                    consecutiveFailures = 0
+                }
+                delay(45_000L)
+            }
+        }
     }
 
     private fun stopObservers() {
@@ -717,8 +811,21 @@ class DesktopEngineController(
         trafficJob = null
         pollJob?.cancel()
         pollJob = null
+        failoverJob?.cancel()
+        failoverJob = null
     }
 }
+
+internal fun pickFailoverCandidate(
+    currentNodeId: String,
+    memberIds: List<String>,
+    measuredDelays: Map<String, Int>,
+): String? = memberIds
+    .asSequence()
+    .filter { it != currentNodeId }
+    .mapNotNull { id -> measuredDelays[id]?.takeIf { it > 0 }?.let { id to it } }
+    .minByOrNull { it.second }
+    ?.first
 
 private val dnsExchangedRegex = Regex("""dns:\s+(?:exchanged|cached|lookup)\s+([A-Za-z0-9._-]+?)\.?\s+(?:\d+\s+)?(?:IN\s+)?(A|AAAA|HTTPS|CNAME|TXT|SRV|MX|PTR)\b(.*)$""", RegexOption.IGNORE_CASE)
 private val dnsGenericRegex = Regex("""dns:.*?([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)\.?\s+->\s+([^\s,]+)""")

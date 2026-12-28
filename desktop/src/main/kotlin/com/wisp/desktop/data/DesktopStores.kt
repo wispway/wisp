@@ -10,6 +10,9 @@ import com.wisp.core.sync.SyncPayload
 import com.wisp.core.sync.VaultPayload
 import com.wisp.core.sync.VaultProfileEntry
 import com.wisp.desktop.runtime.DesktopUpdateChecker
+import com.wisp.desktop.runtime.DesktopUpdateHttp
+import com.wisp.desktop.runtime.SystemProxySnapshot
+import com.wisp.desktop.runtime.readUpdateNetwork
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -77,13 +80,18 @@ private data class ProfileIndexFile(
     val profiles: List<DesktopProfileMeta> = emptyList(),
 )
 
-class DesktopProfileStore(private val paths: DesktopPaths) {
+class DesktopProfileStore(
+    private val paths: DesktopPaths,
+    private val localMixedPortProvider: () -> Int? = { null },
+    private val systemProxyProvider: () -> SystemProxySnapshot? = DesktopUpdateChecker::readWindowsSystemProxy,
+) {
     private val mutex = Mutex()
     private val indexFile = File(paths.profilesDir, "index.json")
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .callTimeout(45, TimeUnit.SECONDS)
+        .followRedirects(false)
         .followSslRedirects(false)
         .build()
 
@@ -295,10 +303,17 @@ class DesktopProfileStore(private val paths: DesktopPaths) {
                     .header("User-Agent", "Wisp-Desktop/${DesktopUpdateChecker.CURRENT_VERSION} clash-verge")
                     .get()
                     .build()
-                httpClient.newCall(req).execute().use { resp ->
+                val http = DesktopUpdateHttp(httpClient, localMixedPortProvider(), systemProxyProvider)
+                http.execute(
+                    request = req,
+                    allowRedirects = true,
+                    redirectValidator = { DesktopUpdateChecker.isSafeHttpsUrl(it.toString()) },
+                ) { resp ->
                     if (!resp.isSuccessful) error("订阅拉取失败（HTTP ${resp.code}）")
                     val b = resp.body ?: error("订阅返回为空")
-                    val text = DesktopHttp.readLimitedText(b, ProfileParser.MAX_INPUT_BYTES.toLong()) ?: error("订阅文件过大（超过 10 MB）")
+                    val text = readUpdateNetwork {
+                        DesktopHttp.readLimitedText(b, ProfileParser.MAX_INPUT_BYTES.toLong())
+                    } ?: error("订阅文件过大（超过 10 MB）")
                     val parsedQuota = SubscriptionQuota.parse(resp.header("Subscription-Userinfo"))
                     text to parsedQuota
                 }
@@ -616,6 +631,8 @@ class DesktopAccountStore(private val paths: DesktopPaths) {
         avatarUrl: String?,
         expected: DesktopAccountState = current(),
         role: String? = null,
+        hasPassword: Boolean? = null,
+        oauthProviders: List<String>? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             val cur = _state.value
@@ -627,9 +644,21 @@ class DesktopAccountStore(private val paths: DesktopPaths) {
                 // Omission from older servers preserves the photo; an explicit empty value clears it.
                 avatarUrl = (avatarUrl ?: sess.avatarUrl)?.takeIf { it.isNotBlank() },
                 role = role ?: sess.role,
+                hasPassword = hasPassword ?: sess.hasPassword,
+                oauthProviders = oauthProviders ?: sess.oauthProviders,
             )
             if (updated == sess) return@withLock true
             persistStateLocked(cur.copy(session = updated))
+        }
+    }
+
+    suspend fun markPasswordSet(expected: DesktopAccountState = current()): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val cur = _state.value
+            if (cur.sessionEpoch != expected.sessionEpoch) return@withLock false
+            val sess = cur.session ?: return@withLock false
+            if (sess.hasPassword) return@withLock true
+            persistStateLocked(cur.copy(session = sess.copy(hasPassword = true)))
         }
     }
 

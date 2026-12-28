@@ -36,6 +36,8 @@ data class WispAccountSession(
     val lastSyncedAtMs: Long = 0L,
     val lastSyncRevision: Long = 0L,
     val devices: List<WispDeviceSession> = emptyList(),
+    val hasPassword: Boolean = true,
+    val oauthProviders: List<String> = emptyList(),
 )
 
 enum class SyncUiStatus { IDLE, SYNCING, SYNCED, ERROR }
@@ -229,6 +231,8 @@ class WispAccountStore(filesDir: File) {
         avatarUrl: String?,
         expected: WispAccountState = current(),
         role: String? = null,
+        hasPassword: Boolean? = null,
+        oauthProviders: List<String>? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             val cur = _state.value
@@ -240,9 +244,21 @@ class WispAccountStore(filesDir: File) {
                 // Omission from older servers preserves the photo; an explicit empty value clears it.
                 avatarUrl = (avatarUrl ?: sess.avatarUrl)?.takeIf { it.isNotBlank() },
                 role = role ?: sess.role,
+                hasPassword = hasPassword ?: sess.hasPassword,
+                oauthProviders = oauthProviders ?: sess.oauthProviders,
             )
             if (updated == sess) return@withLock true
             persistStateLocked(cur.copy(session = updated))
+        }
+    }
+
+    suspend fun markPasswordSet(expected: WispAccountState = current()): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val cur = _state.value
+            val sess = cur.session ?: return@withLock false
+            if (cur.sessionEpoch != expected.sessionEpoch) return@withLock false
+            if (sess.hasPassword) return@withLock true
+            persistStateLocked(cur.copy(session = sess.copy(hasPassword = true)))
         }
     }
 

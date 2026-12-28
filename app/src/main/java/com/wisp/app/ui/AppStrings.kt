@@ -85,10 +85,10 @@ val ZhAppStrings = AppStrings(
     hasAccountAction = "返回登录",
     orContinueWith = "或使用以下方式继续",
     whatsNewHighlights = listOf(
-        "云端同步与服务公告" to "账号跨端同步配置，重要通知直达主界面",
-        "离线备份双端互通" to "Android 与 Windows 加密备份无缝还原",
-        "代理页动效与视图修复" to "优化测速加载动效与分组切换体验",
-        "规则库热更新与升级" to "策略数据在线更新，系统安装器升级更顺滑",
+        "离线头像缓存与秒开展示" to "真实账号头像持久化缓存，离线冷启动即时呈现",
+        "第三方账号密码管理" to "查看已绑定登录方式，支持为第三方账号直接设置登录密码",
+        "云端一键同步版本源" to "服务端支持同步最新发行版信息，双端检查更新更及时",
+        "跨端云同步体验打磨" to "全面对齐 Windows 与 Android 账号信息与同步状态",
     ),
 )
 
@@ -127,10 +127,10 @@ val EnAppStrings = AppStrings(
     hasAccountAction = "Sign in",
     orContinueWith = "Or continue with",
     whatsNewHighlights = listOf(
-        "Cloud Sync & Notices" to "Sync rules across devices with live service alerts",
-        "Cross-Platform Backups" to "Restore encrypted .wisp backups across devices",
-        "Proxy UI Polish" to "Smooth speedtest animation and compact group view",
-        "Policy & Installer Updates" to "Hot-update routing data with session installer",
+        "Offline Avatar Cache" to "Profile photos persist locally for instant offline launch display",
+        "OAuth Password Management" to "Inspect linked providers and set a standalone login password",
+        "Faster Cloud Release Feeds" to "Server syncs GitHub releases automatically for fresher update checks",
+        "Cross-Platform Account Polish" to "Aligned account status and profile syncing across Android & Windows",
     ),
 )
 

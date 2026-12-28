@@ -349,7 +349,7 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 			entry.redirectError(w, r, "invite_required")
 			return
 		}
-		created, cErr := s.createOAuthUser(r.Context(), email, identity.Username, avatarURL, now)
+		created, cErr := s.createOAuthUser(r.Context(), email, identity.Username, avatarURL, provider, now)
 		if errors.Is(cErr, store.ErrInvalidInvite) {
 			entry.redirectError(w, r, "invite_required")
 			return
@@ -361,9 +361,29 @@ func (s *Server) handleOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		}
 		user = created
 	}
-	if !user.Disabled && avatarURL != "" && user.AvatarURL != avatarURL {
-		if updated, uErr := s.store.UpdateUser(r.Context(), user.ID, store.UserPatch{AvatarURL: &avatarURL}, now); uErr == nil {
-			user = updated
+	if !user.Disabled {
+		var patch store.UserPatch
+		needPatch := false
+		if avatarURL != "" && user.AvatarURL != avatarURL {
+			patch.AvatarURL = &avatarURL
+			needPatch = true
+		}
+		hasProv := false
+		for _, p := range user.OAuthProviders {
+			if p == provider {
+				hasProv = true
+				break
+			}
+		}
+		if !hasProv {
+			p := provider
+			patch.AddOAuthProvider = &p
+			needPatch = true
+		}
+		if needPatch {
+			if updated, uErr := s.store.UpdateUser(r.Context(), user.ID, patch, now); uErr == nil {
+				user = updated
+			}
 		}
 	}
 	if user.Disabled {
@@ -498,16 +518,18 @@ func (s *Server) handleOAuthExchange(w http.ResponseWriter, r *http.Request) {
 	})
 
 	writeJSON(w, http.StatusOK, authResponse{
-		AccountID:    user.ID,
-		Username:     user.Username,
-		Email:        user.Email,
-		AvatarURL:    user.AvatarURL,
-		Role:         user.Role,
-		Token:        accessToken,
-		RefreshToken: rawRefresh,
-		ExpiresAtMs:  exp.UnixMilli(),
-		CreatedAtMs:  user.CreatedAt.UnixMilli(),
-		Devices:      devices,
+		AccountID:      user.ID,
+		Username:       user.Username,
+		Email:          user.Email,
+		AvatarURL:      user.AvatarURL,
+		HasPassword:    user.PasswordSet,
+		OAuthProviders: user.OAuthProviders,
+		Role:           user.Role,
+		Token:          accessToken,
+		RefreshToken:   rawRefresh,
+		ExpiresAtMs:    exp.UnixMilli(),
+		CreatedAtMs:    user.CreatedAt.UnixMilli(),
+		Devices:        devices,
 	})
 }
 
@@ -673,7 +695,7 @@ func (s *Server) doOAuthJSON(req *http.Request, dst any) error {
 	return json.Unmarshal(body, dst)
 }
 
-func (s *Server) createOAuthUser(ctx context.Context, email, preferredUsername, avatarURL string, now time.Time) (model.User, error) {
+func (s *Server) createOAuthUser(ctx context.Context, email, preferredUsername, avatarURL, provider string, now time.Time) (model.User, error) {
 	baseName := strings.ReplaceAll(strings.TrimSpace(preferredUsername), " ", "_")
 	username, err := model.NormalizeUsername(baseName, email)
 	if err != nil {
@@ -708,15 +730,17 @@ func (s *Server) createOAuthUser(ctx context.Context, email, preferredUsername, 
 		}
 		created, err := s.store.RegisterUser(ctx, store.RegisterUserParams{
 			User: model.User{
-				ID:           userID,
-				Email:        email,
-				Username:     candidate,
-				AvatarURL:    avatarURL,
-				PasswordHash: pwHash,
-				Role:         model.RoleUser,
-				Disabled:     false,
-				CreatedAt:    now,
-				UpdatedAt:    now,
+				ID:             userID,
+				Email:          email,
+				Username:       candidate,
+				AvatarURL:      avatarURL,
+				PasswordHash:   pwHash,
+				PasswordSet:    false,
+				OAuthProviders: model.DecodeOAuthProviders(provider),
+				Role:           model.RoleUser,
+				Disabled:       false,
+				CreatedAt:      now,
+				UpdatedAt:      now,
 			},
 			RequireInvite: s.cfg.RequireInvite,
 			DeferSession:  true,

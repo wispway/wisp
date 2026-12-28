@@ -97,6 +97,7 @@ import androidx.compose.ui.window.WindowScope
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.wisp.core.compile.ProxyMode
+import com.wisp.core.model.Node
 import com.wisp.desktop.data.TrayStyle
 import com.wisp.desktop.runtime.DesktopAppGraph
 import com.wisp.desktop.runtime.DesktopHotkeyAction
@@ -112,13 +113,16 @@ import com.wisp.desktop.ui.WindowsTrayController
 import com.wisp.desktop.ui.WispTrayMenuContent
 import com.wisp.desktop.ui.WispTrayPanelContent
 import com.wisp.desktop.ui.components.DesktopAccountAvatar
+import com.wisp.desktop.ui.components.DesktopAvatarContext
 import com.wisp.desktop.ui.components.DesktopCobaltPreloadStage
 import com.wisp.desktop.ui.components.DesktopLaunchCurtain
 import com.wisp.desktop.ui.components.DesktopToastController
 import com.wisp.desktop.ui.components.DesktopToastHost
 import com.wisp.desktop.ui.components.DesktopToastTimers
 import com.wisp.desktop.ui.components.DesktopWelcomeOverlay
+import com.wisp.desktop.ui.components.LocalDesktopAvatarContext
 import com.wisp.desktop.ui.components.LocalDesktopToast
+import com.wisp.desktop.ui.components.NodeShareDialog
 import com.wisp.desktop.ui.components.WispBrandMark
 import com.wisp.desktop.ui.components.resolveDesktopWelcomeKind
 import com.wisp.desktop.ui.dialogs.AccountCloudDialog
@@ -481,6 +485,13 @@ fun main(args: Array<String>) {
                 }
             }
 
+            LaunchedEffect(runtime.failoverSequence) {
+                val msg = runtime.failoverNotice ?: return@LaunchedEffect
+                if (runtime.failoverSequence > 0L && msg.isNotBlank()) {
+                    toastController.info(msg)
+                }
+            }
+
             // Windows Native Global Hotkeys (zero-polling JNA RegisterHotKey)
             val hotkeyManager = remember {
                 WindowsGlobalHotkeyManager { action ->
@@ -734,14 +745,17 @@ internal fun WindowScope.WispDesktopApp(
     val navigation = remember { DesktopNavigation() }
     val activeTab = navigation.tab
     var showProfilesDialog by remember { mutableStateOf(false) }
+    var shareTarget by remember { mutableStateOf<Pair<Node, String>?>(null) }
+    var lastShareTarget by remember { mutableStateOf<Pair<Node, String>?>(null) }
+    if (shareTarget != null) lastShareTarget = shareTarget
     val accountDialog = remember { AccountDialogState() }
     val profileProgress by graph.profileOperations.progress.collectAsState()
     val canSwitch = profileState.profiles.isNotEmpty() && profileProgress == null &&
-        !showProfilesDialog && !accountDialog.visible && !lifecycle.settingsVisible
+        !showProfilesDialog && !accountDialog.visible && !lifecycle.settingsVisible && shareTarget == null
     var profileDropdownOpen by remember(activeTab, canSwitch) { mutableStateOf(false) }
     val signedInAtLaunch = remember(graph) { accountState.isSignedIn }
     LaunchedEffect(accountState.session?.accountId) {
-        if (accountState.isSignedIn && accountState.session?.avatarUrl.isNullOrBlank()) {
+        if (accountState.isSignedIn) {
             graph.cloudService.refreshProfile()
         }
     }
@@ -760,8 +774,17 @@ internal fun WindowScope.WispDesktopApp(
     )
 
     val strings = remember(settings.language) { desktopStringsFor(settings.language) }
+    val avatarContext = remember(graph.paths.avatarsDir, runtime.isRunning, settings.mixedPort) {
+        DesktopAvatarContext(
+            avatarsDir = graph.paths.avatarsDir,
+            localMixedPort = if (runtime.isRunning) graph.controller.runningMixedPort() else null,
+        )
+    }
     WispDesktopTheme(darkOverride = settings.darkTheme, accentKey = settings.accentTheme) {
-        CompositionLocalProvider(LocalDesktopStrings provides strings) {
+        CompositionLocalProvider(
+            LocalDesktopStrings provides strings,
+            LocalDesktopAvatarContext provides avatarContext,
+        ) {
         val c = LocalDesktopColors.current
         val s = LocalDesktopStrings.current
         WindowStyle(window, c.dark, rounded = !isMaximized)
@@ -1286,6 +1309,7 @@ internal fun WindowScope.WispDesktopApp(
                                 runtime = runtime,
                                 initialGroupId = navigation.initialGroup(profileState.activeProfileId),
                                 onOpenImportProfile = { showProfilesDialog = true },
+                                onShareNode = { node, link -> shareTarget = node to link },
                             )
                             DesktopTab.RULES -> RulesScreen(
                                 graph = graph,
@@ -1317,6 +1341,19 @@ internal fun WindowScope.WispDesktopApp(
                 key(opening, accountState.sessionEpoch) {
                     AccountCloudDialog(graph, accountState, scope, visibilityScope = this) { accountDialog.dismiss(opening) }
                 }
+            }
+            AnimatedVisibility(
+                visible = shareTarget != null,
+                enter = fadeIn(tween(180, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(140)),
+            ) {
+                val target = shareTarget ?: lastShareTarget ?: return@AnimatedVisibility
+                NodeShareDialog(
+                    node = target.first,
+                    shareLink = target.second,
+                    visibilityScope = this,
+                    onDismiss = { shareTarget = null },
+                )
             }
             AnimatedVisibility(
                 visible = lifecycle.settingsVisible,

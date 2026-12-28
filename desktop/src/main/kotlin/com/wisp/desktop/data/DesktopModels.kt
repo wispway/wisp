@@ -54,6 +54,7 @@ data class DesktopSettings(
     val allowProcesses: List<String> = emptyList(),
     val disallowProcesses: List<String> = emptyList(),
     val dismissedAnnouncementKeys: Set<String> = emptySet(),
+    val autoFailover: Boolean = false,
 ) {
     internal fun processScope(mode: PerAppMode): List<String> {
         val names = if (mode == PerAppMode.ALLOW) allowProcesses else disallowProcesses
@@ -191,6 +192,8 @@ data class DesktopAccountSession(
     val lastSyncRevision: Long = 0L,
     val devices: List<DesktopDeviceSession> = emptyList(),
     val serverUrl: String? = null,
+    val hasPassword: Boolean = true,
+    val oauthProviders: List<String> = emptyList(),
 )
 
 enum class DesktopSyncStatus { IDLE, SYNCING, SYNCED, ERROR }
@@ -271,6 +274,8 @@ data class DesktopRuntimeState(
     val startedAtMs: Long = 0L,
     val lastError: String? = null,
     val errorSequence: Long = 0L,
+    val failoverNotice: String? = null,
+    val failoverSequence: Long = 0L,
     val downBps: Long = 0L,
     val upBps: Long = 0L,
     val trafficHistory: List<TrafficSample> = emptyList(),

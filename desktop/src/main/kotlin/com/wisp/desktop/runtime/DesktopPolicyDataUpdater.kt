@@ -80,6 +80,8 @@ class DesktopPolicyDataUpdater(
         .followSslRedirects(false)
         .build(),
     private val clock: () -> Long = { System.currentTimeMillis() },
+    private val localMixedPortProvider: () -> Int? = { null },
+    private val systemProxyProvider: () -> SystemProxySnapshot? = DesktopUpdateChecker::readWindowsSystemProxy,
 ) {
     private val dir = File(rootDir, "policy_data")
     private val metaFile = File(dir, "meta.json")
@@ -259,13 +261,16 @@ class DesktopPolicyDataUpdater(
                 .header("User-Agent", "Wisp-Desktop/${DesktopUpdateChecker.CURRENT_VERSION}")
                 .get()
                 .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val body = resp.body ?: return@use null
-                if (body.contentLength() > MAX_DATASET_BYTES) return@use null
-                body.byteStream().readNBytes(MAX_DATASET_BYTES + 1).takeIf { it.size in 1..MAX_DATASET_BYTES }
+            val http = DesktopUpdateHttp(httpClient, localMixedPortProvider(), systemProxyProvider)
+            http.execute(req, allowRedirects = false) { resp ->
+                if (!resp.isSuccessful) return@execute ByteArray(0)
+                val body = resp.body ?: return@execute ByteArray(0)
+                if (body.contentLength() > MAX_DATASET_BYTES) return@execute ByteArray(0)
+                readUpdateNetwork {
+                    body.byteStream().readNBytes(MAX_DATASET_BYTES + 1)
+                }.takeIf { it.size in 1..MAX_DATASET_BYTES } ?: ByteArray(0)
             }
-        }.getOrNull()
+        }.getOrNull()?.takeIf { it.isNotEmpty() }
     }
 
     private fun snapshot(statusMessage: String? = null, isError: Boolean = false): DesktopPolicyDataState {

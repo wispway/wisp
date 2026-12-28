@@ -111,6 +111,7 @@ func (m *MemoryStore) EnsureBootstrapAdmin(_ context.Context, user model.User) (
 		}
 	}
 	user.Role = model.RoleAdmin
+	user.PasswordSet = true
 	m.users[user.ID] = user
 	return true, nil
 }
@@ -156,6 +157,7 @@ func (m *MemoryStore) ChangePassword(_ context.Context, userID, newPasswordHash,
 		return ErrNotFound
 	}
 	u.PasswordHash = newPasswordHash
+	u.PasswordSet = true
 	u.UpdatedAt = now
 	m.users[userID] = u
 	for did, d := range m.devices[userID] {
@@ -567,10 +569,14 @@ func (m *MemoryStore) UpdateUser(_ context.Context, userID string, patch UserPat
 	}
 	if patch.PasswordHash != nil {
 		u.PasswordHash = *patch.PasswordHash
+		u.PasswordSet = true
 		revoke = true
 	}
 	if patch.AvatarURL != nil && !u.Disabled {
 		u.AvatarURL = *patch.AvatarURL
+	}
+	if patch.AddOAuthProvider != nil && !u.Disabled {
+		u.OAuthProviders = model.MergeOAuthProviders(u.OAuthProviders, *patch.AddOAuthProvider)
 	}
 	u.UpdatedAt = now
 	m.users[userID] = u
