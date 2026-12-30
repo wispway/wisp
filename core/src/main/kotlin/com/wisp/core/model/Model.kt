@@ -199,6 +199,37 @@ object NodeTypes {
     val ALL = setOf(SHADOWSOCKS, VMESS, VLESS, TROJAN, HYSTERIA2, TUIC, WIREGUARD, ANYTLS, SOCKS, HTTP)
 }
 
+/** Shadowsocks 2022 (SIP022) cipher metadata & PSK validation shared by importers and validator. */
+object Shadowsocks2022 {
+    val KEY_LENGTHS: Map<String, Int> = mapOf(
+        "2022-blake3-aes-128-gcm" to 16,
+        "2022-blake3-aes-256-gcm" to 32,
+        "2022-blake3-chacha20-poly1305" to 32,
+    )
+
+    fun is2022Method(method: String?): Boolean = method?.trim()?.lowercase()?.startsWith("2022-") == true
+
+    fun requiredKeyBytes(method: String?): Int? = KEY_LENGTHS[method?.trim()?.lowercase()]
+
+    /**
+     * Validates a single-user (`<base64>`) or multi-user EIH (`<base64>:<base64>...`) SS-2022 PSK.
+     * Every colon-delimited segment must decode as standard Base64 to exact 16 or 32 bytes.
+     */
+    fun isValidPassword(method: String?, password: String?): Boolean {
+        val expected = requiredKeyBytes(method) ?: return false
+        // Validate the exact value sent to sing-box, not a trimmed copy. Check the
+        // padded standard Base64 length before allocating a decode buffer.
+        val encodedLength = (expected + 2) / 3 * 4
+        return password != null && password.splitToSequence(':').all { segment ->
+            segment.length == encodedLength && try {
+                java.util.Base64.getDecoder().decode(segment).size == expected
+            } catch (_: IllegalArgumentException) {
+                false
+            }
+        }
+    }
+}
+
 /** Reserved IDs for auto-generated groups. */
 object Reserved {
     const val DEFAULT_GROUP = "g_default"

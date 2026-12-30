@@ -1,9 +1,14 @@
 package com.wisp.desktop.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -41,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,6 +69,10 @@ import com.wisp.core.parse.ShareLinkEncoder
 import com.wisp.desktop.data.DesktopProfileState
 import com.wisp.desktop.data.DesktopRuntimeState
 import com.wisp.desktop.runtime.DesktopAppGraph
+import com.wisp.desktop.runtime.DesktopUnlockChecker
+import com.wisp.desktop.runtime.NodeUnlockReport
+import com.wisp.desktop.runtime.UnlockStatus
+import kotlinx.coroutines.launch
 import com.wisp.desktop.ui.components.DesktopButton
 import com.wisp.desktop.ui.components.DesktopTextField
 import com.wisp.desktop.ui.components.LocalDesktopToast
@@ -132,6 +142,9 @@ fun ProxiesScreen(
     var sortByLatency by remember { mutableStateOf(false) }
     var hideTimeout by remember { mutableStateOf(false) }
     var inspectedNodeId by remember(activeProfile.meta.id, activeGroupId, activeProfile.meta.configVersion) { mutableStateOf<String?>(null) }
+    var unlockCheckingNodeId by remember(activeProfile.meta.id, activeProfile.meta.configVersion) { mutableStateOf<String?>(null) }
+    var unlockReports by remember(activeProfile.meta.id, activeProfile.meta.configVersion) { mutableStateOf<Map<String, NodeUnlockReport>>(emptyMap()) }
+    val scope = androidx.compose.runtime.key(activeProfile.meta.id, activeProfile.meta.configVersion) { rememberCoroutineScope() }
 
     val currentGroup = groups.firstOrNull { it.id == activeGroupId }
     val nodesById = remember(config.nodes) { config.nodes.associateBy { it.id } }
@@ -392,19 +405,81 @@ fun ProxiesScreen(
                         InspectorKv("传输加密", if (inspectedNode.tls?.enabled == true) "TLS 已启用" else "无")
                     }
 
+                    Spacer(Modifier.height(16.dp))
+
+                    val unlockReport = unlockReports[inspectedNode.id]
+                    val checkingUnlock = unlockCheckingNodeId == inspectedNode.id
+                    AnimatedVisibility(
+                        visible = unlockReport != null,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                    ) {
+                        val rep = unlockReport ?: return@AnimatedVisibility
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(Modifier.fillMaxWidth().height(0.75.dp).background(c.surfaceBorder))
+                            Text("流媒体与 AI 解锁", style = WispDesktopType.small, color = c.quiet)
+                            if (rep.error != null) {
+                                Text(rep.error, style = WispDesktopType.caption, color = c.red)
+                            } else {
+                                rep.results.forEach { item ->
+                                    val col = when (item.status) {
+                                        UnlockStatus.UNLOCKED -> c.success
+                                        UnlockStatus.PARTIAL -> c.amber
+                                        UnlockStatus.BLOCKED -> c.red
+                                        UnlockStatus.FAILED -> c.quiet
+                                    }
+                                    InspectorKv(item.service, item.detail, valueColor = col)
+                                }
+                            }
+                        }
+                    }
+
                     Spacer(Modifier.weight(1f))
 
                     Column(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        DesktopButton(
-                            text = "独立测速",
-                            primary = true,
-                            enabled = runtime.isRunning,
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
-                            onClick = { graph.controller.testSingleNode(inspectedNode.id) },
-                        )
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            DesktopButton(
+                                text = "独立测速",
+                                primary = true,
+                                enabled = runtime.isRunning,
+                                modifier = Modifier.weight(1f),
+                                onClick = { graph.controller.testSingleNode(inspectedNode.id) },
+                            )
+                            DesktopButton(
+                                text = if (checkingUnlock) "检测中…" else "检测解锁",
+                                accentSoft = true,
+                                enabled = unlockCheckingNodeId == null,
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    val target = inspectedNode
+                                    val bin = graph.processManager.findBinary(graph.settingsStore.current().singBoxPath)
+                                    if (bin == null) {
+                                        toast.warning("未找到 sing-box 内核")
+                                        return@DesktopButton
+                                    }
+                                    unlockCheckingNodeId = target.id
+                                    scope.launch {
+                                        try {
+                                            val res = DesktopUnlockChecker.probeNode(target, bin, graph.settingsStore.current())
+                                            unlockReports = unlockReports + (target.id to res)
+                                        } finally {
+                                            if (unlockCheckingNodeId == target.id) unlockCheckingNodeId = null
+                                        }
+                                    }
+                                },
+                            )
+                        }
                         val shareLink = remember(inspectedNode) { ShareLinkEncoder.encode(inspectedNode) }
                         if (shareLink != null) {
                             Row(

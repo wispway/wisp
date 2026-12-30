@@ -26,6 +26,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -52,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import com.wisp.core.compile.LocalNetworkOptions
 import com.wisp.core.model.Targets
 import com.wisp.core.policy.PolicyTargets
+import com.wisp.core.policy.TemporaryRules
 import com.wisp.desktop.data.DesktopRuntimeState
 import com.wisp.desktop.data.LiveConnection
 import com.wisp.desktop.data.windowsProcessName
@@ -86,6 +90,9 @@ fun ActivityScreen(
     var tab by remember { mutableIntStateOf(0) } // 0=实时连接, 1=历史记录, 2=DNS, 3=排行, 4=日志
     var rankByHost by remember { mutableStateOf(false) }
     var filter by remember { mutableIntStateOf(0) } // 0=全部, 1=代理, 2=直连, 3=拦截
+    var groupByApp by remember { mutableStateOf(false) }
+    var expandedApps by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var quickRuleDurationMin by remember { mutableIntStateOf(0) } // 0=永久, 15=15分钟, 60=1小时
     var query by remember { mutableStateOf("") }
     var selectedConnId by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -103,14 +110,26 @@ fun ActivityScreen(
             passFilter && conn.matchesQuery(q)
         }
     }
+    val groupedByProcess = remember(filtered, groupByApp) {
+        if (!groupByApp) emptyList()
+        else filtered.groupBy { it.process.ifBlank { "未知进程" } }.entries
+            .sortedByDescending { (_, list) -> list.sumOf { it.downloadBytes + it.uploadBytes } }
+            .map { (proc, list) -> proc to list }
+    }
     val selectedConn = filtered.firstOrNull { it.id == selectedConnId } ?: filtered.firstOrNull()
     val nowMs = System.currentTimeMillis()
 
     fun addRule(host: String, target: String, label: String) {
-        val result = graph.controller.addQuickDomainRule(host, target)
+        val dur = quickRuleDurationMin
+        val result = if (dur > 0) {
+            graph.controller.addTemporaryDomainRule(host, target, dur)
+        } else {
+            graph.controller.addQuickDomainRule(host, target)
+        }
+        val suffix = if (dur > 0) "（临时 ${if (dur == 60) "1 小时" else "$dur 分钟"}）" else ""
         scope.launch {
             if (result.await()) {
-                toast.success("已将 $host 设为$label")
+                toast.success("已将 $host 设为$label$suffix")
             } else {
                 toast.error("未能保存分流规则")
             }
@@ -118,10 +137,16 @@ fun ActivityScreen(
     }
 
     fun addProcessRule(process: String, target: String, label: String) {
-        val result = graph.controller.addQuickProcessRule(process, target)
+        val dur = quickRuleDurationMin
+        val result = if (dur > 0) {
+            graph.controller.addTemporaryProcessRule(process, target, dur)
+        } else {
+            graph.controller.addQuickProcessRule(process, target)
+        }
+        val suffix = if (dur > 0) "（临时 ${if (dur == 60) "1 小时" else "$dur 分钟"}）" else ""
         scope.launch {
             if (result.await()) {
-                toast.success("已将 $process 设为$label")
+                toast.success("已将 $process 设为$label$suffix")
             } else {
                 toast.error("未能保存进程分流规则")
             }
@@ -157,6 +182,12 @@ fun ActivityScreen(
                     items = listOf(0 to "全部", 1 to "代理", 2 to "直连", 3 to "拦截"),
                     selected = filter,
                     onSelect = { filter = it },
+                )
+
+                SlidingSegmentedControl(
+                    items = listOf(false to "明细", true to "按应用"),
+                    selected = groupByApp,
+                    onSelect = { groupByApp = it },
                 )
 
                 DesktopTextField(
@@ -292,6 +323,44 @@ fun ActivityScreen(
             return
         }
 
+        if ((tab == 0 || tab == 1) && runtime.temporaryRules.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("临时规则", style = WispDesktopType.small, color = c.mid)
+                runtime.temporaryRules.forEach { tr ->
+                    val label = "${tr.value} → ${TemporaryRules.targetLabel(tr.target)} · ${TemporaryRules.formatRemaining(tr.expiresAtMs, nowMs)}"
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(c.accentSoft)
+                            .padding(start = 9.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(label, style = WispDesktopType.small, color = c.accent)
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "撤销临时规则",
+                            tint = c.accent,
+                            modifier = Modifier
+                                .size(14.dp)
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable {
+                                    scope.launch {
+                                        if (graph.controller.revokeTemporaryRule(tr.id).await()) {
+                                            toast.info("已撤销临时规则：${tr.value}")
+                                        }
+                                    }
+                                },
+                        )
+                    }
+                }
+            }
+        }
+
         // Split: Left Soft Connection Surface + Right Floating Rounded Surge Inspector
         Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             // The fixed columns, padding and gaps alone require 528 dp. Scroll the
@@ -326,6 +395,56 @@ fun ActivityScreen(
                             style = WispDesktopType.caption,
                             color = c.quiet,
                         )
+                    }
+                } else if (groupByApp) {
+                    LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        groupedByProcess.forEach { (proc, list) ->
+                            val isExpanded = proc in expandedApps
+                            val sample = list.first()
+                            val totalBytes = list.sumOf { it.downloadBytes + it.uploadBytes }
+                            val primaryOut = list.groupingBy { if (it.isReject) "拦截" else if (it.isDirect) "直连" else it.displayOutbound }
+                                .eachCount().maxByOrNull { it.value }?.key ?: "直连"
+                            item(key = "grp:$proc") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (isExpanded) c.rowActive else c.surfaceSubtle)
+                                        .pointerHoverIcon(PointerIcon.Hand)
+                                        .clickable {
+                                            expandedApps = if (isExpanded) expandedApps - proc else expandedApps + proc
+                                            if (selectedConnId !in list.map { it.id }) selectedConnId = sample.id
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (isExpanded) Icons.Rounded.KeyboardArrowDown else Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = c.quiet,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    WindowsAppBadge(processName = proc, processPath = sample.processPath, size = 20.dp)
+                                    Text(proc, style = WispDesktopType.monoStrong, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1.2f))
+                                    Text("${list.size} 条连接", style = WispDesktopType.caption, color = c.mid, modifier = Modifier.width(86.dp))
+                                    Text(primaryOut, style = WispDesktopType.bodyMedium, color = if (primaryOut == "直连") c.mid else c.accent, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(96.dp))
+                                    Text(DesktopFormat.bytes(totalBytes), style = WispDesktopType.bodyStrong, color = c.ink, textAlign = TextAlign.End, modifier = Modifier.width(76.dp))
+                                    Spacer(Modifier.width(54.dp))
+                                }
+                            }
+                            if (isExpanded) {
+                                items(list, key = { it.id }) { conn ->
+                                    val isSel = conn.id == selectedConn?.id
+                                    ConnectionRowClean(
+                                        conn = conn,
+                                        nowMs = nowMs,
+                                        selected = isSel,
+                                        onClick = { selectedConnId = conn.id },
+                                    )
+                                }
+                            }
+                        }
                     }
                 } else {
                     LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -437,6 +556,18 @@ fun ActivityScreen(
                     }
 
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("生效时长", style = WispDesktopType.small, color = c.quiet)
+                            SlidingSegmentedControl(
+                                items = listOf(0 to "永久", 15 to "15 分", 60 to "1 时"),
+                                selected = quickRuleDurationMin,
+                                onSelect = { quickRuleDurationMin = it },
+                            )
+                        }
                         val validHost = LocalNetworkOptions.host(selectedConn.host) != null
                         val validProc = windowsProcessName(selectedConn.process) != null
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {

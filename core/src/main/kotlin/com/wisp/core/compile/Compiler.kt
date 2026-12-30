@@ -853,7 +853,8 @@ object Compiler {
         }
         when (node.type) {
             NodeTypes.SHADOWSOCKS -> {
-                put("method", p.method)
+                val ssMethod = p.method?.trim()?.let { if (com.wisp.core.model.Shadowsocks2022.is2022Method(it)) it.lowercase() else it }
+                put("method", ssMethod)
                 put("password", p.password)
                 p.plugin?.let { put("plugin", it) }
                 p.pluginOpts?.let { put("plugin_opts", it) }

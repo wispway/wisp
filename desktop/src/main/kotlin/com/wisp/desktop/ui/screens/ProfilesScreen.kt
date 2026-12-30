@@ -3,6 +3,7 @@ package com.wisp.desktop.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -517,7 +518,38 @@ fun ProfilesScreen(
                                     DesktopTextField(nodePort, { nodePort = it.filter(Char::isDigit).take(5) }, "端口", modifier = Modifier.width(86.dp))
                                 }
                                 if (nodeProto == NodeTypes.SHADOWSOCKS) {
-                                    DesktopTextField(nodeMethod, { nodeMethod = it }, "加密方式（如 aes-256-gcm）", modifier = Modifier.fillMaxWidth())
+                                    DesktopTextField(
+                                        value = nodeMethod,
+                                        onValueChange = { nodeMethod = it },
+                                        placeholder = "加密方式（如 aes-256-gcm / 2022-blake3-aes-128-gcm）",
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        listOf(
+                                            "aes-256-gcm",
+                                            "chacha20-ietf-poly1305",
+                                            "2022-blake3-aes-128-gcm",
+                                            "2022-blake3-aes-256-gcm",
+                                        ).forEach { preset ->
+                                            val active = nodeMethod.equals(preset, ignoreCase = true)
+                                            val chipShape = RoundedCornerShape(7.dp)
+                                            Text(
+                                                text = preset,
+                                                style = WispDesktopType.small,
+                                                color = if (active) c.accent else c.mid,
+                                                modifier = Modifier
+                                                    .clip(chipShape)
+                                                    .background(if (active) c.accentSoft else c.surfaceSubtle)
+                                                    .border(0.75.dp, if (active) c.accent.copy(alpha = 0.45f) else c.surfaceBorder, chipShape)
+                                                    .pointerHoverIcon(PointerIcon.Hand)
+                                                    .clickable { nodeMethod = preset }
+                                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                            )
+                                        }
+                                    }
                                 }
                                 if (nodeProto == NodeTypes.TUIC) {
                                     DesktopTextField(nodeUuid, { nodeUuid = it }, "UUID", modifier = Modifier.fillMaxWidth())
