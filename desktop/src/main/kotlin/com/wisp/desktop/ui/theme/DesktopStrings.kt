@@ -296,10 +296,10 @@ val ZhDesktopStrings = DesktopStrings(
     hasAccountAction = "返回登录",
     orContinueWith = "或使用以下方式继续",
     whatsNewHighlights = listOf(
-        "桌面智能分流与多应用连接修复" to "修复桌面端默认分流与非标准协议嗅探，优化多网卡与 IPv4 出口稳定性",
-        "高清多状态托盘色标" to "按未连接、智能分流、全局代理与直连状态实时变色，高分屏点对点锐利渲染",
-        "轻量化网络自检与一键修复" to "内置紧凑型网络自检条与脱敏诊断信息复制，连接异常可快速定位与恢复",
-        "双源版本比对与 TUN 兼容升级" to "默认启用更稳健的 GVISOR 虚拟网卡协议栈，自动比对自建源与 GitHub 最新版",
+        "休眠唤醒与切网自动恢复" to "监听 Windows 电源唤醒与网络变化，自动清理假死连接并恢复畅通",
+        "节点流媒体与 AI 解锁快检" to "代理详情页按需检测 ChatGPT、Claude、Netflix、Disney+ 与 YouTube 落地状态",
+        "活动按应用折叠与临时分流规则" to "支持按进程分组折叠查看连接，并新增 15 分钟 / 1 小时到期自动恢复的临时规则",
+        "系统代理绕过列表与 SS-2022 支持" to "支持自定义公司内网/NAS 代理绕过名单，并全面兼容 Shadowsocks 2022 协议",
     ),
 )
 
@@ -431,10 +431,10 @@ val EnDesktopStrings = DesktopStrings(
     hasAccountAction = "Sign in",
     orContinueWith = "Or continue with",
     whatsNewHighlights = listOf(
-        "Smarter Desktop Routing & Stability" to "Fixed default smart routing, scoped protocol sniffing, and Windows multi-NIC dialing",
-        "Crisp Multi-DPI Color Tray Icons" to "Pixel-sharp state colors for Idle, Smart, Global, Direct, and active TUN indicator",
-        "Streamlined Network Self-Check" to "Compact self-check bar with one-click fixes and sanitized diagnostics export",
-        "Dual-Source Updates & GVISOR TUN" to "Safer GVISOR TUN default and automatic latest-version check across server and GitHub",
+        "Sleep-Wake & Network Self-Healing" to "Automatically clears stale sockets after Windows resume or network switching",
+        "On-Demand AI & Streaming Unlock Check" to "Inspect ChatGPT, Claude, Netflix, Disney+, and YouTube availability per node",
+        "App-Grouped Activity & Temporary Rules" to "Group live connections by app and add auto-expiring 15m / 1h routing rules",
+        "Editable Proxy Bypass & SS-2022" to "Customize system proxy bypass entries and full Shadowsocks 2022 compatibility",
     ),
 )
 
