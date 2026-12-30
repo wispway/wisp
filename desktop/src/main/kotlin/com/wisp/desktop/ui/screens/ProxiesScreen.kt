@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -153,6 +154,15 @@ fun ProxiesScreen(
     var unlockJob by remember(activeProfile.meta.id, activeProfile.meta.configVersion) { mutableStateOf<Job?>(null) }
     var unlockRunSeq by remember(activeProfile.meta.id, activeProfile.meta.configVersion) { mutableStateOf(0L) }
     var unlockReports by remember(activeProfile.meta.id, activeProfile.meta.configVersion) { mutableStateOf<Map<String, NodeUnlockReport>>(emptyMap()) }
+    val settings by graph.settingsStore.state.collectAsState()
+    var editingNodeId by remember(activeProfile.meta.id, activeProfile.meta.configVersion) { mutableStateOf<String?>(null) }
+    var editName by remember(editingNodeId) { mutableStateOf("") }
+    var editServer by remember(editingNodeId) { mutableStateOf("") }
+    var editPort by remember(editingNodeId) { mutableStateOf("") }
+    var editSni by remember(editingNodeId) { mutableStateOf("") }
+    var editUtls by remember(editingNodeId) { mutableStateOf("") }
+    var editInsecure by remember(editingNodeId) { mutableStateOf(false) }
+    var editSaving by remember { mutableStateOf(false) }
     val scope = androidx.compose.runtime.key(activeProfile.meta.id, activeProfile.meta.configVersion) { rememberCoroutineScope() }
 
     val currentGroup = groups.firstOrNull { it.id == activeGroupId }
@@ -411,6 +421,81 @@ fun ProxiesScreen(
                         InspectorKv("传输加密", if (inspectedNode.tls?.enabled == true) "TLS 已启用" else "无")
                     }
 
+                    if (settings.expertMode && editingNodeId == inspectedNode.id) {
+                        Spacer(Modifier.height(14.dp))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(c.surfaceSubtle)
+                                .border(0.75.dp, c.surfaceBorder, RoundedCornerShape(12.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text("编辑节点参数", style = WispDesktopType.small.copy(fontWeight = FontWeight.SemiBold), color = c.ink)
+                            DesktopTextField(editName, { editName = it }, "节点名称", modifier = Modifier.fillMaxWidth())
+                            DesktopTextField(editServer, { editServer = it }, "服务器地址", modifier = Modifier.fillMaxWidth())
+                            DesktopTextField(editPort, { editPort = it }, "端口 (1–65535)", modifier = Modifier.fillMaxWidth())
+                            DesktopTextField(editSni, { editSni = it }, "TLS SNI（选填）", modifier = Modifier.fillMaxWidth())
+                            DesktopTextField(editUtls, { editUtls = it }, "uTLS 指纹（如 chrome / firefox）", modifier = Modifier.fillMaxWidth())
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("跳过证书校验", style = WispDesktopType.small, color = c.mid)
+                                com.wisp.desktop.ui.components.WispDesktopSwitch(checked = editInsecure, onCheckedChange = { editInsecure = it })
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                            ) {
+                                DesktopButton("取消", enabled = !editSaving) { editingNodeId = null }
+                                DesktopButton("保存", primary = true, enabled = !editSaving) {
+                                    val portInt = editPort.trim().toIntOrNull()
+                                    if (editName.trim().isEmpty() || editServer.trim().isEmpty() || portInt == null || portInt !in 1..65535) {
+                                        toast.warning("请填写有效的名称、服务器与端口")
+                                        return@DesktopButton
+                                    }
+                                    val baseTls = inspectedNode.tls
+                                    val sniVal = editSni.trim().takeIf { it.isNotEmpty() }
+                                    val utlsVal = editUtls.trim().takeIf { it.isNotEmpty() }
+                                    val nextTls = if (baseTls != null || sniVal != null || utlsVal != null || editInsecure) {
+                                        (baseTls ?: com.wisp.core.model.TlsConfig(enabled = true)).copy(
+                                            sni = sniVal ?: baseTls?.sni,
+                                            fingerprint = utlsVal,
+                                            insecure = editInsecure,
+                                        )
+                                    } else null
+                                    val updatedNode = inspectedNode.copy(
+                                        name = editName.trim(),
+                                        server = editServer.trim(),
+                                        port = portInt,
+                                        tls = nextTls,
+                                    )
+                                    editSaving = true
+                                    val pending = graph.profileOperations.submit {
+                                        graph.profileStore.updateNode(activeProfile.meta.id, updatedNode)
+                                            .onSuccess { graph.controller.reloadIfRunning() }
+                                    }
+                                    if (pending == null) {
+                                        editSaving = false
+                                        return@DesktopButton
+                                    }
+                                    scope.launch {
+                                        pending.await().onSuccess {
+                                            editingNodeId = null
+                                            toast.success("节点参数已保存")
+                                        }.onFailure { err ->
+                                            toast.error(err.message ?: "保存节点参数失败")
+                                        }
+                                        editSaving = false
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Spacer(Modifier.height(16.dp))
 
                     val unlockReport = unlockReports[inspectedNode.id]
@@ -561,6 +646,25 @@ fun ProxiesScreen(
                                 horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
+                                if (settings.expertMode) {
+                                    TextActionLink(
+                                        text = if (editingNodeId == inspectedNode.id) "收起编辑" else "编辑参数",
+                                        color = c.accent,
+                                        onClick = {
+                                            if (editingNodeId == inspectedNode.id) {
+                                                editingNodeId = null
+                                            } else {
+                                                editingNodeId = inspectedNode.id
+                                                editName = inspectedNode.name
+                                                editServer = inspectedNode.server
+                                                editPort = inspectedNode.port.toString()
+                                                editSni = inspectedNode.tls?.sni.orEmpty()
+                                                editUtls = inspectedNode.tls?.fingerprint.orEmpty()
+                                                editInsecure = inspectedNode.tls?.insecure == true
+                                            }
+                                        },
+                                    )
+                                }
                                 TextActionLink(
                                     text = "二维码分享",
                                     color = c.accent,
@@ -579,6 +683,24 @@ fun ProxiesScreen(
                                     },
                                 )
                             }
+                        } else if (settings.expertMode) {
+                            TextActionLink(
+                                text = if (editingNodeId == inspectedNode.id) "收起编辑" else "编辑参数",
+                                color = c.accent,
+                                onClick = {
+                                    if (editingNodeId == inspectedNode.id) {
+                                        editingNodeId = null
+                                    } else {
+                                        editingNodeId = inspectedNode.id
+                                        editName = inspectedNode.name
+                                        editServer = inspectedNode.server
+                                        editPort = inspectedNode.port.toString()
+                                        editSni = inspectedNode.tls?.sni.orEmpty()
+                                        editUtls = inspectedNode.tls?.fingerprint.orEmpty()
+                                        editInsecure = inspectedNode.tls?.insecure == true
+                                    }
+                                },
+                            )
                         } else {
                             Text("该协议暂不支持分享", style = WispDesktopType.small, color = c.quiet)
                         }

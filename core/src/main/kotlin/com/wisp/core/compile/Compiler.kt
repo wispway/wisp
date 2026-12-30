@@ -505,7 +505,7 @@ object Compiler {
                 add(JsonPrimitive("quic"))
                 add(JsonPrimitive("dns"))
             }
-            put("timeout", "100ms")
+            put("timeout", "${EffectiveSettings.normalizeSniffTimeoutMs(settings.sniffTimeoutMs)}ms")
         }
         routeRules += buildJsonObject {
             put("protocol", "dns")
@@ -1128,7 +1128,7 @@ object Compiler {
             servers += buildJsonObject {
                 put("type", "fakeip")
                 put("tag", DNS_FAKEIP)
-                put("inet4_range", FAKEIP_RANGE)
+                put("inet4_range", EffectiveSettings.normalizeFakeIpRange(settings.fakeIpInet4Range))
                 if (useFakeIpV6) put("inet6_range", FAKEIP_RANGE6)
             }
         }

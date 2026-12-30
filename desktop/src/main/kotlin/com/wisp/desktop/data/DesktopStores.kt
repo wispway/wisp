@@ -251,11 +251,49 @@ class DesktopProfileStore(
         val nextDefault = config.defaultProxy.takeIf { it in validGroupIds || filtered.nodes.any { node -> node.id == it } }
             ?: filtered.groups.firstOrNull()?.id
             ?: filtered.nodes.firstOrNull()?.id ?: config.defaultProxy
+        val extraRules = parseExtraOverrideRules(override.extraRulesText, nextDefault).first
         return config.copy(
             nodes = filtered.nodes,
             groups = filtered.groups,
+            rules = if (extraRules.isEmpty()) config.rules else extraRules + config.rules,
             defaultProxy = nextDefault,
         )
+    }
+
+    suspend fun updateNode(
+        profileId: String,
+        updated: com.wisp.core.model.Node,
+    ): Result<LoadedDesktopProfile> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val cur = _state.value
+            val existing = cur.profiles.firstOrNull { it.id == profileId }
+                ?: return@withLock Result.failure(IllegalStateException("配置不存在"))
+            val currentConfig = cur.activeProfile?.takeIf { it.meta.id == profileId }?.config
+                ?: loadConfigLocked(existing)
+                ?: return@withLock Result.failure(IllegalStateException("配置内容缺失"))
+            if (currentConfig.nodes.none { it.id == updated.id }) {
+                return@withLock Result.failure(IllegalArgumentException("节点不存在"))
+            }
+            val candidate = currentConfig.copy(
+                nodes = currentConfig.nodes.map { if (it.id == updated.id) updated else it },
+            )
+            val errors = com.wisp.core.validate.Validator.validate(candidate)
+            if (errors.isNotEmpty()) {
+                return@withLock Result.failure(IllegalArgumentException(errors.first().message))
+            }
+            val baseConfig = if (existing.override.isActive) {
+                runCatching {
+                    val f = originalFile(existing)
+                    if (f.isFile) {
+                        val b = WispJson.json.decodeFromString(WispConfig.serializer(), f.readText(Charsets.UTF_8))
+                        b.copy(nodes = b.nodes.map { if (it.id == updated.id) updated else it })
+                    } else candidate
+                }.getOrDefault(candidate)
+            } else candidate
+            val nextMeta = existing.copy(configVersion = UUID.randomUUID().toString())
+            val nextList = cur.profiles.map { if (it.id == profileId) nextMeta else it }
+            publishProfileLocked(existing, LoadedDesktopProfile(nextMeta, candidate), baseConfig, nextList, cur.activeProfileId)
+        }
     }
 
     suspend fun updateProfileOverride(
@@ -470,6 +508,55 @@ class DesktopProfileStore(
         paths.profilesDir.mkdirs()
         writeTextAtomic(indexFile, WispJson.json.encodeToString(ProfileIndexFile.serializer(), index))
     }
+}
+
+internal fun parseExtraOverrideRules(
+    raw: String,
+    defaultProxy: String,
+): Pair<List<com.wisp.core.model.Rule>, List<String>> {
+    val rules = mutableListOf<com.wisp.core.model.Rule>()
+    val invalid = mutableListOf<String>()
+    raw.lineSequence().forEach { line ->
+        val trimmed = line.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("//")) return@forEach
+        val parts = trimmed.split(',').map { it.trim() }
+        if (parts.size < 3) {
+            invalid += trimmed
+            return@forEach
+        }
+        val kindRaw = parts[0].uppercase().replace('-', '_')
+        val value = parts[1]
+        val targetRaw = parts[2].uppercase()
+        val type = when (kindRaw) {
+            "DOMAIN" -> com.wisp.core.model.RuleTypes.DOMAIN
+            "DOMAIN_SUFFIX" -> com.wisp.core.model.RuleTypes.DOMAIN_SUFFIX
+            "DOMAIN_KEYWORD" -> com.wisp.core.model.RuleTypes.DOMAIN_KEYWORD
+            "IP_CIDR" -> com.wisp.core.model.RuleTypes.IP_CIDR
+            "IP_CIDR6" -> com.wisp.core.model.RuleTypes.IP_CIDR6
+            else -> null
+        }
+        val target = when (targetRaw) {
+            "DIRECT" -> com.wisp.core.model.Targets.DIRECT
+            "REJECT" -> com.wisp.core.model.Targets.REJECT
+            "PROXY" -> defaultProxy
+            else -> null
+        }
+        if (type == null || target == null || value.isEmpty()) {
+            invalid += trimmed
+            return@forEach
+        }
+        val okValue = when (type) {
+            com.wisp.core.model.RuleTypes.IP_CIDR -> com.wisp.core.util.NetUtil.isCidr(value, ipv6 = false)
+            com.wisp.core.model.RuleTypes.IP_CIDR6 -> com.wisp.core.util.NetUtil.isCidr(value, ipv6 = true)
+            else -> !value.any(Char::isWhitespace)
+        }
+        if (!okValue) {
+            invalid += trimmed
+            return@forEach
+        }
+        rules += com.wisp.core.model.Rule(type = type, value = value, target = target)
+    }
+    return rules to invalid
 }
 
 class DesktopPolicyStore(private val paths: DesktopPaths, private val onLocalEdit: () -> Unit = {}) {

@@ -107,6 +107,8 @@ internal data class ChainDiagReport(
     val egressSummary: String,
 )
 
+private val DiagnosticsPrettyJson = kotlinx.serialization.json.Json { prettyPrint = true }
+
 internal fun enumerateLanIpv4Addresses(): List<String> = runCatching {
     NetworkInterface.getNetworkInterfaces()
         ?.toList()
@@ -146,7 +148,13 @@ fun DiagnosticsScreen(
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
-    var tab by remember { mutableIntStateOf(0) } // 0=全链路诊断, 1=内核日志, 2=局域网共享
+    var requestedTab by remember { mutableIntStateOf(0) } // 0=全链路诊断, 1=内核日志, 2=局域网共享, 3=编译配置(专家)
+    val tab = if (settings.expertMode || requestedTab in 0..2) requestedTab else 0
+    LaunchedEffect(tab, settings.expertMode) { requestedTab = tab }
+    var compiledSearch by remember { mutableStateOf("") }
+    var compiledPreview by remember { mutableStateOf<com.wisp.core.compile.CompileResult?>(null) }
+    var compiledPrettyJson by remember { mutableStateOf("") }
+    var compiledBusy by remember { mutableStateOf(false) }
     var selfCheckRunning by remember { mutableStateOf(false) }
     var selfCheckReport by remember { mutableStateOf<SelfCheckReport?>(null) }
     var logLevelFilter by remember { mutableStateOf("ALL") }
@@ -161,12 +169,40 @@ fun DiagnosticsScreen(
 
     var lanIps by remember { mutableStateOf<List<String>>(emptyList()) }
     var selectedLanIp by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(tab) {
+    LaunchedEffect(tab, profileState.activeProfile, settings, policy) {
         if (tab == 2) {
             val found = withContext(Dispatchers.IO) { enumerateLanIpv4Addresses() }
             lanIps = found
             if (selectedLanIp == null || selectedLanIp !in found) {
                 selectedLanIp = found.firstOrNull()
+            }
+        } else if (tab == 3) {
+            val active = profileState.activeProfile
+            if (active == null) {
+                compiledPreview = null
+                compiledPrettyJson = ""
+            } else {
+                compiledBusy = true
+                val sources = if (policy.needsRoutingSources) graph.profileStore.loadAllConfigs() else emptyMap()
+                val res = withContext(Dispatchers.Default) {
+                    com.wisp.desktop.runtime.compileDesktopPreview(
+                        profileId = active.meta.id,
+                        config = active.config,
+                        settings = settings,
+                        policyState = policy,
+                        selections = active.meta.selections,
+                        extraSourceConfigs = sources,
+                    )
+                }
+                val pretty = withContext(Dispatchers.Default) {
+                    runCatching {
+                        val el = DiagnosticsPrettyJson.parseToJsonElement(res.configJson)
+                        DiagnosticsPrettyJson.encodeToString(kotlinx.serialization.json.JsonElement.serializer(), el)
+                    }.getOrDefault(res.configJson)
+                }
+                compiledPreview = res
+                compiledPrettyJson = pretty
+                compiledBusy = false
             }
         }
     }
@@ -206,10 +242,16 @@ fun DiagnosticsScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
+            val diagTabs = buildList {
+                add(0 to "全链路诊断")
+                add(1 to "内核日志")
+                add(2 to "局域网共享")
+                if (settings.expertMode) add(3 to "编译配置")
+            }
             SlidingSegmentedControl(
-                items = listOf(0 to "全链路诊断", 1 to "内核日志", 2 to "局域网共享"),
+                items = diagTabs,
                 selected = tab,
-                onSelect = { tab = it },
+                onSelect = { requestedTab = it },
             )
 
             if (tab == 0) {
@@ -285,6 +327,24 @@ fun DiagnosticsScreen(
                     TextActionLink("清空", color = c.mid) {
                         pausedSnapshot = emptyList()
                         graph.controller.clearLogs()
+                    }
+                }
+            } else if (tab == 3) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    DesktopTextField(
+                        value = compiledSearch,
+                        onValueChange = { compiledSearch = it },
+                        placeholder = "筛选配置关键词…",
+                        modifier = Modifier.width(196.dp),
+                        leading = { Icon(Icons.Rounded.Search, contentDescription = null, tint = c.quiet, modifier = Modifier.size(14.dp)) },
+                    )
+                    DesktopButton("复制 JSON", primary = true, enabled = compiledPrettyJson.isNotEmpty()) {
+                        runCatching { clipboard.setText(AnnotatedString(compiledPrettyJson)) }
+                            .onSuccess { toast.success("已复制编译后的 sing-box.json") }
+                            .onFailure { toast.warning("剪贴板暂不可用") }
                     }
                 }
             }
@@ -570,7 +630,7 @@ fun DiagnosticsScreen(
                 }
             }
 
-            else -> {
+            2 -> {
                 val activeIp = selectedLanIp ?: "127.0.0.1"
                 val shareUri = buildLanProxyShareUri(activeIp, settings.mixedPort)
                 Row(
@@ -683,6 +743,63 @@ fun DiagnosticsScreen(
                                 style = WispDesktopType.small,
                                 color = c.quiet,
                             )
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                val preview = compiledPreview
+                val jsonLines = remember(compiledPrettyJson, compiledSearch) {
+                    val q = compiledSearch.trim()
+                    val all = compiledPrettyJson.lines()
+                    if (q.isEmpty()) all else all.filter { it.contains(q, ignoreCase = true) }
+                }
+                Column(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (preview != null && preview.warnings.isNotEmpty()) {
+                        SoftSurface(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(14.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "编译转换与兼容提示（${preview.warnings.size}）",
+                                    style = WispDesktopType.eyebrow,
+                                    color = c.amber,
+                                )
+                                preview.warnings.take(8).forEach { w ->
+                                    Text(
+                                        text = "• [${w.code}] ${w.message}",
+                                        style = WispDesktopType.caption,
+                                        color = c.ink,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    SoftSurface(modifier = Modifier.weight(1f).fillMaxWidth(), padding = PaddingValues(16.dp)) {
+                        when {
+                            profileState.activeProfile == null -> {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text("导入配置后可实时预览最终编译的 sing-box.json", style = WispDesktopType.caption, color = c.quiet)
+                                }
+                            }
+                            compiledBusy -> {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    DesktopCometSpinner(size = 18.dp, color = c.accent, strokeWidth = 2.dp)
+                                }
+                            }
+                            else -> {
+                                LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    items(jsonLines.size, key = { it }) { idx ->
+                                        Text(
+                                            text = jsonLines[idx],
+                                            style = WispDesktopType.mono.copy(fontSize = 11.5.sp),
+                                            color = c.ink,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

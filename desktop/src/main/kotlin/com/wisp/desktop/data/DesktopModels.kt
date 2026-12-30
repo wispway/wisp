@@ -65,6 +65,8 @@ data class DesktopSettings(
     val systemProxyBypass: String = "",
     val probeUrl: String = Compiler.DEFAULT_URLTEST_URL,
     val expertMode: Boolean = false,
+    val sniffTimeoutMs: Int = EffectiveSettings.DEFAULT_SNIFF_TIMEOUT_MS,
+    val fakeIpInet4Range: String = EffectiveSettings.DEFAULT_FAKEIP_RANGE,
 ) {
     internal fun processScope(mode: PerAppMode): List<String> {
         val names = if (mode == PerAppMode.ALLOW) allowProcesses else disallowProcesses
@@ -96,9 +98,10 @@ data class DesktopProfileOverride(
     val excludeKeywords: List<String> = emptyList(),
     val excludeRegex: String = "",
     val renameRules: List<NodeRenameRule> = emptyList(),
+    val extraRulesText: String = "",
 ) {
     val isActive: Boolean
-        get() = filterInfoNodes || excludeKeywords.isNotEmpty() || excludeRegex.isNotBlank() || renameRules.isNotEmpty()
+        get() = filterInfoNodes || excludeKeywords.isNotEmpty() || excludeRegex.isNotBlank() || renameRules.isNotEmpty() || extraRulesText.isNotBlank()
 }
 
 @Serializable

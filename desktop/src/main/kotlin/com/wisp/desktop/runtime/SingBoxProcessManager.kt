@@ -47,6 +47,55 @@ internal fun DesktopPolicyState.resolveRouting(
     return CustomGroupResolver.attachChains(groups, chains, config.defaultProxy) to chains
 }
 
+internal fun compileDesktopPreview(
+    profileId: String,
+    config: WispConfig,
+    settings: DesktopSettings,
+    policyState: DesktopPolicyState,
+    selections: Map<String, String>,
+    extraSourceConfigs: Map<String, WispConfig> = emptyMap(),
+): CompileResult {
+    val (customGroupsRes, chainsRes) = policyState.resolveRouting(profileId, config, extraSourceConfigs)
+    val allowed = settings.processScope(PerAppMode.ALLOW)
+    val effectivePerApp = if (settings.processProxyMode == PerAppMode.ALLOW && allowed.isEmpty()) PerAppMode.ALL else settings.processProxyMode
+    val effectiveSettings = EffectiveSettings(
+        fakeIp = settings.fakeIp && settings.tunEnabled,
+        directDns = settings.directDns.ifBlank { "223.5.5.5" },
+        remoteDoh = settings.remoteDoh.ifBlank { "https://1.1.1.1/dns-query" },
+        dnsMappings = policyState.dnsMappings,
+        probeUrl = settings.probeUrl,
+        logLevel = settings.logLevel,
+        sniffTimeoutMs = EffectiveSettings.normalizeSniffTimeoutMs(settings.sniffTimeoutMs),
+        fakeIpInet4Range = EffectiveSettings.normalizeFakeIpRange(settings.fakeIpInet4Range),
+        enableProbeSlots = false,
+        enableSelectorCache = false,
+        enableTun = settings.tunEnabled,
+        enableMixedInbound = true,
+        allowLan = settings.allowLan,
+        mixedPort = settings.mixedPort,
+        tunStack = EffectiveSettings.normalizeTunStack(settings.tunStack),
+        tunMtu = settings.tunMtu,
+        ipv6Enabled = settings.ipv6Enabled,
+        perAppMode = effectivePerApp,
+        allowPackages = allowed,
+        disallowPackages = settings.processScope(PerAppMode.DISALLOW),
+        useProcessNameForApps = true,
+    )
+    return Compiler.compile(
+        config = config,
+        mode = settings.mode,
+        settings = effectiveSettings,
+        selections = selections,
+        adSettings = policyState.adSettings,
+        scheme = Scheme.normalize(settings.routingScheme),
+        globalPolicy = policyState.global,
+        customRuleSets = policyState.customRuleSets,
+        customGroups = customGroupsRes,
+        servicePolicies = policyState.servicePolicies.values.toList(),
+        proxyChains = chainsRes,
+    )
+}
+
 // Use the same injected outbounds as Compiler.compile. The store may already point at
 // a replacement profile while the old session is still returning connections.
 internal fun sessionOutboundResolver(
@@ -155,6 +204,8 @@ class SingBoxProcessManager(
                 dnsMappings = policyState.dnsMappings,
                 probeUrl = settings.probeUrl,
                 logLevel = settings.logLevel,
+                sniffTimeoutMs = EffectiveSettings.normalizeSniffTimeoutMs(settings.sniffTimeoutMs),
+                fakeIpInet4Range = EffectiveSettings.normalizeFakeIpRange(settings.fakeIpInet4Range),
                 enableProbeSlots = false,
                 enableSelectorCache = false,
                 appRoutingSupported = true,

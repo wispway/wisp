@@ -180,6 +180,8 @@ internal fun SettingsNetworkSection(
     var probeUrlText by drafts.probeUrlText
     var bypassText by drafts.bypassText
     var binPath by drafts.binPath
+    var sniffTimeoutText by drafts.sniffTimeoutText
+    var fakeIpRangeText by drafts.fakeIpRangeText
     var newDnsDomain by drafts.newDnsDomain
     var newDnsServer by drafts.newDnsServer
     var detectedNet by drafts.detectedNet
@@ -588,6 +590,21 @@ internal fun SettingsNetworkSection(
             )
         }
         DesktopTextField(binPath, { if (!saving) binPath = it }, s.tr("自定义内核路径（留空使用内置内核）", "Custom core path (leave blank for built-in)"), modifier = Modifier.fillMaxWidth())
+        SettingsInsetDivider()
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DesktopTextField(
+                value = sniffTimeoutText,
+                onValueChange = { if (!saving) sniffTimeoutText = it },
+                placeholder = s.tr("嗅探超时 ms（50–1000）", "Sniff timeout ms (50–1000)"),
+                modifier = Modifier.weight(1f),
+            )
+            DesktopTextField(
+                value = fakeIpRangeText,
+                onValueChange = { if (!saving) fakeIpRangeText = it },
+                placeholder = s.tr("Fake-IP 网段（198.18.0.0/15）", "Fake-IP CIDR (198.18.0.0/15)"),
+                modifier = Modifier.weight(1f),
+            )
+        }
     }
     }
 
@@ -607,14 +624,34 @@ internal fun SettingsNetworkSection(
                 toast.warning(s.tr("DNS 或测速探测 URL 格式不正确", "Invalid DNS or probe URL"))
                 return@DesktopButton
             }
+            val sniffMs = sniffTimeoutText.trim().toIntOrNull()
+            if (settings.expertMode && (sniffMs == null || sniffMs !in 50..1000)) {
+                toast.warning(s.tr("嗅探超时需在 50–1000 ms 之间", "Sniff timeout must be 50–1000 ms"))
+                return@DesktopButton
+            }
+            val fakeIpCidr = fakeIpRangeText.trim().ifBlank { EffectiveSettings.DEFAULT_FAKEIP_RANGE }
+            if (settings.expertMode && !NetUtil.isCidr(fakeIpCidr, ipv6 = false)) {
+                toast.warning(s.tr("Fake-IP 网段需为有效 IPv4 CIDR（如 198.18.0.0/15）", "Fake-IP range must be valid IPv4 CIDR"))
+                return@DesktopButton
+            }
             val dns = directDns.trim().ifBlank { "223.5.5.5" }
             val doh = remoteDoh.trim().ifBlank { "https://1.1.1.1/dns-query" }
             val probe = probeUrlText.trim().ifBlank { com.wisp.core.compile.Compiler.DEFAULT_URLTEST_URL }
             val path = binPath.trim().ifBlank { null }
+            val resolvedSniff = if (settings.expertMode && sniffMs != null) sniffMs else settings.sniffTimeoutMs
+            val resolvedFakeIp = if (settings.expertMode) fakeIpCidr else settings.fakeIpInet4Range
             saving = true
             val result = graph.controller.saveAndReload {
                 val saved = graph.settingsStore.update {
-                    it.copy(mixedPort = port, directDns = dns, remoteDoh = doh, probeUrl = probe, singBoxPath = path)
+                    it.copy(
+                        mixedPort = port,
+                        directDns = dns,
+                        remoteDoh = doh,
+                        probeUrl = probe,
+                        singBoxPath = path,
+                        sniffTimeoutMs = resolvedSniff,
+                        fakeIpInet4Range = resolvedFakeIp,
+                    )
                 }
                 if (saved) graph.controller.refreshBinaryStatus()
                 saved
