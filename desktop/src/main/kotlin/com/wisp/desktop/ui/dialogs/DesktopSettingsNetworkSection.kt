@@ -246,18 +246,19 @@ internal fun SettingsNetworkSection(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Windows TUN 系统服务", style = WispDesktopType.bodyMedium, color = c.ink)
+                Text(s.tr("Windows TUN 系统服务", "Windows TUN System Service"), style = WispDesktopType.bodyMedium, color = c.ink)
                 Text(
-                    if (runtime.tunServiceInstalled) "已就绪，开关 TUN 无需管理员重启" else "安装一次后即可普通权限静默开关 TUN",
+                    if (runtime.tunServiceInstalled) s.tr("已就绪，开关 TUN 无需管理员重启", "Ready — toggle TUN without UAC prompts")
+                    else s.tr("安装一次后即可普通权限静默开关 TUN", "Install once to toggle TUN without elevation"),
                     style = WispDesktopType.small,
                     color = if (runtime.tunServiceInstalled) c.success else c.quiet,
                 )
             }
             DesktopButton(
                 text = when {
-                    tunSvcBusy -> "处理中…"
-                    runtime.tunServiceInstalled -> "卸载服务"
-                    else -> "安装服务"
+                    tunSvcBusy -> s.tr("处理中…", "Working...")
+                    runtime.tunServiceInstalled -> s.tr("卸载服务", "Uninstall")
+                    else -> s.tr("安装服务", "Install")
                 },
                 accentSoft = !runtime.tunServiceInstalled,
                 enabled = !tunSvcBusy,
@@ -273,9 +274,12 @@ internal fun SettingsNetworkSection(
                         graph.controller.refreshTunServiceStatus()
                         tunSvcBusy = false
                         res.onSuccess {
-                            toast.success(if (runtime.tunServiceInstalled) "已卸载 TUN 服务" else "TUN 系统服务已安装就绪")
+                            toast.success(
+                                if (runtime.tunServiceInstalled) s.tr("已卸载 TUN 服务", "TUN service uninstalled")
+                                else s.tr("TUN 系统服务已安装就绪", "TUN system service installed"),
+                            )
                         }.onFailure { err ->
-                            toast.warning(err.message ?: "操作 TUN 服务失败")
+                            toast.warning(err.message ?: s.tr("操作 TUN 服务失败", "TUN service operation failed"))
                         }
                     }
                 },
@@ -303,14 +307,17 @@ internal fun SettingsNetworkSection(
 
     SettingsGroupPanel(title = s.tr("系统代理绕过列表", "System Proxy Bypass")) {
         Text(
-            "默认已绕过本机与常见内网地址，可追加不走系统代理的域名或网段（分号或换行分隔）",
+            s.tr(
+                "默认已绕过本机与常见内网地址，可追加不走系统代理的域名或网段（分号或换行分隔）",
+                "Localhost and private LAN ranges are bypassed by default. Add extra domains or subnets (semicolon or newline separated).",
+            ),
             style = WispDesktopType.small,
             color = c.quiet,
         )
         DesktopTextField(
             value = bypassText,
             onValueChange = { bypassText = it },
-            placeholder = "例如 *.corp.local;nas.home;100.64.*",
+            placeholder = s.tr("例如 *.corp.local;nas.home;100.64.*", "e.g. *.corp.local;nas.home;100.64.*"),
             modifier = Modifier.fillMaxWidth(),
         )
         Row(
@@ -319,54 +326,64 @@ internal fun SettingsNetworkSection(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (bypassText.isNotBlank() || settings.systemProxyBypass.isNotBlank()) {
-                TextActionLink("恢复默认", color = c.mid) {
+                TextActionLink(s.tr("恢复默认", "Reset"), color = c.mid) {
                     bypassText = ""
                     scope.launch {
                         if (graph.controller.updateSystemProxyBypass("").await()) {
-                            toast.success("已恢复默认绕过列表")
+                            toast.success(s.tr("已恢复默认绕过列表", "Bypass list reset to default"))
                         } else {
-                            toast.error("更新绕过列表失败")
+                            toast.error(s.tr("更新绕过列表失败", "Failed to update bypass list"))
                         }
                     }
                 }
             }
-            DesktopButton("保存并应用", accentSoft = true) {
+            DesktopButton(s.saveAndApply, accentSoft = true) {
                 scope.launch {
                     if (graph.controller.updateSystemProxyBypass(bypassText).await()) {
-                        toast.success("已更新系统代理绕过列表")
+                        toast.success(s.tr("已更新系统代理绕过列表", "System proxy bypass updated"))
                     } else {
-                        toast.error("更新绕过列表失败")
+                        toast.error(s.tr("更新绕过列表失败", "Failed to update bypass list"))
                     }
                 }
             }
         }
     }
 
-    if (settings.expertMode) {
+    AnimatedVisibility(
+        visible = settings.expertMode,
+        enter = expandVertically(tween(240)) + fadeIn(tween(200)),
+        exit = shrinkVertically(tween(180)) + fadeOut(tween(140)),
+    ) {
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
     SettingsGroupPanel(title = s.tr("网络场景", "Network Scenes")) {
-        SettingSwitchRow("按网络自动切换模式", settings.networkScenesEnabled) { on ->
+        SettingSwitchRow(s.tr("按网络自动切换模式", "Auto-switch mode by network"), settings.networkScenesEnabled) { on ->
             scope.launch {
                 if (!graph.settingsStore.update { it.copy(networkScenesEnabled = on) }) {
-                    toast.error("保存网络场景失败")
+                    toast.error(s.tr("保存网络场景失败", "Failed to save network scenes"))
                 }
             }
         }
         if (settings.networkScenesEnabled) {
             SettingsInsetDivider()
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("当前网络", style = WispDesktopType.caption, color = c.mid)
+                Text(s.tr("当前网络", "Current Network"), style = WispDesktopType.caption, color = c.mid)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(detectedNet.label, style = WispDesktopType.monoStrong, color = c.ink)
                     val curSsid = detectedNet.wifiSsid
                     if (!curSsid.isNullOrBlank() && curSsid !in settings.wifiModeRules) {
-                        TextActionLink("填入") { newWifiSsid = curSsid }
+                        TextActionLink(s.tr("填入", "Fill")) { newWifiSsid = curSsid }
                     }
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("有线网络默认", style = WispDesktopType.caption, color = c.mid)
+                Text(s.tr("有线网络默认", "Ethernet Default"), style = WispDesktopType.caption, color = c.mid)
                 SlidingSegmentedControl(
-                    items = listOf(null to "不切换", ProxyMode.RULE to "智能", ProxyMode.DIRECT to "直连", ProxyMode.GLOBAL to "全局"),
+                    items = listOf(
+                        null to s.tr("不切换", "Keep"),
+                        ProxyMode.RULE to s.modeRule,
+                        ProxyMode.DIRECT to s.modeDirect,
+                        ProxyMode.GLOBAL to s.modeGlobal,
+                    ),
                     selected = settings.ethernetMode,
                     onSelect = { m ->
                         scope.launch { graph.settingsStore.update { it.copy(ethernetMode = m) } }
@@ -374,18 +391,18 @@ internal fun SettingsNetworkSection(
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                DesktopTextField(newWifiSsid, { newWifiSsid = it }, "Wi-Fi 名称（SSID）", modifier = Modifier.weight(1f))
+                DesktopTextField(newWifiSsid, { newWifiSsid = it }, s.tr("Wi-Fi 名称（SSID）", "Wi-Fi SSID"), modifier = Modifier.weight(1f))
                 SlidingSegmentedControl(
-                    items = listOf(ProxyMode.RULE to "智能", ProxyMode.DIRECT to "直连", ProxyMode.GLOBAL to "全局"),
+                    items = listOf(ProxyMode.RULE to s.modeRule, ProxyMode.DIRECT to s.modeDirect, ProxyMode.GLOBAL to s.modeGlobal),
                     selected = newWifiMode,
                     onSelect = { newWifiMode = it },
                 )
-                DesktopButton("添加", accentSoft = true, enabled = newWifiSsid.trim().isNotEmpty()) {
+                DesktopButton(s.tr("添加", "Add"), accentSoft = true, enabled = newWifiSsid.trim().isNotEmpty()) {
                     val ssid = newWifiSsid.trim()
                     scope.launch {
                         if (graph.settingsStore.update { it.copy(wifiModeRules = it.wifiModeRules + (ssid to newWifiMode)) }) {
                             newWifiSsid = ""
-                            toast.success("已添加 Wi-Fi 场景「$ssid」")
+                            toast.success(s.tr("已添加 Wi-Fi 场景「$ssid」", "Added Wi-Fi scene \"$ssid\""))
                         }
                     }
                 }
@@ -395,12 +412,12 @@ internal fun SettingsNetworkSection(
                     Text(ssid, style = WispDesktopType.bodyMedium, color = c.ink)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                         val modeLbl = when (mode) {
-                            ProxyMode.RULE -> "智能"
-                            ProxyMode.GLOBAL -> "全局"
-                            ProxyMode.DIRECT -> "直连"
+                            ProxyMode.RULE -> s.modeRule
+                            ProxyMode.GLOBAL -> s.modeGlobal
+                            ProxyMode.DIRECT -> s.modeDirect
                         }
                         Text(modeLbl, style = WispDesktopType.small, color = c.accent)
-                        TextActionLink("移除", color = c.red) {
+                        TextActionLink(s.tr("移除", "Remove"), color = c.red) {
                             scope.launch {
                                 graph.settingsStore.update { it.copy(wifiModeRules = it.wifiModeRules - ssid) }
                             }
@@ -417,17 +434,17 @@ internal fun SettingsNetworkSection(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("代理范围", style = WispDesktopType.bodyMedium, color = c.ink)
+            Text(s.tr("代理范围", "Scope"), style = WispDesktopType.bodyMedium, color = c.ink)
             SlidingSegmentedControl(
                 items = listOf(
-                    PerAppMode.ALL to "全部进程",
-                    PerAppMode.ALLOW to "仅代理指定",
-                    PerAppMode.DISALLOW to "绕过指定",
+                    PerAppMode.ALL to s.tr("全部进程", "All"),
+                    PerAppMode.ALLOW to s.tr("仅代理指定", "Allowlist"),
+                    PerAppMode.DISALLOW to s.tr("绕过指定", "Bypass"),
                 ),
                 selected = processMode,
                 onSelect = { nextMode ->
                     if (nextMode == PerAppMode.ALLOW && settings.processScope(nextMode).isEmpty()) {
-                        toast.info("请先添加至少一个要代理的进程名")
+                        toast.info(s.tr("请先添加至少一个要代理的进程名", "Add at least one process to proxy"))
                         draftAllow = true
                     } else {
                         draftAllow = false
@@ -444,17 +461,18 @@ internal fun SettingsNetworkSection(
                 DesktopTextField(
                     value = newProcessName,
                     onValueChange = { newProcessName = it },
-                    placeholder = if (isAllow) "添加仅代理进程（如 chrome.exe）" else "添加绕过进程（如 steam.exe）",
+                    placeholder = if (isAllow) s.tr("添加仅代理进程（如 chrome.exe）", "Process to proxy (e.g. chrome.exe)")
+                    else s.tr("添加绕过进程（如 steam.exe）", "Process to bypass (e.g. steam.exe)"),
                     modifier = Modifier.weight(1f),
                 )
-                DesktopButton("添加", accentSoft = true, enabled = newProcessName.trim().isNotEmpty()) {
+                DesktopButton(s.tr("添加", "Add"), accentSoft = true, enabled = newProcessName.trim().isNotEmpty()) {
                     val clean = windowsProcessName(newProcessName)
                     if (clean == null) {
-                        toast.warning("进程名格式无效")
+                        toast.warning(s.tr("进程名格式无效", "Invalid process name"))
                         return@DesktopButton
                     }
                     if (clean in currentList) {
-                        toast.info("该进程已在列表中")
+                        toast.info(s.tr("该进程已在列表中", "Process already listed"))
                         return@DesktopButton
                     }
                     newProcessName = ""
@@ -466,7 +484,8 @@ internal fun SettingsNetworkSection(
             }
             if (currentList.isEmpty()) {
                 Text(
-                    if (isAllow) "尚未添加进程，添加后即对所选进程生效" else "尚未添加绕过进程",
+                    if (isAllow) s.tr("尚未添加进程，添加后即对所选进程生效", "Add processes to enable allowlist mode")
+                    else s.tr("尚未添加绕过进程", "No bypassed processes yet"),
                     style = WispDesktopType.small,
                     color = c.quiet,
                 )
@@ -474,7 +493,7 @@ internal fun SettingsNetworkSection(
                 currentList.forEach { proc ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text(proc, style = WispDesktopType.monoStrong, color = c.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        TextActionLink("移除", color = c.red) {
+                        TextActionLink(s.tr("移除", "Remove"), color = c.red) {
                             applySettings { cur ->
                                 if (isAllow) {
                                     val next = cur.allowProcesses - proc
@@ -494,35 +513,39 @@ internal fun SettingsNetworkSection(
     }
 
     }
+    }
 
     SettingsGroupPanel(title = s.tr("策略规则库", "Routing Rule Database")) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("版本 ${policyDataState.version}", style = WispDesktopType.bodyStrong, color = c.ink)
+                Text(s.tr("版本 ${policyDataState.version}", "Version ${policyDataState.version}"), style = WispDesktopType.bodyStrong, color = c.ink)
                 Text(
-                    "直连域名 ${policyDataState.domesticDomainsCount} · 广告规则 ${policyDataState.adDomainsCount}",
+                    s.tr(
+                        "直连域名 ${policyDataState.domesticDomainsCount} · 广告规则 ${policyDataState.adDomainsCount}",
+                        "Direct ${policyDataState.domesticDomainsCount} · Adblock ${policyDataState.adDomainsCount}",
+                    ),
                     style = WispDesktopType.small,
                     color = c.mid,
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (policyDataState.isOverridden) {
-                    TextActionLink("恢复随包", color = c.mid) {
+                    TextActionLink(s.tr("恢复随包", "Reset Bundled"), color = c.mid) {
                         scope.launch {
-                            if (graph.policyDataUpdater.resetToBundled()) toast.info("已恢复随包规则库")
-                            else toast.warning("恢复或应用规则库失败")
+                            if (graph.policyDataUpdater.resetToBundled()) toast.info(s.tr("已恢复随包规则库", "Restored bundled rule database"))
+                            else toast.warning(s.tr("恢复或应用规则库失败", "Failed to restore rule database"))
                         }
                     }
                 }
                 DesktopButton(
-                    text = if (policyDataState.checking) "更新中…" else "检查规则库",
+                    text = if (policyDataState.checking) s.tr("更新中…", "Checking...") else s.tr("检查规则库", "Check Updates"),
                     accentSoft = true,
                     enabled = !policyDataState.checking,
                 ) {
                     scope.launch {
                         when (val r = graph.policyDataUpdater.checkAndUpdate()) {
-                            is DesktopPolicyUpdateResult.Updated -> toast.success("规则库已更新至 ${r.version}")
-                            is DesktopPolicyUpdateResult.UpToDate -> toast.info("规则库已是最新版本")
+                            is DesktopPolicyUpdateResult.Updated -> toast.success(s.tr("规则库已更新至 ${r.version}", "Rule database updated to ${r.version}"))
+                            is DesktopPolicyUpdateResult.UpToDate -> toast.info(s.tr("规则库已是最新版本", "Rule database is up to date"))
                             is DesktopPolicyUpdateResult.Error -> toast.warning(r.message)
                         }
                     }
@@ -531,25 +554,30 @@ internal fun SettingsNetworkSection(
         }
     }
 
-    SettingsGroupPanel(title = "端口、测速与 DNS") {
+    SettingsGroupPanel(title = s.tr("端口、测速与 DNS", "Port, Probe & DNS")) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            DesktopTextField(portText, { if (!saving) portText = it.filter(Char::isDigit).take(5) }, "端口（7890）", modifier = Modifier.width(116.dp))
-            DesktopTextField(directDns, { if (!saving) directDns = it }, "直连 DNS（223.5.5.5）", modifier = Modifier.weight(1f))
+            DesktopTextField(portText, { if (!saving) portText = it.filter(Char::isDigit).take(5) }, s.tr("端口（7890）", "Port (7890)"), modifier = Modifier.width(116.dp))
+            DesktopTextField(directDns, { if (!saving) directDns = it }, s.tr("直连 DNS（223.5.5.5）", "Direct DNS (223.5.5.5)"), modifier = Modifier.weight(1f))
         }
-        DesktopTextField(remoteDoh, { if (!saving) remoteDoh = it }, "远程 DoH（https://1.1.1.1/dns-query）", modifier = Modifier.fillMaxWidth())
-        DesktopTextField(probeUrlText, { if (!saving) probeUrlText = it }, "测速探测 URL（https://www.gstatic.com/generate_204）", modifier = Modifier.fillMaxWidth())
+        DesktopTextField(remoteDoh, { if (!saving) remoteDoh = it }, s.tr("远程 DoH（https://1.1.1.1/dns-query）", "Remote DoH (https://1.1.1.1/dns-query)"), modifier = Modifier.fillMaxWidth())
+        DesktopTextField(probeUrlText, { if (!saving) probeUrlText = it }, s.tr("测速探测 URL（https://www.gstatic.com/generate_204）", "Probe URL (https://www.gstatic.com/generate_204)"), modifier = Modifier.fillMaxWidth())
 
-        if (settings.expertMode) {
+        AnimatedVisibility(
+            visible = settings.expertMode,
+            enter = expandVertically(tween(220)) + fadeIn(tween(180)),
+            exit = shrinkVertically(tween(160)) + fadeOut(tween(120)),
+        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SettingsInsetDivider()
         Text(s.tr("DNS 分流映射（指定域名走自定义上游，支持云同步）", "Per-domain DNS overrides (cloud-synced)"), style = WispDesktopType.small, color = c.mid)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            DesktopTextField(newDnsDomain, { newDnsDomain = it }, "域名后缀（如 corp.local）", modifier = Modifier.weight(1f))
-            DesktopTextField(newDnsServer, { newDnsServer = it }, "上游 DNS（如 10.0.0.53）", modifier = Modifier.weight(1f))
-            DesktopButton("添加", accentSoft = true, enabled = newDnsDomain.isNotBlank() && newDnsServer.isNotBlank()) {
+            DesktopTextField(newDnsDomain, { newDnsDomain = it }, s.tr("域名后缀（如 corp.local）", "Domain suffix (e.g. corp.local)"), modifier = Modifier.weight(1f))
+            DesktopTextField(newDnsServer, { newDnsServer = it }, s.tr("上游 DNS（如 10.0.0.53）", "Upstream DNS (e.g. 10.0.0.53)"), modifier = Modifier.weight(1f))
+            DesktopButton(s.tr("添加", "Add"), accentSoft = true, enabled = newDnsDomain.isNotBlank() && newDnsServer.isNotBlank()) {
                 val dom = LocalNetworkOptions.host(newDnsDomain)
                 val srv = newDnsServer.trim()
                 if (dom == null || !NetUtil.isValidDirectDns(srv)) {
-                    toast.warning("请填写有效的域名后缀与 IPv4 / DoH / DoT 地址")
+                    toast.warning(s.tr("请填写有效的域名后缀与 IPv4 / DoH / DoT 地址", "Enter a valid domain suffix and IPv4/DoH/DoT server"))
                     return@DesktopButton
                 }
                 newDnsDomain = ""
@@ -558,8 +586,8 @@ internal fun SettingsNetworkSection(
                     cur.copy(dnsMappings = cur.dnsMappings + (dom to srv))
                 }
                 scope.launch {
-                    if (res.await()) toast.success("已添加 DNS 映射 $dom")
-                    else toast.error("保存 DNS 映射失败")
+                    if (res.await()) toast.success(s.tr("已添加 DNS 映射 $dom", "Added DNS mapping for $dom"))
+                    else toast.error(s.tr("保存 DNS 映射失败", "Failed to save DNS mapping"))
                 }
             }
         }
@@ -568,17 +596,22 @@ internal fun SettingsNetworkSection(
                 Text(dom, style = WispDesktopType.monoStrong, color = c.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(srv, style = WispDesktopType.mono, color = c.mid)
-                    TextActionLink("移除", color = c.red) {
+                    TextActionLink(s.tr("移除", "Remove"), color = c.red) {
                         val res = graph.controller.updatePolicy { cur -> cur.copy(dnsMappings = cur.dnsMappings - dom) }
-                        scope.launch { if (!res.await()) toast.error("移除 DNS 映射失败") }
+                        scope.launch { if (!res.await()) toast.error(s.tr("移除 DNS 映射失败", "Failed to remove DNS mapping")) }
                     }
                 }
             }
         }
         }
+        }
     }
 
-    if (settings.expertMode) {
+    AnimatedVisibility(
+        visible = settings.expertMode,
+        enter = expandVertically(tween(240)) + fadeIn(tween(200)),
+        exit = shrinkVertically(tween(180)) + fadeOut(tween(140)),
+    ) {
     SettingsGroupPanel(title = s.tr("代理内核", "Proxy Core")) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text(s.tr("当前状态", "Status"), style = WispDesktopType.caption, color = c.mid)

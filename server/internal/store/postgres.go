@@ -559,7 +559,7 @@ func (s *PostgresStore) SaveSyncState(ctx context.Context, params SaveSyncParams
 		params.VaultJSON = cur.VaultJSON
 	}
 	nextRev := cur.Revision + 1
-	updatedPayload, err := setPayloadRevisionAndTimestamp(params.PayloadJSON, params.SchemaVersion, nextRev, params.Now.UnixMilli())
+	updatedPayload, err := prepareSyncPayload(params, cur.PayloadJSON, nextRev)
 	if err != nil {
 		return model.SyncState{}, err
 	}
@@ -661,6 +661,7 @@ func (s *PostgresStore) RollbackSyncState(ctx context.Context, userID string, ta
 		vaultRaw = json.RawMessage(vaultJSON)
 	}
 	return s.SaveSyncState(ctx, SaveSyncParams{
+		rollback:      true,
 		UserID:        userID,
 		DeviceID:      deviceID,
 		SchemaVersion: schemaVersion,
@@ -1098,13 +1099,17 @@ func (s *PostgresStore) ListAuditLogs(ctx context.Context, filter AuditFilter) (
 	return out, rows.Err()
 }
 
-func setPayloadRevisionAndTimestamp(raw json.RawMessage, schemaVersion int, revision, updatedAtMs int64) (json.RawMessage, error) {
+func prepareSyncPayload(params SaveSyncParams, current json.RawMessage, revision int64) (json.RawMessage, error) {
+	raw, schemaVersion, updatedAtMs := params.PayloadJSON, params.SchemaVersion, params.Now.UnixMilli()
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return nil, err
 	}
 	if obj == nil {
 		return nil, errors.New("sync payload must be an object")
+	}
+	if err := model.PrepareSyncFavorites(obj, current, params.rollback, params.DeviceID, updatedAtMs); err != nil {
+		return nil, err
 	}
 	obj["schemaVersion"] = json.RawMessage(strconv.Itoa(schemaVersion))
 	obj["revision"] = json.RawMessage(strconv.FormatInt(revision, 10))

@@ -243,14 +243,14 @@ fun AccountCloudDialog(
     val policy = config.policy
 
     DesktopModalFrame(
-        title = if (session == null) (if (isRegister) s.createAccount else s.welcomeBack) else "账号",
+        title = if (session == null) (if (isRegister) s.createAccount else s.welcomeBack) else s.tr("账号", "Account"),
         width = 448.dp,
         onDismiss = onDismiss,
         visibilityScope = visibilityScope,
     ) {
         if (session == null) {
             SlidingSegmentedControl(
-                items = listOf(false to "登录", true to "注册"),
+                items = listOf(false to s.signInAction, true to s.tr("注册", "Sign up")),
                 selected = isRegister,
                 onSelect = { if (!busy) isRegister = it },
                 fillWidth = true,

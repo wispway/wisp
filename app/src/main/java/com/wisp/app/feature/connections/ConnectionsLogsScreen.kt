@@ -404,8 +404,9 @@ private fun ActivityLazyPage(
     val debugDns = settings.logLevel.equals("debug", true) || settings.logLevel.equals("trace", true)
     var confirmClearUsage by remember { mutableStateOf(false) }
 
+    val s = com.wisp.app.ui.LocalAppStrings.current
     WispLazyPage(
-        title = "活动",
+        title = s.navActivity,
         listState = when (topSection) {
             1 -> dnsListState
             2 -> statsListState
@@ -440,7 +441,7 @@ private fun ActivityLazyPage(
     ) {
         item(key = "activity-top-segment") {
             WispSegment(
-                options = listOf("连接", "DNS", "统计", "日志"),
+                options = listOf(s.tr("连接", "Connections"), "DNS", s.tr("统计", "Stats"), s.tr("日志", "Logs")),
                 selectedIndex = topSection.coerceIn(0, 3),
                 onSelect = onSelectTopSection,
                 modifier = Modifier.padding(bottom = 10.dp),

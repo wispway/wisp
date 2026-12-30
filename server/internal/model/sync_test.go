@@ -10,6 +10,11 @@ func TestSyncPayloadWireTypes(t *testing.T) {
 		`null`,
 		`{"schemaVersion":null}`,
 		`{"scenes":null}`,
+		`{"favoriteNodes":null}`,
+		`{"favoriteNodes":[{"id":"vless|host|443","updatedAtMs":1,"value":"true"}]}`,
+		`{"favoriteNodes":[{"id":"vless|host|443","updatedAtMs":1}]}`,
+		`{"favoriteNodes":[{"id":"vless|host|65536","updatedAtMs":1,"deleted":true}]}`,
+		`{"favoriteNodes":[{"id":"vless|user@host|443","updatedAtMs":1,"value":true}]}`,
 		`{"globalRules":[{"id":"r","deleted":true}]}`,
 		`{"androidAppPolicies":[{"id":"app","updatedAtMs":1,"value":{}}]}`,
 		`{"adSettings":{"id":"ads","updatedAtMs":1,"value":false}}`,
@@ -22,6 +27,7 @@ func TestSyncPayloadWireTypes(t *testing.T) {
 	}
 	for _, raw := range []string{
 		`{}`,
+		`{"favoriteNodes":[{"id":"vless|host|443","updatedAtMs":1,"value":true},{"id":"trojan|::1|65535","updatedAtMs":2,"deleted":true}]}`,
 		`{"schemaVersion":1,"globalRules":[{"id":"r","updatedAtMs":0,"deleted":true}]}`,
 		`{"schemaVersion":2,"adSettings":null,"windowsAppPolicies":[{"id":"a","updatedAtMs":1,"value":"DIRECT"}]}`,
 	} {

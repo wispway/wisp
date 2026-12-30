@@ -106,9 +106,9 @@ val ZhAppStrings = AppStrings(
     modeGlobal = "全局",
     modeDirect = "直连",
     whatsNewHighlights = listOf(
-        "导入优先首启体验升级" to "首次启动直达订阅与链接导入，支持剪贴板一键粘贴，云账号随时自愿登录同步",
-        "默认极简 + 一键专家模式分层" to "设置新增专家模式开关，默认隐藏高频之外的复杂内核与网络场景项，按需一键解锁",
-        "双端心智与底层能力全面对齐" to "与 Windows v3.0 统一智能分流/全局/直连命名、双语体系及核心编译内核参数增强",
+        "标准 / 专家模式一键切换与平滑动效" to "设置顶部常驻标准/专家模式分段切换，代理与规则页未开启时提供快捷解锁入口，面板展开丝滑过渡",
+        "跨端收藏节点云同步对齐" to "云同步协议与服务端全面支持收藏节点跨设备安全同步与快照回滚保护",
+        "全面海外英文界面覆盖" to "双端核心页面、导航、分流与设置全面补齐地道英文文案，中英切换无缝一致",
     ),
 )
 
@@ -157,9 +157,9 @@ val EnAppStrings = AppStrings(
     modeGlobal = "Global",
     modeDirect = "Direct",
     whatsNewHighlights = listOf(
-        "Import-First First Launch" to "Start directly with subscription or share-link import and one-tap clipboard paste; cloud sign-in stays optional",
-        "Clean Default UI + Expert Mode" to "Toggle Expert Mode in Settings to reveal kernel tuning, network scenes, proxy chains, and composite rules",
-        "Cross-Platform v3.0 Alignment" to "Unified Smart/Global/Direct naming, localization, and core compiler tuning with Windows Desktop v3.0",
+        "One-Tap Standard / Expert Switching" to "Switch between Standard and Expert Mode at the top of Settings with smooth reveal animations and quick prompts",
+        "Cross-Device Starred Node Sync" to "Cloud sync and server snapshots now seamlessly preserve starred nodes across Desktop and Android",
+        "Complete Overseas English Localization" to "Polished idiomatic English copy across top-level tabs, routing, profiles, activity, and settings",
     ),
 )
 

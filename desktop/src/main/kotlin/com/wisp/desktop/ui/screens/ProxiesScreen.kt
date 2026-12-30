@@ -40,6 +40,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -184,6 +186,8 @@ fun ProxiesScreen(
     var unlockRunSeq by remember(activeProfile.meta.id, activeProfile.meta.configVersion) { mutableStateOf(0L) }
     var unlockReports by remember(activeProfile.meta.id, activeProfile.meta.configVersion) { mutableStateOf<Map<String, NodeUnlockReport>>(emptyMap()) }
     val settings by graph.settingsStore.state.collectAsState()
+    val policyState by graph.policyStore.state.collectAsState()
+    var onlyFavorites by remember { mutableStateOf(false) }
     var editingNodeId by remember(activeProfile.meta.id, activeProfile.meta.configVersion) { mutableStateOf<String?>(null) }
     val profileProgress by graph.profileOperations.progress.collectAsState()
     // Publishing an edit changes configVersion before the reload finishes.
@@ -207,8 +211,13 @@ fun ProxiesScreen(
         list
     }
     var selectedRegion by rememberRegionFilter(activeProfile.meta.id, activeGroupId, availableRegions)
-    val groupNodes: List<Node> = remember(rawGroupNodes, search, sortByLatency, hideTimeout, selectedRegion, runtime.nodeDelays) {
+    val groupNodes: List<Node> = remember(rawGroupNodes, search, sortByLatency, hideTimeout, selectedRegion, onlyFavorites, policyState.favoriteNodes, runtime.nodeDelays) {
         var filtered = rawGroupNodes
+        if (onlyFavorites) {
+            filtered = filtered.filter { n ->
+                com.wisp.core.sync.NodeFavoriteKey.forNode(n.type, n.server, n.port) in policyState.favoriteNodes
+            }
+        }
         if (selectedRegion != null) {
             filtered = if (selectedRegion == "__OTHER__") {
                 filtered.filter { DesktopFormat.regionCode(it.name) == null }
@@ -230,13 +239,18 @@ fun ProxiesScreen(
                     it.server.contains(q, ignoreCase = true)
             }
         }
-        if (sortByLatency) {
+        val favs = policyState.favoriteNodes
+        val baseSorted = if (sortByLatency) {
             filtered.sortedBy { n ->
                 val d = runtime.nodeDelays[n.id]
                 if (d != null && d > 0) d else Int.MAX_VALUE
             }
         } else {
             filtered
+        }
+        if (favs.isEmpty()) baseSorted
+        else baseSorted.sortedBy { n ->
+            if (com.wisp.core.sync.NodeFavoriteKey.forNode(n.type, n.server, n.port) in favs) 0 else 1
         }
     }
 
@@ -303,19 +317,36 @@ fun ProxiesScreen(
             )
         }
 
+        val hasStarredInGroup = remember(rawGroupNodes, policyState.favoriteNodes) {
+            rawGroupNodes.any { com.wisp.core.sync.NodeFavoriteKey.forNode(it.type, it.server, it.port) in policyState.favoriteNodes }
+        }
         val showTimeoutFilter = hideTimeout || runtime.nodeDelays.values.any { it < 0 }
-        if (availableRegions.size > 1 || showTimeoutFilter) {
+        if (availableRegions.size > 1 || showTimeoutFilter || hasStarredInGroup || onlyFavorites) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (availableRegions.size > 1) {
+                if (availableRegions.size > 1 || hasStarredInGroup || onlyFavorites) {
                     Row(
                         modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         val chipShape = RoundedCornerShape(9.dp)
+                        if (hasStarredInGroup || onlyFavorites) {
+                            Text(
+                                text = s.tr("★ 已收藏", "★ Starred"),
+                                style = if (onlyFavorites) WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold) else WispDesktopType.caption,
+                                color = if (onlyFavorites) c.amber else c.mid,
+                                modifier = Modifier
+                                    .clip(chipShape)
+                                    .background(if (onlyFavorites) c.amber.copy(alpha = 0.14f) else c.surface)
+                                    .border(0.75.dp, if (onlyFavorites) c.amber.copy(alpha = 0.45f) else c.surfaceBorder, chipShape)
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .clickable { onlyFavorites = !onlyFavorites }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
                         @Composable
                         fun RegionChip(code: String?, label: String) {
                             val active = selectedRegion == code
@@ -367,6 +398,8 @@ fun ProxiesScreen(
                     val isInspected = node.id == inspectedNode?.id
                     val delayMs = runtime.nodeDelays[node.id]
                     val isTestingNode = node.id in runtime.testingNodeIds
+                    val favKey = com.wisp.core.sync.NodeFavoriteKey.forNode(node.type, node.server, node.port)
+                    val isStarred = favKey in policyState.favoriteNodes
                     val cc = DesktopFormat.regionCode(node.name)
                     NodeTileClean(
                         regionCode = cc,
@@ -374,8 +407,15 @@ fun ProxiesScreen(
                         protocol = node.type.uppercase(),
                         delayMs = delayMs,
                         testing = isTestingNode,
+                        starred = isStarred,
                         selected = isSelected,
                         inspected = isInspected,
+                        onToggleStar = {
+                            val res = graph.toggleFavorite(favKey)
+                            scope.launch {
+                                if (!res.await()) toast.error(s.tr("未能更新收藏状态", "Failed to update favorite"))
+                            }
+                        },
                         onClick = {
                             inspectedNodeId = node.id
                             if (currentGroup != null && currentGroup.type != GroupType.URL_TEST) {
@@ -395,24 +435,45 @@ fun ProxiesScreen(
                     val cc = DesktopFormat.regionCode(inspectedNode.name)
                     val isSelected = inspectedNode.id == selectedTarget
                     val delayMs = runtime.nodeDelays[inspectedNode.id]
+                    val inspectedFavKey = com.wisp.core.sync.NodeFavoriteKey.forNode(inspectedNode.type, inspectedNode.server, inspectedNode.port)
+                    val inspectedStarred = inspectedFavKey in policyState.favoriteNodes
 
                     Column {
                         Row(
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(bottom = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Box(
-                                Modifier.size(6.dp).clip(CircleShape)
-                                    .background(if (isSelected) c.success else c.quiet),
-                            )
-                            Text(
-                                text = listOfNotNull(
-                                    if (isSelected) "当前出站" else "备选节点",
-                                    cc,
-                                ).joinToString(" · "),
-                                style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (isSelected) c.success else c.mid,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    Modifier.size(6.dp).clip(CircleShape)
+                                        .background(if (isSelected) c.success else c.quiet),
+                                )
+                                Text(
+                                    text = listOfNotNull(
+                                        if (isSelected) s.tr("当前出站", "Active") else s.tr("备选节点", "Standby"),
+                                        cc,
+                                    ).joinToString(" · "),
+                                    style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (isSelected) c.success else c.mid,
+                                )
+                            }
+                            Icon(
+                                imageVector = if (inspectedStarred) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                contentDescription = s.tr("收藏节点", "Star node"),
+                                tint = if (inspectedStarred) c.amber else c.quiet,
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                                        val res = graph.toggleFavorite(inspectedFavKey)
+                                        scope.launch {
+                                            if (!res.await()) toast.error(s.tr("未能更新收藏状态", "Failed to update favorite"))
+                                        }
+                                    },
                             )
                         }
                         Text(
@@ -429,11 +490,11 @@ fun ProxiesScreen(
                     Spacer(Modifier.height(20.dp))
 
                     Column(verticalArrangement = Arrangement.spacedBy(13.dp)) {
-                        InspectorKv("协议", inspectedNode.type.uppercase())
-                        InspectorKv("服务器", "${inspectedNode.server}:${inspectedNode.port}", mono = true)
+                        InspectorKv(s.tr("协议", "Protocol"), inspectedNode.type.uppercase())
+                        InspectorKv(s.tr("服务器", "Server"), "${inspectedNode.server}:${inspectedNode.port}", mono = true)
                         val delayLabel = when {
-                            delayMs == null -> "未测速"
-                            delayMs < 0 -> "超时"
+                            delayMs == null -> s.tr("未测速", "Untested")
+                            delayMs < 0 -> s.tr("超时", "Timeout")
                             else -> "$delayMs ms"
                         }
                         val delayColor = when {
@@ -442,8 +503,8 @@ fun ProxiesScreen(
                             delayMs < 420 -> c.amber
                             else -> c.red
                         }
-                        InspectorKv("当前延迟", delayLabel, valueColor = delayColor)
-                        InspectorKv("传输加密", if (inspectedNode.tls?.enabled == true) "TLS 已启用" else "无")
+                        InspectorKv(s.tr("当前延迟", "Latency"), delayLabel, valueColor = delayColor)
+                        InspectorKv(s.tr("传输加密", "TLS"), if (inspectedNode.tls?.enabled == true) s.tr("TLS 已启用", "Enabled") else s.tr("无", "None"))
                     }
 
                     val editing = settings.expertMode && editingNodeId == inspectedNode.id
@@ -460,23 +521,23 @@ fun ProxiesScreen(
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text("编辑节点参数", style = WispDesktopType.small.copy(fontWeight = FontWeight.SemiBold), color = c.ink)
-                            DesktopTextField(draft.name, { draft.name = it }, "节点名称", modifier = Modifier.fillMaxWidth())
-                            DesktopTextField(draft.server, { draft.server = it }, "服务器地址", modifier = Modifier.fillMaxWidth())
+                            Text(s.tr("编辑节点参数", "Edit Node Parameters"), style = WispDesktopType.small.copy(fontWeight = FontWeight.SemiBold), color = c.ink)
+                            DesktopTextField(draft.name, { draft.name = it }, s.tr("节点名称", "Node name"), modifier = Modifier.fillMaxWidth())
+                            DesktopTextField(draft.server, { draft.server = it }, s.tr("服务器地址", "Server host"), modifier = Modifier.fillMaxWidth())
                             if (draft.portHopping) {
-                                Text("已启用端口跳跃", style = WispDesktopType.small, color = c.mid)
+                                Text(s.tr("已启用端口跳跃", "Port hopping active"), style = WispDesktopType.small, color = c.mid)
                             } else {
-                                DesktopTextField(draft.port, { draft.port = it }, "端口 (1–65535)", modifier = Modifier.fillMaxWidth())
+                                DesktopTextField(draft.port, { draft.port = it }, s.tr("端口 (1–65535)", "Port (1–65535)"), modifier = Modifier.fillMaxWidth())
                             }
                             if (draft.canEditTls) {
-                                DesktopTextField(draft.sni, { draft.sni = it }, "TLS SNI（选填）", modifier = Modifier.fillMaxWidth())
-                                DesktopTextField(draft.fingerprint, { draft.fingerprint = it }, "uTLS 指纹（如 chrome / firefox）", modifier = Modifier.fillMaxWidth())
+                                DesktopTextField(draft.sni, { draft.sni = it }, s.tr("TLS SNI（选填）", "TLS SNI (optional)"), modifier = Modifier.fillMaxWidth())
+                                DesktopTextField(draft.fingerprint, { draft.fingerprint = it }, s.tr("uTLS 指纹（如 chrome / firefox）", "uTLS fingerprint (e.g. chrome)"), modifier = Modifier.fillMaxWidth())
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text("跳过证书校验", style = WispDesktopType.small, color = c.mid)
+                                    Text(s.tr("跳过证书校验", "Skip cert verify"), style = WispDesktopType.small, color = c.mid)
                                     com.wisp.desktop.ui.components.WispDesktopSwitch(checked = draft.insecure, onCheckedChange = { draft.insecure = it })
                                 }
                             }
@@ -484,8 +545,8 @@ fun ProxiesScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                             ) {
-                                DesktopButton("取消") { editingNodeId = null }
-                                DesktopButton("保存", primary = true, enabled = profileProgress == null) {
+                                DesktopButton(s.cancel) { editingNodeId = null }
+                                DesktopButton(s.tr("保存", "Save"), primary = true, enabled = profileProgress == null) {
                                     val updatedNode = draft.build()
                                     if (updatedNode == null) {
                                         toast.warning("请填写有效的名称、服务器与端口")
@@ -700,8 +761,10 @@ private fun NodeTileClean(
     protocol: String,
     delayMs: Int?,
     testing: Boolean = false,
+    starred: Boolean = false,
     selected: Boolean,
     inspected: Boolean,
+    onToggleStar: () -> Unit = {},
     onClick: () -> Unit,
 ) {
     val c = LocalDesktopColors.current
@@ -769,6 +832,17 @@ private fun NodeTileClean(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            if (starred || hovered) {
+                Icon(
+                    imageVector = if (starred) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                    contentDescription = null,
+                    tint = if (starred) c.amber else c.quiet.copy(alpha = 0.7f),
+                    modifier = Modifier
+                        .size(15.dp)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onToggleStar),
+                )
+            }
         }
         Row(
             modifier = Modifier.fillMaxWidth(),

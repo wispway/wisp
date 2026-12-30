@@ -175,6 +175,7 @@ fun ProfilesScreen(
     profileState: DesktopProfileState,
 ) {
     val c = LocalDesktopColors.current
+    val s = com.wisp.desktop.ui.theme.LocalDesktopStrings.current
     val toast = LocalDesktopToast.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
@@ -224,7 +225,10 @@ fun ProfilesScreen(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = "共 ${profileState.profiles.size} 个配置，支持拖放 .yaml / .json / .txt 文件导入",
+                text = s.tr(
+                    "共 ${profileState.profiles.size} 个配置，支持拖放 .yaml / .json / .txt 文件导入",
+                    "${profileState.profiles.size} profiles · Drop .yaml, .json, or .txt files to import",
+                ),
                 style = WispDesktopType.caption,
                 color = c.mid,
                 modifier = Modifier.weight(1f),
@@ -331,9 +335,11 @@ fun ProfilesScreen(
                                     if (refresh != null) {
                                         scope.launch {
                                             refresh.await().onSuccess {
-                                                toast.success("已更新「${it.meta.name}」（${it.meta.nodeCount} 节点）")
-                                            }.onFailure {
-                                                toast.error("更新订阅失败")
+                                                val warnNote = it.meta.importWarnings.size.takeIf { n -> n > 0 }
+                                                    ?.let { n -> " · $n 项兼容转换" }.orEmpty()
+                                                toast.success("已更新「${it.meta.name}」（${it.meta.nodeCount} 节点$warnNote）")
+                                            }.onFailure { err ->
+                                                toast.error(err.message?.takeIf { it.isNotBlank() } ?: "更新订阅失败")
                                             }
                                         }
                                     }
@@ -459,10 +465,10 @@ fun ProfilesScreen(
                             }
                         }
                     } else {
-                        Text("导入与新建配置", style = WispDesktopType.eyebrow, color = c.mid)
+                        Text(s.tr("导入与新建配置", "Import & Create Profile"), style = WispDesktopType.eyebrow, color = c.mid)
 
                         SlidingSegmentedControl(
-                            items = listOf(0 to "订阅", 1 to "批量", 2 to "文本", 3 to "单节点"),
+                            items = listOf(0 to s.tr("订阅", "URL"), 1 to s.tr("批量", "Batch"), 2 to s.tr("文本", "Text"), 3 to s.tr("单节点", "Node")),
                             selected = draft.tab,
                             onSelect = { draft = draft.copy(tab = it) },
                             fillWidth = true,
@@ -668,7 +674,9 @@ fun ProfilesScreen(
                                         scope.launch {
                                             pending.await().onSuccess {
                                                 draft = draft.afterImport(submitted)
-                                                toast.success("已导入「${it.meta.name}」")
+                                                val warnNote = it.meta.importWarnings.size.takeIf { n -> n > 0 }
+                                                    ?.let { n -> " · $n 项兼容转换" }.orEmpty()
+                                                toast.success("已导入「${it.meta.name}」（${it.meta.nodeCount} 节点$warnNote）")
                                             }.onFailure { err ->
                                                 toast.error(err.message?.takeIf { it.isNotBlank() } ?: "无法导入该配置，请检查链接或内容")
                                             }
@@ -783,6 +791,35 @@ private fun ProfileCardFull(
             }
         }
 
+        val s = com.wisp.desktop.ui.theme.LocalDesktopStrings.current
+        var showWarnings by remember(meta.id, meta.configVersion) { mutableStateOf(false) }
+        if (meta.importWarnings.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextActionLink(
+                    text = if (showWarnings) {
+                        s.tr("收起转换说明 (${meta.importWarnings.size})", "Hide notes (${meta.importWarnings.size})")
+                    } else {
+                        s.tr("${meta.importWarnings.size} 项兼容转换说明 ›", "${meta.importWarnings.size} import notes ›")
+                    },
+                    color = c.amber,
+                ) { showWarnings = !showWarnings }
+                if (showWarnings) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(c.amber.copy(alpha = 0.08f))
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        meta.importWarnings.take(5).forEach { w ->
+                            Text("• $w", style = WispDesktopType.small, color = c.mid, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+
         Box(Modifier.fillMaxWidth().height(0.75.dp).background(c.surfaceBorder))
 
         Row(
@@ -792,13 +829,16 @@ private fun ProfileCardFull(
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (onRefresh != null) {
-                    TextActionLink("更新", color = if (busy) c.quiet else c.accent) { if (!busy) onRefresh() }
+                    TextActionLink(s.tr("更新", "Refresh"), color = if (busy) c.quiet else c.accent) { if (!busy) onRefresh() }
                 }
-                TextActionLink(if (meta.override.isActive) "覆写*" else "覆写", color = if (editingOverride) c.accent else c.mid) {
+                TextActionLink(
+                    if (meta.override.isActive) s.tr("覆写*", "Override*") else s.tr("覆写", "Override"),
+                    color = if (editingOverride) c.accent else c.mid,
+                ) {
                     onToggleOverride()
                 }
             }
-            TextActionLink("删除", color = if (busy) c.quiet else c.red) { if (!busy) onDelete() }
+            TextActionLink(s.tr("删除", "Delete"), color = if (busy) c.quiet else c.red) { if (!busy) onDelete() }
         }
     }
 }

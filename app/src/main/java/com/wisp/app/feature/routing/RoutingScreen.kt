@@ -75,12 +75,13 @@ fun RoutingScreen(
     sheets: SheetController,
 ) {
     val c = LocalWispColors.current
+    val s = com.wisp.app.ui.LocalAppStrings.current
     val nav = LocalRouteNavigator.current
     if (config == null) {
-        WispPage(title = "分流") {
+        WispPage(title = s.navRules) {
             Panel(padding = PaddingValues(0.dp)) {
                 Text(
-                    "导入配置后可管理服务分流、个人规则与应用策略",
+                    s.tr("导入配置后可管理服务分流、个人规则与应用策略", "Import a profile to manage services, rules, and app routing"),
                     style = WispType.label,
                     color = c.mid,
                     modifier = Modifier.padding(16.dp),
@@ -93,7 +94,7 @@ fun RoutingScreen(
     var segment by rememberSaveable(config.id) { mutableIntStateOf(0) }
 
     WispPage(
-        title = "分流",
+        title = s.navRules,
         actions = {
             WispTopIconButton(
                 icon = WispIcons.Search,
@@ -118,7 +119,7 @@ fun RoutingScreen(
         },
     ) {
         WispSegment(
-            options = listOf("服务", "规则", "应用"),
+            options = listOf(s.tr("服务", "Services"), s.tr("规则", "Rules"), s.tr("应用", "Apps")),
             selectedIndex = segment,
             onSelect = { segment = it },
             modifier = Modifier.padding(bottom = 12.dp),

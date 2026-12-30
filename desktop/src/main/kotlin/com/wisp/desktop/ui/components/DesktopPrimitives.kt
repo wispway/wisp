@@ -1346,3 +1346,84 @@ fun DesktopCometSpinner(
         }
     }
 }
+
+/**
+ * Custom Precision-Core Microchip Icon for Standard <-> Expert Mode switching.
+ * Zero extra pills/frames; animates smoothly with damped spring core bloom & 90° micro-turn.
+ */
+@Composable
+fun ExpertCoreIcon(
+    active: Boolean,
+    tint: Color,
+    size: Dp = 17.dp,
+    modifier: Modifier = Modifier,
+) {
+    val activeProgress = animateFloatAsState(
+        targetValue = if (active) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.62f, stiffness = 340f),
+        label = "expertCoreProgress",
+    )
+    val spinDeg = animateFloatAsState(
+        targetValue = if (active) 90f else 0f,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = 280f),
+        label = "expertCoreSpin",
+    )
+    Canvas(modifier = modifier.size(size)) {
+        val p = activeProgress.value.coerceIn(0f, 1f)
+        val w = this.size.width
+        val h = this.size.height
+        val sw = (1.45.dp.toPx()).coerceAtLeast(1.2f)
+        val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+
+        rotate(degrees = spinDeg.value) {
+            // Outer microchip squircle
+            val pad = w * 0.21f
+            val bodySize = w - pad * 2f
+            val cr = bodySize * 0.24f
+            drawRoundRect(
+                color = tint,
+                topLeft = Offset(pad, pad),
+                size = Size(bodySize, bodySize),
+                cornerRadius = CornerRadius(cr, cr),
+                style = stroke,
+            )
+
+            // 8 symmetric micro-pins (2 per edge)
+            val pinLen = w * 0.13f
+            val o1 = w * 0.37f
+            val o2 = w * 0.63f
+            // top & bottom
+            drawLine(tint, Offset(o1, pad - pinLen), Offset(o1, pad), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(tint, Offset(o2, pad - pinLen), Offset(o2, pad), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(tint, Offset(o1, h - pad), Offset(o1, h - pad + pinLen), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(tint, Offset(o2, h - pad), Offset(o2, h - pad + pinLen), strokeWidth = sw, cap = StrokeCap.Round)
+            // left & right
+            drawLine(tint, Offset(pad - pinLen, o1), Offset(pad, o1), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(tint, Offset(pad - pinLen, o2), Offset(pad, o2), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(tint, Offset(w - pad, o1), Offset(w - pad + pinLen, o1), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(tint, Offset(w - pad, o2), Offset(w - pad + pinLen, o2), strokeWidth = sw, cap = StrokeCap.Round)
+
+            // Center precision core: hollow hairline when standard, blooms solid when expert
+            val corePad = w * 0.36f
+            val coreSize = w - corePad * 2f
+            if (p > 0.02f) {
+                val fillSize = coreSize * (0.45f + 0.55f * p)
+                val fillOff = (w - fillSize) / 2f
+                drawRoundRect(
+                    color = tint.copy(alpha = 0.22f + 0.78f * p),
+                    topLeft = Offset(fillOff, fillOff),
+                    size = Size(fillSize, fillSize),
+                    cornerRadius = CornerRadius(fillSize * 0.28f, fillSize * 0.28f),
+                )
+            } else {
+                drawRoundRect(
+                    color = tint.copy(alpha = 0.55f),
+                    topLeft = Offset(corePad, corePad),
+                    size = Size(coreSize, coreSize),
+                    cornerRadius = CornerRadius(coreSize * 0.28f, coreSize * 0.28f),
+                    style = Stroke(width = sw * 0.8f),
+                )
+            }
+        }
+    }
+}

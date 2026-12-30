@@ -38,6 +38,7 @@ type SaveSyncParams struct {
 	PayloadJSON      json.RawMessage
 	VaultJSON        json.RawMessage
 	PreserveVault    bool
+	rollback         bool
 	MaxSnapshots     int
 	Now              time.Time
 }

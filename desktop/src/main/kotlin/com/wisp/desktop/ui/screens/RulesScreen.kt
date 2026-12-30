@@ -1,5 +1,10 @@
 package com.wisp.desktop.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -261,7 +266,9 @@ fun RulesScreen(
     var query by remember { mutableStateOf("") }
     val drafts = rememberRulesDrafts()
 
-    LaunchedEffect(tab, settings.expertMode) { requestedTab = tab }
+    LaunchedEffect(settings.expertMode) {
+        if (!settings.expertMode) requestedTab = visibleRulesTab(requestedTab, expert = false)
+    }
 
     val save = RuleSaver { onSaved, edit ->
         val result = graph.controller.updatePolicy(edit)
@@ -303,12 +310,38 @@ fun RulesScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Box(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+            Row(
+                modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()).animateContentSize(tween(220)),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 SlidingSegmentedControl(
                     items = basicTabs + expertTabs,
                     selected = tab,
                     onSelect = { requestedTab = it },
                 )
+                AnimatedVisibility(
+                    visible = !settings.expertMode,
+                    enter = fadeIn(tween(180)),
+                    exit = fadeOut(tween(120)),
+                ) {
+                    TextActionLink(
+                        text = s.tr("+ 专家", "+ Expert"),
+                        color = c.mid,
+                        onClick = {
+                            if (settings.expertMode) return@TextActionLink
+                            val result = graph.changeExpertMode(true)
+                            scope.launch {
+                                if (result.await() == true) {
+                                    requestedTab = 4
+                                    toast.info(s.tr("已开启专家模式", "Expert Mode enabled"))
+                                } else {
+                                    toast.error(s.tr("未能切换专家模式", "Failed to switch mode"))
+                                }
+                            }
+                        },
+                    )
+                }
             }
             DesktopTextField(
                 value = query,

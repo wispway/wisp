@@ -112,6 +112,17 @@ data class SyncRuleSetDef(
     }
 }
 
+/** Stable, credential-free node identity key shared across Android & Desktop favorites. */
+object NodeFavoriteKey {
+    // Validate the wire shape without resolving hosts or restricting future protocols.
+    private val pattern = Regex("""[a-z0-9_-]+\|[\p{L}\p{Nd}._:%-]+\|[1-9][0-9]{0,4}""")
+
+    fun isValid(key: String): Boolean = pattern.matches(key) && key.substringAfterLast('|').toInt() <= 65535
+
+    fun forNode(type: String, server: String, port: Int): String =
+        "${type.trim().lowercase()}|${server.trim().lowercase()}|$port"
+}
+
 /**
  * Cross-platform versioned sync envelope (Android + future Windows/macOS).
  * Platform-specific app policies are strictly isolated by platform key so Android never clobbers
@@ -134,6 +145,8 @@ data class SyncPayload(
     /** v2.9.0: global remote rule-sets & per-domain DNS upstream mappings (optional for backward compatibility). */
     val customRuleSets: List<SyncRecord<SyncRuleSetDef>> = emptyList(),
     val dnsMappings: List<SyncRecord<String>> = emptyList(),
+    /** v3.1.0: cross-device favorite/pinned node keys (type|server|port, zero credentials). */
+    val favoriteNodes: List<SyncRecord<Boolean>> = emptyList(),
 ) {
     fun isSupported(): Boolean {
         fun <T> SyncRecord<T>.valid(key: ((T) -> String)? = null): Boolean =
@@ -148,7 +161,8 @@ data class SyncPayload(
                 it.valid() &&
                     LocalNetworkOptions.host(it.id) != null &&
                     (it.deleted || NetUtil.isValidDirectDns(it.value.orEmpty()))
-            }
+            } &&
+            favoriteNodes.all { it.valid() && NodeFavoriteKey.isValid(it.id) }
     }
 
     companion object {
@@ -237,9 +251,10 @@ object SyncMergeEngine {
         val (proxyChains, r8, c8) = mergeRecords(local.proxyChains, remote.proxyChains)
         val (customRuleSets, r9, c9) = mergeRecords(local.customRuleSets, remote.customRuleSets)
         val (dnsMappings, r10, c10) = mergeRecords(local.dnsMappings, remote.dnsMappings)
+        val (favoriteNodes, r11, c11) = mergeRecords(local.favoriteNodes, remote.favoriteNodes)
 
-        val remoteApplied = r1 + r2 + r3 + r4 + r5 + r6 + r7 + r8 + r9 + r10
-        val conflicts = c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8 + c9 + c10
+        val remoteApplied = r1 + r2 + r3 + r4 + r5 + r6 + r7 + r8 + r9 + r10 + r11
+        val conflicts = c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8 + c9 + c10 + c11
         val merged = SyncPayload(
             schemaVersion = SyncPayload.SCHEMA_VERSION,
             revision = maxOf(local.revision, remote.revision),
@@ -254,6 +269,7 @@ object SyncMergeEngine {
             proxyChains = proxyChains,
             customRuleSets = customRuleSets,
             dnsMappings = dnsMappings,
+            favoriteNodes = favoriteNodes,
         )
         val localChanges = countDifferences(merged, remote)
         return SyncMergeResult(
@@ -285,6 +301,8 @@ object SyncMergeEngine {
         count += a.customRuleSets.count { bRuleSets[it.id] != it }
         val bDns = byId(b.dnsMappings)
         count += a.dnsMappings.count { bDns[it.id] != it }
+        val bFavs = byId(b.favoriteNodes)
+        count += a.favoriteNodes.count { bFavs[it.id] != it }
         return count
     }
 }

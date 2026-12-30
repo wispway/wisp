@@ -1,6 +1,7 @@
 package com.wisp.desktop.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -159,6 +160,7 @@ fun DiagnosticsScreen(
     runtime: DesktopRuntimeState,
 ) {
     val c = LocalDesktopColors.current
+    val s = com.wisp.desktop.ui.theme.LocalDesktopStrings.current
     val toast = LocalDesktopToast.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
@@ -255,23 +257,25 @@ fun DiagnosticsScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             val diagTabs = buildList {
-                add(0 to "全链路诊断")
-                add(1 to "内核日志")
-                add(2 to "局域网共享")
-                if (settings.expertMode) add(3 to "编译配置")
+                add(0 to s.tr("全链路诊断", "Diagnostics"))
+                add(1 to s.tr("内核日志", "Core Logs"))
+                add(2 to s.tr("局域网共享", "LAN Share"))
+                if (settings.expertMode) add(3 to s.tr("编译配置", "Config"))
             }
-            SlidingSegmentedControl(
-                items = diagTabs,
-                selected = tab,
-                onSelect = { requestedTab = it },
-            )
+            Row(modifier = Modifier.animateContentSize(androidx.compose.animation.core.tween(220))) {
+                SlidingSegmentedControl(
+                    items = diagTabs,
+                    selected = tab,
+                    onSelect = { requestedTab = it },
+                )
+            }
 
             if (tab == 0) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    TextActionLink("复制诊断信息", color = c.mid) {
+                    TextActionLink(s.tr("复制诊断信息", "Copy Summary"), color = c.mid) {
                         val text = DesktopDiagnosticsExporter.buildShareableReport(
                             settings = graph.settingsStore.current(),
                             profiles = graph.profileStore.current(),
@@ -283,7 +287,7 @@ fun DiagnosticsScreen(
                             .onSuccess { toast.success("已复制诊断信息") }
                             .onFailure { toast.warning("剪贴板暂不可用") }
                     }
-                    TextActionLink("导出日志包", color = c.mid) {
+                    TextActionLink(s.tr("导出日志包", "Export Bundle"), color = c.mid) {
                         scope.launch {
                             val chosen = withContext(Dispatchers.Main) {
                                 val chooser = JFileChooser().apply {
@@ -349,11 +353,11 @@ fun DiagnosticsScreen(
                     DesktopTextField(
                         value = compiledSearch,
                         onValueChange = { compiledSearch = it },
-                        placeholder = "筛选配置关键词…",
+                        placeholder = s.tr("筛选配置关键词…", "Filter config…"),
                         modifier = Modifier.width(196.dp),
                         leading = { Icon(Icons.Rounded.Search, contentDescription = null, tint = c.quiet, modifier = Modifier.size(14.dp)) },
                     )
-                    DesktopButton("复制 JSON", primary = true, enabled = compiledPrettyJson.isNotEmpty()) {
+                    DesktopButton(s.tr("复制 JSON", "Copy JSON"), primary = true, enabled = compiledPrettyJson.isNotEmpty()) {
                         runCatching { clipboard.setText(AnnotatedString(compiledPrettyJson)) }
                             .onSuccess { toast.success("已复制编译后的 sing-box.json") }
                             .onFailure { toast.warning("剪贴板暂不可用") }
@@ -657,8 +661,8 @@ fun DiagnosticsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Text("允许局域网设备接入", style = WispDesktopType.bodyStrong, color = c.ink)
-                                    Text("开启后同一 Wi-Fi 下的手机或电脑可通过本机代理上网", style = WispDesktopType.caption, color = c.mid)
+                                    Text(s.tr("允许局域网设备接入", "Allow LAN Connections"), style = WispDesktopType.bodyStrong, color = c.ink)
+                                    Text(s.tr("开启后同一 Wi-Fi 下的手机或电脑可通过本机代理上网", "Share this proxy with phones and laptops on the same Wi-Fi"), style = WispDesktopType.caption, color = c.mid)
                                 }
                                 WispDesktopSwitch(
                                     checked = settings.allowLan,
@@ -700,15 +704,15 @@ fun DiagnosticsScreen(
 
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text("服务器地址", style = WispDesktopType.caption, color = c.mid)
+                                    Text(s.tr("服务器地址", "Server IP"), style = WispDesktopType.caption, color = c.mid)
                                     Text(activeIp, style = WispDesktopType.monoStrong, color = c.ink)
                                 }
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text("混合端口（HTTP / SOCKS5）", style = WispDesktopType.caption, color = c.mid)
+                                    Text(s.tr("混合端口（HTTP / SOCKS5）", "Mixed Port (HTTP / SOCKS5)"), style = WispDesktopType.caption, color = c.mid)
                                     Text("${settings.mixedPort}", style = WispDesktopType.monoStrong, color = c.ink)
                                 }
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text("共享地址", style = WispDesktopType.caption, color = c.mid)
+                                    Text(s.tr("共享地址", "Proxy URI"), style = WispDesktopType.caption, color = c.mid)
                                     Text(shareUri, style = WispDesktopType.monoStrong, color = c.accent)
                                 }
                             }
@@ -717,16 +721,16 @@ fun DiagnosticsScreen(
 
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 DesktopButton(
-                                    text = "复制代理地址",
+                                    text = s.tr("复制代理地址", "Copy Proxy URI"),
                                     primary = true,
                                     leading = { Icon(Icons.Outlined.ContentCopy, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp)) },
                                     onClick = {
                                         runCatching { clipboard.setText(AnnotatedString(shareUri)) }
-                                            .onSuccess { toast.success("已复制 $shareUri") }
-                                            .onFailure { toast.warning("剪贴板暂不可用") }
+                                            .onSuccess { toast.success(s.tr("已复制 $shareUri", "Copied $shareUri")) }
+                                            .onFailure { toast.warning(s.tr("剪贴板暂不可用", "Clipboard unavailable")) }
                                     },
                                 )
-                                DesktopButton("复制 IP:端口") {
+                                DesktopButton(s.tr("复制 IP:端口", "Copy IP:Port")) {
                                     val hp = "$activeIp:${settings.mixedPort}"
                                     runCatching { clipboard.setText(AnnotatedString(hp)) }
                                         .onSuccess { toast.success("已复制 $hp") }

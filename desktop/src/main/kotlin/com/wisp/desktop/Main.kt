@@ -1,6 +1,8 @@
 package com.wisp.desktop
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
@@ -33,6 +35,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -72,6 +75,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
@@ -696,6 +702,8 @@ fun main(args: Array<String>) {
                     WindowStyle(window, LocalDesktopColors.current.dark, rounded = true, smallRadius = true)
                     if (anchor == null) return@WispDesktopTheme
                     val runtime by graph.controller.state.collectAsState()
+                    val strings = remember(settings.language) { desktopStringsFor(settings.language) }
+                    CompositionLocalProvider(LocalDesktopStrings provides strings) {
                     when (trayStyle) {
                         TrayStyle.PANEL -> WispTrayPanelContent(
                             graph = graph,
@@ -723,6 +731,7 @@ fun main(args: Array<String>) {
                                 lifecycle.quit()
                             },
                         )
+                    }
                     }
                 }
             }
@@ -1151,17 +1160,36 @@ internal fun WindowScope.WispDesktopApp(
                         )
                     }
 
-                    // Bottom-Left Footer: STRICTLY ONE outer rounded card + bare Settings gear icon + update badge & hover hint.
+                    // Bottom-Left Footer: STRICTLY ONE outer rounded card + Precision ExpertCore toggle + Settings gear.
                     val gearHover = remember { MutableInteractionSource() }
                     val gearHovered by gearHover.collectIsHoveredAsState()
                     val gearRot by animateFloatAsState(if (gearHovered) 30f else 0f, spring(0.7f, 380f))
+                    val expertHover = remember { MutableInteractionSource() }
+                    val expertHovered by expertHover.collectIsHoveredAsState()
+                    val expertTint by animateColorAsState(
+                        targetValue = when {
+                            settings.expertMode -> c.accent
+                            expertHovered -> c.ink
+                            else -> c.mid
+                        },
+                        animationSpec = tween(180),
+                    )
                     val updateReady = updates.available
+                    val footerTooltipText: String? = when {
+                        expertHovered -> if (settings.expertMode) {
+                            s.tr("专家模式 · 点击切回标准", "Expert Mode · Switch to Standard")
+                        } else {
+                            s.tr("标准模式 · 点击切换专家工作台", "Standard · Switch to Expert")
+                        }
+                        gearHovered && updateReady != null -> s.formatUpdateTooltip(updateReady.versionName)
+                        else -> null
+                    }
 
-                    AnimatedVisibility(
-                        visible = gearHovered && updateReady != null,
-                        enter = fadeIn(tween(140)),
-                        exit = fadeOut(tween(110)),
-                    ) {
+                    AnimatedContent(
+                        targetState = footerTooltipText,
+                        transitionSpec = { fadeIn(tween(140)) togetherWith fadeOut(tween(110)) },
+                    ) { tip ->
+                        if (tip == null) return@AnimatedContent
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1170,10 +1198,10 @@ internal fun WindowScope.WispDesktopApp(
                         ) {
                             val tipShape = RoundedCornerShape(9.dp)
                             Text(
-                                text = s.formatUpdateTooltip(updateReady?.versionName.orEmpty()),
+                                text = tip,
                                 style = WispDesktopType.small.copy(fontWeight = FontWeight.Medium),
                                 color = c.ink,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier
                                     .shadow(4.dp, tipShape, ambientColor = Color.Black.copy(alpha = 0.14f), spotColor = Color.Black.copy(alpha = 0.14f))
@@ -1260,33 +1288,67 @@ internal fun WindowScope.WispDesktopApp(
                             }
                         }
 
-                        Box(
-                            modifier = Modifier
-                                .size(22.dp)
-                                .pointerHoverIcon(PointerIcon.Hand)
-                                .clickable(interactionSource = gearHover, indication = null) {
-                                    profileDropdownOpen = false
-                                    lifecycle.settingsVisible = !lifecycle.settingsVisible
-                                },
-                            contentAlignment = Alignment.Center,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Settings,
-                                contentDescription = "设置",
-                                tint = if (lifecycle.settingsVisible) c.accent else if (gearHovered) c.ink else c.mid,
+                            Box(
                                 modifier = Modifier
-                                    .size(17.dp)
-                                    .rotate(gearRot),
-                            )
-                            if (updateReady != null) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(c.accent)
-                                        .border(1.2.dp, c.accountBg, CircleShape),
+                                    .size(22.dp)
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .semantics { contentDescription = s.tr("专家模式", "Expert Mode") }
+                                    .toggleable(
+                                        value = settings.expertMode,
+                                        interactionSource = expertHover,
+                                        indication = null,
+                                        role = Role.Switch,
+                                    ) {
+                                        val result = graph.changeExpertMode()
+                                        scope.launch {
+                                            when (result.await()) {
+                                                true -> toastController.info(s.tr("已开启专家模式", "Expert Mode enabled"))
+                                                false -> toastController.info(s.tr("已切回标准模式", "Switched to Standard Mode"))
+                                                null -> toastController.error(s.tr("未能切换专家模式", "Failed to switch mode"))
+                                            }
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                com.wisp.desktop.ui.components.ExpertCoreIcon(
+                                    active = settings.expertMode,
+                                    tint = expertTint,
+                                    size = 17.dp,
                                 )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .clickable(interactionSource = gearHover, indication = null) {
+                                        profileDropdownOpen = false
+                                        lifecycle.settingsVisible = !lifecycle.settingsVisible
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Settings,
+                                    contentDescription = s.settingsTitle,
+                                    tint = if (lifecycle.settingsVisible) c.accent else if (gearHovered) c.ink else c.mid,
+                                    modifier = Modifier
+                                        .size(17.dp)
+                                        .rotate(gearRot),
+                                )
+                                if (updateReady != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(c.accent)
+                                            .border(1.2.dp, c.accountBg, CircleShape),
+                                    )
+                                }
                             }
                         }
                     }

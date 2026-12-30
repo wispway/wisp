@@ -703,7 +703,9 @@ class DesktopCloudService(
                     } catch (_: Exception) {
                         return@withContext fail("已同步规则，但加密配置库导入失败")
                     } finally {
-                        if (mergedResult.remoteChangesApplied > 0 || importedProfiles > 0) {
+                        // Favorites are UI state. A star from another PC must not restart the proxy.
+                        val routingChanged = policyStore.current().copy(favoriteNodes = expectedPolicy.favoriteNodes) != expectedPolicy
+                        if ((mergedResult.remoteChangesApplied > 0 && routingChanged) || importedProfiles > 0) {
                             withContext(NonCancellable) { runCatching { onLocalPolicySynced() } }
                         }
                     }
@@ -936,6 +938,23 @@ class DesktopCloudService(
                 }
             }
 
+            val prevFavs = SyncMergeEngine.mergeRecords(previous?.favoriteNodes.orEmpty(), emptyList()).first
+                .associateBy { it.id }
+            val curFavs = policyState.favoriteNodes
+            val favRecords = (curFavs + prevFavs.keys).map { key ->
+                val prev = prevFavs[key]
+                val active = key in curFavs
+                if (prev != null && active == (!prev.deleted && prev.value == true)) {
+                    prev
+                } else {
+                    // A deliberate change must beat the observed record, even after clock skew
+                    // or a re-star in the same millisecond as a tombstone.
+                    val stamp = if (prev == null || prev.updatedAtMs < nowMs) nowMs
+                    else prev.updatedAtMs.coerceAtMost(Long.MAX_VALUE - 1) + 1
+                    SyncRecord(key, stamp, deviceId, !active, true.takeIf { active })
+                }
+            }
+
             return SyncPayload(
                 schemaVersion = SyncPayload.SCHEMA_VERSION,
                 revision = previous?.revision ?: 0L,
@@ -950,6 +969,7 @@ class DesktopCloudService(
                 proxyChains = chainRecords,
                 customRuleSets = ruleSetRecords,
                 dnsMappings = dnsRecords,
+                favoriteNodes = favRecords,
             )
         }
 
@@ -998,6 +1018,12 @@ class DesktopCloudService(
                     .filter { !it.deleted && !it.value.isNullOrBlank() }
                     .associate { it.id to it.value!! }
             } else expected.dnsMappings
+            val mergedFavs = if (merged.favoriteNodes.isNotEmpty() || rollback) {
+                SyncMergeEngine.mergeRecords(merged.favoriteNodes, emptyList()).first
+                    .filter { !it.deleted && it.value == true }
+                    .map { it.id }
+                    .toSet()
+            } else expected.favoriteNodes
 
             val next = expected.copy(
                 global = expected.global.copy(personalRules = mergedRules, appPolicies = mergedWinApps),
@@ -1007,6 +1033,7 @@ class DesktopCloudService(
                 proxyChains = mergedChains,
                 customRuleSets = mergedRuleSets,
                 dnsMappings = mergedDns,
+                favoriteNodes = mergedFavs,
             )
             currentCoroutineContext().ensureActive()
             return withContext(NonCancellable) {

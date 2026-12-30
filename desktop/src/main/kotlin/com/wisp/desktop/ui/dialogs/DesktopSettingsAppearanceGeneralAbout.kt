@@ -180,12 +180,47 @@ internal fun SettingsAppearanceSection(
             DesktopSettings.ACCENT_AMBER to Color(0xFFD97706),
         )
     }
-    val currentAccentLabel = DesktopSettings.ACCENT_THEMES.firstOrNull { it.first == settings.accentTheme }?.second ?: "钴蓝"
+    val currentAccentLabel = s.accentLabel(settings.accentTheme)
     val currentAccentDot = swatches[settings.accentTheme] ?: c.accent
     val accentChevRot by animateFloatAsState(
         targetValue = if (accentExpanded) 180f else 0f,
         animationSpec = tween(180, easing = FastOutSlowInEasing),
     )
+
+    SettingsGroupPanel(title = s.tr("工作台模式", "Workspace Mode")) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(s.tr("界面层级", "Experience Mode"), style = WispDesktopType.bodyMedium, color = c.ink)
+                Text(
+                    if (settings.expertMode) {
+                        s.tr("已展开策略组、跨订阅链式代理、组合规则、编译配置与内核参数", "Full workbench: chains, composite rules, compiled JSON & kernel knobs")
+                    } else {
+                        s.tr("保持日常极简视图；随时可一键切至专家工作台", "Clean everyday view; switch to Expert anytime")
+                    },
+                    style = WispDesktopType.small,
+                    color = c.quiet,
+                )
+            }
+            SlidingSegmentedControl(
+                items = listOf(false to s.tr("标准", "Standard"), true to s.tr("专家", "Expert")),
+                selected = settings.expertMode,
+                onSelect = { on ->
+                    if (on != settings.expertMode) {
+                        val result = graph.changeExpertMode(on)
+                        scope.launch {
+                            if (result.await() == null) {
+                                toast.error(s.tr("未能切换专家模式", "Failed to switch mode"))
+                            }
+                        }
+                    }
+                },
+            )
+        }
+    }
 
     SettingsGroupPanel(title = s.appearance) {
         Row(
@@ -243,7 +278,7 @@ internal fun SettingsAppearanceSection(
                     Text(currentAccentLabel, style = WispDesktopType.caption.copy(fontWeight = FontWeight.Medium), color = c.ink)
                     Icon(
                         imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = "选择强调色",
+                        contentDescription = s.accentColor,
                         tint = c.mid,
                         modifier = Modifier.size(15.dp).rotate(accentChevRot),
                     )
@@ -264,7 +299,7 @@ internal fun SettingsAppearanceSection(
                         .padding(6.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    DesktopSettings.ACCENT_THEMES.forEach { (key, label) ->
+                    DesktopSettings.ACCENT_THEMES.forEach { (key, _) ->
                         val active = settings.accentTheme == key
                         val dotColor = swatches[key] ?: c.accent
                         val swHover = remember(key) { MutableInteractionSource() }
@@ -283,7 +318,7 @@ internal fun SettingsAppearanceSection(
                                     if (!active) {
                                         scope.launch {
                                             if (!graph.settingsStore.update { it.copy(accentTheme = key) }) {
-                                                toast.error("未能切换强调色")
+                                                toast.error(s.tr("未能切换强调色", "Failed to change accent color"))
                                             }
                                         }
                                     }
@@ -304,7 +339,7 @@ internal fun SettingsAppearanceSection(
                                 }
                             }
                             Text(
-                                text = label,
+                                text = s.accentLabel(key),
                                 style = if (active) WispDesktopType.small.copy(fontWeight = FontWeight.SemiBold) else WispDesktopType.small,
                                 color = if (active) c.ink else c.mid,
                                 maxLines = 1,
@@ -534,35 +569,6 @@ internal fun SettingsGeneralSection(
                     }
                 }
             }
-        }
-    }
-    SettingsGroupPanel(title = s.tr("工作台模式", "Workspace Mode")) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(s.tr("专家模式", "Expert Mode"), style = WispDesktopType.bodyMedium, color = c.ink)
-                Text(
-                    s.tr(
-                        "解锁自定义策略组、跨订阅链式代理、组合规则、网络场景、DNS 映射与编译配置检视",
-                        "Unlock custom groups, proxy chains, composite rules, network scenes, DNS map & config inspector",
-                    ),
-                    style = WispDesktopType.small,
-                    color = c.quiet,
-                )
-            }
-            WispDesktopSwitch(
-                checked = settings.expertMode,
-                onCheckedChange = { on ->
-                    scope.launch {
-                        if (!graph.settingsStore.update { it.copy(expertMode = on) }) {
-                            toast.error(s.tr("未能切换专家模式", "Failed to toggle Expert Mode"))
-                        }
-                    }
-                },
-            )
         }
     }
     SettingsGroupPanel(title = s.offlineBackup) {

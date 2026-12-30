@@ -101,6 +101,21 @@ class DesktopAppGraph(val paths: DesktopPaths = DesktopPaths(DesktopPaths.defaul
         private set
 
     // Both the sidebar and the dialog must respect in-flight imports, including their reload.
+    // Own UI-only writes beyond the lifetime of a screen, without reloading the engine.
+    // Read the current mode under the store lock so two rapid toggles cancel out.
+    internal fun changeExpertMode(enabled: Boolean? = null): Deferred<Boolean?> = scope.async {
+        var next = false
+        val saved = settingsStore.update { current ->
+            next = enabled ?: !current.expertMode
+            current.copy(expertMode = next)
+        }
+        if (saved) next else null
+    }
+
+    internal fun toggleFavorite(key: String) = scope.async {
+        policyStore.update { it.withFavoriteToggled(key) }
+    }
+
     internal fun submitProfileEdit(edit: suspend () -> Boolean) =
         profileOperations.submit { controller.saveAndReload(edit).await() }
 

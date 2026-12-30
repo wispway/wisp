@@ -132,10 +132,11 @@ fun ProxyScreen(
     val c = LocalWispColors.current
     val scope = rememberCoroutineScope()
     if (config == null) {
-        WispPage(title = "代理") {
+        val s = com.wisp.app.ui.LocalAppStrings.current
+        WispPage(title = s.navProxies) {
             Panel(padding = PaddingValues(0.dp)) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 18.dp)) {
-                    Text("还没有可用配置", style = WispType.bodyStrong, color = c.ink)
+                    Text(s.tr("还没有可用配置", "No profile imported yet"), style = WispType.bodyStrong, color = c.ink)
                     Spacer(Modifier.height(4.dp))
                     Text("请在概览页导入订阅、节点链接或配置文件", style = WispType.label, color = c.mid)
                 }
@@ -252,8 +253,9 @@ fun ProxyScreen(
         })
     }
 
+    val s = com.wisp.app.ui.LocalAppStrings.current
     WispLazyPage(
-        title = "代理",
+        title = s.navProxies,
         actions = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -300,7 +302,7 @@ fun ProxyScreen(
         if (showGroupsTab) {
             item(key = "proxy-tabs") {
                 WispSegment(
-                    options = listOf("策略组", "全部节点"),
+                    options = listOf(s.tr("策略组", "Groups"), s.tr("全部节点", "All Nodes")),
                     selectedIndex = activeSection,
                     onSelect = onSectionChange,
                     modifier = Modifier.padding(bottom = 12.dp),
@@ -362,7 +364,7 @@ fun ProxyScreen(
                     Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 10.dp)) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
                             WispSegment(
-                                options = listOf("默认顺序", "按名称", "按延迟"),
+                                options = listOf(s.tr("默认顺序", "Default"), s.tr("按名称", "Name"), s.tr("按延迟", "Latency")),
                                 selectedIndex = sortMode,
                                 onSelect = { sortMode = it },
                             )
@@ -422,7 +424,7 @@ fun ProxyScreen(
                     )
                     if (index.profiles.size > 1) {
                         WispSegment(
-                            options = listOf("当前配置", "全部配置"),
+                            options = listOf(s.tr("当前配置", "Current"), s.tr("全部配置", "All Profiles")),
                             selectedIndex = if (allProfiles) 1 else 0,
                             onSelect = { allProfiles = it == 1 },
                             modifier = Modifier.padding(bottom = 10.dp),
@@ -819,10 +821,21 @@ private fun GroupsSection(
 
     if (groups.isEmpty()) {
         if (policyState.customGroups.isEmpty() && policyState.proxyChains.isEmpty()) {
-            HintText(
-                if (settings.expertMode) "当前配置没有自带策略组，可在上方新建自定义策略组"
-                else "当前配置没有自带策略组，可在「设置 → 专家模式」中自建策略组",
-            )
+            val s = com.wisp.app.ui.LocalAppStrings.current
+            val scope = rememberCoroutineScope()
+            if (settings.expertMode) {
+                HintText(s.tr("当前配置没有自带策略组，可在上方新建自定义策略组", "No built-in proxy groups. Create a custom group above."))
+            } else {
+                Panel(padding = PaddingValues(0.dp)) {
+                    WispRow(
+                        title = s.tr("需要自建策略组或链式代理？", "Need custom groups or proxy chains?"),
+                        subtitle = s.tr("一键开启专家模式解锁高级编排", "Enable Expert Mode to unlock"),
+                        value = s.tr("开启", "Enable"),
+                        valueColor = c.accent,
+                        onClick = { scope.launch { graph.settingsStore.setExpertMode(true) } },
+                    )
+                }
+            }
         }
         return
     }
