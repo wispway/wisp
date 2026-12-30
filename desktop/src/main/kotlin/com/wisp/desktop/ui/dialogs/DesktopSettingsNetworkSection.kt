@@ -340,7 +340,8 @@ internal fun SettingsNetworkSection(
         }
     }
 
-    SettingsGroupPanel(title = "网络场景") {
+    if (settings.expertMode) {
+    SettingsGroupPanel(title = s.tr("网络场景", "Network Scenes")) {
         SettingSwitchRow("按网络自动切换模式", settings.networkScenesEnabled) { on ->
             scope.launch {
                 if (!graph.settingsStore.update { it.copy(networkScenesEnabled = on) }) {
@@ -408,7 +409,7 @@ internal fun SettingsNetworkSection(
         }
     }
 
-    SettingsGroupPanel(title = "进程接管模式") {
+    SettingsGroupPanel(title = s.tr("进程接管模式", "Process Takeover Scope")) {
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -490,7 +491,9 @@ internal fun SettingsNetworkSection(
         }
     }
 
-    SettingsGroupPanel(title = "策略规则库") {
+    }
+
+    SettingsGroupPanel(title = s.tr("策略规则库", "Routing Rule Database")) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text("版本 ${policyDataState.version}", style = WispDesktopType.bodyStrong, color = c.ink)
@@ -534,8 +537,9 @@ internal fun SettingsNetworkSection(
         DesktopTextField(remoteDoh, { if (!saving) remoteDoh = it }, "远程 DoH（https://1.1.1.1/dns-query）", modifier = Modifier.fillMaxWidth())
         DesktopTextField(probeUrlText, { if (!saving) probeUrlText = it }, "测速探测 URL（https://www.gstatic.com/generate_204）", modifier = Modifier.fillMaxWidth())
 
+        if (settings.expertMode) {
         SettingsInsetDivider()
-        Text("DNS 分流映射（指定域名走自定义上游，支持云同步）", style = WispDesktopType.small, color = c.mid)
+        Text(s.tr("DNS 分流映射（指定域名走自定义上游，支持云同步）", "Per-domain DNS overrides (cloud-synced)"), style = WispDesktopType.small, color = c.mid)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             DesktopTextField(newDnsDomain, { newDnsDomain = it }, "域名后缀（如 corp.local）", modifier = Modifier.weight(1f))
             DesktopTextField(newDnsServer, { newDnsServer = it }, "上游 DNS（如 10.0.0.53）", modifier = Modifier.weight(1f))
@@ -569,8 +573,10 @@ internal fun SettingsNetworkSection(
                 }
             }
         }
+        }
     }
 
+    if (settings.expertMode) {
     SettingsGroupPanel(title = s.tr("代理内核", "Proxy Core")) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text(s.tr("当前状态", "Status"), style = WispDesktopType.caption, color = c.mid)
@@ -582,6 +588,7 @@ internal fun SettingsNetworkSection(
             )
         }
         DesktopTextField(binPath, { if (!saving) binPath = it }, s.tr("自定义内核路径（留空使用内置内核）", "Custom core path (leave blank for built-in)"), modifier = Modifier.fillMaxWidth())
+    }
     }
 
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {

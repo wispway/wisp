@@ -452,6 +452,20 @@ class DesktopProfileStore(
         if (f.isFile) WispJson.json.decodeFromString(WispConfig.serializer(), f.readText(Charsets.UTF_8)) else null
     }.getOrNull()
 
+    suspend fun loadAllConfigs(): Map<String, WispConfig> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val out = LinkedHashMap<String, WispConfig>()
+            val snapshot = _state.value
+            for (meta in snapshot.profiles) {
+                currentCoroutineContext().ensureActive()
+                val config = snapshot.activeProfile?.takeIf { it.meta.id == meta.id }?.config
+                    ?: loadConfigLocked(meta)
+                if (config != null) out[meta.id] = config
+            }
+            out
+        }
+    }
+
     private fun persistIndexLocked(index: ProfileIndexFile) {
         paths.profilesDir.mkdirs()
         writeTextAtomic(indexFile, WispJson.json.encodeToString(ProfileIndexFile.serializer(), index))

@@ -808,10 +808,10 @@ private fun GroupsSection(
         }
     }
 
-    if (effectiveCat == 0 || effectiveCat == 1) {
+    if ((settings.expertMode || hasCustom) && (effectiveCat == 0 || effectiveCat == 1)) {
         CustomGroupsSection(graph = graph, config = config, state = state, sheets = sheets)
     }
-    if (effectiveCat == 0 || effectiveCat == 2) {
+    if ((settings.expertMode || hasChains) && (effectiveCat == 0 || effectiveCat == 2)) {
         ProxyChainsSection(graph = graph, config = config, state = state, sheets = sheets)
     }
 
@@ -819,7 +819,10 @@ private fun GroupsSection(
 
     if (groups.isEmpty()) {
         if (policyState.customGroups.isEmpty() && policyState.proxyChains.isEmpty()) {
-            HintText("当前配置没有自带策略组，可在上方新建自定义策略组")
+            HintText(
+                if (settings.expertMode) "当前配置没有自带策略组，可在上方新建自定义策略组"
+                else "当前配置没有自带策略组，可在「设置 → 专家模式」中自建策略组",
+            )
         }
         return
     }

@@ -32,6 +32,21 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
+internal val DesktopPolicyState.needsRoutingSources: Boolean
+    get() = customGroups.any { it.enabled } || proxyChains.any { it.enabled }
+
+// The compiler, rule tester and diagnostics must resolve the same two-phase graph.
+internal fun DesktopPolicyState.resolveRouting(
+    profileId: String,
+    config: WispConfig,
+    extraSourceConfigs: Map<String, WispConfig>,
+): Pair<CustomGroupResolution, ProxyChainResolution> {
+    val sources = extraSourceConfigs + (profileId to config)
+    val groups = CustomGroupResolver.resolve(profileId, config, customGroups, sources)
+    val chains = ProxyChainResolver.resolve(profileId, config, proxyChains, groups, sources)
+    return CustomGroupResolver.attachChains(groups, chains, config.defaultProxy) to chains
+}
+
 // Use the same injected outbounds as Compiler.compile. The store may already point at
 // a replacement profile while the old session is still returning connections.
 internal fun sessionOutboundResolver(
@@ -108,6 +123,7 @@ class SingBoxProcessManager(
         policyState: DesktopPolicyState,
         selections: Map<String, String>,
         temporaryRules: List<TemporaryException> = emptyList(),
+        extraSourceConfigs: Map<String, WispConfig> = emptyMap(),
         onLogLine: (String) -> Unit,
         onUnexpectedExit: (Int) -> Unit,
     ): Result<RunningCoreSession> = withContext(Dispatchers.IO) {
@@ -126,9 +142,7 @@ class SingBoxProcessManager(
             val sessionRel = "session"
             val sessionDir = File(workRoot, sessionRel).apply { mkdirs() }
 
-            val sourceConfigs = mapOf(profileId to config)
-            val customGroupsRes = CustomGroupResolver.resolve(profileId, config, policyState.customGroups, sourceConfigs)
-            val chainsRes = ProxyChainResolver.resolve(profileId, config, policyState.proxyChains, customGroupsRes, sourceConfigs)
+            val (customGroupsRes, chainsRes) = policyState.resolveRouting(profileId, config, extraSourceConfigs)
 
             val allowed = settings.processScope(PerAppMode.ALLOW)
             if (settings.processProxyMode == PerAppMode.ALLOW && allowed.isEmpty()) {

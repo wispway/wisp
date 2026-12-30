@@ -64,6 +64,7 @@ data class DesktopSettings(
     val autoRecoverOnWake: Boolean = true,
     val systemProxyBypass: String = "",
     val probeUrl: String = Compiler.DEFAULT_URLTEST_URL,
+    val expertMode: Boolean = false,
 ) {
     internal fun processScope(mode: PerAppMode): List<String> {
         val names = if (mode == PerAppMode.ALLOW) allowProcesses else disallowProcesses

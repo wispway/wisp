@@ -405,13 +405,15 @@ class DesktopEngineController(
         stopObservers()
         _state.update { it.copy(phase = EnginePhase.STARTING, lastError = null, dnsLogs = emptyList()) }
         return try {
+            val policy = policyStore.current()
             val session = processManager.start(
                 profileId = active.meta.id,
                 config = active.config,
                 settings = settings,
-                policyState = policyStore.current(),
+                policyState = policy,
                 selections = active.meta.selections,
                 temporaryRules = activeTempRules,
+                extraSourceConfigs = if (policy.needsRoutingSources) profileStore.loadAllConfigs() else emptyMap(),
                 onLogLine = { line ->
                     val dnsEntry = parseDnsLogLine(line, nextDnsId.getAndIncrement(), System.currentTimeMillis())
                     _state.update { cur ->

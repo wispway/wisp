@@ -188,24 +188,37 @@ fun SettingsScreen(
                 leading = { RowSymbol(WispIcons.Shield, tint = c.mid) },
                 onClick = { showNetworkControl = true },
             )
-            InsetDivider(start = 52.dp)
-            WispRow(
-                title = s.networkRuntime,
-                leading = { RowSymbol(WispIcons.Layers, tint = c.mid) },
-                onClick = { showRuntime = true },
-            )
-            InsetDivider(start = 52.dp)
-            val sceneValue = when {
-                !sceneState.enabled -> "已关闭"
-                state.activeSceneName != null -> state.activeSceneName!!
-                sceneState.scenes.isEmpty() -> "未配置"
-                else -> "${sceneState.scenes.count { it.enabled }} 个场景"
+            if (settings.expertMode) {
+                InsetDivider(start = 52.dp)
+                WispRow(
+                    title = s.networkRuntime,
+                    leading = { RowSymbol(WispIcons.Layers, tint = c.mid) },
+                    onClick = { showRuntime = true },
+                )
+                InsetDivider(start = 52.dp)
+                val sceneValue = when {
+                    !sceneState.enabled -> s.tr("已关闭", "Off")
+                    state.activeSceneName != null -> state.activeSceneName!!
+                    sceneState.scenes.isEmpty() -> s.tr("未配置", "Not configured")
+                    else -> s.tr("${sceneState.scenes.count { it.enabled }} 个场景", "${sceneState.scenes.count { it.enabled }} active")
+                }
+                WispRow(
+                    title = s.networkScenes,
+                    value = sceneValue,
+                    leading = { RowSymbol(WispIcons.Wifi, tint = c.mid) },
+                    onClick = { showNetworkScenes = true },
+                )
             }
-            WispRow(
-                title = s.networkScenes,
-                value = sceneValue,
-                leading = { RowSymbol(WispIcons.Wifi, tint = c.mid) },
-                onClick = { showNetworkScenes = true },
+        }
+
+        Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
+            ToggleRow(
+                title = s.tr("专家模式", "Expert Mode"),
+                subtitle = s.tr("展开内核调优、网络场景、链式代理与组合规则", "Unlock kernel tuning, network scenes, chains & composite rules"),
+                checked = settings.expertMode,
+                onChange = { enabled ->
+                    scope.launch { graph.settingsStore.setExpertMode(enabled) }
+                },
             )
         }
 

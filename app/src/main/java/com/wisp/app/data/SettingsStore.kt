@@ -74,6 +74,7 @@ data class AppSettings(
     val language: String = LANG_SYSTEM,
     val lastSeenWelcomeVersion: String? = null,
     val dismissedAnnouncementKeys: Set<String> = emptySet(),
+    val expertMode: Boolean = false,
 ) {
     companion object {
         const val MODE_RULE = "rule"
@@ -197,6 +198,7 @@ class SettingsStore(context: Context) : SettingsPort {
         val language = stringPreferencesKey("app_language")
         val lastSeenWelcomeVersion = stringPreferencesKey("last_seen_welcome_version")
         val dismissedAnnouncementKeys = stringSetPreferencesKey("dismissed_announcement_keys")
+        val expertMode = booleanPreferencesKey("expert_mode")
     }
 
     private fun validSchemeOrNull(value: String?): String? =
@@ -270,6 +272,7 @@ class SettingsStore(context: Context) : SettingsPort {
             },
             lastSeenWelcomeVersion = p[Keys.lastSeenWelcomeVersion]?.takeIf { it.isNotBlank() },
             dismissedAnnouncementKeys = p[Keys.dismissedAnnouncementKeys] ?: emptySet(),
+            expertMode = p[Keys.expertMode] ?: false,
         )
     }
 
@@ -357,6 +360,10 @@ class SettingsStore(context: Context) : SettingsPort {
 
     suspend fun setCompactNodeList(compact: Boolean) = appContext.wispDataStore.edit {
         it[Keys.compactNodeList] = compact
+    }
+
+    suspend fun setExpertMode(enabled: Boolean) = appContext.wispDataStore.edit {
+        it[Keys.expertMode] = enabled
     }
 
     suspend fun setHiddenDashboardCards(hidden: Set<String>) = appContext.wispDataStore.edit {
