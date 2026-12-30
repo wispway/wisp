@@ -15,9 +15,23 @@ import com.wisp.core.policy.PolicyTargets
 import com.wisp.core.policy.Scheme
 import com.wisp.core.policy.TemporaryRules
 import com.wisp.core.validate.Validator
+import com.sun.jna.platform.win32.User32
+import com.sun.jna.platform.win32.WinDef
+import com.wisp.desktop.data.DesktopPaths
+import com.wisp.desktop.runtime.DesktopAppGraph
+import com.wisp.desktop.runtime.DesktopEngineController
 import com.wisp.desktop.runtime.DesktopRecoveryMonitor
 import com.wisp.desktop.runtime.DesktopUnlockChecker
+import com.wisp.desktop.runtime.UnlockStatus
 import com.wisp.desktop.runtime.WindowsSystemProxy
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -27,7 +41,16 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import java.util.Base64
 
 class DesktopV210DailyCraftTest {
@@ -87,6 +110,45 @@ class DesktopV210DailyCraftTest {
         assertFalse(merged.contains("bad\"inject"))
         assertTrue(merged.endsWith(";<local>"))
         assertEquals(1, merged.split(';').count { it.equals("localhost", ignoreCase = true) })
+    }
+
+    @Test
+    fun bypassValidationRejectsPartialSavesAndRecoveryDetectsOverrideDrift() {
+        val extra = "*.corp.local;my-host\n100.64.*"
+        assertTrue(WindowsSystemProxy.isValidCustomBypass(extra))
+        assertFalse(WindowsSystemProxy.isValidCustomBypass("$extra;bad\"entry"))
+        assertFalse(WindowsSystemProxy.isValidCustomBypass("invalid\u0000host"))
+        assertFalse(WindowsSystemProxy.isValidCustomBypass((1..5000).joinToString(";") { "host$it" }))
+        val snapshot = com.wisp.desktop.runtime.SystemProxySnapshot(1, "127.0.0.1:7890", WindowsSystemProxy.buildBypassList(extra))
+        assertTrue(WindowsSystemProxy.matches(snapshot, 7890, extra))
+        assertFalse(WindowsSystemProxy.matches(snapshot.copy(proxyOverride = null), 7890, extra))
+        assertFalse(WindowsSystemProxy.matches(snapshot, 7891, extra))
+    }
+
+    @Test
+    fun windowsPowerListenerOwnsOneHiddenTopLevelWindowAndReleasesIt() {
+        assumeTrue(WindowsSystemProxy.isWindows())
+        val user = User32.INSTANCE
+        val resumed = CountDownLatch(1)
+        val monitor = DesktopRecoveryMonitor({ true }, { if (it == "power_resume") resumed.countDown() }, { "stable" })
+        fun awaitWindow(present: Boolean) {
+            val deadline = System.nanoTime() + 5_000_000_000L
+            while ((user.FindWindow(monitor.powerWindowClass, null) != null) != present) {
+                assertTrue("Timed out waiting for window present=$present", System.nanoTime() < deadline)
+                Thread.sleep(10L)
+            }
+        }
+        monitor.use {
+            it.start()
+            it.start()
+            awaitWindow(true)
+            val hwnd = requireNotNull(user.FindWindow(it.powerWindowClass, null))
+            assertFalse(user.IsWindowVisible(hwnd))
+            user.PostMessage(hwnd, 0x0218, WinDef.WPARAM(0x12), WinDef.LPARAM(0))
+            assertTrue(resumed.await(5, TimeUnit.SECONDS))
+        }
+        monitor.close()
+        awaitWindow(false)
     }
 
     @Test
@@ -175,5 +237,130 @@ class DesktopV210DailyCraftTest {
         val rules = Json.parseToJsonElement(compiled.configJson).jsonObject["route"]!!.jsonObject["rules"]!!.jsonArray
         assertTrue(rules.any { it.jsonObject["domain"]?.toString()?.contains("bank.example.com") == true })
         assertTrue(rules.any { it.jsonObject["process_name"]?.toString()?.contains("AyuGram.exe") == true })
+    }
+
+    @Test
+    fun ss2022ValidatesTheWireValueAndEscapesBase64AndEihSeparators() {
+        val method = "2022-blake3-aes-128-gcm"
+        val key = Base64.getEncoder().encodeToString(ByteArray(16) { if (it % 2 == 0) -5 else -1 })
+        val node = Node(
+            id = "n", name = "SS", type = NodeTypes.SHADOWSOCKS, server = "example.org", port = 8388,
+            params = NodeParams(method = method, password = "$key:$key16"),
+        )
+        for (invalid in listOf(" $key", "$key\n", "$key:", "$key::$key", key.trimEnd('='))) {
+            assertFalse(Shadowsocks2022.isValidPassword(method, invalid))
+            assertNull(ShareLinkEncoder.encode(node.copy(params = node.params.copy(password = invalid))))
+        }
+        val link = requireNotNull(ShareLinkEncoder.encode(node))
+        assertTrue(link.contains("%2B") && link.contains("%2F") && link.contains("%3A"))
+        val parsed = ProfileParser.parse(link, "p_roundtrip", "test", "2026-01-01T00:00:00Z")
+        assertTrue(parsed.errors.toString(), parsed.errors.isEmpty())
+        assertEquals(node.params.password, parsed.config!!.nodes.single().params.password)
+    }
+
+    @Test
+    fun isolatedProbeDoesNotDiscardRelayOrAcceptAmbiguousBasicAuth() {
+        val node = Node(
+            id = "node", name = "node", type = NodeTypes.SHADOWSOCKS, server = "example.org", port = 8388,
+            params = NodeParams(method = "aes-256-gcm", password = "test"),
+        )
+        fun rejected(target: Node, username: String, password: String) = runCatching {
+            DesktopUnlockChecker.buildSingleNodeProbeConfig(target, 12345, username, password, "223.5.5.5", false, false)
+        }.exceptionOrNull() is IllegalArgumentException
+        assertTrue(rejected(node.copy(detour = "relay"), "user", "pass"))
+        assertTrue(rejected(node, "user:two", "pass"))
+        assertTrue(rejected(node, "user", "pass\r\n"))
+    }
+
+    @Test
+    fun youtubeProbeDoesNotTreatHttpErrorsAsUnlockedAndBoundsLargePages() {
+        fun status(code: Int, body: String): UnlockStatus {
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                Response.Builder().code(code).protocol(Protocol.HTTP_1_1).message("test")
+                    .request(chain.request()).body(body.toResponseBody()).build()
+            }.build()
+            return DesktopUnlockChecker.checkYouTube(client).status
+        }
+        assertEquals(UnlockStatus.FAILED, status(429, "Try later"))
+        assertEquals(UnlockStatus.FAILED, status(403, "Forbidden"))
+        assertEquals(UnlockStatus.UNLOCKED, status(200, "\"GL\":\"JP\"" + " ".repeat(300_000)))
+    }
+
+    @Test
+    fun probeCleansConfigurationWhenLaunchFails() = runBlocking {
+        lateinit var config: File
+        val failure = runCatching {
+            DesktopUnlockChecker.withProbeProcess("{}", { cfg ->
+                config = cfg
+                assertTrue(cfg.isFile)
+                throw java.io.IOException("launch failed")
+            }) { error("must not run") }
+        }.exceptionOrNull()
+        assertTrue(failure is java.io.IOException)
+        assertFalse(config.parentFile.exists())
+    }
+
+    object ProbeChild {
+        @JvmStatic fun main(args: Array<String>) = Thread.sleep(30_000L)
+    }
+
+    @Test
+    fun cancellingProbeWaitsForChildExitBeforeReturning() = runBlocking {
+        val started = CompletableDeferred<Process>()
+        lateinit var config: File
+        val job = launch {
+            DesktopUnlockChecker.withProbeProcess("{}", { cfg ->
+                config = cfg
+                val java = File(System.getProperty("java.home"), if (WindowsSystemProxy.isWindows()) "bin/java.exe" else "bin/java")
+                val cp = listOf(ProbeChild::class.java, Unit::class.java).joinToString(File.pathSeparator) {
+                    File(it.protectionDomain.codeSource.location.toURI()).path
+                }
+                ProcessBuilder(java.absolutePath, "-cp", cp, ProbeChild::class.java.name)
+                    .directory(cfg.parentFile).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
+            }) {
+                started.complete(it)
+                awaitCancellation()
+            }
+        }
+        val process = started.await()
+        assertTrue(process.isAlive)
+        job.cancelAndJoin()
+        assertFalse(process.isAlive)
+        assertFalse(config.parentFile.exists())
+    }
+
+    @Test
+    fun temporaryRuleTimersAndRevocationFollowActiveProfileWhileStopped() = runBlocking {
+        val root = Files.createTempDirectory("wisp-rule-test").toFile()
+        val graph = DesktopAppGraph(DesktopPaths(root))
+        val owner = Job()
+        val controller = DesktopEngineController(
+            CoroutineScope(coroutineContext + owner), graph.settingsStore, graph.profileStore, graph.policyStore,
+            WindowsSystemProxy(graph.paths, windows = false), graph.processManager,
+        )
+        try {
+            val store = graph.profileStore
+            store.initialize()
+            store.importFromText("ss://aes-256-gcm:password@example.org:1234#one", "first")
+            val first = requireNotNull(store.current().activeProfileId)
+            assertTrue(controller.addTemporaryDomainRule("example.org", Targets.DIRECT, 15).await())
+            val rule = controller.state.value.temporaryRules.single()
+            assertTrue(owner.children.any { it.isActive })
+            store.importFromText("ss://aes-256-gcm:password@example.org:1235#two", "second")
+            assertTrue(store.current().activeProfileId != first)
+            controller.reloadIfRunning()
+            assertTrue(controller.state.value.temporaryRules.isEmpty())
+            assertFalse(owner.children.any { it.isActive })
+            assertFalse(controller.revokeTemporaryRule(rule.id).await())
+            store.selectProfile(first)
+            controller.reloadIfRunning()
+            assertEquals(listOf(rule), controller.state.value.temporaryRules)
+            controller.shutdown()
+            assertFalse(owner.children.any { it.isActive })
+        } finally {
+            owner.cancel()
+            graph.scope.cancel()
+            root.deleteRecursively()
+        }
     }
 }

@@ -165,10 +165,14 @@ object ProbeCompiler {
         autoDetectInterface: Boolean = false,
     ): String {
         require(listenPort in 1024..65535) { "探测端口超出范围" }
-        require(username.isNotBlank() && password.isNotBlank()) { "探测凭据无效" }
+        require(username.isNotBlank() && ':' !in username && password.isNotBlank() &&
+            username.none(Char::isISOControl) && password.none(Char::isISOControl)
+        ) { "探测凭据无效" }
         require(NetUtil.isValidDirectDns(directDns)) { "直连 DNS 地址无效" }
+        // A single-node config cannot resolve a relay. Never silently bypass it.
+        require(node.detour == null) { "使用前置代理的节点不支持独立探测" }
         val probeTag = "probe_out"
-        val cleanNode = node.copy(id = probeTag, detour = null)
+        val cleanNode = node.copy(id = probeTag)
         val isWg = cleanNode.type == NodeTypes.WIREGUARD
         val root = buildJsonObject {
             put("log", buildJsonObject { put("level", "error") })

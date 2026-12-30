@@ -13,7 +13,7 @@ import kotlin.concurrent.thread
 
 /**
  * Lightweight self-healing monitor that detects:
- * 1. Windows sleep/hibernate wake (`WM_POWERBROADCAST` via hidden message-only HWND, plus wall-clock drift fallback).
+ * 1. Windows sleep/hibernate wake (`WM_POWERBROADCAST` via hidden top-level HWND, plus wall-clock drift fallback).
  * 2. Active physical network interface / IP fingerprint transitions (Wi-Fi <-> Ethernet <-> Hotspot).
  *
  * Debounces bursts and triggers [onRecover] so stale half-open TCP sockets are swept cleanly without manual toggle.
@@ -27,14 +27,13 @@ class DesktopRecoveryMonitor(
 ) : Closeable {
     private val closed = AtomicBoolean(false)
     private val lastTriggerNs = AtomicLong(0L)
-    @Volatile private var powerHwnd: WinDef.HWND? = null
-    @Volatile private var powerThreadId: Int = 0
-    @Volatile private var winProcRef: WinUser.WindowProc? = null
+    internal val powerWindowClass = "WispPowerMsg_${System.nanoTime()}"
+    private var powerHwnd: WinDef.HWND? = null
     private var pollThread: Thread? = null
-    private var powerThread: Thread? = null
 
+    @Synchronized
     fun start() {
-        if (closed.get()) return
+        if (closed.get() || pollThread != null) return
         if (WindowsSystemProxy.isWindows()) {
             startWinPowerListener()
         }
@@ -92,14 +91,18 @@ class DesktopRecoveryMonitor(
     }
 
     private fun startWinPowerListener() {
-        powerThread = thread(isDaemon = true, name = "wisp-win-power") {
+        thread(isDaemon = true, name = "wisp-win-power") {
             runCatching {
                 val u32 = User32.INSTANCE
                 val k32 = Kernel32.INSTANCE
-                powerThreadId = k32.GetCurrentThreadId()
-                val className = "WispPowerMsg_${System.nanoTime()}"
+                val className = powerWindowClass
                 val hInst = k32.GetModuleHandle(null)
                 val proc = WinUser.WindowProc { hwnd, uMsg, wParam, lParam ->
+                    // Only the owning thread destroys the window, after leaving GetMessage.
+                    if (uMsg == WinUser.WM_CLOSE) {
+                        u32.PostQuitMessage(0)
+                        return@WindowProc WinDef.LRESULT(0)
+                    }
                     if (uMsg == WM_POWERBROADCAST) {
                         val event = wParam.toInt()
                         if (event == PBT_APMRESUMEAUTOMATIC || event == PBT_APMRESUMESUSPEND) {
@@ -108,8 +111,8 @@ class DesktopRecoveryMonitor(
                     }
                     u32.DefWindowProc(hwnd, uMsg, wParam, lParam)
                 }
-                winProcRef = proc
                 val wndClass = WinUser.WNDCLASSEX().apply {
+                    cbSize = size()
                     lpfnWndProc = proc
                     hInstance = hInst
                     lpszClassName = className
@@ -123,12 +126,12 @@ class DesktopRecoveryMonitor(
                         "WispPower",
                         0,
                         0, 0, 0, 0,
-                        WinUser.HWND_MESSAGE,
+                        null, // Message-only windows never receive broadcasts.
                         null,
                         hInst,
                         null,
                     ) ?: return@runCatching
-                    powerHwnd = hwnd
+                    synchronized(this) { powerHwnd = hwnd }
                     try {
                         val msg = WinUser.MSG()
                         while (!closed.get() && u32.GetMessage(msg, hwnd, 0, 0) > 0) {
@@ -136,27 +139,25 @@ class DesktopRecoveryMonitor(
                             u32.DispatchMessage(msg)
                         }
                     } finally {
-                        powerHwnd = null
+                        synchronized(this) { powerHwnd = null }
                         u32.DestroyWindow(hwnd)
                     }
                 } finally {
                     u32.UnregisterClass(className, hInst)
-                    winProcRef = null
+                    java.lang.ref.Reference.reachabilityFence(proc)
                 }
             }
         }
     }
 
+    @Synchronized
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         pollThread?.interrupt()
-        val hwnd = powerHwnd
-        if (hwnd != null) {
-            runCatching { User32.INSTANCE.PostMessage(hwnd, WinUser.WM_QUIT, WinDef.WPARAM(0), WinDef.LPARAM(0)) }
-        }
-        val tid = powerThreadId
-        if (tid != 0) {
-            runCatching { User32.INSTANCE.PostThreadMessage(tid, WinUser.WM_QUIT, WinDef.WPARAM(0), WinDef.LPARAM(0)) }
+        // Wake GetMessage while the HWND is still owned. If creation hasn't finished,
+        // the listener sees closed before its first wait. Never post to a recycled TID.
+        powerHwnd?.let { hwnd ->
+            User32.INSTANCE.PostMessage(hwnd, 0 /* WM_NULL */, WinDef.WPARAM(0), WinDef.LPARAM(0))
         }
     }
 

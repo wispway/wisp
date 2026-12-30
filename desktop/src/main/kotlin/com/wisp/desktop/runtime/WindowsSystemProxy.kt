@@ -37,6 +37,20 @@ class WindowsSystemProxy(
 
         private val safeBypassEntry = Regex("""^[A-Za-z0-9.*:_/\[\]-]{1,128}$""")
 
+        private val bypassSeparators = Regex("""[\r\n;,]+""")
+
+        // Leave room for the defaults and JSON envelope in WISP_PROXY_SNAPSHOT
+        // (Windows environment variables are limited to 32,767 characters).
+        internal fun isValidCustomBypass(value: String): Boolean = value.length <= 32_000 &&
+            bypassSeparators.splitToSequence(value).all { token ->
+                val entry = token.trim()
+                entry.isEmpty() || entry.equals("<local>", ignoreCase = true) || safeBypassEntry.matches(entry)
+            }
+
+        internal fun matches(snapshot: SystemProxySnapshot?, port: Int, customBypass: String): Boolean =
+            snapshot?.proxyEnable == 1 && snapshot.proxyServer == "127.0.0.1:$port" &&
+                snapshot.proxyOverride == buildBypassList(customBypass)
+
         fun isWindows(): Boolean = System.getProperty("os.name").orEmpty().contains("Windows", ignoreCase = true)
 
         /**
@@ -54,7 +68,7 @@ class WindowsSystemProxy(
             base.forEach(::addUnique)
             val extraRaw = customExtra.orEmpty().trim()
             if (extraRaw.isNotEmpty()) {
-                for (token in extraRaw.split(Regex("""[\r\n;,]+"""))) {
+                for (token in bypassSeparators.splitToSequence(extraRaw)) {
                     val clean = token.trim()
                     if (clean.isEmpty() || clean.equals("<local>", ignoreCase = true)) continue
                     if (safeBypassEntry.matches(clean)) addUnique(clean)
@@ -69,7 +83,7 @@ class WindowsSystemProxy(
     suspend fun recoverIfNeeded(): Boolean = disable()
 
     suspend fun enable(port: Int, customBypass: String = ""): Boolean = withContext(Dispatchers.IO) {
-        if (!windows || port !in 1024..65535) return@withContext false
+        if (!windows || port !in 1024..65535 || !isValidCustomBypass(customBypass)) return@withContext false
         mutex.withLock {
             if (paths.proxyBackupFile.exists()) {
                 if (loadBackupLocked() == null) return@withLock false

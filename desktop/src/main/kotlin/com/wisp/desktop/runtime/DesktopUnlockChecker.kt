@@ -2,13 +2,16 @@ package com.wisp.desktop.runtime
 
 import com.wisp.core.compile.ProbeCompiler
 import com.wisp.core.model.Node
-import com.wisp.desktop.data.DesktopHttp
 import com.wisp.desktop.data.DesktopSettings
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Credentials
 import okhttp3.OkHttpClient
@@ -43,7 +46,6 @@ data class NodeUnlockReport(
  */
 object DesktopUnlockChecker {
     private val random = SecureRandom()
-    private val compactJson = kotlinx.serialization.json.Json { prettyPrint = false }
     private const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     internal fun buildSingleNodeProbeConfig(
@@ -72,6 +74,9 @@ object DesktopUnlockChecker {
         if (!binary.isFile) {
             return@withContext NodeUnlockReport(node.id, emptyList(), error = "未找到 sing-box 内核")
         }
+        if (node.detour != null) {
+            return@withContext NodeUnlockReport(node.id, emptyList(), error = "使用前置代理的节点不支持独立探测")
+        }
         val port = runCatching {
             ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
         }.getOrElse {
@@ -93,61 +98,100 @@ object DesktopUnlockChecker {
             return@withContext NodeUnlockReport(node.id, emptyList(), error = "节点配置无法用于独立探测")
         }
 
-        val tmpDir = Files.createTempDirectory("wisp-unlock-").toFile()
-        val cfgFile = File(tmpDir, "config.json").apply { writeText(configJson, Charsets.UTF_8) }
-        var proc: Process? = null
         try {
-            val pb = ProcessBuilder(binary.absolutePath, "run", "-c", cfgFile.absolutePath, "-D", tmpDir.absolutePath)
-            pb.redirectErrorStream(true)
-            pb.redirectOutput(ProcessBuilder.Redirect.DISCARD)
-            proc = pb.start()
-            proc.outputStream.close()
-
-            // Wait up to 2.5s for loopback HTTP inbound port to accept connections
-            val ready = waitPortOpen(port, proc, 2500L)
-            if (!ready) {
-                return@withContext NodeUnlockReport(node.id, emptyList(), error = "探测实例启动超时")
+            withProbeProcess(configJson, { cfg ->
+                ProcessBuilder(binary.absolutePath, "run", "-c", cfg.absolutePath, "-D", cfg.parent)
+                    .redirectErrorStream(true)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .start()
+            }) { proc ->
+                if (!waitPortOpen(port, proc, 2500L)) {
+                    return@withProbeProcess NodeUnlockReport(node.id, emptyList(), error = "探测实例启动超时")
+                }
+                val credential = Credentials.basic(user, pass)
+                val client = OkHttpClient.Builder()
+                    .proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", port)))
+                    .proxyAuthenticator { _, response ->
+                        if (response.request.header("Proxy-Authorization") != null) null
+                        else response.request.newBuilder().header("Proxy-Authorization", credential).build()
+                    }
+                    .connectTimeout(5, TimeUnit.SECONDS)
+                    .readTimeout(6, TimeUnit.SECONDS)
+                    .callTimeout(8, TimeUnit.SECONDS)
+                    .followRedirects(true)
+                    .build()
+                NodeUnlockReport(node.id, runChecks(client))
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            NodeUnlockReport(node.id, emptyList(), error = "探测失败")
+        }
+    }
 
-            val credential = Credentials.basic(user, pass)
-            val client = OkHttpClient.Builder()
-                .proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", port)))
-                .proxyAuthenticator { _, response ->
-                    if (response.request.header("Proxy-Authorization") != null) null
-                    else response.request.newBuilder().header("Proxy-Authorization", credential).build()
-                }
-                .connectTimeout(5, TimeUnit.SECONDS)
-                .readTimeout(6, TimeUnit.SECONDS)
-                .callTimeout(8, TimeUnit.SECONDS)
-                .followRedirects(true)
-                .build()
-
+    // Compose disposal cancels the caller but JVM exit need not wait for its finally.
+    // Serialize startup with the shutdown hook, including partial config writes.
+    internal suspend fun <T> withProbeProcess(
+        configJson: String,
+        start: (File) -> Process,
+        check: suspend (Process) -> T,
+    ): T {
+        val lock = Any()
+        var directory: File? = null
+        var process: Process? = null
+        fun cleanup() = synchronized(lock) {
             try {
-                val results = coroutineScope {
-                    listOf(
-                        async { checkChatGpt(client) },
-                        async { checkClaude(client) },
-                        async { checkNetflix(client) },
-                        async { checkDisneyPlus(client) },
-                        async { checkYouTube(client) },
-                    ).awaitAll()
+                process?.let { child ->
+                    if (child.isAlive) child.destroyForcibly().waitFor(2, TimeUnit.SECONDS)
                 }
-                NodeUnlockReport(node.id, results)
+            } finally {
+                directory?.deleteRecursively()
+            }
+        }
+        val runtime = Runtime.getRuntime()
+        val hook = Thread({ cleanup() }, "wisp-unlock-shutdown")
+        try {
+            val child = synchronized(lock) {
+                runtime.addShutdownHook(hook)
+                val dir = Files.createTempDirectory("wisp-unlock-").toFile()
+                directory = dir
+                val cfg = File(dir, "config.json")
+                cfg.writeText(configJson, Charsets.UTF_8)
+                start(cfg).also { process = it }
+            }
+            child.outputStream.close()
+            return check(child)
+        } finally {
+            try {
+                cleanup()
+            } finally {
+                runCatching { runtime.removeShutdownHook(hook) }
+            }
+        }
+    }
+
+    private suspend fun runChecks(client: OkHttpClient): List<UnlockServiceResult> = coroutineScope {
+        // Blocking execute() calls otherwise hold this scope (and the child process)
+        // alive until all timeouts expire, even after the screen disappears.
+        val abort = launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
             } finally {
                 client.dispatcher.cancelAll()
-                client.connectionPool.evictAll()
-                client.dispatcher.executorService.shutdown()
             }
-        } catch (err: Exception) {
-            NodeUnlockReport(node.id, emptyList(), error = err.message ?: "探测失败")
+        }
+        try {
+            listOf(
+                async { checkChatGpt(client) },
+                async { checkClaude(client) },
+                async { checkNetflix(client) },
+                async { checkDisneyPlus(client) },
+                async { checkYouTube(client) },
+            ).awaitAll()
         } finally {
-            proc?.let { p ->
-                runCatching {
-                    if (p.isAlive) p.destroy()
-                    if (!p.waitFor(1200, TimeUnit.MILLISECONDS)) p.destroyForcibly()
-                }
-            }
-            runCatching { tmpDir.deleteRecursively() }
+            abort.cancel()
+            client.connectionPool.evictAll()
+            client.dispatcher.executorService.shutdown()
         }
     }
 
@@ -224,7 +268,7 @@ object DesktopUnlockChecker {
         }
     }.getOrElse { UnlockServiceResult("Disney+", UnlockStatus.FAILED, "超时") }
 
-    private fun checkYouTube(client: OkHttpClient): UnlockServiceResult = runCatching {
+    internal fun checkYouTube(client: OkHttpClient): UnlockServiceResult = runCatching {
         val body = fetchText(client, "https://www.youtube.com/premium", maxBytes = 180 * 1024)
             ?: return@runCatching UnlockServiceResult("YouTube", UnlockStatus.FAILED, "无响应")
         if (body.contains("YouTube Premium is not available in your country", ignoreCase = true)) {
@@ -248,8 +292,8 @@ object DesktopUnlockChecker {
     private fun fetchText(client: OkHttpClient, url: String, maxBytes: Int = 32 * 1024): String? {
         val req = Request.Builder().url(url).header("User-Agent", UA).get().build()
         return client.newCall(req).execute().use { resp ->
-            if (resp.code !in 200..499) return@use null
-            resp.body?.let { DesktopHttp.readLimitedText(it, maxBytes.toLong()) }
+            if (!resp.isSuccessful) return@use null
+            resp.peekBody(maxBytes.toLong()).string()
         }
     }
 

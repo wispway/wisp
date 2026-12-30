@@ -423,8 +423,6 @@ class DesktopEngineController(
             return
         }
         generation++
-        tempExpiryJob?.cancel()
-        tempExpiryJob = null
         tempRules.removeAll { it.expiresAtMs == null }
         val remainingTimed = pruneAndPublishTempRulesLocked(profileStore.current().activeProfileId)
         stopObservers()
@@ -453,6 +451,8 @@ class DesktopEngineController(
         transition {
             if (_state.value.isRunning) {
                 if (profileStore.current().activeProfile == null) stopLocked() else ok = startLocked()
+            } else {
+                pruneAndPublishTempRulesLocked(profileStore.current().activeProfileId)
             }
         }
         return ok
@@ -614,105 +614,96 @@ class DesktopEngineController(
             TemporaryRules.activeFor(tempRules, profileId, sessionToken, nowMs)
         }
         _state.update { it.copy(temporaryRules = active) }
-        scheduleNextTempExpiryLocked(nowMs)
+        scheduleNextTempExpiryLocked(active, nowMs)
         return active
     }
 
-    private fun scheduleNextTempExpiryLocked(nowMs: Long) {
+    private fun scheduleNextTempExpiryLocked(active: List<TemporaryException>, nowMs: Long) {
         tempExpiryJob?.cancel()
-        val earliest = tempRules.mapNotNull { it.expiresAtMs }.minOrNull() ?: return
+        tempExpiryJob = null
+        if (closed) return
+        // Other profiles are pruned on activation. Their timers must not restart this core.
+        val earliest = active.mapNotNull { it.expiresAtMs }.minOrNull() ?: return
         val delayMs = (earliest - nowMs).coerceAtLeast(250L)
         tempExpiryJob = scope.launch {
             delay(delayMs)
             transition {
                 val now = System.currentTimeMillis()
-                val hadExpired = tempRules.any { it.isExpired(now) }
                 val activeId = profileStore.current().activeProfileId
+                val expired = active.any { it.profileId == activeId && it.isExpired(now) }
                 pruneAndPublishTempRulesLocked(activeId, now)
-                if (hadExpired && _state.value.isRunning) {
+                if (expired && _state.value.isRunning && settingsStore.current().mode == ProxyMode.RULE) {
                     startLocked()
                 }
             }
         }
     }
 
-    fun addTemporaryDomainRule(host: String, target: String, durationMinutes: Int): Deferred<Boolean> = scope.async {
-        var ok = false
-        transition {
-            val activeId = profileStore.current().activeProfileId ?: return@transition
-            val now = System.currentTimeMillis()
-            val expiresAt = now + durationMinutes.coerceIn(1, 720) * 60_000L
-            val item = TemporaryRules.create(
-                id = "tmp_${UUID.randomUUID().toString().replace("-", "").take(10)}",
-                profileId = activeId,
-                host = host,
-                target = target,
-                nowMs = now,
-                expiresAtMs = expiresAt,
-                sessionId = sessionToken,
-            ) ?: return@transition
-            tempRules.removeAll { it.profileId == activeId && !it.isAppRule && it.value.equals(item.value, ignoreCase = true) }
-            tempRules += item
-            pruneAndPublishTempRulesLocked(activeId, now)
-            ok = if (_state.value.isRunning) startLocked() else true
-        }
-        ok
-    }
+    fun addTemporaryDomainRule(host: String, target: String, durationMinutes: Int): Deferred<Boolean> =
+        addTemporaryRule(host, target, durationMinutes, isApp = false)
 
-    fun addTemporaryProcessRule(processName: String, target: String, durationMinutes: Int): Deferred<Boolean> = scope.async {
-        var ok = false
-        transition {
-            val activeId = profileStore.current().activeProfileId ?: return@transition
-            val clean = windowsProcessName(processName) ?: return@transition
-            val now = System.currentTimeMillis()
-            val expiresAt = now + durationMinutes.coerceIn(1, 720) * 60_000L
-            val item = TemporaryRules.createForApp(
-                id = "tmp_${UUID.randomUUID().toString().replace("-", "").take(10)}",
-                profileId = activeId,
-                packageName = clean,
-                target = target,
-                nowMs = now,
-                expiresAtMs = expiresAt,
-                sessionId = sessionToken,
-            ) ?: return@transition
-            tempRules.removeAll { it.profileId == activeId && it.isAppRule && it.value.equals(item.value, ignoreCase = true) }
-            tempRules += item
-            pruneAndPublishTempRulesLocked(activeId, now)
-            ok = if (_state.value.isRunning) startLocked() else true
+    fun addTemporaryProcessRule(processName: String, target: String, durationMinutes: Int): Deferred<Boolean> =
+        addTemporaryRule(processName, target, durationMinutes, isApp = true)
+
+    private fun addTemporaryRule(value: String, target: String, durationMinutes: Int, isApp: Boolean): Deferred<Boolean> {
+        // Capture the profile at submission, not after a queued profile edit/reload.
+        val activeId = profileStore.current().activeProfileId ?: return CompletableDeferred(false)
+        return scope.async {
+            var ok = false
+            transition {
+                if (profileStore.current().activeProfileId != activeId) return@transition
+                val now = System.currentTimeMillis()
+                val expiresAt = now + durationMinutes.coerceIn(1, 720) * 60_000L
+                val id = "tmp_${UUID.randomUUID().toString().replace("-", "").take(10)}"
+                val item = if (isApp) {
+                    val clean = windowsProcessName(value) ?: return@transition
+                    TemporaryRules.createForApp(id, activeId, clean, target, now, expiresAt, sessionToken)
+                } else {
+                    TemporaryRules.create(id, activeId, value, target, now, expiresAt, sessionToken)
+                } ?: return@transition
+                tempRules.removeAll {
+                    it.profileId == activeId && it.isAppRule == isApp && it.value.equals(item.value, ignoreCase = true)
+                }
+                tempRules += item
+                pruneAndPublishTempRulesLocked(activeId, now)
+                ok = !_state.value.isRunning || startLocked()
+            }
+            ok
         }
-        ok
     }
 
     fun revokeTemporaryRule(id: String): Deferred<Boolean> = scope.async {
         var ok = false
         transition {
-            val removed = tempRules.removeAll { it.id == id }
+            val activeId = profileStore.current().activeProfileId ?: return@transition
+            val removed = tempRules.removeAll { it.id == id && it.profileId == activeId }
             if (!removed) return@transition
-            pruneAndPublishTempRulesLocked(profileStore.current().activeProfileId)
+            pruneAndPublishTempRulesLocked(activeId)
             ok = if (_state.value.isRunning) startLocked() else true
         }
         ok
     }
 
     fun healAfterNetworkChange(reason: String) {
+        val sess = processManager.current() ?: return
         scope.launch {
             delay(1200L)
-            var healedSession: RunningCoreSession? = null
+            var healed = false
             transition {
                 if (!_state.value.isRunning || !settingsStore.current().autoRecoverOnWake) return@transition
-                val sess = processManager.current()?.takeIf { it.isAlive() } ?: return@transition
+                if (processManager.current() !== sess || !sess.isAlive()) return@transition
                 sess.apiClient.closeAllConnections()
                 val s = settingsStore.current()
                 if (s.systemProxy && !s.tunEnabled) {
                     val snap = DesktopUpdateChecker.readWindowsSystemProxy()
-                    val expected = "127.0.0.1:${sess.mixedPort}"
-                    if (snap == null || snap.proxyEnable != 1 || !snap.proxyServer.equals(expected, ignoreCase = true)) {
-                        systemProxy.enable(sess.mixedPort, s.systemProxyBypass)
+                    if (!WindowsSystemProxy.matches(snap, sess.mixedPort, s.systemProxyBypass)) {
+                        if (runningMixedPort() == null) return@transition
+                        if (!systemProxy.enable(sess.mixedPort, s.systemProxyBypass)) reportProxyFailure()
                     }
                 }
-                healedSession = sess
+                healed = true
             }
-            val sess = healedSession ?: return@launch
+            if (!healed) return@launch
             delay(700L)
             if (processManager.current() === sess && _state.value.isRunning) {
                 refreshEgressInfo()
@@ -725,11 +716,11 @@ class DesktopEngineController(
         var ok = false
         transition {
             val trimmed = customBypass.trim()
+            if (!WindowsSystemProxy.isValidCustomBypass(trimmed)) return@transition
             if (!settingsStore.update { it.copy(systemProxyBypass = trimmed) }) return@transition
             val s = settingsStore.current()
             if (_state.value.isRunning && s.systemProxy) {
-                val port = runningMixedPort() ?: s.mixedPort
-                ok = systemProxy.enable(port, trimmed)
+                ok = runningMixedPort()?.let { systemProxy.enable(it, trimmed) } == true
                 if (!ok) reportProxyFailure() else _state.update { it.copy(lastError = null) }
             } else {
                 ok = true

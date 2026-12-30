@@ -217,13 +217,15 @@ object Shadowsocks2022 {
      */
     fun isValidPassword(method: String?, password: String?): Boolean {
         val expected = requiredKeyBytes(method) ?: return false
-        val raw = password?.trim().orEmpty()
-        if (raw.isEmpty()) return false
-        val segments = raw.split(':')
-        if (segments.isEmpty() || segments.any { it.isEmpty() }) return false
-        return segments.all { seg ->
-            val decoded = runCatching { java.util.Base64.getDecoder().decode(seg) }.getOrNull()
-            decoded != null && decoded.size == expected
+        // Validate the exact value sent to sing-box, not a trimmed copy. Check the
+        // padded standard Base64 length before allocating a decode buffer.
+        val encodedLength = (expected + 2) / 3 * 4
+        return password != null && password.splitToSequence(':').all { segment ->
+            segment.length == encodedLength && try {
+                java.util.Base64.getDecoder().decode(segment).size == expected
+            } catch (_: IllegalArgumentException) {
+                false
+            }
         }
     }
 }

@@ -142,9 +142,9 @@ fun ProxiesScreen(
     var sortByLatency by remember { mutableStateOf(false) }
     var hideTimeout by remember { mutableStateOf(false) }
     var inspectedNodeId by remember(activeProfile.meta.id, activeGroupId, activeProfile.meta.configVersion) { mutableStateOf<String?>(null) }
-    var unlockCheckingNodeId by remember { mutableStateOf<String?>(null) }
-    var unlockReports by remember(activeProfile.meta.id) { mutableStateOf<Map<String, NodeUnlockReport>>(emptyMap()) }
-    val scope = rememberCoroutineScope()
+    var unlockCheckingNodeId by remember(activeProfile.meta.id, activeProfile.meta.configVersion) { mutableStateOf<String?>(null) }
+    var unlockReports by remember(activeProfile.meta.id, activeProfile.meta.configVersion) { mutableStateOf<Map<String, NodeUnlockReport>>(emptyMap()) }
+    val scope = androidx.compose.runtime.key(activeProfile.meta.id, activeProfile.meta.configVersion) { rememberCoroutineScope() }
 
     val currentGroup = groups.firstOrNull { it.id == activeGroupId }
     val nodesById = remember(config.nodes) { config.nodes.associateBy { it.id } }
@@ -470,9 +470,12 @@ fun ProxiesScreen(
                                     }
                                     unlockCheckingNodeId = target.id
                                     scope.launch {
-                                        val res = DesktopUnlockChecker.probeNode(target, bin, graph.settingsStore.current())
-                                        unlockReports = unlockReports + (target.id to res)
-                                        if (unlockCheckingNodeId == target.id) unlockCheckingNodeId = null
+                                        try {
+                                            val res = DesktopUnlockChecker.probeNode(target, bin, graph.settingsStore.current())
+                                            unlockReports = unlockReports + (target.id to res)
+                                        } finally {
+                                            if (unlockCheckingNodeId == target.id) unlockCheckingNodeId = null
+                                        }
                                     }
                                 },
                             )

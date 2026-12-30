@@ -143,8 +143,9 @@ object ShareLinkEncoder {
         val method = if (is2022) rawMethod.lowercase() else rawMethod
         val password = node.params.password?.takeIf { it.isNotEmpty() } ?: return null
         val userInfo = if (is2022) {
-            // SIP022 recommends plain percent-encoded method:password for 2022-* ciphers.
-            "${encodeUriPart(method)}:${password.split(':').joinToString(":") { encodeUriPart(it) }}"
+            if (!com.wisp.core.model.Shadowsocks2022.isValidPassword(method, password)) return null
+            // SIP002 percent-encodes the complete password, including EIH separators.
+            "${encodeUriPart(method)}:${encodeUriPart(password)}"
         } else {
             Base64.getUrlEncoder().withoutPadding()
                 .encodeToString("$method:$password".toByteArray(Charsets.UTF_8))
