@@ -411,7 +411,10 @@ fun ProxiesScreen(
                         selected = isSelected,
                         inspected = isInspected,
                         onToggleStar = {
-                            scope.launch { graph.policyStore.update { it.withFavoriteToggled(favKey) } }
+                            val res = graph.toggleFavorite(favKey)
+                            scope.launch {
+                                if (!res.await()) toast.error(s.tr("未能更新收藏状态", "Failed to update favorite"))
+                            }
                         },
                         onClick = {
                             inspectedNodeId = node.id
@@ -466,7 +469,10 @@ fun ProxiesScreen(
                                     .size(18.dp)
                                     .pointerHoverIcon(PointerIcon.Hand)
                                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                                        scope.launch { graph.policyStore.update { it.withFavoriteToggled(inspectedFavKey) } }
+                                        val res = graph.toggleFavorite(inspectedFavKey)
+                                        scope.launch {
+                                            if (!res.await()) toast.error(s.tr("未能更新收藏状态", "Failed to update favorite"))
+                                        }
                                     },
                             )
                         }

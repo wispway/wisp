@@ -266,7 +266,9 @@ fun RulesScreen(
     var query by remember { mutableStateOf("") }
     val drafts = rememberRulesDrafts()
 
-    LaunchedEffect(tab, settings.expertMode) { requestedTab = tab }
+    LaunchedEffect(settings.expertMode) {
+        if (!settings.expertMode) requestedTab = visibleRulesTab(requestedTab, expert = false)
+    }
 
     val save = RuleSaver { onSaved, edit ->
         val result = graph.controller.updatePolicy(edit)
@@ -327,10 +329,14 @@ fun RulesScreen(
                         text = s.tr("+ 专家", "+ Expert"),
                         color = c.mid,
                         onClick = {
+                            if (settings.expertMode) return@TextActionLink
+                            val result = graph.changeExpertMode(true)
                             scope.launch {
-                                if (graph.settingsStore.update { it.copy(expertMode = true) }) {
+                                if (result.await() == true) {
                                     requestedTab = 4
                                     toast.info(s.tr("已开启专家模式", "Expert Mode enabled"))
+                                } else {
+                                    toast.error(s.tr("未能切换专家模式", "Failed to switch mode"))
                                 }
                             }
                         },

@@ -1,6 +1,8 @@
 package com.wisp.desktop
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
@@ -33,6 +35,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -72,6 +75,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
@@ -696,6 +702,8 @@ fun main(args: Array<String>) {
                     WindowStyle(window, LocalDesktopColors.current.dark, rounded = true, smallRadius = true)
                     if (anchor == null) return@WispDesktopTheme
                     val runtime by graph.controller.state.collectAsState()
+                    val strings = remember(settings.language) { desktopStringsFor(settings.language) }
+                    CompositionLocalProvider(LocalDesktopStrings provides strings) {
                     when (trayStyle) {
                         TrayStyle.PANEL -> WispTrayPanelContent(
                             graph = graph,
@@ -723,6 +731,7 @@ fun main(args: Array<String>) {
                                 lifecycle.quit()
                             },
                         )
+                    }
                     }
                 }
             }
@@ -1176,11 +1185,11 @@ internal fun WindowScope.WispDesktopApp(
                         else -> null
                     }
 
-                    AnimatedVisibility(
-                        visible = footerTooltipText != null,
-                        enter = fadeIn(tween(140)),
-                        exit = fadeOut(tween(110)),
-                    ) {
+                    AnimatedContent(
+                        targetState = footerTooltipText,
+                        transitionSpec = { fadeIn(tween(140)) togetherWith fadeOut(tween(110)) },
+                    ) { tip ->
+                        if (tip == null) return@AnimatedContent
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1189,10 +1198,10 @@ internal fun WindowScope.WispDesktopApp(
                         ) {
                             val tipShape = RoundedCornerShape(9.dp)
                             Text(
-                                text = footerTooltipText.orEmpty(),
+                                text = tip,
                                 style = WispDesktopType.small.copy(fontWeight = FontWeight.Medium),
                                 color = c.ink,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier
                                     .shadow(4.dp, tipShape, ambientColor = Color.Black.copy(alpha = 0.14f), spotColor = Color.Black.copy(alpha = 0.14f))
@@ -1287,15 +1296,19 @@ internal fun WindowScope.WispDesktopApp(
                                 modifier = Modifier
                                     .size(22.dp)
                                     .pointerHoverIcon(PointerIcon.Hand)
-                                    .hoverable(expertHover)
-                                    .clickable(interactionSource = expertHover, indication = null) {
-                                        val next = !settings.expertMode
+                                    .semantics { contentDescription = s.tr("专家模式", "Expert Mode") }
+                                    .toggleable(
+                                        value = settings.expertMode,
+                                        interactionSource = expertHover,
+                                        indication = null,
+                                        role = Role.Switch,
+                                    ) {
+                                        val result = graph.changeExpertMode()
                                         scope.launch {
-                                            if (graph.settingsStore.update { it.copy(expertMode = next) }) {
-                                                toastController.info(
-                                                    if (next) s.tr("已开启专家模式", "Expert Mode enabled")
-                                                    else s.tr("已切回标准模式", "Switched to Standard Mode"),
-                                                )
+                                            when (result.await()) {
+                                                true -> toastController.info(s.tr("已开启专家模式", "Expert Mode enabled"))
+                                                false -> toastController.info(s.tr("已切回标准模式", "Switched to Standard Mode"))
+                                                null -> toastController.error(s.tr("未能切换专家模式", "Failed to switch mode"))
                                             }
                                         }
                                     },

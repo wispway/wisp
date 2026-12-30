@@ -308,7 +308,7 @@ fun WispTrayPanelContent(
                         )
                     }
 
-                    if (starredChoices.isNotEmpty() && activeGroup != null && activeProfile != null) {
+                    if (starredChoices.isNotEmpty() && activeGroup != null && activeGroup.type != com.wisp.core.model.GroupType.URL_TEST && activeProfile != null) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()

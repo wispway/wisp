@@ -180,7 +180,7 @@ internal fun SettingsAppearanceSection(
             DesktopSettings.ACCENT_AMBER to Color(0xFFD97706),
         )
     }
-    val currentAccentLabel = DesktopSettings.ACCENT_THEMES.firstOrNull { it.first == settings.accentTheme }?.second ?: "钴蓝"
+    val currentAccentLabel = s.accentLabel(settings.accentTheme)
     val currentAccentDot = swatches[settings.accentTheme] ?: c.accent
     val accentChevRot by animateFloatAsState(
         targetValue = if (accentExpanded) 180f else 0f,
@@ -210,8 +210,9 @@ internal fun SettingsAppearanceSection(
                 selected = settings.expertMode,
                 onSelect = { on ->
                     if (on != settings.expertMode) {
+                        val result = graph.changeExpertMode(on)
                         scope.launch {
-                            if (!graph.settingsStore.update { it.copy(expertMode = on) }) {
+                            if (result.await() == null) {
                                 toast.error(s.tr("未能切换专家模式", "Failed to switch mode"))
                             }
                         }
@@ -277,7 +278,7 @@ internal fun SettingsAppearanceSection(
                     Text(currentAccentLabel, style = WispDesktopType.caption.copy(fontWeight = FontWeight.Medium), color = c.ink)
                     Icon(
                         imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = "选择强调色",
+                        contentDescription = s.accentColor,
                         tint = c.mid,
                         modifier = Modifier.size(15.dp).rotate(accentChevRot),
                     )
@@ -298,7 +299,7 @@ internal fun SettingsAppearanceSection(
                         .padding(6.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    DesktopSettings.ACCENT_THEMES.forEach { (key, label) ->
+                    DesktopSettings.ACCENT_THEMES.forEach { (key, _) ->
                         val active = settings.accentTheme == key
                         val dotColor = swatches[key] ?: c.accent
                         val swHover = remember(key) { MutableInteractionSource() }
@@ -317,7 +318,7 @@ internal fun SettingsAppearanceSection(
                                     if (!active) {
                                         scope.launch {
                                             if (!graph.settingsStore.update { it.copy(accentTheme = key) }) {
-                                                toast.error("未能切换强调色")
+                                                toast.error(s.tr("未能切换强调色", "Failed to change accent color"))
                                             }
                                         }
                                     }
@@ -338,7 +339,7 @@ internal fun SettingsAppearanceSection(
                                 }
                             }
                             Text(
-                                text = label,
+                                text = s.accentLabel(key),
                                 style = if (active) WispDesktopType.small.copy(fontWeight = FontWeight.SemiBold) else WispDesktopType.small,
                                 color = if (active) c.ink else c.mid,
                                 maxLines = 1,
