@@ -47,6 +47,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -1018,7 +1020,10 @@ private fun ConnectivityMicroTile(
         }
         Spacer(Modifier.width(6.dp))
         if (probe.testing) {
-            DesktopCometSpinner(size = 12.dp, color = c.accent, strokeWidth = 1.6.dp)
+            DesktopCometSpinner(
+                size = 12.dp, color = c.accent, strokeWidth = 1.6.dp,
+                modifier = Modifier.semantics { stateDescription = valText },
+            )
         } else {
             Text(
                 text = valText,

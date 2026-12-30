@@ -1321,7 +1321,7 @@ fun DesktopCometSpinner(
     modifier: Modifier = Modifier,
 ) {
     val inf = rememberInfiniteTransition(label = "desktopComet")
-    val angle by inf.animateFloat(
+    val angle = inf.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(tween(820, easing = LinearEasing), RepeatMode.Restart),
@@ -1335,7 +1335,7 @@ fun DesktopCometSpinner(
             0.68f to color.copy(alpha = 0.42f),
             1.0f to color,
         )
-        rotate(degrees = angle) {
+        rotate(degrees = angle.value) {
             drawArc(
                 brush = brush,
                 startAngle = 25f,

@@ -244,6 +244,64 @@ internal fun DesktopRuntimeState.withoutConnectionHistory() = copy(
     proxyBytes = 0L, directBytes = 0L, blockedCount = 0,
 )
 
+// Reserve only idle nodes. Once a result is published the same node may be
+// retested, so cleanup must release only this run's still-pending reservations.
+internal suspend fun MutableStateFlow<DesktopRuntimeState>.runNodeTests(
+    nodeIds: List<String>,
+    batch: Boolean,
+    isCurrent: () -> Boolean,
+    measure: suspend (String) -> Int,
+) {
+    val requested = nodeIds.toSet()
+    var ids: Set<String>
+    while (true) {
+        val cur = value
+        if (!cur.isRunning || !isCurrent() || (batch && cur.testingNodes)) return
+        ids = requested - cur.testingNodeIds
+        if (ids.isEmpty()) return
+        val reserved = cur.copy(
+            testingNodes = batch || cur.testingNodes,
+            testingNodeIds = cur.testingNodeIds + ids,
+            testProgress = if (batch) 0.04f else cur.testProgress,
+        )
+        if (compareAndSet(cur, reserved)) break
+    }
+    val pending = ids.toMutableSet()
+    val sem = Semaphore(6)
+    try {
+        coroutineScope {
+            ids.map { id ->
+                async {
+                    sem.withPermit {
+                        if (!isCurrent()) return@withPermit
+                        val delayMs = measure(id)
+                        synchronized(pending) {
+                            pending.remove(id)
+                            update { cur ->
+                                if (!isCurrent()) cur else cur.copy(
+                                    nodeDelays = cur.nodeDelays + (id to delayMs),
+                                    testingNodeIds = cur.testingNodeIds - id,
+                                    testProgress = if (batch) {
+                                        ((ids.size - pending.size).toFloat() / ids.size).coerceIn(0.05f, 1f)
+                                    } else cur.testProgress,
+                                )
+                            }
+                        }
+                    }
+                }
+            }.awaitAll()
+        }
+    } finally {
+        if (batch || pending.isNotEmpty()) update { cur ->
+            if (!isCurrent()) cur else cur.copy(
+                testingNodes = !batch && cur.testingNodes,
+                testingNodeIds = cur.testingNodeIds - pending,
+                testProgress = if (batch) 0f else cur.testProgress,
+            )
+        }
+    }
+}
+
 class DesktopEngineController(
     private val scope: CoroutineScope,
     private val settingsStore: DesktopSettingsStore,
@@ -267,7 +325,6 @@ class DesktopEngineController(
     private var sessionToken: String = UUID.randomUUID().toString()
     private val tempRules = mutableListOf<TemporaryException>()
     private val nextDnsId = AtomicLong(1L)
-    private val batchMutex = Mutex()
 
     // Saved settings can already contain the next port while a reload is pending.
     internal fun runningMixedPort(): Int? = if (_state.value.isRunning) {
@@ -390,6 +447,7 @@ class DesktopEngineController(
                     compileWarnings = session.compileResult.warnings.map { it.message }.distinct(),
                     egress = EgressInfo(), probes = DesktopRuntimeState.defaultProbes(),
                     connections = emptyList(), nodeDelays = emptyMap(),
+                    testingNodes = false, testingNodeIds = emptySet(), testProgress = 0f,
                     recentHistory = emptyList(),
                     processRanking = emptyList(), hostRanking = emptyList(),
                     proxyBytes = 0, directBytes = 0, blockedCount = 0,
@@ -436,6 +494,7 @@ class DesktopEngineController(
                 coreMemoryBytes = 0L,
                 compileWarnings = emptyList(),
                 temporaryRules = remainingTimed,
+                testingNodes = false, testingNodeIds = emptySet(), testProgress = 0f,
                 egress = EgressInfo(), probes = DesktopRuntimeState.defaultProbes(),
                 lastError = error,
                 errorSequence = if (error == null) it.errorSequence else it.errorSequence + 1,
@@ -733,66 +792,21 @@ class DesktopEngineController(
         settingsStore.current().probeUrl.trim().takeIf { com.wisp.core.util.NetUtil.isValidHttpsUrl(it) }
             ?: com.wisp.core.compile.Compiler.DEFAULT_URLTEST_URL
 
-    fun testSingleNode(nodeId: String) {
-        scope.launch {
-            val sess = processManager.current() ?: return@launch
-            if (nodeId in _state.value.testingNodeIds) return@launch
-            _state.update { if (processManager.current() !== sess) it else it.copy(testingNodeIds = it.testingNodeIds + nodeId) }
-            try {
-                val delayMs = sess.apiClient.testProxyDelay(nodeId, url = currentProbeUrl()) ?: -1
-                _state.update {
-                    if (processManager.current() !== sess) it
-                    else it.copy(nodeDelays = it.nodeDelays + (nodeId to delayMs))
-                }
-            } finally {
-                _state.update { it.copy(testingNodeIds = it.testingNodeIds - nodeId) }
-            }
-        }
-    }
+    fun testSingleNode(nodeId: String) = testNodes(listOf(nodeId), batch = false)
 
-    fun batchTestNodes(nodeIds: List<String>) {
-        if (nodeIds.isEmpty() || _state.value.testingNodes) return
+    fun batchTestNodes(nodeIds: List<String>) = testNodes(nodeIds, batch = true)
+
+    private fun testNodes(nodeIds: List<String>, batch: Boolean) {
+        if (nodeIds.isEmpty()) return
+        val sess = processManager.current()
+        if (sess == null) {
+            if (batch) _state.update { it.copy(errorSequence = it.errorSequence + 1, lastError = "连接代理后可进行测速") }
+            return
+        }
         scope.launch {
-            val sess = processManager.current()
-            if (sess == null) {
-                _state.update { it.copy(errorSequence = it.errorSequence + 1, lastError = "连接代理后可进行测速") }
-                return@launch
-            }
-            if (!batchMutex.tryLock()) return@launch
             val probeUrl = currentProbeUrl()
-            try {
-                _state.update {
-                    it.copy(
-                        testingNodes = true,
-                        testingNodeIds = it.testingNodeIds + nodeIds,
-                        testProgress = 0.04f,
-                    )
-                }
-                val sem = Semaphore(6)
-                var completed = 0
-                coroutineScope {
-                    nodeIds.map { id ->
-                        async(Dispatchers.IO) {
-                            sem.withPermit {
-                                if (processManager.current() !== sess) return@withPermit
-                                val delayMs = sess.apiClient.testProxyDelay(id, url = probeUrl) ?: -1
-                                synchronized(this@DesktopEngineController) {
-                                    completed++
-                                    _state.update { cur ->
-                                        if (processManager.current() !== sess) cur else cur.copy(
-                                            nodeDelays = cur.nodeDelays + (id to delayMs),
-                                            testingNodeIds = cur.testingNodeIds - id,
-                                            testProgress = (completed.toFloat() / nodeIds.size).coerceIn(0.05f, 1f),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }.awaitAll()
-                }
-            } finally {
-                _state.update { it.copy(testingNodes = false, testingNodeIds = it.testingNodeIds - nodeIds.toSet(), testProgress = 0f) }
-                batchMutex.unlock()
+            _state.runNodeTests(nodeIds, batch, isCurrent = { processManager.current() === sess }) { id ->
+                sess.apiClient.testProxyDelay(id, url = probeUrl) ?: -1
             }
         }
     }

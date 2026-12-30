@@ -477,7 +477,7 @@ fun DiagnosticsScreen(
                                 primary = true,
                                 enabled = !diagRunning && LocalNetworkOptions.host(diagHost) != null,
                                 leading = if (diagRunning) {
-                                    { DesktopCometSpinner(size = 13.dp, color = Color.White, strokeWidth = 1.7.dp) }
+                                    { DesktopCometSpinner(size = 13.dp, color = c.accent, strokeWidth = 1.7.dp) }
                                 } else null,
                                 onClick = {
                                     val host = LocalNetworkOptions.host(diagHost) ?: return@DesktopButton

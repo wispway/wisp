@@ -35,6 +35,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Bolt
@@ -58,6 +59,8 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -413,63 +416,64 @@ fun ProxiesScreen(
                     val unlockReport = unlockReports[inspectedNode.id]
                     val checkingUnlock = unlockCheckingNodeId == inspectedNode.id
                     val testingSingle = inspectedNode.id in runtime.testingNodeIds
-                    AnimatedVisibility(
-                        visible = unlockReport != null,
-                        enter = expandVertically() + fadeIn(),
-                        exit = shrinkVertically() + fadeOut(),
-                    ) {
-                        val rep = unlockReport ?: return@AnimatedVisibility
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                    // Keep the cancel action reachable when the report expands in short windows.
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                        AnimatedVisibility(
+                            visible = unlockReport != null,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut(),
                         ) {
-                            Box(Modifier.fillMaxWidth().height(0.75.dp).background(c.surfaceBorder))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                            val rep = unlockReport ?: return@AnimatedVisibility
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text("流媒体与 AI 解锁", style = WispDesktopType.small, color = c.quiet)
-                                if (rep.inProgress) {
-                                    DesktopCometSpinner(size = 11.dp, color = c.accent, strokeWidth = 1.5.dp)
+                                Box(Modifier.fillMaxWidth().height(0.75.dp).background(c.surfaceBorder))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text("流媒体与 AI 解锁", style = WispDesktopType.small, color = c.quiet)
+                                    if (rep.inProgress) {
+                                        DesktopCometSpinner(size = 11.dp, color = c.accent, strokeWidth = 1.5.dp)
+                                    }
                                 }
-                            }
-                            if (rep.error != null) {
-                                Text(rep.error, style = WispDesktopType.caption, color = c.red)
-                            } else {
-                                rep.results.forEach { item ->
-                                    if (item.status == UnlockStatus.PENDING) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Text(item.service, style = WispDesktopType.caption, color = c.mid)
+                                if (rep.error != null) {
+                                    Text(rep.error, style = WispDesktopType.caption, color = c.red)
+                                } else {
+                                    rep.results.forEach { item ->
+                                        if (item.status == UnlockStatus.PENDING) {
                                             Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                             ) {
-                                                DesktopCometSpinner(size = 10.dp, color = c.accent.copy(alpha = 0.75f), strokeWidth = 1.4.dp)
-                                                Text("检测中", style = WispDesktopType.small, color = c.quiet)
+                                                Text(item.service, style = WispDesktopType.caption, color = c.mid)
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    DesktopCometSpinner(size = 10.dp, color = c.accent.copy(alpha = 0.75f), strokeWidth = 1.4.dp)
+                                                    Text("检测中", style = WispDesktopType.small, color = c.quiet)
+                                                }
                                             }
+                                        } else {
+                                            val col = when (item.status) {
+                                                UnlockStatus.UNLOCKED -> c.success
+                                                UnlockStatus.PARTIAL -> c.amber
+                                                UnlockStatus.BLOCKED -> c.red
+                                                UnlockStatus.FAILED, UnlockStatus.PENDING -> c.quiet
+                                            }
+                                            InspectorKv(item.service, item.detail, valueColor = col)
                                         }
-                                    } else {
-                                        val col = when (item.status) {
-                                            UnlockStatus.UNLOCKED -> c.success
-                                            UnlockStatus.PARTIAL -> c.amber
-                                            UnlockStatus.BLOCKED -> c.red
-                                            UnlockStatus.FAILED, UnlockStatus.PENDING -> c.quiet
-                                        }
-                                        InspectorKv(item.service, item.detail, valueColor = col)
                                     }
                                 }
                             }
                         }
                     }
-
-                    Spacer(Modifier.weight(1f))
 
                     Column(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -484,7 +488,7 @@ fun ProxiesScreen(
                                 primary = true,
                                 enabled = runtime.isRunning && !testingSingle,
                                 leading = if (testingSingle) {
-                                    { DesktopCometSpinner(size = 13.dp, color = Color.White, strokeWidth = 1.7.dp) }
+                                    { DesktopCometSpinner(size = 13.dp, color = c.accent, strokeWidth = 1.7.dp) }
                                 } else null,
                                 modifier = Modifier.weight(1f),
                                 onClick = { graph.controller.testSingleNode(inspectedNode.id) },
@@ -525,7 +529,7 @@ fun ProxiesScreen(
                                                 binary = bin,
                                                 settings = graph.settingsStore.current(),
                                                 onProgress = { partial ->
-                                                    scope.launch(Dispatchers.Main) {
+                                                    withContext(Dispatchers.Main) {
                                                         if (unlockRunSeq == runId && unlockCheckingNodeId == target.id) {
                                                             unlockReports = unlockReports + (target.id to partial)
                                                         }
@@ -683,7 +687,10 @@ private fun NodeTileClean(
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 if (testing) {
-                    DesktopCometSpinner(size = 12.dp, color = c.accent, strokeWidth = 1.6.dp)
+                    DesktopCometSpinner(
+                        size = 12.dp, color = c.accent, strokeWidth = 1.6.dp,
+                        modifier = Modifier.semantics { stateDescription = "测速中" },
+                    )
                 } else {
                     if (delayMs != null && delayMs > 0) {
                         Box(Modifier.size(5.5.dp).clip(CircleShape).background(latColor))

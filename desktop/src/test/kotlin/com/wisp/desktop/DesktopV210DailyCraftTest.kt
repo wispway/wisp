@@ -24,6 +24,7 @@ import com.wisp.desktop.runtime.DesktopRecoveryMonitor
 import com.wisp.desktop.runtime.DesktopUnlockChecker
 import com.wisp.desktop.runtime.UnlockStatus
 import com.wisp.desktop.runtime.WindowsSystemProxy
+import com.wisp.desktop.ui.screens.activityClockNeeded
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -365,6 +366,16 @@ class DesktopV210DailyCraftTest {
     }
 
     @Test
+    fun activityClockTicksForHistoryAndLiveRowsButNotHiddenTabs() {
+        for (tab in 0..1) {
+            assertTrue(activityClockNeeded(tab, hasRows = true, hasTimedRules = false))
+            assertTrue(activityClockNeeded(tab, hasRows = false, hasTimedRules = true))
+            assertFalse(activityClockNeeded(tab, hasRows = false, hasTimedRules = false))
+        }
+        for (tab in 2..4) assertFalse(activityClockNeeded(tab, hasRows = true, hasTimedRules = true))
+    }
+
+    @Test
     fun unlockCheckerPendingReportAndStreamingUpdatesCoverAllServices() = runBlocking {
         val pending = DesktopUnlockChecker.pendingReport("n1")
         assertTrue(pending.inProgress)
@@ -395,9 +406,16 @@ class DesktopV210DailyCraftTest {
             }
             .build()
 
+        var delivering = false
         val finalResults = DesktopUnlockChecker.runChecks(mockClient) { snap ->
+            assertFalse("progress callbacks must not overlap", delivering)
+            delivering = true
+            // Simulate dispatch to the UI while other service checks finish.
+            kotlinx.coroutines.yield()
             snapshots.add(snap)
+            delivering = false
         }
+        assertEquals(finalResults, snapshots.last())
         assertEquals(5, snapshots.size)
         val pendingCounts = snapshots.map { snap -> snap.count { it.status == UnlockStatus.PENDING } }
         assertEquals(listOf(4, 3, 2, 1, 0), pendingCounts)

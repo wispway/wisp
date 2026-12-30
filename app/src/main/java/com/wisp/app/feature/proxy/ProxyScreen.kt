@@ -982,10 +982,8 @@ private fun ProxySpeedtestTopButton(
                         targetValue = 360f,
                         animationSpec = infiniteRepeatable(tween(820, easing = LinearEasing), RepeatMode.Restart),
                         label = "ringAngle",
-                    ).value
-                } else {
-                    45f
-                }
+                    )
+                } else null
                 val accent = c.accent
                 Canvas(Modifier.size(19.dp)) {
                     val stroke = Stroke(width = 2.1.dp.toPx(), cap = StrokeCap.Round)
@@ -995,7 +993,7 @@ private fun ProxySpeedtestTopButton(
                         0.68f to accent.copy(alpha = 0.42f),
                         1.0f to accent,
                     )
-                    rotate(degrees = angle) {
+                    rotate(degrees = angle?.value ?: 45f) {
                         drawArc(
                             brush = brush,
                             startAngle = 25f,

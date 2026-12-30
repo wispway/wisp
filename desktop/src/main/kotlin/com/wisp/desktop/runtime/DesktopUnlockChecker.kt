@@ -11,8 +11,10 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Credentials
 import okhttp3.OkHttpClient
@@ -79,7 +81,7 @@ object DesktopUnlockChecker {
         node: Node,
         binary: File,
         settings: DesktopSettings,
-        onProgress: (NodeUnlockReport) -> Unit = {},
+        onProgress: suspend (NodeUnlockReport) -> Unit = {},
     ): NodeUnlockReport = withContext(Dispatchers.IO) {
         if (!binary.isFile) {
             return@withContext NodeUnlockReport(node.id, emptyList(), error = "未找到 sing-box 内核")
@@ -189,7 +191,7 @@ object DesktopUnlockChecker {
 
     internal suspend fun runChecks(
         client: OkHttpClient,
-        onUpdate: (List<UnlockServiceResult>) -> Unit = {},
+        onUpdate: suspend (List<UnlockServiceResult>) -> Unit = {},
     ): List<UnlockServiceResult> = coroutineScope {
         // Blocking execute() calls otherwise hold this scope (and the child process)
         // alive until all timeouts expire, even after the screen disappears.
@@ -200,15 +202,15 @@ object DesktopUnlockChecker {
                 client.dispatcher.cancelAll()
             }
         }
-        val stateLock = Any()
+        val stateLock = Mutex()
         val slots = SERVICE_ORDER.map { UnlockServiceResult(it, UnlockStatus.PENDING, "检测中") }.toMutableList()
-        fun publish(index: Int, result: UnlockServiceResult): UnlockServiceResult {
-            if (!isActive) return result
-            val snapshot = synchronized(stateLock) {
+        // Serialize delivery too: a slow UI handoff must not overwrite a newer snapshot.
+        suspend fun publish(index: Int, result: UnlockServiceResult): UnlockServiceResult {
+            stateLock.withLock {
+                ensureActive()
                 slots[index] = result
-                slots.toList()
+                onUpdate(slots.toList())
             }
-            if (isActive) onUpdate(snapshot)
             return result
         }
         try {

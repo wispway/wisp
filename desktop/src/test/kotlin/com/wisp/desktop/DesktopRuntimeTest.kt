@@ -23,7 +23,9 @@ import com.wisp.desktop.runtime.DesktopEngineController
 import com.wisp.desktop.runtime.SingBoxProcessManager
 import com.wisp.desktop.runtime.SystemProxySnapshot
 import com.wisp.desktop.runtime.WindowsSystemProxy
+import com.wisp.desktop.runtime.runNodeTests
 import com.wisp.desktop.runtime.runPowerShell
+import kotlinx.coroutines.flow.MutableStateFlow
 import com.wisp.desktop.runtime.withTrafficSample
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -61,6 +63,63 @@ class DesktopRuntimeTest {
             runCurrent()
             delay(10)
         }
+    }
+
+    @Test fun batchReservesOnlyIdleNodesAndCannotClearANewerRetest() = kotlinx.coroutines.test.runTest {
+        val state = MutableStateFlow(DesktopRuntimeState(phase = EnginePhase.RUNNING))
+        val singles = CompletableDeferred<Int>()
+        val slow = CompletableDeferred<Int>()
+        fun single(id: String) = launch {
+            state.runNodeTests(listOf(id), false, { true }) { singles.await() }
+        }
+        single("busy")
+        val measured = mutableListOf<String>()
+        val batch = launch {
+            state.runNodeTests(listOf("busy", "fast", "fast", "slow"), true, { true }) {
+                measured += it
+                if (it == "slow") slow.await() else 10
+            }
+        }
+        testScheduler.runCurrent()
+        assertEquals(listOf("fast", "slow"), measured)
+        assertEquals(setOf("busy", "slow"), state.value.testingNodeIds)
+        assertEquals(0.5f, state.value.testProgress, 0f)
+        state.runNodeTests(listOf("slow"), false, { true }) { error("already in batch") }
+        state.runNodeTests(listOf("other"), true, { true }) { error("second batch") }
+        single("fast")
+        testScheduler.runCurrent()
+        slow.complete(50)
+        batch.join()
+        assertFalse(state.value.testingNodes)
+        assertEquals(setOf("busy", "fast"), state.value.testingNodeIds)
+        singles.complete(20)
+        testScheduler.runCurrent()
+        assertTrue(state.value.testingNodeIds.isEmpty())
+        assertEquals(mapOf("busy" to 20, "fast" to 20, "slow" to 50), state.value.nodeDelays)
+    }
+
+    @Test fun cancelledAndReplacedNodeTestsReleaseOnlyTheirOwnReservations() = kotlinx.coroutines.test.runTest {
+        val running = DesktopRuntimeState(phase = EnginePhase.RUNNING)
+        val state = MutableStateFlow(running)
+        val result = CompletableDeferred<Int>()
+        var original = true
+        val old = launch { state.runNodeTests(listOf("a"), true, { original }) { result.await() } }
+        testScheduler.runCurrent()
+        assertTrue(state.value.testingNodes)
+        original = false
+        state.value = running
+        val replacement = launch {
+            state.runNodeTests(listOf("a", "b"), true, { true }) { kotlinx.coroutines.awaitCancellation() }
+        }
+        testScheduler.runCurrent()
+        result.complete(42)
+        old.join()
+        assertTrue(state.value.testingNodes)
+        assertEquals(setOf("a", "b"), state.value.testingNodeIds)
+        assertTrue(state.value.nodeDelays.isEmpty())
+        replacement.cancel()
+        replacement.join()
+        assertEquals(running, state.value)
     }
 
     @Test fun speedTilesDistinguishWarmupFromMeasuredIdleAndDropDisconnectedRates() {

@@ -82,6 +82,9 @@ internal fun LiveConnection.matchesQuery(query: String): Boolean =
         displayChains.any { it.contains(query, ignoreCase = true) } ||
         DesktopFormat.formatRuleLabel(rule, rulePayload).contains(query, ignoreCase = true)
 
+internal fun activityClockNeeded(tab: Int, hasRows: Boolean, hasTimedRules: Boolean): Boolean =
+    tab in 0..1 && (hasRows || hasTimedRules)
+
 @Composable
 fun ActivityScreen(
     graph: DesktopAppGraph,
@@ -121,14 +124,11 @@ fun ActivityScreen(
     }
     val selectedConn = filtered.firstOrNull { it.id == selectedConnId } ?: filtered.firstOrNull()
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(tab, runtime.connections.isNotEmpty(), runtime.temporaryRules.isNotEmpty()) {
-        if ((tab == 0 && runtime.connections.isNotEmpty()) || runtime.temporaryRules.isNotEmpty()) {
-            while (true) {
-                nowMs = System.currentTimeMillis()
-                delay(1000L)
-            }
-        } else {
+    val ticking = activityClockNeeded(tab, filtered.isNotEmpty(), runtime.temporaryRules.any { it.expiresAtMs != null })
+    LaunchedEffect(ticking) {
+        while (ticking) {
             nowMs = System.currentTimeMillis()
+            delay(1000L)
         }
     }
 
