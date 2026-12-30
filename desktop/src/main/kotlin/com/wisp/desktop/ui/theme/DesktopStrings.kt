@@ -296,10 +296,10 @@ val ZhDesktopStrings = DesktopStrings(
     hasAccountAction = "返回登录",
     orContinueWith = "或使用以下方式继续",
     whatsNewHighlights = listOf(
-        "休眠唤醒与切网自动恢复" to "监听 Windows 电源唤醒与网络变化，自动清理假死连接并恢复畅通",
-        "节点流媒体与 AI 解锁快检" to "代理详情页按需检测 ChatGPT、Claude、Netflix、Disney+ 与 YouTube 落地状态",
-        "活动按应用折叠与临时分流规则" to "支持按进程分组折叠查看连接，并新增 15 分钟 / 1 小时到期自动恢复的临时规则",
-        "系统代理绕过列表与 SS-2022 支持" to "支持自定义公司内网/NAS 代理绕过名单，并全面兼容 Shadowsocks 2022 协议",
+        "流式解锁检测与即时取消" to "点击检测解锁立即展开 5 项实时状态，每项完成即刻刷新并支持随时中断",
+        "统一镂空微光加载动效" to "移除冗余进度条，测速、单节点检测、连通性与诊断全面升级轻量渐变弧动效",
+        "活动时长与倒计时实时刷新" to "实时连接持续时间与临时分流规则剩余时长按秒平滑更新",
+        "并发测速状态与交互细节打磨" to "修复批量与独立测速并发冲突，优化小窗口详情滚动与按钮反馈对比度",
     ),
 )
 
@@ -431,10 +431,10 @@ val EnDesktopStrings = DesktopStrings(
     hasAccountAction = "Sign in",
     orContinueWith = "Or continue with",
     whatsNewHighlights = listOf(
-        "Sleep-Wake & Network Self-Healing" to "Automatically clears stale sockets after Windows resume or network switching",
-        "On-Demand AI & Streaming Unlock Check" to "Inspect ChatGPT, Claude, Netflix, Disney+, and YouTube availability per node",
-        "App-Grouped Activity & Temporary Rules" to "Group live connections by app and add auto-expiring 15m / 1h routing rules",
-        "Editable Proxy Bypass & SS-2022" to "Customize system proxy bypass entries and full Shadowsocks 2022 compatibility",
+        "Live Streaming Unlock Checks" to "Expands all 5 services immediately with per-row live updates and instant cancel",
+        "Refined Hollow Comet Spinners" to "Removed redundant progress bars in favor of crisp inline loading arcs everywhere",
+        "Live Activity & Rule Countdowns" to "Connection durations and temporary rule expiry timers now tick smoothly every second",
+        "Concurrency & Polish Hardening" to "Prevented overlapping speed-test state races and improved inspector scrolling",
     ),
 )
 

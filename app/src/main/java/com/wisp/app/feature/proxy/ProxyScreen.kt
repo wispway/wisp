@@ -55,8 +55,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
@@ -249,9 +252,6 @@ fun ProxyScreen(
         })
     }
 
-    val measuredCount = remember(connectivity) { connectivity.measuredInRun }
-    val totalCount = connectivity.runKeys.size
-
     WispLazyPage(
         title = "代理",
         actions = {
@@ -259,7 +259,7 @@ fun ProxyScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                // Animated delay-ping button: smooth rotating Cobalt arc + center stop square while running
+                // Animated delay-ping button: hollow tapered comet arc while running
                 ProxySpeedtestTopButton(
                     running = connectivity.running,
                     onClick = {
@@ -305,46 +305,6 @@ fun ProxyScreen(
                     onSelect = onSectionChange,
                     modifier = Modifier.padding(bottom = 12.dp),
                 )
-            }
-        }
-
-        if (connectivity.running) {
-            item(key = "proxy-speedtest-progress") {
-                val frac = (measuredCount.toFloat() / totalCount.coerceAtLeast(1)).coerceIn(0.06f, 1f)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = if (connectivity.preparing || totalCount == 0) "准备测速中…" else "正在测速  $measuredCount / $totalCount",
-                            style = WispType.caption.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
-                            color = c.accent,
-                        )
-                        RowAction("取消", onClick = { graph.connectivityTester.cancel() })
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(3.dp)
-                            .clip(CircleShape)
-                            .background(c.focus),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(frac)
-                                .fillMaxHeight()
-                                .clip(CircleShape)
-                                .background(c.accent.copy(alpha = 0.72f)),
-                        )
-                    }
-                }
             }
         }
 
@@ -1015,34 +975,34 @@ private fun ProxySpeedtestTopButton(
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             if (running) {
-                if (anims) {
+                val angle = if (anims) {
                     val inf = rememberInfiniteTransition(label = "proxySpeedRing")
-                    val angle by inf.animateFloat(
+                    inf.animateFloat(
                         initialValue = 0f,
                         targetValue = 360f,
-                        animationSpec = infiniteRepeatable(tween(920, easing = LinearEasing), RepeatMode.Restart),
+                        animationSpec = infiniteRepeatable(tween(820, easing = LinearEasing), RepeatMode.Restart),
                         label = "ringAngle",
                     )
-                    val trackColor = c.accent.copy(alpha = 0.16f)
-                    val sweepColor = c.accent
-                    Canvas(Modifier.size(26.dp)) {
-                        val stroke = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
-                        drawCircle(color = trackColor, style = stroke)
+                } else null
+                val accent = c.accent
+                Canvas(Modifier.size(19.dp)) {
+                    val stroke = Stroke(width = 2.1.dp.toPx(), cap = StrokeCap.Round)
+                    val brush = Brush.sweepGradient(
+                        0.0f to Color.Transparent,
+                        0.22f to Color.Transparent,
+                        0.68f to accent.copy(alpha = 0.42f),
+                        1.0f to accent,
+                    )
+                    rotate(degrees = angle?.value ?: 45f) {
                         drawArc(
-                            color = sweepColor,
-                            startAngle = angle - 90f,
-                            sweepAngle = 108f,
+                            brush = brush,
+                            startAngle = 25f,
+                            sweepAngle = 275f,
                             useCenter = false,
                             style = stroke,
                         )
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .size(8.5.dp)
-                        .clip(RoundedCornerShape(2.5.dp))
-                        .background(c.accent),
-                )
             } else {
                 Icon(
                     WispIcons.Gauge,

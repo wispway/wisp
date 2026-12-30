@@ -35,12 +35,12 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -59,6 +59,8 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -72,8 +74,13 @@ import com.wisp.desktop.runtime.DesktopAppGraph
 import com.wisp.desktop.runtime.DesktopUnlockChecker
 import com.wisp.desktop.runtime.NodeUnlockReport
 import com.wisp.desktop.runtime.UnlockStatus
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.wisp.desktop.ui.components.DesktopButton
+import com.wisp.desktop.ui.components.DesktopCometSpinner
 import com.wisp.desktop.ui.components.DesktopTextField
 import com.wisp.desktop.ui.components.LocalDesktopToast
 import com.wisp.desktop.ui.components.SlidingSegmentedControl
@@ -143,6 +150,8 @@ fun ProxiesScreen(
     var hideTimeout by remember { mutableStateOf(false) }
     var inspectedNodeId by remember(activeProfile.meta.id, activeGroupId, activeProfile.meta.configVersion) { mutableStateOf<String?>(null) }
     var unlockCheckingNodeId by remember(activeProfile.meta.id, activeProfile.meta.configVersion) { mutableStateOf<String?>(null) }
+    var unlockJob by remember(activeProfile.meta.id, activeProfile.meta.configVersion) { mutableStateOf<Job?>(null) }
+    var unlockRunSeq by remember(activeProfile.meta.id, activeProfile.meta.configVersion) { mutableStateOf(0L) }
     var unlockReports by remember(activeProfile.meta.id, activeProfile.meta.configVersion) { mutableStateOf<Map<String, NodeUnlockReport>>(emptyMap()) }
     val scope = androidx.compose.runtime.key(activeProfile.meta.id, activeProfile.meta.configVersion) { rememberCoroutineScope() }
 
@@ -249,7 +258,11 @@ fun ProxiesScreen(
                 accentSoft = true,
                 enabled = !runtime.testingNodes,
                 leading = {
-                    Icon(Icons.Rounded.Bolt, contentDescription = null, tint = c.accent, modifier = Modifier.size(15.dp))
+                    if (runtime.testingNodes) {
+                        DesktopCometSpinner(size = 14.dp, color = c.accent, strokeWidth = 1.8.dp)
+                    } else {
+                        Icon(Icons.Rounded.Bolt, contentDescription = null, tint = c.accent, modifier = Modifier.size(15.dp))
+                    }
                 },
                 onClick = { graph.controller.batchTestNodes(groupNodes.map { it.id }) },
             )
@@ -302,15 +315,6 @@ fun ProxiesScreen(
             }
         }
 
-        if (runtime.testingNodes) {
-            LinearProgressIndicator(
-                progress = { runtime.testProgress.coerceIn(0.05f, 1f) },
-                modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
-                color = c.accent,
-                trackColor = c.track,
-            )
-        }
-
         // Split: Left 1-Layer Node Grid + Right Floating Rounded Inspector (ZERO vertical black line!)
         Row(
             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -327,12 +331,14 @@ fun ProxiesScreen(
                     val isSelected = node.id == selectedTarget
                     val isInspected = node.id == inspectedNode?.id
                     val delayMs = runtime.nodeDelays[node.id]
+                    val isTestingNode = node.id in runtime.testingNodeIds
                     val cc = DesktopFormat.regionCode(node.name)
                     NodeTileClean(
                         regionCode = cc,
                         name = DesktopFormat.cleanNodeName(node.name, cc),
                         protocol = node.type.uppercase(),
                         delayMs = delayMs,
+                        testing = isTestingNode,
                         selected = isSelected,
                         inspected = isInspected,
                         onClick = {
@@ -409,37 +415,65 @@ fun ProxiesScreen(
 
                     val unlockReport = unlockReports[inspectedNode.id]
                     val checkingUnlock = unlockCheckingNodeId == inspectedNode.id
-                    AnimatedVisibility(
-                        visible = unlockReport != null,
-                        enter = expandVertically() + fadeIn(),
-                        exit = shrinkVertically() + fadeOut(),
-                    ) {
-                        val rep = unlockReport ?: return@AnimatedVisibility
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                    val testingSingle = inspectedNode.id in runtime.testingNodeIds
+                    // Keep the cancel action reachable when the report expands in short windows.
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                        AnimatedVisibility(
+                            visible = unlockReport != null,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut(),
                         ) {
-                            Box(Modifier.fillMaxWidth().height(0.75.dp).background(c.surfaceBorder))
-                            Text("流媒体与 AI 解锁", style = WispDesktopType.small, color = c.quiet)
-                            if (rep.error != null) {
-                                Text(rep.error, style = WispDesktopType.caption, color = c.red)
-                            } else {
-                                rep.results.forEach { item ->
-                                    val col = when (item.status) {
-                                        UnlockStatus.UNLOCKED -> c.success
-                                        UnlockStatus.PARTIAL -> c.amber
-                                        UnlockStatus.BLOCKED -> c.red
-                                        UnlockStatus.FAILED -> c.quiet
+                            val rep = unlockReport ?: return@AnimatedVisibility
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(Modifier.fillMaxWidth().height(0.75.dp).background(c.surfaceBorder))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text("流媒体与 AI 解锁", style = WispDesktopType.small, color = c.quiet)
+                                    if (rep.inProgress) {
+                                        DesktopCometSpinner(size = 11.dp, color = c.accent, strokeWidth = 1.5.dp)
                                     }
-                                    InspectorKv(item.service, item.detail, valueColor = col)
+                                }
+                                if (rep.error != null) {
+                                    Text(rep.error, style = WispDesktopType.caption, color = c.red)
+                                } else {
+                                    rep.results.forEach { item ->
+                                        if (item.status == UnlockStatus.PENDING) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(item.service, style = WispDesktopType.caption, color = c.mid)
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    DesktopCometSpinner(size = 10.dp, color = c.accent.copy(alpha = 0.75f), strokeWidth = 1.4.dp)
+                                                    Text("检测中", style = WispDesktopType.small, color = c.quiet)
+                                                }
+                                            }
+                                        } else {
+                                            val col = when (item.status) {
+                                                UnlockStatus.UNLOCKED -> c.success
+                                                UnlockStatus.PARTIAL -> c.amber
+                                                UnlockStatus.BLOCKED -> c.red
+                                                UnlockStatus.FAILED, UnlockStatus.PENDING -> c.quiet
+                                            }
+                                            InspectorKv(item.service, item.detail, valueColor = col)
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
-
-                    Spacer(Modifier.weight(1f))
 
                     Column(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -450,33 +484,73 @@ fun ProxiesScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             DesktopButton(
-                                text = "独立测速",
+                                text = if (testingSingle) "测速中" else "独立测速",
                                 primary = true,
-                                enabled = runtime.isRunning,
+                                enabled = runtime.isRunning && !testingSingle,
+                                leading = if (testingSingle) {
+                                    { DesktopCometSpinner(size = 13.dp, color = c.accent, strokeWidth = 1.7.dp) }
+                                } else null,
                                 modifier = Modifier.weight(1f),
                                 onClick = { graph.controller.testSingleNode(inspectedNode.id) },
                             )
                             DesktopButton(
-                                text = if (checkingUnlock) "检测中…" else "检测解锁",
+                                text = if (checkingUnlock) "取消检测" else "检测解锁",
                                 accentSoft = true,
-                                enabled = unlockCheckingNodeId == null,
+                                enabled = checkingUnlock || unlockCheckingNodeId == null,
+                                leading = if (checkingUnlock) {
+                                    { DesktopCometSpinner(size = 13.dp, color = c.accent, strokeWidth = 1.7.dp) }
+                                } else null,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
+                                    if (checkingUnlock) {
+                                        unlockRunSeq += 1L
+                                        unlockJob?.cancel()
+                                        unlockJob = null
+                                        unlockCheckingNodeId = null
+                                        if (unlockReports[inspectedNode.id]?.inProgress == true) {
+                                            unlockReports = unlockReports - inspectedNode.id
+                                        }
+                                        return@DesktopButton
+                                    }
                                     val target = inspectedNode
                                     val bin = graph.processManager.findBinary(graph.settingsStore.current().singBoxPath)
                                     if (bin == null) {
                                         toast.warning("未找到 sing-box 内核")
                                         return@DesktopButton
                                     }
+                                    val runId = unlockRunSeq + 1L
+                                    unlockRunSeq = runId
                                     unlockCheckingNodeId = target.id
-                                    scope.launch {
+                                    unlockReports = unlockReports + (target.id to DesktopUnlockChecker.pendingReport(target.id))
+                                    val job = scope.launch {
                                         try {
-                                            val res = DesktopUnlockChecker.probeNode(target, bin, graph.settingsStore.current())
-                                            unlockReports = unlockReports + (target.id to res)
+                                            val res = DesktopUnlockChecker.probeNode(
+                                                node = target,
+                                                binary = bin,
+                                                settings = graph.settingsStore.current(),
+                                                onProgress = { partial ->
+                                                    withContext(Dispatchers.Main) {
+                                                        if (unlockRunSeq == runId && unlockCheckingNodeId == target.id) {
+                                                            unlockReports = unlockReports + (target.id to partial)
+                                                        }
+                                                    }
+                                                },
+                                            )
+                                            withContext(Dispatchers.Main) {
+                                                if (unlockRunSeq == runId) {
+                                                    unlockReports = unlockReports + (target.id to res)
+                                                }
+                                            }
                                         } finally {
-                                            if (unlockCheckingNodeId == target.id) unlockCheckingNodeId = null
+                                            withContext(NonCancellable + Dispatchers.Main) {
+                                                if (unlockRunSeq == runId && unlockCheckingNodeId == target.id) {
+                                                    unlockCheckingNodeId = null
+                                                    unlockJob = null
+                                                }
+                                            }
                                         }
                                     }
+                                    unlockJob = job
                                 },
                             )
                         }
@@ -522,6 +596,7 @@ private fun NodeTileClean(
     name: String,
     protocol: String,
     delayMs: Int?,
+    testing: Boolean = false,
     selected: Boolean,
     inspected: Boolean,
     onClick: () -> Unit,
@@ -611,10 +686,17 @@ private fun NodeTileClean(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                if (delayMs != null && delayMs > 0) {
-                    Box(Modifier.size(5.5.dp).clip(CircleShape).background(latColor))
+                if (testing) {
+                    DesktopCometSpinner(
+                        size = 12.dp, color = c.accent, strokeWidth = 1.6.dp,
+                        modifier = Modifier.semantics { stateDescription = "测速中" },
+                    )
+                } else {
+                    if (delayMs != null && delayMs > 0) {
+                        Box(Modifier.size(5.5.dp).clip(CircleShape).background(latColor))
+                    }
+                    Text(latText, style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold), color = latColor)
                 }
-                Text(latText, style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold), color = latColor)
             }
         }
     }

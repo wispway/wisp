@@ -47,6 +47,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,6 +64,7 @@ import com.wisp.desktop.data.EnginePhase
 import com.wisp.desktop.runtime.DesktopAppGraph
 import com.wisp.desktop.runtime.WindowsPrivilege
 import com.wisp.desktop.ui.components.ConnectivityBrandIcon
+import com.wisp.desktop.ui.components.DesktopCometSpinner
 import com.wisp.desktop.ui.components.LocalDesktopToast
 import com.wisp.desktop.ui.components.ProxyGroupSemanticIcon
 import com.wisp.desktop.ui.components.SlidingSegmentedControl
@@ -1016,12 +1019,19 @@ private fun ConnectivityMicroTile(
             )
         }
         Spacer(Modifier.width(6.dp))
-        Text(
-            text = valText,
-            style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold),
-            color = valColor,
-            maxLines = 1,
-        )
+        if (probe.testing) {
+            DesktopCometSpinner(
+                size = 12.dp, color = c.accent, strokeWidth = 1.6.dp,
+                modifier = Modifier.semantics { stateDescription = valText },
+            )
+        } else {
+            Text(
+                text = valText,
+                style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold),
+                color = valColor,
+                maxLines = 1,
+            )
+        }
     }
 }
 

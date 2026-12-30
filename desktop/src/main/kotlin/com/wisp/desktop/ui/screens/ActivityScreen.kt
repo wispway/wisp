@@ -33,13 +33,16 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -79,6 +82,9 @@ internal fun LiveConnection.matchesQuery(query: String): Boolean =
         displayChains.any { it.contains(query, ignoreCase = true) } ||
         DesktopFormat.formatRuleLabel(rule, rulePayload).contains(query, ignoreCase = true)
 
+internal fun activityClockNeeded(tab: Int, hasRows: Boolean, hasTimedRules: Boolean): Boolean =
+    tab in 0..1 && (hasRows || hasTimedRules)
+
 @Composable
 fun ActivityScreen(
     graph: DesktopAppGraph,
@@ -117,7 +123,14 @@ fun ActivityScreen(
             .map { (proc, list) -> proc to list }
     }
     val selectedConn = filtered.firstOrNull { it.id == selectedConnId } ?: filtered.firstOrNull()
-    val nowMs = System.currentTimeMillis()
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val ticking = activityClockNeeded(tab, filtered.isNotEmpty(), runtime.temporaryRules.any { it.expiresAtMs != null })
+    LaunchedEffect(ticking) {
+        while (ticking) {
+            nowMs = System.currentTimeMillis()
+            delay(1000L)
+        }
+    }
 
     fun addRule(host: String, target: String, label: String) {
         val dur = quickRuleDurationMin

@@ -303,6 +303,7 @@ data class DesktopRuntimeState(
     val hostRanking: List<TrafficRankEntry> = emptyList(),
     val nodeDelays: Map<String, Int> = emptyMap(), // -1 = timeout/error
     val testingNodes: Boolean = false,
+    val testingNodeIds: Set<String> = emptySet(),
     val testProgress: Float = 0f,
     val probes: List<ConnectivityProbe> = defaultProbes(),
     val egress: EgressInfo = EgressInfo(),

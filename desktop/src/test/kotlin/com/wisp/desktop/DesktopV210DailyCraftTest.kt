@@ -24,6 +24,7 @@ import com.wisp.desktop.runtime.DesktopRecoveryMonitor
 import com.wisp.desktop.runtime.DesktopUnlockChecker
 import com.wisp.desktop.runtime.UnlockStatus
 import com.wisp.desktop.runtime.WindowsSystemProxy
+import com.wisp.desktop.ui.screens.activityClockNeeded
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -362,5 +363,65 @@ class DesktopV210DailyCraftTest {
             graph.scope.cancel()
             root.deleteRecursively()
         }
+    }
+
+    @Test
+    fun activityClockTicksForHistoryAndLiveRowsButNotHiddenTabs() {
+        for (tab in 0..1) {
+            assertTrue(activityClockNeeded(tab, hasRows = true, hasTimedRules = false))
+            assertTrue(activityClockNeeded(tab, hasRows = false, hasTimedRules = true))
+            assertFalse(activityClockNeeded(tab, hasRows = false, hasTimedRules = false))
+        }
+        for (tab in 2..4) assertFalse(activityClockNeeded(tab, hasRows = true, hasTimedRules = true))
+    }
+
+    @Test
+    fun unlockCheckerPendingReportAndStreamingUpdatesCoverAllServices() = runBlocking {
+        val pending = DesktopUnlockChecker.pendingReport("n1")
+        assertTrue(pending.inProgress)
+        assertEquals(DesktopUnlockChecker.SERVICE_ORDER, pending.results.map { it.service })
+        assertTrue(pending.results.all { it.status == UnlockStatus.PENDING })
+
+        val snapshots = java.util.Collections.synchronizedList(mutableListOf<List<com.wisp.desktop.runtime.UnlockServiceResult>>())
+        val mockClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                val (code, body) = when {
+                    url.contains("cdn-cgi/trace") -> 200 to "loc=JP\n"
+                    url.contains("api.openai.com") -> 401 to "{}"
+                    url.contains("claude.ai") -> 200 to "ok"
+                    url.contains("netflix.com") -> 200 to "ok"
+                    url.contains("disneyplus.com") -> 200 to "ok"
+                    url.contains("youtube.com") -> 200 to "\"countryCode\":\"JP\""
+                    else -> 200 to "ok"
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(code)
+                    .message("OK")
+                    .body(body.toResponseBody())
+                    .build()
+            }
+            .build()
+
+        var delivering = false
+        val finalResults = DesktopUnlockChecker.runChecks(mockClient) { snap ->
+            assertFalse("progress callbacks must not overlap", delivering)
+            delivering = true
+            // Simulate dispatch to the UI while other service checks finish.
+            kotlinx.coroutines.yield()
+            snapshots.add(snap)
+            delivering = false
+        }
+        assertEquals(finalResults, snapshots.last())
+        assertEquals(5, snapshots.size)
+        val pendingCounts = snapshots.map { snap -> snap.count { it.status == UnlockStatus.PENDING } }
+        assertEquals(listOf(4, 3, 2, 1, 0), pendingCounts)
+        assertEquals(DesktopUnlockChecker.SERVICE_ORDER, finalResults.map { it.service })
+        assertTrue(finalResults.none { it.status == UnlockStatus.PENDING })
+        assertEquals(UnlockStatus.UNLOCKED, finalResults.first { it.service == "ChatGPT" }.status)
+        assertEquals(UnlockStatus.UNLOCKED, finalResults.first { it.service == "YouTube" }.status)
     }
 }
