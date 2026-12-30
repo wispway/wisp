@@ -736,8 +736,17 @@ class DesktopEngineController(
     fun testSingleNode(nodeId: String) {
         scope.launch {
             val sess = processManager.current() ?: return@launch
-            val delayMs = sess.apiClient.testProxyDelay(nodeId, url = currentProbeUrl()) ?: -1
-            _state.update { if (processManager.current() !== sess) it else it.copy(nodeDelays = it.nodeDelays + (nodeId to delayMs)) }
+            if (nodeId in _state.value.testingNodeIds) return@launch
+            _state.update { if (processManager.current() !== sess) it else it.copy(testingNodeIds = it.testingNodeIds + nodeId) }
+            try {
+                val delayMs = sess.apiClient.testProxyDelay(nodeId, url = currentProbeUrl()) ?: -1
+                _state.update {
+                    if (processManager.current() !== sess) it
+                    else it.copy(nodeDelays = it.nodeDelays + (nodeId to delayMs))
+                }
+            } finally {
+                _state.update { it.copy(testingNodeIds = it.testingNodeIds - nodeId) }
+            }
         }
     }
 
@@ -752,7 +761,13 @@ class DesktopEngineController(
             if (!batchMutex.tryLock()) return@launch
             val probeUrl = currentProbeUrl()
             try {
-                _state.update { it.copy(testingNodes = true, testProgress = 0.04f) }
+                _state.update {
+                    it.copy(
+                        testingNodes = true,
+                        testingNodeIds = it.testingNodeIds + nodeIds,
+                        testProgress = 0.04f,
+                    )
+                }
                 val sem = Semaphore(6)
                 var completed = 0
                 coroutineScope {
@@ -766,6 +781,7 @@ class DesktopEngineController(
                                     _state.update { cur ->
                                         if (processManager.current() !== sess) cur else cur.copy(
                                             nodeDelays = cur.nodeDelays + (id to delayMs),
+                                            testingNodeIds = cur.testingNodeIds - id,
                                             testProgress = (completed.toFloat() / nodeIds.size).coerceIn(0.05f, 1f),
                                         )
                                     }
@@ -775,7 +791,7 @@ class DesktopEngineController(
                     }.awaitAll()
                 }
             } finally {
-                _state.update { it.copy(testingNodes = false, testProgress = 0f) }
+                _state.update { it.copy(testingNodes = false, testingNodeIds = it.testingNodeIds - nodeIds.toSet(), testProgress = 0f) }
                 batchMutex.unlock()
             }
         }

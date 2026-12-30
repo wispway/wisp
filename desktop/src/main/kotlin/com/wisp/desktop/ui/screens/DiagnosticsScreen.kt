@@ -72,6 +72,7 @@ import com.wisp.desktop.runtime.SelfCheckItem
 import com.wisp.desktop.runtime.SelfCheckReport
 import com.wisp.desktop.runtime.SelfCheckSeverity
 import com.wisp.desktop.ui.components.DesktopButton
+import com.wisp.desktop.ui.components.DesktopCometSpinner
 import com.wisp.desktop.ui.components.DesktopQrCodePlate
 import com.wisp.desktop.ui.components.DesktopTextField
 import com.wisp.desktop.ui.components.LocalDesktopToast
@@ -396,10 +397,13 @@ fun DiagnosticsScreen(
                                         TextActionLink("收起", color = c.quiet) { selfCheckReport = null }
                                     }
                                     DesktopButton(
-                                        text = if (selfCheckRunning) "检查中…" else if (rep == null) "开始检查" else "重新检查",
+                                        text = if (selfCheckRunning) "检查中" else if (rep == null) "开始检查" else "重新检查",
                                         primary = rep == null,
                                         accentSoft = rep != null,
                                         enabled = !selfCheckRunning,
+                                        leading = if (selfCheckRunning) {
+                                            { DesktopCometSpinner(size = 13.dp, color = c.accent, strokeWidth = 1.7.dp) }
+                                        } else null,
                                         onClick = { triggerSelfCheck() },
                                     )
                                 }
@@ -469,9 +473,12 @@ fun DiagnosticsScreen(
                                 modifier = Modifier.weight(1f),
                             )
                             DesktopButton(
-                                text = if (diagRunning) "诊断中…" else "开始诊断",
+                                text = if (diagRunning) "诊断中" else "开始诊断",
                                 primary = true,
                                 enabled = !diagRunning && LocalNetworkOptions.host(diagHost) != null,
+                                leading = if (diagRunning) {
+                                    { DesktopCometSpinner(size = 13.dp, color = Color.White, strokeWidth = 1.7.dp) }
+                                } else null,
                                 onClick = {
                                     val host = LocalNetworkOptions.host(diagHost) ?: return@DesktopButton
                                     val proc = diagProcess.trim().takeIf { it.isNotEmpty() }

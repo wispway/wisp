@@ -62,6 +62,7 @@ import com.wisp.desktop.data.EnginePhase
 import com.wisp.desktop.runtime.DesktopAppGraph
 import com.wisp.desktop.runtime.WindowsPrivilege
 import com.wisp.desktop.ui.components.ConnectivityBrandIcon
+import com.wisp.desktop.ui.components.DesktopCometSpinner
 import com.wisp.desktop.ui.components.LocalDesktopToast
 import com.wisp.desktop.ui.components.ProxyGroupSemanticIcon
 import com.wisp.desktop.ui.components.SlidingSegmentedControl
@@ -1016,12 +1017,16 @@ private fun ConnectivityMicroTile(
             )
         }
         Spacer(Modifier.width(6.dp))
-        Text(
-            text = valText,
-            style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold),
-            color = valColor,
-            maxLines = 1,
-        )
+        if (probe.testing) {
+            DesktopCometSpinner(size = 12.dp, color = c.accent, strokeWidth = 1.6.dp)
+        } else {
+            Text(
+                text = valText,
+                style = WispDesktopType.caption.copy(fontWeight = FontWeight.SemiBold),
+                color = valColor,
+                maxLines = 1,
+            )
+        }
     }
 }
 

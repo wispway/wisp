@@ -33,13 +33,16 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -117,7 +120,17 @@ fun ActivityScreen(
             .map { (proc, list) -> proc to list }
     }
     val selectedConn = filtered.firstOrNull { it.id == selectedConnId } ?: filtered.firstOrNull()
-    val nowMs = System.currentTimeMillis()
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(tab, runtime.connections.isNotEmpty(), runtime.temporaryRules.isNotEmpty()) {
+        if ((tab == 0 && runtime.connections.isNotEmpty()) || runtime.temporaryRules.isNotEmpty()) {
+            while (true) {
+                nowMs = System.currentTimeMillis()
+                delay(1000L)
+            }
+        } else {
+            nowMs = System.currentTimeMillis()
+        }
+    }
 
     fun addRule(host: String, target: String, label: String) {
         val dur = quickRuleDurationMin

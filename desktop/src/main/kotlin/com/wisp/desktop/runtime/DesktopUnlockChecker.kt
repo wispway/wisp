@@ -11,6 +11,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Credentials
@@ -25,7 +26,7 @@ import java.nio.file.Files
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
 
-enum class UnlockStatus { UNLOCKED, PARTIAL, BLOCKED, FAILED }
+enum class UnlockStatus { PENDING, UNLOCKED, PARTIAL, BLOCKED, FAILED }
 
 data class UnlockServiceResult(
     val service: String,
@@ -37,6 +38,7 @@ data class NodeUnlockReport(
     val nodeId: String,
     val results: List<UnlockServiceResult>,
     val error: String? = null,
+    val inProgress: Boolean = false,
 )
 
 /**
@@ -47,6 +49,13 @@ data class NodeUnlockReport(
 object DesktopUnlockChecker {
     private val random = SecureRandom()
     private const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    val SERVICE_ORDER = listOf("ChatGPT", "Claude", "Netflix", "Disney+", "YouTube")
+
+    fun pendingReport(nodeId: String): NodeUnlockReport = NodeUnlockReport(
+        nodeId = nodeId,
+        results = SERVICE_ORDER.map { UnlockServiceResult(it, UnlockStatus.PENDING, "检测中") },
+        inProgress = true,
+    )
 
     internal fun buildSingleNodeProbeConfig(
         node: Node,
@@ -70,6 +79,7 @@ object DesktopUnlockChecker {
         node: Node,
         binary: File,
         settings: DesktopSettings,
+        onProgress: (NodeUnlockReport) -> Unit = {},
     ): NodeUnlockReport = withContext(Dispatchers.IO) {
         if (!binary.isFile) {
             return@withContext NodeUnlockReport(node.id, emptyList(), error = "未找到 sing-box 内核")
@@ -77,6 +87,7 @@ object DesktopUnlockChecker {
         if (node.detour != null) {
             return@withContext NodeUnlockReport(node.id, emptyList(), error = "使用前置代理的节点不支持独立探测")
         }
+        onProgress(pendingReport(node.id))
         val port = runCatching {
             ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
         }.getOrElse {
@@ -115,12 +126,18 @@ object DesktopUnlockChecker {
                         if (response.request.header("Proxy-Authorization") != null) null
                         else response.request.newBuilder().header("Proxy-Authorization", credential).build()
                     }
-                    .connectTimeout(5, TimeUnit.SECONDS)
-                    .readTimeout(6, TimeUnit.SECONDS)
-                    .callTimeout(8, TimeUnit.SECONDS)
+                    .connectTimeout(3500, TimeUnit.MILLISECONDS)
+                    .readTimeout(4500, TimeUnit.MILLISECONDS)
+                    .callTimeout(5500, TimeUnit.MILLISECONDS)
                     .followRedirects(true)
                     .build()
-                NodeUnlockReport(node.id, runChecks(client))
+                NodeUnlockReport(
+                    nodeId = node.id,
+                    results = runChecks(client) { snapshot ->
+                        onProgress(NodeUnlockReport(node.id, snapshot, inProgress = snapshot.any { it.status == UnlockStatus.PENDING }))
+                    },
+                    inProgress = false,
+                )
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -170,7 +187,10 @@ object DesktopUnlockChecker {
         }
     }
 
-    private suspend fun runChecks(client: OkHttpClient): List<UnlockServiceResult> = coroutineScope {
+    internal suspend fun runChecks(
+        client: OkHttpClient,
+        onUpdate: (List<UnlockServiceResult>) -> Unit = {},
+    ): List<UnlockServiceResult> = coroutineScope {
         // Blocking execute() calls otherwise hold this scope (and the child process)
         // alive until all timeouts expire, even after the screen disappears.
         val abort = launch(start = CoroutineStart.UNDISPATCHED) {
@@ -180,13 +200,24 @@ object DesktopUnlockChecker {
                 client.dispatcher.cancelAll()
             }
         }
+        val stateLock = Any()
+        val slots = SERVICE_ORDER.map { UnlockServiceResult(it, UnlockStatus.PENDING, "检测中") }.toMutableList()
+        fun publish(index: Int, result: UnlockServiceResult): UnlockServiceResult {
+            if (!isActive) return result
+            val snapshot = synchronized(stateLock) {
+                slots[index] = result
+                slots.toList()
+            }
+            if (isActive) onUpdate(snapshot)
+            return result
+        }
         try {
             listOf(
-                async { checkChatGpt(client) },
-                async { checkClaude(client) },
-                async { checkNetflix(client) },
-                async { checkDisneyPlus(client) },
-                async { checkYouTube(client) },
+                async { publish(0, checkChatGpt(client)) },
+                async { publish(1, checkClaude(client)) },
+                async { publish(2, checkNetflix(client)) },
+                async { publish(3, checkDisneyPlus(client)) },
+                async { publish(4, checkYouTube(client)) },
             ).awaitAll()
         } finally {
             abort.cancel()

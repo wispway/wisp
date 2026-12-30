@@ -63,6 +63,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -1306,4 +1307,42 @@ fun TextActionLink(
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(vertical = 2.dp, horizontal = 3.dp),
     )
+}
+
+/**
+ * Crisp hollow comet-arc spinner matching Wisp's restraint language across Android & Desktop.
+ * Zero solid fill center and zero heavy track ring.
+ */
+@Composable
+fun DesktopCometSpinner(
+    size: Dp = 14.dp,
+    color: Color = LocalDesktopColors.current.accent,
+    strokeWidth: Dp = 1.8.dp,
+    modifier: Modifier = Modifier,
+) {
+    val inf = rememberInfiniteTransition(label = "desktopComet")
+    val angle by inf.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(820, easing = LinearEasing), RepeatMode.Restart),
+        label = "cometAngle",
+    )
+    Canvas(modifier = modifier.size(size)) {
+        val stroke = Stroke(width = strokeWidth.toPx(), cap = StrokeCap.Round)
+        val brush = Brush.sweepGradient(
+            0.0f to Color.Transparent,
+            0.22f to Color.Transparent,
+            0.68f to color.copy(alpha = 0.42f),
+            1.0f to color,
+        )
+        rotate(degrees = angle) {
+            drawArc(
+                brush = brush,
+                startAngle = 25f,
+                sweepAngle = 275f,
+                useCenter = false,
+                style = stroke,
+            )
+        }
+    }
 }
