@@ -47,6 +47,13 @@ object NetUtil {
         return if (ipv6) isIpv6(addr) && prefix in 0..128 else isIpv4(addr) && prefix in 0..32
     }
 
+    // sing-box parses prefixes with netip: no signs, padded lengths or IPv6 zones.
+    fun isSingBoxCidr(value: String, ipv6: Boolean): Boolean {
+        if ('%' in value || !isCidr(value, ipv6)) return false
+        val prefix = value.substringAfter('/')
+        return prefix == prefix.toInt().toString()
+    }
+
     fun isUuid(value: String): Boolean =
         Regex("""^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$""").matches(value)
 

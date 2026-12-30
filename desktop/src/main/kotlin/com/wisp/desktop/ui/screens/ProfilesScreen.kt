@@ -412,6 +412,7 @@ fun ProfilesScreen(
                             singleLine = false,
                             modifier = Modifier.fillMaxWidth().height(92.dp),
                         )
+                        Text("规则覆写仅在规则模式的原配置方案下生效", style = WispDesktopType.caption, color = c.mid)
                         DesktopTextField(
                             value = ovExtraRules,
                             onValueChange = { ovExtraRules = it },

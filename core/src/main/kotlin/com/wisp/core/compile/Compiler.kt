@@ -57,7 +57,6 @@ object Compiler {
     const val POLICY_AD_ALLOW_TAG = "policy-ad-allow"
     const val CUSTOM_RULESET_TAG_PREFIX = "custom-"
     const val SERVICE_RULESET_TAG_PREFIX = "service-"
-    private const val FAKEIP_RANGE = "198.18.0.0/15"
     private const val FAKEIP_RANGE6 = "fc00::/18"
 
     fun compile(

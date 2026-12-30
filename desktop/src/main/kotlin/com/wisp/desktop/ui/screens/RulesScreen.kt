@@ -214,6 +214,7 @@ internal class DesktopRulePreview(
         adSettings = policy.adSettings,
         settings = EffectiveSettings(
             fakeIp = settings.fakeIp && settings.tunEnabled,
+            fakeIpInet4Range = settings.fakeIpInet4Range,
             appRoutingSupported = true,
             perAppMode = settings.processProxyMode,
             allowPackages = settings.processScope(PerAppMode.ALLOW),

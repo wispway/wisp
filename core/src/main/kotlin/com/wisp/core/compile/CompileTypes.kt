@@ -80,7 +80,7 @@ data class EffectiveSettings(
 
         fun normalizeFakeIpRange(raw: String?): String {
             val trimmed = raw?.trim().orEmpty()
-            return if (NetUtil.isCidr(trimmed, ipv6 = false)) trimmed else DEFAULT_FAKEIP_RANGE
+            return if (NetUtil.isSingBoxCidr(trimmed, ipv6 = false)) trimmed else DEFAULT_FAKEIP_RANGE
         }
 
         fun normalizeTunStack(raw: String?): String = when (raw?.trim()?.lowercase()) {

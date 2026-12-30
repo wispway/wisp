@@ -79,6 +79,7 @@ import com.wisp.desktop.ui.components.WispDesktopSwitch
 import com.wisp.desktop.ui.dialogs.backupDestination
 import com.wisp.desktop.ui.theme.LocalDesktopColors
 import com.wisp.desktop.ui.theme.WispDesktopType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -108,6 +109,20 @@ internal data class ChainDiagReport(
 )
 
 private val DiagnosticsPrettyJson = kotlinx.serialization.json.Json { prettyPrint = true }
+
+internal data class DesktopConfigPreview(val json: String, val warnings: List<com.wisp.core.model.Diagnostic>)
+
+internal suspend fun buildConfigPreview(compile: suspend () -> com.wisp.core.compile.CompileResult): Result<DesktopConfigPreview> =
+    try {
+        val result = compile()
+        val element = DiagnosticsPrettyJson.parseToJsonElement(result.configJson)
+        val pretty = DiagnosticsPrettyJson.encodeToString(kotlinx.serialization.json.JsonElement.serializer(), element)
+        Result.success(DesktopConfigPreview(pretty, result.warnings))
+    } catch (ex: CancellationException) {
+        throw ex
+    } catch (ex: Exception) {
+        Result.failure(ex)
+    }
 
 internal fun enumerateLanIpv4Addresses(): List<String> = runCatching {
     NetworkInterface.getNetworkInterfaces()
@@ -152,9 +167,12 @@ fun DiagnosticsScreen(
     val tab = if (settings.expertMode || requestedTab in 0..2) requestedTab else 0
     LaunchedEffect(tab, settings.expertMode) { requestedTab = tab }
     var compiledSearch by remember { mutableStateOf("") }
-    var compiledPreview by remember { mutableStateOf<com.wisp.core.compile.CompileResult?>(null) }
-    var compiledPrettyJson by remember { mutableStateOf("") }
-    var compiledBusy by remember { mutableStateOf(false) }
+    // Replacing the state synchronously disables copying the previous profile while the new one compiles.
+    val previewState = remember(tab, profileState, settings, policy, runtime.temporaryRules) {
+        mutableStateOf<Result<DesktopConfigPreview>?>(null)
+    }
+    val compiledPreview = previewState.value?.getOrNull()
+    val compiledPrettyJson = compiledPreview?.json.orEmpty()
     var selfCheckRunning by remember { mutableStateOf(false) }
     var selfCheckReport by remember { mutableStateOf<SelfCheckReport?>(null) }
     var logLevelFilter by remember { mutableStateOf("ALL") }
@@ -169,40 +187,34 @@ fun DiagnosticsScreen(
 
     var lanIps by remember { mutableStateOf<List<String>>(emptyList()) }
     var selectedLanIp by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(tab, profileState.activeProfile, settings, policy) {
+    LaunchedEffect(tab) {
         if (tab == 2) {
             val found = withContext(Dispatchers.IO) { enumerateLanIpv4Addresses() }
             lanIps = found
             if (selectedLanIp == null || selectedLanIp !in found) {
                 selectedLanIp = found.firstOrNull()
             }
-        } else if (tab == 3) {
-            val active = profileState.activeProfile
-            if (active == null) {
-                compiledPreview = null
-                compiledPrettyJson = ""
-            } else {
-                compiledBusy = true
+        }
+    }
+    LaunchedEffect(previewState) {
+        if (tab != 3) return@LaunchedEffect
+        val active = profileState.activeProfile ?: return@LaunchedEffect
+        previewState.value = withContext(Dispatchers.Default) {
+            buildConfigPreview {
                 val sources = if (policy.needsRoutingSources) graph.profileStore.loadAllConfigs() else emptyMap()
-                val res = withContext(Dispatchers.Default) {
-                    com.wisp.desktop.runtime.compileDesktopPreview(
-                        profileId = active.meta.id,
-                        config = active.config,
-                        settings = settings,
-                        policyState = policy,
-                        selections = active.meta.selections,
-                        extraSourceConfigs = sources,
-                    )
+                val resources = withContext(Dispatchers.IO) {
+                    graph.ruleSetManager.buildResourceSnapshot("session", policy.customRuleSets)
                 }
-                val pretty = withContext(Dispatchers.Default) {
-                    runCatching {
-                        val el = DiagnosticsPrettyJson.parseToJsonElement(res.configJson)
-                        DiagnosticsPrettyJson.encodeToString(kotlinx.serialization.json.JsonElement.serializer(), el)
-                    }.getOrDefault(res.configJson)
-                }
-                compiledPreview = res
-                compiledPrettyJson = pretty
-                compiledBusy = false
+                com.wisp.desktop.runtime.compileDesktopPreview(
+                    profileId = active.meta.id,
+                    config = active.config,
+                    settings = settings,
+                    policyState = policy,
+                    selections = active.meta.selections,
+                    extraSourceConfigs = sources,
+                    temporaryRules = runtime.temporaryRules,
+                    resources = resources,
+                )
             }
         }
     }
@@ -750,6 +762,7 @@ fun DiagnosticsScreen(
 
             else -> {
                 val preview = compiledPreview
+                val failure = previewState.value?.exceptionOrNull()
                 val jsonLines = remember(compiledPrettyJson, compiledSearch) {
                     val q = compiledSearch.trim()
                     val all = compiledPrettyJson.lines()
@@ -759,6 +772,10 @@ fun DiagnosticsScreen(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    if (preview != null) {
+                        val modeNote = if (settings.mode == com.wisp.core.compile.ProxyMode.DIRECT) "直连模式未启动内核，以下按规则模式预览。" else ""
+                        Text(modeNote + "预览包含节点凭据，不含会话控制接口。请勿公开分享。", style = WispDesktopType.caption, color = c.amber)
+                    }
                     if (preview != null && preview.warnings.isNotEmpty()) {
                         SoftSurface(modifier = Modifier.fillMaxWidth(), padding = PaddingValues(14.dp)) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -784,7 +801,10 @@ fun DiagnosticsScreen(
                                     Text("导入配置后可实时预览最终编译的 sing-box.json", style = WispDesktopType.caption, color = c.quiet)
                                 }
                             }
-                            compiledBusy -> {
+                            failure != null -> {
+                                Text("配置编译失败：${failure.message.orEmpty()}", style = WispDesktopType.caption, color = c.red)
+                            }
+                            preview == null -> {
                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                     DesktopCometSpinner(size = 18.dp, color = c.accent, strokeWidth = 2.dp)
                                 }

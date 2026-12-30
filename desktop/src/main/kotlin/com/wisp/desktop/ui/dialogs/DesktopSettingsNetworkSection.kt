@@ -630,7 +630,7 @@ internal fun SettingsNetworkSection(
                 return@DesktopButton
             }
             val fakeIpCidr = fakeIpRangeText.trim().ifBlank { EffectiveSettings.DEFAULT_FAKEIP_RANGE }
-            if (settings.expertMode && !NetUtil.isCidr(fakeIpCidr, ipv6 = false)) {
+            if (settings.expertMode && !NetUtil.isSingBoxCidr(fakeIpCidr, ipv6 = false)) {
                 toast.warning(s.tr("Fake-IP 网段需为有效 IPv4 CIDR（如 198.18.0.0/15）", "Fake-IP range must be valid IPv4 CIDR"))
                 return@DesktopButton
             }
