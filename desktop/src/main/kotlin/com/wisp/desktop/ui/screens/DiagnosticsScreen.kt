@@ -53,13 +53,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.compile.LocalNetworkOptions
-import com.wisp.core.policy.CustomGroupResolver
-import com.wisp.core.policy.PolicyQuery
-import com.wisp.core.policy.PolicyQueryInput
-import com.wisp.core.policy.ProxyChainResolver
-import com.wisp.core.policy.Scheme
+import com.wisp.core.model.WispConfig
+import com.wisp.desktop.runtime.needsRoutingSources
 import com.wisp.desktop.data.DesktopPolicyState
 import com.wisp.desktop.data.DesktopProfileState
 import com.wisp.desktop.data.DesktopRuntimeState
@@ -491,6 +487,7 @@ fun DiagnosticsScreen(
                                                 settings = settings,
                                                 policy = policy,
                                                 profileState = profileState,
+                                                sources = if (policy.needsRoutingSources) graph.profileStore.loadAllConfigs() else emptyMap(),
                                                 runtime = runtime,
                                                 runningMixedPort = graph.controller.runningMixedPort(),
                                             )
@@ -730,29 +727,15 @@ private fun runChainDiagnostic(
     settings: DesktopSettings,
     policy: DesktopPolicyState,
     profileState: DesktopProfileState,
+    sources: Map<String, WispConfig>,
     runtime: DesktopRuntimeState,
     runningMixedPort: Int?,
 ): ChainDiagReport {
     val activeProfile = profileState.activeProfile
-    val cfg = activeProfile?.config
-    val rulePair = if (cfg != null) {
-        val groupsRes = CustomGroupResolver.resolve(cfg.id, cfg, policy.customGroups, mapOf(cfg.id to cfg))
-        val chainsRes = ProxyChainResolver.resolve(cfg.id, cfg, policy.proxyChains, groupsRes, mapOf(cfg.id to cfg))
-        val res = PolicyQuery.evaluate(
-            config = cfg,
-            mode = settings.mode,
-            scheme = Scheme.normalize(settings.routingScheme),
-            policy = com.wisp.core.policy.ProfilePolicy(),
-            adSettings = policy.adSettings,
-            settings = EffectiveSettings(fakeIp = settings.fakeIp, appRoutingSupported = true),
-            input = PolicyQueryInput(host = host, appPackage = process),
-            globalPolicy = policy.global,
-            customRuleSets = policy.customRuleSets,
-            customGroups = groupsRes,
-            servicePolicies = policy.servicePolicies.values.toList(),
-            proxyChains = chainsRes,
-        )
-        val exitNode = res.target?.let { resolveStaticExit(cfg, it, activeProfile.meta.selections) }
+    val rulePair = if (activeProfile != null) {
+        val preview = DesktopRulePreview(activeProfile, policy, sources)
+        val res = preview.evaluate(settings, host, process)
+        val exitNode = res.target?.let(preview::exit)
         val tgt = exitNode?.name ?: res.targetLabel.ifBlank { "代理" }
         val sum = res.source.ifBlank { "默认兜底路由" }
         tgt to sum

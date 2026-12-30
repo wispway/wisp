@@ -455,8 +455,12 @@ class DesktopProfileStore(
     suspend fun loadAllConfigs(): Map<String, WispConfig> = withContext(Dispatchers.IO) {
         mutex.withLock {
             val out = LinkedHashMap<String, WispConfig>()
-            for (meta in _state.value.profiles) {
-                loadConfigLocked(meta)?.let { out[meta.id] = it }
+            val snapshot = _state.value
+            for (meta in snapshot.profiles) {
+                currentCoroutineContext().ensureActive()
+                val config = snapshot.activeProfile?.takeIf { it.meta.id == meta.id }?.config
+                    ?: loadConfigLocked(meta)
+                if (config != null) out[meta.id] = config
             }
             out
         }

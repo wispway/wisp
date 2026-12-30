@@ -47,6 +47,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.wisp.core.compile.EffectiveSettings
+import com.wisp.core.compile.PerAppMode
+import com.wisp.core.policy.Scheme
+import com.wisp.desktop.data.DesktopSettings
+import com.wisp.desktop.data.LoadedDesktopProfile
+import com.wisp.desktop.runtime.resolveRouting
 import com.wisp.core.model.WispConfig
 import com.wisp.core.policy.PolicyTarget
 import com.wisp.core.model.Node
@@ -116,6 +121,8 @@ internal class RulesDrafts(
     val newGroupStrategy: MutableState<String>,
     val newGroupKeywords: MutableState<String>,
     val newChainName: MutableState<String>,
+    val chainFront: MutableState<CustomNodeRef?>,
+    val chainExit: MutableState<CustomNodeRef?>,
     val newRsName: MutableState<String>,
     val newRsUrl: MutableState<String>,
     val newRsFormat: MutableState<String>,
@@ -144,6 +151,8 @@ internal fun rememberRulesDrafts(): RulesDrafts = RulesDrafts(
     newGroupStrategy = remember { mutableStateOf(CustomGroupStrategy.SMART) },
     newGroupKeywords = remember { mutableStateOf("") },
     newChainName = remember { mutableStateOf("") },
+    chainFront = remember { mutableStateOf(null) },
+    chainExit = remember { mutableStateOf(null) },
     newRsName = remember { mutableStateOf("") },
     newRsUrl = remember { mutableStateOf("") },
     newRsFormat = remember { mutableStateOf("srs") },
@@ -170,7 +179,7 @@ internal class RuleSaver(
 internal fun resolveStaticExit(cfg: WispConfig, target: PolicyTarget, selections: Map<String, String>): Node? {
     var id = when (target.kind) {
         PolicyTargetKind.DEFAULT_PROXY -> cfg.defaultProxy
-        PolicyTargetKind.NODE, PolicyTargetKind.GROUP -> target.tag ?: return null
+        PolicyTargetKind.NODE, PolicyTargetKind.GROUP, PolicyTargetKind.CHAIN -> target.tag ?: return null
         else -> return null
     }
     val visited = mutableSetOf<String>()
@@ -180,6 +189,60 @@ internal fun resolveStaticExit(cfg: WispConfig, target: PolicyTarget, selections
     }
     return null
 }
+
+internal class DesktopRulePreview(
+    active: LoadedDesktopProfile?,
+    private val policy: DesktopPolicyState,
+    sources: Map<String, WispConfig>,
+) {
+    private val config = active?.config
+    private val routing = active?.let { policy.resolveRouting(it.meta.id, it.config, sources) }
+    private val groups = routing?.first ?: com.wisp.core.policy.CustomGroupResolution()
+    private val chains = routing?.second ?: com.wisp.core.policy.ProxyChainResolution()
+    private val effective = config?.let {
+        ProxyChainResolver.injectOutbounds(CustomGroupResolver.injectOutbounds(it, groups), chains)
+    }
+    private val selections = CustomGroupResolver.defaultSelections(groups) + active?.meta?.selections.orEmpty()
+
+    fun exit(target: PolicyTarget): Node? = effective?.let { resolveStaticExit(it, target, selections) }
+
+    fun evaluate(settings: DesktopSettings, host: String, process: String?) = PolicyQuery.evaluate(
+        config = config,
+        mode = settings.mode,
+        scheme = Scheme.normalize(settings.routingScheme),
+        policy = ProfilePolicy(),
+        adSettings = policy.adSettings,
+        settings = EffectiveSettings(
+            fakeIp = settings.fakeIp && settings.tunEnabled,
+            appRoutingSupported = true,
+            perAppMode = settings.processProxyMode,
+            allowPackages = settings.processScope(PerAppMode.ALLOW),
+            disallowPackages = settings.processScope(PerAppMode.DISALLOW),
+        ),
+        input = PolicyQueryInput(host = host, appPackage = process),
+        globalPolicy = policy.global,
+        customRuleSets = policy.customRuleSets,
+        customGroups = groups,
+        servicePolicies = policy.servicePolicies.values.toList(),
+        proxyChains = chains,
+    )
+}
+
+@Composable
+internal fun rememberRoutingSources(
+    graph: DesktopAppGraph,
+    profileState: DesktopProfileState,
+): Map<String, WispConfig>? {
+    val keys = remember(profileState.profiles) { profileState.profiles.map { it.id to it.configVersion } }
+    var loaded by remember(keys) { mutableStateOf<Map<String, WispConfig>?>(null) }
+    LaunchedEffect(keys) {
+        loaded = graph.profileStore.loadAllConfigs()
+    }
+    return loaded
+}
+
+internal fun visibleRulesTab(requested: Int, expert: Boolean): Int =
+    if (expert || requested in 0..3) requested else 0
 
 @Composable
 fun RulesScreen(
@@ -192,13 +255,12 @@ fun RulesScreen(
     val toast = LocalDesktopToast.current
     val scope = rememberCoroutineScope()
     val settings by graph.settingsStore.state.collectAsState()
-    var tab by remember { mutableIntStateOf(0) }
+    var requestedTab by remember { mutableIntStateOf(0) }
+    val tab = visibleRulesTab(requestedTab, settings.expertMode)
     var query by remember { mutableStateOf("") }
     val drafts = rememberRulesDrafts()
 
-    LaunchedEffect(settings.expertMode) {
-        if (!settings.expertMode && tab >= 4) tab = 0
-    }
+    LaunchedEffect(tab, settings.expertMode) { requestedTab = tab }
 
     val save = RuleSaver { onSaved, edit ->
         val result = graph.controller.updatePolicy(edit)
@@ -244,7 +306,7 @@ fun RulesScreen(
                 SlidingSegmentedControl(
                     items = basicTabs + expertTabs,
                     selected = tab,
-                    onSelect = { tab = it },
+                    onSelect = { requestedTab = it },
                 )
             }
             DesktopTextField(

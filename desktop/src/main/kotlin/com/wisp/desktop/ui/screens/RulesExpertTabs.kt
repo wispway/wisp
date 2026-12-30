@@ -77,6 +77,7 @@ import com.wisp.desktop.data.DesktopPolicyState
 import com.wisp.desktop.data.DesktopProfileState
 import com.wisp.desktop.data.windowsProcessName
 import com.wisp.desktop.runtime.DesktopAppGraph
+import com.wisp.desktop.runtime.needsRoutingSources
 import com.wisp.desktop.ui.components.DesktopButton
 import com.wisp.desktop.ui.components.DesktopTextField
 import com.wisp.desktop.ui.components.LocalDesktopToast
@@ -809,66 +810,20 @@ internal fun androidx.compose.foundation.layout.ColumnScope.RulesHitTesterTab(
     val activeProfile = profileState.activeProfile
     var testHost by drafts.testHost
     var testProcess by drafts.testProcess
-    var allConfigs by remember(profileState.profiles) { mutableStateOf<Map<String, WispConfig>>(emptyMap()) }
-    LaunchedEffect(profileState.profiles) {
-        allConfigs = graph.profileStore.loadAllConfigs()
+    val sources = if (policy.needsRoutingSources) rememberRoutingSources(graph, profileState) else emptyMap()
+    val preview = remember(activeProfile, policy, sources) {
+        sources?.let { DesktopRulePreview(activeProfile, policy, it) }
     }
-// Rule Match Inspector — directly backed by :core PolicyQuery
-val evalResult = remember(testHost, testProcess, activeProfile, allConfigs, policy, settings.mode, settings.fakeIp) {
-    val hostTrim = testHost.trim()
-    if (hostTrim.isEmpty()) null
-    else {
-        val cfg = activeProfile?.config
-        val sourceConfigs = if (cfg != null) allConfigs + (cfg.id to cfg) else allConfigs
-        val effectiveSettings = EffectiveSettings(
-            fakeIp = settings.fakeIp,
-            appRoutingSupported = true,
-        )
-        val groupsRes = if (cfg != null) {
-            CustomGroupResolver.resolve(
-                hostProfileId = cfg.id,
-                hostConfig = cfg,
-                customGroups = policy.customGroups,
-                sourceConfigs = sourceConfigs,
-            )
-        } else com.wisp.core.policy.CustomGroupResolution()
-        val chainsRes = if (cfg != null) {
-            ProxyChainResolver.resolve(
-                hostProfileId = cfg.id,
-                hostConfig = cfg,
-                chains = policy.proxyChains,
-                customGroups = groupsRes,
-                sourceConfigs = sourceConfigs,
-            )
-        } else com.wisp.core.policy.ProxyChainResolution()
-        PolicyQuery.evaluate(
-            config = cfg,
-            mode = settings.mode,
-            scheme = com.wisp.core.policy.Scheme.normalize(settings.routingScheme),
-            policy = ProfilePolicy(),
-            adSettings = policy.adSettings,
-            settings = effectiveSettings,
-            input = PolicyQueryInput(
-                host = hostTrim,
-                appPackage = testProcess.trim().takeIf { it.isNotEmpty() },
-            ),
-            globalPolicy = policy.global,
-            customRuleSets = policy.customRuleSets,
-            customGroups = groupsRes,
-            servicePolicies = policy.servicePolicies.values.toList(),
-            proxyChains = chainsRes,
-        )
+    val evalResult = remember(testHost, testProcess, preview, settings) {
+        if (testHost.isBlank()) null
+        else preview?.evaluate(settings, testHost.trim(), testProcess.trim().ifEmpty { null })
     }
-}
-
-// Resolve active exit node when target is proxy / custom group
-val resolvedExitNode = remember(evalResult, activeProfile) {
-    val cfg = activeProfile?.config ?: return@remember null
-    val target = evalResult?.target ?: return@remember null
-    resolveStaticExit(cfg, target, activeProfile.meta.selections)?.let { n ->
-        DesktopFormat.cleanNodeName(n.name, DesktopFormat.regionCode(n.name)?.ifBlank { null })
+    val resolvedExitNode = remember(evalResult, preview) {
+        val target = evalResult?.target ?: return@remember null
+        preview?.exit(target)?.let { n ->
+            DesktopFormat.cleanNodeName(n.name, DesktopFormat.regionCode(n.name)?.ifBlank { null })
+        }
     }
-}
 
 Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
     SoftSurface(modifier = Modifier.width(340.dp).fillMaxHeight(), padding = PaddingValues(18.dp)) {
