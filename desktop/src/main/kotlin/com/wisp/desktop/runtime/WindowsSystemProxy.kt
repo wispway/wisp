@@ -35,13 +35,40 @@ class WindowsSystemProxy(
         const val DEFAULT_BYPASS =
             "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;<local>"
 
+        private val safeBypassEntry = Regex("""^[A-Za-z0-9.*:_/\[\]-]{1,128}$""")
+
         fun isWindows(): Boolean = System.getProperty("os.name").orEmpty().contains("Windows", ignoreCase = true)
+
+        /**
+         * Safely merges user-configured extra bypass entries (newline, comma, or semicolon separated)
+         * with [DEFAULT_BYPASS], preserving `<local>` at the end and rejecting control/quote chars.
+         */
+        fun buildBypassList(customExtra: String?): String {
+            val base = DEFAULT_BYPASS.split(';').filter { it != "<local>" }
+            val seen = LinkedHashSet<String>()
+            val out = mutableListOf<String>()
+            fun addUnique(entry: String) {
+                val key = entry.lowercase()
+                if (seen.add(key)) out += entry
+            }
+            base.forEach(::addUnique)
+            val extraRaw = customExtra.orEmpty().trim()
+            if (extraRaw.isNotEmpty()) {
+                for (token in extraRaw.split(Regex("""[\r\n;,]+"""))) {
+                    val clean = token.trim()
+                    if (clean.isEmpty() || clean.equals("<local>", ignoreCase = true)) continue
+                    if (safeBypassEntry.matches(clean)) addUnique(clean)
+                }
+            }
+            out += "<local>"
+            return out.joinToString(";")
+        }
     }
 
     /** Restores any stale backup left behind by an unclean crash on previous launch. */
     suspend fun recoverIfNeeded(): Boolean = disable()
 
-    suspend fun enable(port: Int): Boolean = withContext(Dispatchers.IO) {
+    suspend fun enable(port: Int, customBypass: String = ""): Boolean = withContext(Dispatchers.IO) {
         if (!windows || port !in 1024..65535) return@withContext false
         mutex.withLock {
             if (paths.proxyBackupFile.exists()) {
@@ -54,7 +81,8 @@ class WindowsSystemProxy(
                     return@withLock false
                 }
             }
-            val ok = applyProxyLocked(SystemProxySnapshot(1, "127.0.0.1:$port", DEFAULT_BYPASS))
+            val bypass = buildBypassList(customBypass)
+            val ok = applyProxyLocked(SystemProxySnapshot(1, "127.0.0.1:$port", bypass))
             // The registry writes and WinINet notifications are not a single operation.
             if (!ok) restoreLocked()
             ok

@@ -1442,6 +1442,7 @@ internal fun SettingsDetailBody(
     var directDns by remember(settings.directDns) { mutableStateOf(settings.directDns) }
     var remoteDoh by remember(settings.remoteDoh) { mutableStateOf(settings.remoteDoh) }
     var probeUrlText by remember(settings.probeUrl) { mutableStateOf(settings.probeUrl) }
+    var bypassText by remember(settings.systemProxyBypass) { mutableStateOf(settings.systemProxyBypass) }
     var binPath by remember(settings.singBoxPath) { mutableStateOf(settings.singBoxPath.orEmpty()) }
     var newDnsDomain by remember { mutableStateOf("") }
     var newDnsServer by remember { mutableStateOf("") }
@@ -2015,11 +2016,60 @@ internal fun SettingsDetailBody(
                                     }
                                 }
 
-                                SettingsGroupPanel(title = "节点巡检") {
+                                SettingsGroupPanel(title = "连接自愈与巡检") {
+                                    SettingSwitchRow("休眠唤醒与切网自动恢复", settings.autoRecoverOnWake) { on ->
+                                        scope.launch {
+                                            if (!graph.settingsStore.update { it.copy(autoRecoverOnWake = on) }) {
+                                                toast.error("未能保存自动恢复开关")
+                                            }
+                                        }
+                                    }
+                                    SettingsInsetDivider()
                                     SettingSwitchRow("节点故障自动切换", settings.autoFailover) { on ->
                                         scope.launch {
                                             if (!graph.settingsStore.update { it.copy(autoFailover = on) }) {
                                                 toast.error("未能保存自动切换开关")
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SettingsGroupPanel(title = "系统代理绕过列表") {
+                                    Text(
+                                        "默认已绕过本机与常见内网地址，可追加不走系统代理的域名或网段（分号或换行分隔）",
+                                        style = WispDesktopType.small,
+                                        color = c.quiet,
+                                    )
+                                    DesktopTextField(
+                                        value = bypassText,
+                                        onValueChange = { bypassText = it },
+                                        placeholder = "例如 *.corp.local;nas.home;100.64.*",
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        if (bypassText.isNotBlank() || settings.systemProxyBypass.isNotBlank()) {
+                                            TextActionLink("恢复默认", color = c.mid) {
+                                                bypassText = ""
+                                                scope.launch {
+                                                    if (graph.controller.updateSystemProxyBypass("").await()) {
+                                                        toast.success("已恢复默认绕过列表")
+                                                    } else {
+                                                        toast.error("更新绕过列表失败")
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        DesktopButton("保存并应用", accentSoft = true) {
+                                            scope.launch {
+                                                if (graph.controller.updateSystemProxyBypass(bypassText).await()) {
+                                                    toast.success("已更新系统代理绕过列表")
+                                                } else {
+                                                    toast.error("更新绕过列表失败")
+                                                }
                                             }
                                         }
                                     }

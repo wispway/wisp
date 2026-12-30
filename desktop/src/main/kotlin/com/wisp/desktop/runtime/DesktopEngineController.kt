@@ -8,6 +8,8 @@ import com.wisp.core.model.RuleTypes
 import com.wisp.core.policy.PersonalRule
 import com.wisp.core.policy.PolicyTargets
 import com.wisp.core.policy.Scheme
+import com.wisp.core.policy.TemporaryException
+import com.wisp.core.policy.TemporaryRules
 import com.wisp.core.sync.PolicyAutoSync
 import com.wisp.core.sync.WispOfflineBackupEnvelope
 import com.wisp.desktop.data.writeTextAtomic
@@ -258,9 +260,12 @@ class DesktopEngineController(
     private var trafficJob: Job? = null
     private var pollJob: Job? = null
     private var failoverJob: Job? = null
+    private var tempExpiryJob: Job? = null
     private var closed = false
     @Volatile private var generation = 0L
     @Volatile private var historyEpoch = 0L
+    private var sessionToken: String = UUID.randomUUID().toString()
+    private val tempRules = mutableListOf<TemporaryException>()
     private val nextDnsId = AtomicLong(1L)
     private val batchMutex = Mutex()
 
@@ -335,6 +340,11 @@ class DesktopEngineController(
             return false
         }
         val attempt = ++generation
+        val activeProfileId = active.meta.id
+        if (!_state.value.isRunning) {
+            sessionToken = UUID.randomUUID().toString()
+        }
+        val activeTempRules = pruneAndPublishTempRulesLocked(activeProfileId)
         stopObservers()
         _state.update { it.copy(phase = EnginePhase.STARTING, lastError = null, dnsLogs = emptyList()) }
         return try {
@@ -344,6 +354,7 @@ class DesktopEngineController(
                 settings = settings,
                 policyState = policyStore.current(),
                 selections = active.meta.selections,
+                temporaryRules = activeTempRules,
                 onLogLine = { line ->
                     val dnsEntry = parseDnsLogLine(line, nextDnsId.getAndIncrement(), System.currentTimeMillis())
                     _state.update { cur ->
@@ -362,7 +373,11 @@ class DesktopEngineController(
                     }
                 },
             ).getOrThrow()
-            val applied = if (settings.systemProxy) systemProxy.enable(settings.mixedPort) else systemProxy.disable()
+            val applied = if (settings.systemProxy) {
+                systemProxy.enable(settings.mixedPort, settings.systemProxyBypass)
+            } else {
+                systemProxy.disable()
+            }
             check(applied) { "系统代理设置失败" }
             check(processManager.current() === session) { "内核启动后退出" }
             _state.update {
@@ -408,6 +423,10 @@ class DesktopEngineController(
             return
         }
         generation++
+        tempExpiryJob?.cancel()
+        tempExpiryJob = null
+        tempRules.removeAll { it.expiresAtMs == null }
+        val remainingTimed = pruneAndPublishTempRulesLocked(profileStore.current().activeProfileId)
         stopObservers()
         _state.update {
             it.copy(
@@ -418,6 +437,7 @@ class DesktopEngineController(
                 connections = emptyList(),
                 coreMemoryBytes = 0L,
                 compileWarnings = emptyList(),
+                temporaryRules = remainingTimed,
                 egress = EgressInfo(), probes = DesktopRuntimeState.defaultProbes(),
                 lastError = error,
                 errorSequence = if (error == null) it.errorSequence else it.errorSequence + 1,
@@ -455,7 +475,8 @@ class DesktopEngineController(
             !settingsStore.update { it.copy(systemProxy = enabled) }
         ) return false
         if (!_state.value.isRunning) return true
-        val ok = if (enabled) runningMixedPort()?.let { systemProxy.enable(it) } == true else systemProxy.disable()
+        val bypass = settingsStore.current().systemProxyBypass
+        val ok = if (enabled) runningMixedPort()?.let { systemProxy.enable(it, bypass) } == true else systemProxy.disable()
         if (!ok) reportProxyFailure() else _state.update { it.copy(lastError = null) }
         return ok
     }
@@ -585,6 +606,136 @@ class DesktopEngineController(
             val filtered = cur.global.appPolicies.filterKeys { !it.equals(clean, ignoreCase = true) }
             cur.copy(global = cur.global.copy(appPolicies = filtered + (clean to target)))
         }
+    }
+
+    private fun pruneAndPublishTempRulesLocked(profileId: String?, nowMs: Long = System.currentTimeMillis()): List<TemporaryException> {
+        tempRules.removeAll { it.isExpired(nowMs) }
+        val active = if (profileId.isNullOrBlank()) emptyList() else {
+            TemporaryRules.activeFor(tempRules, profileId, sessionToken, nowMs)
+        }
+        _state.update { it.copy(temporaryRules = active) }
+        scheduleNextTempExpiryLocked(nowMs)
+        return active
+    }
+
+    private fun scheduleNextTempExpiryLocked(nowMs: Long) {
+        tempExpiryJob?.cancel()
+        val earliest = tempRules.mapNotNull { it.expiresAtMs }.minOrNull() ?: return
+        val delayMs = (earliest - nowMs).coerceAtLeast(250L)
+        tempExpiryJob = scope.launch {
+            delay(delayMs)
+            transition {
+                val now = System.currentTimeMillis()
+                val hadExpired = tempRules.any { it.isExpired(now) }
+                val activeId = profileStore.current().activeProfileId
+                pruneAndPublishTempRulesLocked(activeId, now)
+                if (hadExpired && _state.value.isRunning) {
+                    startLocked()
+                }
+            }
+        }
+    }
+
+    fun addTemporaryDomainRule(host: String, target: String, durationMinutes: Int): Deferred<Boolean> = scope.async {
+        var ok = false
+        transition {
+            val activeId = profileStore.current().activeProfileId ?: return@transition
+            val now = System.currentTimeMillis()
+            val expiresAt = now + durationMinutes.coerceIn(1, 720) * 60_000L
+            val item = TemporaryRules.create(
+                id = "tmp_${UUID.randomUUID().toString().replace("-", "").take(10)}",
+                profileId = activeId,
+                host = host,
+                target = target,
+                nowMs = now,
+                expiresAtMs = expiresAt,
+                sessionId = sessionToken,
+            ) ?: return@transition
+            tempRules.removeAll { it.profileId == activeId && !it.isAppRule && it.value.equals(item.value, ignoreCase = true) }
+            tempRules += item
+            pruneAndPublishTempRulesLocked(activeId, now)
+            ok = if (_state.value.isRunning) startLocked() else true
+        }
+        ok
+    }
+
+    fun addTemporaryProcessRule(processName: String, target: String, durationMinutes: Int): Deferred<Boolean> = scope.async {
+        var ok = false
+        transition {
+            val activeId = profileStore.current().activeProfileId ?: return@transition
+            val clean = windowsProcessName(processName) ?: return@transition
+            val now = System.currentTimeMillis()
+            val expiresAt = now + durationMinutes.coerceIn(1, 720) * 60_000L
+            val item = TemporaryRules.createForApp(
+                id = "tmp_${UUID.randomUUID().toString().replace("-", "").take(10)}",
+                profileId = activeId,
+                packageName = clean,
+                target = target,
+                nowMs = now,
+                expiresAtMs = expiresAt,
+                sessionId = sessionToken,
+            ) ?: return@transition
+            tempRules.removeAll { it.profileId == activeId && it.isAppRule && it.value.equals(item.value, ignoreCase = true) }
+            tempRules += item
+            pruneAndPublishTempRulesLocked(activeId, now)
+            ok = if (_state.value.isRunning) startLocked() else true
+        }
+        ok
+    }
+
+    fun revokeTemporaryRule(id: String): Deferred<Boolean> = scope.async {
+        var ok = false
+        transition {
+            val removed = tempRules.removeAll { it.id == id }
+            if (!removed) return@transition
+            pruneAndPublishTempRulesLocked(profileStore.current().activeProfileId)
+            ok = if (_state.value.isRunning) startLocked() else true
+        }
+        ok
+    }
+
+    fun healAfterNetworkChange(reason: String) {
+        scope.launch {
+            delay(1200L)
+            var healedSession: RunningCoreSession? = null
+            transition {
+                if (!_state.value.isRunning || !settingsStore.current().autoRecoverOnWake) return@transition
+                val sess = processManager.current()?.takeIf { it.isAlive() } ?: return@transition
+                sess.apiClient.closeAllConnections()
+                val s = settingsStore.current()
+                if (s.systemProxy && !s.tunEnabled) {
+                    val snap = DesktopUpdateChecker.readWindowsSystemProxy()
+                    val expected = "127.0.0.1:${sess.mixedPort}"
+                    if (snap == null || snap.proxyEnable != 1 || !snap.proxyServer.equals(expected, ignoreCase = true)) {
+                        systemProxy.enable(sess.mixedPort, s.systemProxyBypass)
+                    }
+                }
+                healedSession = sess
+            }
+            val sess = healedSession ?: return@launch
+            delay(700L)
+            if (processManager.current() === sess && _state.value.isRunning) {
+                refreshEgressInfo()
+                runConnectivityProbes()
+            }
+        }
+    }
+
+    fun updateSystemProxyBypass(customBypass: String): Deferred<Boolean> = scope.async {
+        var ok = false
+        transition {
+            val trimmed = customBypass.trim()
+            if (!settingsStore.update { it.copy(systemProxyBypass = trimmed) }) return@transition
+            val s = settingsStore.current()
+            if (_state.value.isRunning && s.systemProxy) {
+                val port = runningMixedPort() ?: s.mixedPort
+                ok = systemProxy.enable(port, trimmed)
+                if (!ok) reportProxyFailure() else _state.update { it.copy(lastError = null) }
+            } else {
+                ok = true
+            }
+        }
+        ok
     }
 
     private fun currentProbeUrl(): String =

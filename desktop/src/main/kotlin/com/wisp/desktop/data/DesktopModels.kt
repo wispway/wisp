@@ -61,6 +61,8 @@ data class DesktopSettings(
     val dismissedAnnouncementKeys: Set<String> = emptySet(),
     val autoFailover: Boolean = false,
     val autoConnectOnLaunch: Boolean = false,
+    val autoRecoverOnWake: Boolean = true,
+    val systemProxyBypass: String = "",
     val probeUrl: String = Compiler.DEFAULT_URLTEST_URL,
 ) {
     internal fun processScope(mode: PerAppMode): List<String> {
@@ -308,6 +310,7 @@ data class DesktopRuntimeState(
     val singBoxFound: Boolean = false,
     val tunServiceInstalled: Boolean = false,
     val compileWarnings: List<String> = emptyList(),
+    val temporaryRules: List<com.wisp.core.policy.TemporaryException> = emptyList(),
     val logs: List<String> = emptyList(),
 ) {
     val isRunning: Boolean get() = phase == EnginePhase.RUNNING

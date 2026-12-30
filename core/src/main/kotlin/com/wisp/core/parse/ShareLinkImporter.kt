@@ -402,11 +402,19 @@ object ShareLinkImporter {
             warn(warnings, Codes.W_IMPORT_NODE_INVALID, where, "ss 认证信息无法解析，已跳过")
             return null
         }
-        val method = methodPassword.substringBefore(':').trim()
+        var method = methodPassword.substringBefore(':').trim()
+        if (com.wisp.core.model.Shadowsocks2022.is2022Method(method)) method = method.lowercase()
         val password = methodPassword.substringAfter(':')
         if (method.isEmpty() || password.isEmpty()) {
             warn(warnings, Codes.W_IMPORT_NODE_INVALID, where, "ss 加密方式或密码缺失，已跳过")
             return null
+        }
+        if (com.wisp.core.model.Shadowsocks2022.is2022Method(method)) {
+            val expected = com.wisp.core.model.Shadowsocks2022.requiredKeyBytes(method)
+            if (expected == null || !com.wisp.core.model.Shadowsocks2022.isValidPassword(method, password)) {
+                warn(warnings, Codes.W_IMPORT_NODE_INVALID, where, "ss 2022 加密方式或 Base64 密钥无效，已跳过")
+                return null
+            }
         }
         var plugin: String? = null
         var pluginOpts: String? = null

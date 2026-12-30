@@ -138,10 +138,17 @@ object ShareLinkEncoder {
     }
 
     private fun encodeShadowsocks(node: Node): String? {
-        val method = node.params.method?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val rawMethod = node.params.method?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val is2022 = com.wisp.core.model.Shadowsocks2022.is2022Method(rawMethod)
+        val method = if (is2022) rawMethod.lowercase() else rawMethod
         val password = node.params.password?.takeIf { it.isNotEmpty() } ?: return null
-        val userInfo = Base64.getUrlEncoder().withoutPadding()
-            .encodeToString("$method:$password".toByteArray(Charsets.UTF_8))
+        val userInfo = if (is2022) {
+            // SIP022 recommends plain percent-encoded method:password for 2022-* ciphers.
+            "${encodeUriPart(method)}:${password.split(':').joinToString(":") { encodeUriPart(it) }}"
+        } else {
+            Base64.getUrlEncoder().withoutPadding()
+                .encodeToString("$method:$password".toByteArray(Charsets.UTF_8))
+        }
         val q = LinkedHashMap<String, String>()
         val plugin = node.params.plugin?.trim()?.takeIf { it.isNotEmpty() }
         if (plugin != null) {

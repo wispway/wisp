@@ -104,6 +104,7 @@ import com.wisp.desktop.data.TrayStyle
 import com.wisp.desktop.runtime.DesktopAppGraph
 import com.wisp.desktop.runtime.DesktopHotkeyAction
 import com.wisp.desktop.runtime.DesktopNetworkSceneMonitor
+import com.wisp.desktop.runtime.DesktopRecoveryMonitor
 import com.wisp.desktop.runtime.DesktopUpdateChecker
 import com.wisp.desktop.runtime.DesktopUpdateInfo
 import com.wisp.desktop.runtime.WindowsGlobalHotkeyManager
@@ -557,6 +558,18 @@ fun main(args: Array<String>) {
             }
             DisposableEffect(hotkeyManager) {
                 onDispose { hotkeyManager.close() }
+            }
+
+            // Sleep/wake & network-switch self-healing (sweeps stale half-open sockets automatically)
+            val recoveryMonitor = remember {
+                DesktopRecoveryMonitor(
+                    enabledProvider = { graph.settingsStore.current().autoRecoverOnWake && graph.controller.state.value.isRunning },
+                    onRecover = { reason -> graph.controller.healAfterNetworkChange(reason) },
+                )
+            }
+            DisposableEffect(recoveryMonitor) {
+                recoveryMonitor.start()
+                onDispose { recoveryMonitor.close() }
             }
             LaunchedEffect(
                 settings.hotkeysEnabled,

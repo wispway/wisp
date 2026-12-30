@@ -150,4 +150,76 @@ object ProbeCompiler {
         }
         return json.encodeToString(kotlinx.serialization.json.JsonObject.serializer(), root)
     }
+
+    /**
+     * Compiles a minimal, loopback-authenticated HTTP proxy sing-box config targeting a single node
+     * (used for on-demand desktop streaming/AI unlock checks without touching the main runtime).
+     */
+    fun compileSingleHttpProbe(
+        node: Node,
+        listenPort: Int,
+        username: String,
+        password: String,
+        directDns: String = "223.5.5.5",
+        ipv6Enabled: Boolean = false,
+        autoDetectInterface: Boolean = false,
+    ): String {
+        require(listenPort in 1024..65535) { "探测端口超出范围" }
+        require(username.isNotBlank() && password.isNotBlank()) { "探测凭据无效" }
+        require(NetUtil.isValidDirectDns(directDns)) { "直连 DNS 地址无效" }
+        val probeTag = "probe_out"
+        val cleanNode = node.copy(id = probeTag, detour = null)
+        val isWg = cleanNode.type == NodeTypes.WIREGUARD
+        val root = buildJsonObject {
+            put("log", buildJsonObject { put("level", "error") })
+            put("dns", buildJsonObject {
+                putJsonArray("servers") {
+                    Compiler.compileDirectDnsServers(directDns).forEach(::add)
+                }
+                put("final", Compiler.DNS_DIRECT)
+                if (!ipv6Enabled) put("strategy", "ipv4_only")
+            })
+            putJsonArray("inbounds") {
+                add(buildJsonObject {
+                    put("type", "http")
+                    put("tag", "probe-http-in")
+                    put("listen", "127.0.0.1")
+                    put("listen_port", listenPort)
+                    putJsonArray("users") {
+                        add(buildJsonObject {
+                            put("username", username)
+                            put("password", password)
+                        })
+                    }
+                })
+            }
+            if (isWg) {
+                putJsonArray("endpoints") {
+                    add(Compiler.compileWireGuardEndpoint(cleanNode, tag = probeTag, ipv6Enabled = ipv6Enabled))
+                }
+            }
+            putJsonArray("outbounds") {
+                add(buildJsonObject {
+                    put("type", "direct")
+                    put("tag", Reserved.DIRECT_OUTBOUND)
+                })
+                if (!isWg) {
+                    add(Compiler.compileNode(cleanNode, tag = probeTag, ipv6Enabled = ipv6Enabled))
+                }
+            }
+            put("route", buildJsonObject {
+                put("final", probeTag)
+                if (autoDetectInterface) put("auto_detect_interface", true)
+                if (ipv6Enabled) {
+                    put("default_domain_resolver", Compiler.DNS_DIRECT)
+                } else {
+                    putJsonObject("default_domain_resolver") {
+                        put("server", Compiler.DNS_DIRECT)
+                        put("strategy", "ipv4_only")
+                    }
+                }
+            })
+        }
+        return json.encodeToString(kotlinx.serialization.json.JsonObject.serializer(), root)
+    }
 }

@@ -52,6 +52,14 @@ object Validator {
                 NodeTypes.SHADOWSOCKS -> {
                     if (p.method.isNullOrBlank()) err(Codes.E_VALIDATE_002, where, "缺少加密方式")
                     if (p.password.isNullOrBlank()) err(Codes.E_VALIDATE_002, where, "缺少密码")
+                    if (com.wisp.core.model.Shadowsocks2022.is2022Method(p.method)) {
+                        val expected = com.wisp.core.model.Shadowsocks2022.requiredKeyBytes(p.method)
+                        if (expected == null) {
+                            err(Codes.E_VALIDATE_002, where, "不支持的 Shadowsocks 2022 加密方式：${p.method}")
+                        } else if (!com.wisp.core.model.Shadowsocks2022.isValidPassword(p.method, p.password)) {
+                            err(Codes.E_VALIDATE_002, where, "Shadowsocks 2022 密钥需为 $expected 字节 Base64（支持多用户冒号分隔）")
+                        }
+                    }
                 }
                 NodeTypes.VMESS -> {
                     if (p.uuid.isNullOrBlank() || !NetUtil.isUuid(p.uuid)) err(Codes.E_VALIDATE_002, where, "UUID 无效")

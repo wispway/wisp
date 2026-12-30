@@ -570,10 +570,22 @@ object ClashImporter {
             NodeTypes.SHADOWSOCKS -> {
                 var method = asString(map["cipher"])?.trim().orEmpty()
                 if (method.isEmpty()) method = asString(map["method"])?.trim().orEmpty()
+                if (com.wisp.core.model.Shadowsocks2022.is2022Method(method)) method = method.lowercase()
                 val password = asString(map["password"]) ?: ""
                 if (method.isEmpty() || password.isEmpty()) {
                     warn(warnings, Codes.W_IMPORT_NODE_INVALID, where, "Shadowsocks 缺少加密方式或密码，已跳过")
                     return null
+                }
+                if (com.wisp.core.model.Shadowsocks2022.is2022Method(method)) {
+                    val expected = com.wisp.core.model.Shadowsocks2022.requiredKeyBytes(method)
+                    if (expected == null) {
+                        warn(warnings, Codes.W_IMPORT_NODE_INVALID, where, "不支持的 Shadowsocks 2022 加密方式「$method」，已跳过")
+                        return null
+                    }
+                    if (!com.wisp.core.model.Shadowsocks2022.isValidPassword(method, password)) {
+                        warn(warnings, Codes.W_IMPORT_NODE_INVALID, where, "Shadowsocks 2022 密钥格式无效（需 $expected 字节 Base64），已跳过")
+                        return null
+                    }
                 }
                 val pluginRes = parseSsPlugin(map, where, warnings)
                 if (pluginRes === SKIP) return null

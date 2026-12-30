@@ -677,9 +677,13 @@ object SingBoxJsonImporter {
 
         val params = when (type) {
             NodeTypes.SHADOWSOCKS -> {
-                val method = str(obj, "method")?.trim().orEmpty()
+                var method = str(obj, "method")?.trim().orEmpty()
+                if (com.wisp.core.model.Shadowsocks2022.is2022Method(method)) method = method.lowercase()
                 val password = str(obj, "password").orEmpty()
                 if (method.isEmpty() || password.isEmpty()) return null
+                if (com.wisp.core.model.Shadowsocks2022.is2022Method(method) &&
+                    !com.wisp.core.model.Shadowsocks2022.isValidPassword(method, password)
+                ) return null
                 NodeParams(
                     method = method,
                     password = password,
