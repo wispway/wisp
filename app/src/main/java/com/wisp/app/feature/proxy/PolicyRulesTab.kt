@@ -537,25 +537,27 @@ fun RulesSection(
                 sheets.open(SheetSpec("ad-block") { ctl -> AdBlockSheet(graph, ctl) })
             },
         )
-        InsetDivider(56.dp)
         val profileCustomSets = remember(policyState.customRuleSets, profileId) {
             policyState.customRuleSetsFor(profileId)
         }
-        val enabledCustomSets = remember(profileCustomSets) { profileCustomSets.count { it.enabled } }
-        WispRow(
-            title = "外部规则集",
-            leading = { RowIconBadge(WispIcons.CloudRules, tint = c.mid, containerColor = c.neutralBg) },
-            value = when {
-                profileCustomSets.isEmpty() -> "未添加"
-                enabledCustomSets == profileCustomSets.size -> "${profileCustomSets.size} 个"
-                else -> "$enabledCustomSets / ${profileCustomSets.size} 个"
-            },
-            onClick = {
-                sheets.open(SheetSpec("custom-rulesets-$profileId") { ctl ->
-                    CustomRuleSetsSheet(graph, profileId, config, ctl)
-                })
-            },
-        )
+        if (settings.expertMode || profileCustomSets.isNotEmpty()) {
+            InsetDivider(56.dp)
+            val enabledCustomSets = remember(profileCustomSets) { profileCustomSets.count { it.enabled } }
+            WispRow(
+                title = "外部规则集",
+                leading = { RowIconBadge(WispIcons.CloudRules, tint = c.mid, containerColor = c.neutralBg) },
+                value = when {
+                    profileCustomSets.isEmpty() -> "未添加"
+                    enabledCustomSets == profileCustomSets.size -> "${profileCustomSets.size} 个"
+                    else -> "$enabledCustomSets / ${profileCustomSets.size} 个"
+                },
+                onClick = {
+                    sheets.open(SheetSpec("custom-rulesets-$profileId") { ctl ->
+                        CustomRuleSetsSheet(graph, profileId, config, ctl)
+                    })
+                },
+            )
+        }
         InsetDivider(56.dp)
         WispRow(
             title = "应用分流",

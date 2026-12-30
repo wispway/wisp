@@ -108,6 +108,7 @@ class SingBoxProcessManager(
         policyState: DesktopPolicyState,
         selections: Map<String, String>,
         temporaryRules: List<TemporaryException> = emptyList(),
+        extraSourceConfigs: Map<String, WispConfig> = emptyMap(),
         onLogLine: (String) -> Unit,
         onUnexpectedExit: (Int) -> Unit,
     ): Result<RunningCoreSession> = withContext(Dispatchers.IO) {
@@ -126,7 +127,7 @@ class SingBoxProcessManager(
             val sessionRel = "session"
             val sessionDir = File(workRoot, sessionRel).apply { mkdirs() }
 
-            val sourceConfigs = mapOf(profileId to config)
+            val sourceConfigs = extraSourceConfigs + (profileId to config)
             val customGroupsRes = CustomGroupResolver.resolve(profileId, config, policyState.customGroups, sourceConfigs)
             val chainsRes = ProxyChainResolver.resolve(profileId, config, policyState.proxyChains, customGroupsRes, sourceConfigs)
 

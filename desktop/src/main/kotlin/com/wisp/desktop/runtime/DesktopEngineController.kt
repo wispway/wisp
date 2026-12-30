@@ -412,6 +412,7 @@ class DesktopEngineController(
                 policyState = policyStore.current(),
                 selections = active.meta.selections,
                 temporaryRules = activeTempRules,
+                extraSourceConfigs = profileStore.loadAllConfigs(),
                 onLogLine = { line ->
                     val dnsEntry = parseDnsLogLine(line, nextDnsId.getAndIncrement(), System.currentTimeMillis())
                     _state.update { cur ->

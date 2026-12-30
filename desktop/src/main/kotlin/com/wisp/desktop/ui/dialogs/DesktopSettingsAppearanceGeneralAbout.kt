@@ -536,6 +536,35 @@ internal fun SettingsGeneralSection(
             }
         }
     }
+    SettingsGroupPanel(title = s.tr("工作台模式", "Workspace Mode")) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(s.tr("专家模式", "Expert Mode"), style = WispDesktopType.bodyMedium, color = c.ink)
+                Text(
+                    s.tr(
+                        "解锁自定义策略组、跨订阅链式代理、组合规则、网络场景、DNS 映射与编译配置检视",
+                        "Unlock custom groups, proxy chains, composite rules, network scenes, DNS map & config inspector",
+                    ),
+                    style = WispDesktopType.small,
+                    color = c.quiet,
+                )
+            }
+            WispDesktopSwitch(
+                checked = settings.expertMode,
+                onCheckedChange = { on ->
+                    scope.launch {
+                        if (!graph.settingsStore.update { it.copy(expertMode = on) }) {
+                            toast.error(s.tr("未能切换专家模式", "Failed to toggle Expert Mode"))
+                        }
+                    }
+                },
+            )
+        }
+    }
     SettingsGroupPanel(title = s.offlineBackup) {
         Row(
             modifier = Modifier.fillMaxWidth(),
