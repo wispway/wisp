@@ -85,10 +85,9 @@ val ZhAppStrings = AppStrings(
     hasAccountAction = "返回登录",
     orContinueWith = "或使用以下方式继续",
     whatsNewHighlights = listOf(
-        "Shadowsocks 2022 全面兼容" to "完整支持 2022-blake3 系列单用户与多用户 EIH 密钥解析、校验与分享链接互通",
-        "独立单节点探测内核增强" to "共享核心新增安全隔离的单节点探测编译能力，严格校验前置链路与凭据边界",
-        "跨端核心体验同步演进" to "与 Windows 桌面端 v2.10.0 共享最新协议校验与路由编译增强",
-        "稳定性与边界安全加固" to "完成新一轮独立代码审计与回归测试验证",
+        "测速按钮镂空微光动效重构" to "移除厚重实心方块与多余进度条，以轻盈渐变弧线呈现测速状态，画面更清爽",
+        "零重组绘制性能优化" to "测速旋转动画下沉至绘制阶段，测速期间列表滑动更跟手省电",
+        "双端交互体验同步精修" to "与 Windows 桌面端 v2.10.1 统一轻量加载动效与即时状态反馈语言",
     ),
 )
 
@@ -127,10 +126,9 @@ val EnAppStrings = AppStrings(
     hasAccountAction = "Sign in",
     orContinueWith = "Or continue with",
     whatsNewHighlights = listOf(
-        "Full Shadowsocks 2022 Support" to "Supports 2022-blake3 single and multi-user EIH keys, validation, and SIP022 links",
-        "Isolated Probe Compiler Hardening" to "Enhanced single-node probe compilation with strict credential and relay checks",
-        "Unified Core Parity" to "Aligned core protocol validation and routing behavior with Windows v2.10.0",
-        "Independent Audit & Reliability" to "Hardened edge cases backed by automated regression tests",
+        "Hollow Comet Speed-Test Motion" to "Replaced heavy solid stop blocks and redundant bars with a clean tapered arc",
+        "Draw-Phase Animation Performance" to "Zero-recomposition rotation keeps node scrolling smooth during speed tests",
+        "Unified Cross-Platform Motion" to "Aligned loading and feedback restraint with Windows Desktop v2.10.1",
     ),
 )
 
