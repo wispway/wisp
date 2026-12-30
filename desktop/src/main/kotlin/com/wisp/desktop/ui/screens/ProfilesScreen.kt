@@ -653,8 +653,8 @@ fun ProfilesScreen(
                                             pending.await().onSuccess {
                                                 draft = draft.afterImport(submitted)
                                                 toast.success("已导入「${it.meta.name}」")
-                                            }.onFailure {
-                                                toast.error("无法导入该配置，请检查链接或内容")
+                                            }.onFailure { err ->
+                                                toast.error(err.message?.takeIf { it.isNotBlank() } ?: "无法导入该配置，请检查链接或内容")
                                             }
                                         }
                                     }

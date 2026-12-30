@@ -1,5 +1,10 @@
 package com.wisp.desktop.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -64,6 +69,7 @@ import com.wisp.desktop.data.EnginePhase
 import com.wisp.desktop.runtime.DesktopAppGraph
 import com.wisp.desktop.runtime.WindowsPrivilege
 import com.wisp.desktop.ui.components.ConnectivityBrandIcon
+import com.wisp.desktop.ui.components.DesktopButton
 import com.wisp.desktop.ui.components.DesktopCometSpinner
 import com.wisp.desktop.ui.components.LocalDesktopToast
 import com.wisp.desktop.ui.components.ProxyGroupSemanticIcon
@@ -73,6 +79,7 @@ import com.wisp.desktop.ui.components.StackedDualSpeedStream
 import com.wisp.desktop.ui.components.TextActionLink
 import com.wisp.desktop.ui.components.WindowsAppBadge
 import com.wisp.desktop.ui.components.WispBloomSealButton
+import com.wisp.desktop.ui.components.WispBrandMark
 import com.wisp.desktop.ui.components.WispDesktopSwitch
 import com.wisp.desktop.ui.theme.DesktopFormat
 import com.wisp.desktop.ui.theme.LocalDesktopColors
@@ -104,6 +111,7 @@ fun OverviewScreen(
     onOpenProxies: (String?) -> Unit,
     onOpenActivity: () -> Unit,
     onOpenImportProfile: () -> Unit,
+    onOpenDiagnostics: () -> Unit = {},
 ) {
     val c = LocalDesktopColors.current
     val s = LocalDesktopStrings.current
@@ -122,8 +130,53 @@ fun OverviewScreen(
             delay(1000L)
         }
     }
+    var dismissedErrorSeq by remember { mutableStateOf(-1L) }
+    var expandedGroupId by remember(profileState.activeProfileId) { mutableStateOf<String?>(null) }
 
     val activeProfile = profileState.activeProfile
+    if (activeProfile == null && !runtime.isRunning && runtime.connections.isEmpty() && runtime.lastError.isNullOrBlank()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 28.dp, vertical = 24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            SoftSurface(
+                modifier = Modifier.width(440.dp),
+                radius = 20.dp,
+                padding = PaddingValues(horizontal = 32.dp, vertical = 34.dp),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    WispBrandMark(size = 52.dp)
+                    Text(
+                        text = s.tr("导入你的第一个订阅", "Import your first profile"),
+                        style = WispDesktopType.heading,
+                        color = c.ink,
+                    )
+                    Text(
+                        text = s.tr(
+                            "支持 Clash、sing-box 订阅链接及常见节点分享链接，导入后即可一键连接。",
+                            "Supports Clash, sing-box subscriptions, and share links. Connect in one click.",
+                        ),
+                        style = WispDesktopType.caption,
+                        color = c.mid,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    DesktopButton(
+                        text = s.tr("导入订阅或链接", "Import Profile or Link"),
+                        primary = true,
+                        onClick = onOpenImportProfile,
+                    )
+                }
+            }
+        }
+        return
+    }
     val activeGroup = activeProfile?.config?.groups?.firstOrNull { it.id == activeProfile.config.defaultProxy }
         ?: activeProfile?.config?.groups?.firstOrNull()
     val selectedId = if (activeProfile != null && activeGroup != null) {
@@ -174,13 +227,61 @@ fun OverviewScreen(
                         Text(activeAnnouncement.body, style = WispDesktopType.caption, color = c.mid, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                TextActionLink("关闭", color = c.mid) {
+                TextActionLink(s.tr("关闭", "Dismiss"), color = c.mid) {
                     val key = activeAnnouncement.dismissKey(endpoint.orEmpty())
                     graph.scope.launch {
                         graph.settingsStore.update { cur ->
                             val next = cur.dismissedAnnouncementKeys + key
                             cur.copy(dismissedAnnouncementKeys = if (next.size > 64) next.toList().takeLast(64).toSet() else next)
                         }
+                    }
+                }
+            }
+        }
+
+        // Persistent Inline Error & Recovery Banner (never disappears after 4s like a toast)
+        val persistentError = runtime.lastError?.takeIf {
+            it.isNotBlank() && (runtime.phase == EnginePhase.ERROR || runtime.errorSequence != dismissedErrorSeq)
+        }
+        if (persistentError != null) {
+            val errShape = RoundedCornerShape(14.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(errShape)
+                    .background(c.red.copy(alpha = if (c.dark) 0.14f else 0.08f))
+                    .border(0.85.dp, c.red.copy(alpha = 0.30f), errShape)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(c.red))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = s.tr("连接未就绪", "Connection issue"),
+                        style = WispDesktopType.bodyStrong,
+                        color = c.red,
+                    )
+                    Text(
+                        text = persistentError,
+                        style = WispDesktopType.caption,
+                        color = c.ink,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (activeProfile != null) {
+                    DesktopButton(
+                        text = s.tr("重试连接", "Retry"),
+                        primary = true,
+                        enabled = !runtime.isBusy,
+                        onClick = { graph.controller.setRunning(true) },
+                    )
+                }
+                TextActionLink(s.tr("诊断排查", "Diagnostics"), color = c.accent, onClick = onOpenDiagnostics)
+                if (runtime.phase != EnginePhase.ERROR) {
+                    TextActionLink(s.tr("忽略", "Dismiss"), color = c.mid) {
+                        dismissedErrorSeq = runtime.errorSequence
                     }
                 }
             }
@@ -902,8 +1003,8 @@ fun OverviewScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("策略组快览", style = WispDesktopType.eyebrow, color = c.mid)
-                    TextActionLink("全部 ›", onClick = { onOpenProxies(null) })
+                    Text(s.proxyGroupsQuick, style = WispDesktopType.eyebrow, color = c.mid)
+                    TextActionLink(s.tr("全部 ›", "All ›"), onClick = { onOpenProxies(null) })
                 }
 
                 val groups = activeProfile?.config?.groups.orEmpty().take(4)
@@ -916,7 +1017,7 @@ fun OverviewScreen(
 
                 if (groups.isEmpty()) {
                     Box(Modifier.fillMaxWidth().padding(vertical = 40.dp), contentAlignment = Alignment.Center) {
-                        Text("暂无策略组", style = WispDesktopType.caption, color = c.quiet)
+                        Text(s.tr("暂无策略组", "No proxy groups"), style = WispDesktopType.caption, color = c.quiet)
                     }
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -926,42 +1027,121 @@ fun OverviewScreen(
                                 nodesById[id]?.let { DesktopFormat.cleanNodeName(it.name, DesktopFormat.regionCode(it.name)) }
                                     ?: groupsById[id]?.name
                                     ?: DesktopFormat.resolveOutboundTag(id, emptyMap(), emptyMap())
-                            } ?: if (group.type == GroupType.URL_TEST) "自动测速选择" else "未选择"
+                            } ?: if (group.type == GroupType.URL_TEST) s.tr("自动测速选择", "Auto lowest latency") else s.tr("未选择", "None")
+                            val canInlinePick = group.type == GroupType.SELECT && group.members.size > 1 && activeProfile != null
+                            val isExpanded = canInlinePick && expandedGroupId == group.id
                             val hover = remember(group.id) { MutableInteractionSource() }
                             val hovered by hover.collectIsHoveredAsState()
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(11.dp))
-                                    .background(if (hovered) c.rowHover else c.surfaceSubtle)
-                                    .border(0.75.dp, c.surfaceBorder, RoundedCornerShape(11.dp))
-                                    .pointerHoverIcon(PointerIcon.Hand)
-                                    .hoverable(hover)
-                                    .clickable(interactionSource = hover, indication = null) {
-                                        onOpenProxies(group.id)
-                                    }
-                                    .padding(horizontal = 11.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    .background(if (hovered && !isExpanded) c.rowHover else c.surfaceSubtle)
+                                    .border(0.75.dp, if (isExpanded) c.accent.copy(alpha = 0.45f) else c.surfaceBorder, RoundedCornerShape(11.dp)),
                             ) {
-                                ProxyGroupSemanticIcon(group = group, size = 28.dp)
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .pointerHoverIcon(PointerIcon.Hand)
+                                        .hoverable(hover)
+                                        .clickable(interactionSource = hover, indication = null) {
+                                            if (canInlinePick) {
+                                                expandedGroupId = if (isExpanded) null else group.id
+                                            } else {
+                                                onOpenProxies(group.id)
+                                            }
+                                        }
+                                        .padding(horizontal = 11.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    ProxyGroupSemanticIcon(group = group, size = 28.dp)
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                        Text(
+                                            text = group.name,
+                                            style = WispDesktopType.bodyStrong,
+                                            color = c.ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = targetLabel,
+                                            style = WispDesktopType.small,
+                                            color = c.mid,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                     Text(
-                                        text = group.name,
+                                        text = if (isExpanded) "▾" else "›",
                                         style = WispDesktopType.bodyStrong,
-                                        color = c.ink,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = targetLabel,
-                                        style = WispDesktopType.small,
-                                        color = c.mid,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                        color = if (isExpanded) c.accent else c.quiet,
                                     )
                                 }
-                                Text("›", style = WispDesktopType.bodyStrong, color = c.quiet)
+                                AnimatedVisibility(
+                                    visible = isExpanded,
+                                    enter = expandVertically() + fadeIn(),
+                                    exit = shrinkVertically() + fadeOut(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 10.dp, end = 10.dp, bottom = 9.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Box(Modifier.fillMaxWidth().height(0.75.dp).background(c.surfaceBorder))
+                                        Spacer(Modifier.height(2.dp))
+                                        group.members.take(6).forEach { memberId ->
+                                            val memberName = nodesById[memberId]?.let {
+                                                DesktopFormat.cleanNodeName(it.name, DesktopFormat.regionCode(it.name))
+                                            } ?: groupsById[memberId]?.name
+                                                ?: DesktopFormat.resolveOutboundTag(memberId, emptyMap(), emptyMap())
+                                            val selected = memberId == targetId
+                                            val delayMs = runtime.nodeDelays[memberId]?.takeIf { it > 0 }
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(7.dp))
+                                                    .background(if (selected) c.accentSoft else Color.Transparent)
+                                                    .pointerHoverIcon(PointerIcon.Hand)
+                                                    .clickable {
+                                                        if (!selected && activeProfile != null) {
+                                                            graph.controller.selectNode(activeProfile.meta, group.id, memberId)
+                                                        }
+                                                        expandedGroupId = null
+                                                    }
+                                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(
+                                                    text = memberName,
+                                                    style = if (selected) WispDesktopType.small.copy(fontWeight = FontWeight.SemiBold) else WispDesktopType.small,
+                                                    color = if (selected) c.accent else c.ink,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                if (delayMs != null) {
+                                                    Text(
+                                                        text = "${delayMs}ms",
+                                                        style = WispDesktopType.mono.copy(fontSize = 10.5.sp),
+                                                        color = if (delayMs < 180) c.success else if (delayMs < 420) c.amber else c.red,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (group.members.size > 6) {
+                                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                                                TextActionLink(
+                                                    text = s.tr("查看全部 ${group.members.size} 个 ›", "All ${group.members.size} ›"),
+                                                    color = c.accent,
+                                                    onClick = { onOpenProxies(group.id) },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
