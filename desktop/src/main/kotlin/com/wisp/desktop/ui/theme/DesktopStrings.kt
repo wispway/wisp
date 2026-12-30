@@ -311,10 +311,10 @@ val ZhDesktopStrings = DesktopStrings(
     signInToSyncAction = "登录同步",
     backToImport = "返回导入订阅",
     whatsNewHighlights = listOf(
-        "流式解锁检测与即时取消" to "点击检测解锁立即展开 5 项实时状态，每项完成即刻刷新并支持随时中断",
-        "统一镂空微光加载动效" to "移除冗余进度条，测速、单节点检测、连通性与诊断全面升级轻量渐变弧动效",
-        "活动时长与倒计时实时刷新" to "实时连接持续时间与临时分流规则剩余时长按秒平滑更新",
-        "并发测速状态与交互细节打磨" to "修复批量与独立测速并发冲突，优化小窗口详情滚动与按钮反馈对比度",
+        "全新导入优先启动与常驻故障恢复" to "首次打开直达订阅导入，首页空态极简化、支持策略组原地切节点与常驻报错一键重试",
+        "默认极简 + 一键专家模式分层" to "日常界面清爽克制，开启专家模式即解锁跨订阅链式代理、组合逻辑规则、网络场景与高级内核参数",
+        "编译配置透明检视与单节点二次编辑" to "专家模式下可实时查看并复制最终编译的 sing-box.json、修改节点参数并追加持久化规则覆写",
+        "底层架构模块重构与双语体验升级" to "全面拆解巨型交互模块、统一双端模式命名与中英文表达，三轮独立审计零回归加固",
     ),
 )
 
@@ -453,10 +453,10 @@ val EnDesktopStrings = DesktopStrings(
     signInToSyncAction = "Sign in",
     backToImport = "Back to import",
     whatsNewHighlights = listOf(
-        "Live Streaming Unlock Checks" to "Expands all 5 services immediately with per-row live updates and instant cancel",
-        "Refined Hollow Comet Spinners" to "Removed redundant progress bars in favor of crisp inline loading arcs everywhere",
-        "Live Activity & Rule Countdowns" to "Connection durations and temporary rule expiry timers now tick smoothly every second",
-        "Concurrency & Polish Hardening" to "Prevented overlapping speed-test state races and improved inspector scrolling",
+        "Import-First Onboarding & Inline Recovery" to "Jump straight into profile import on first launch with persistent error recovery and in-place group switching",
+        "Clean Default UI + Optional Expert Mode" to "Keep everyday screens calm while unlocking cross-profile chains, composite rules & network scenes in one toggle",
+        "Compiled Config Inspector & Node DIY" to "Inspect live sing-box.json with warnings, edit imported node parameters, and persist per-profile rule overrides",
+        "Modular UI Architecture & Unified i18n" to "Decomposed monolith screens and unified Smart/Global/Direct naming across Desktop and Android",
     ),
 )
 

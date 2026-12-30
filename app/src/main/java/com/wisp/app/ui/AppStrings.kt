@@ -106,9 +106,9 @@ val ZhAppStrings = AppStrings(
     modeGlobal = "全局",
     modeDirect = "直连",
     whatsNewHighlights = listOf(
-        "测速按钮镂空微光动效重构" to "移除厚重实心方块与多余进度条，以轻盈渐变弧线呈现测速状态，画面更清爽",
-        "零重组绘制性能优化" to "测速旋转动画下沉至绘制阶段，测速期间列表滑动更跟手省电",
-        "双端交互体验同步精修" to "与 Windows 桌面端 v2.10.1 统一轻量加载动效与即时状态反馈语言",
+        "导入优先首启体验升级" to "首次启动直达订阅与链接导入，支持剪贴板一键粘贴，云账号随时自愿登录同步",
+        "默认极简 + 一键专家模式分层" to "设置新增专家模式开关，默认隐藏高频之外的复杂内核与网络场景项，按需一键解锁",
+        "双端心智与底层能力全面对齐" to "与 Windows v3.0 统一智能分流/全局/直连命名、双语体系及核心编译内核参数增强",
     ),
 )
 
@@ -157,9 +157,9 @@ val EnAppStrings = AppStrings(
     modeGlobal = "Global",
     modeDirect = "Direct",
     whatsNewHighlights = listOf(
-        "Hollow Comet Speed-Test Motion" to "Replaced heavy solid stop blocks and redundant bars with a clean tapered arc",
-        "Draw-Phase Animation Performance" to "Zero-recomposition rotation keeps node scrolling smooth during speed tests",
-        "Unified Cross-Platform Motion" to "Aligned loading and feedback restraint with Windows Desktop v2.10.1",
+        "Import-First First Launch" to "Start directly with subscription or share-link import and one-tap clipboard paste; cloud sign-in stays optional",
+        "Clean Default UI + Expert Mode" to "Toggle Expert Mode in Settings to reveal kernel tuning, network scenes, proxy chains, and composite rules",
+        "Cross-Platform v3.0 Alignment" to "Unified Smart/Global/Direct naming, localization, and core compiler tuning with Windows Desktop v3.0",
     ),
 )
 
