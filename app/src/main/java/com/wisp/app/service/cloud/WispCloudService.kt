@@ -1216,6 +1216,7 @@ class WispCloudService(
                 proxyChains = chainRecords,
                 customRuleSets = ruleSetRecords,
                 dnsMappings = dnsRecords,
+                favoriteNodes = previous?.favoriteNodes.orEmpty(),
             )
         }
 

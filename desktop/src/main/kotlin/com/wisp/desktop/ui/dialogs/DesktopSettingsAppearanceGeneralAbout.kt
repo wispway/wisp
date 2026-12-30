@@ -187,6 +187,40 @@ internal fun SettingsAppearanceSection(
         animationSpec = tween(180, easing = FastOutSlowInEasing),
     )
 
+    SettingsGroupPanel(title = s.tr("工作台模式", "Workspace Mode")) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(s.tr("界面层级", "Experience Mode"), style = WispDesktopType.bodyMedium, color = c.ink)
+                Text(
+                    if (settings.expertMode) {
+                        s.tr("已展开策略组、跨订阅链式代理、组合规则、编译配置与内核参数", "Full workbench: chains, composite rules, compiled JSON & kernel knobs")
+                    } else {
+                        s.tr("保持日常极简视图；随时可一键切至专家工作台", "Clean everyday view; switch to Expert anytime")
+                    },
+                    style = WispDesktopType.small,
+                    color = c.quiet,
+                )
+            }
+            SlidingSegmentedControl(
+                items = listOf(false to s.tr("标准", "Standard"), true to s.tr("专家", "Expert")),
+                selected = settings.expertMode,
+                onSelect = { on ->
+                    if (on != settings.expertMode) {
+                        scope.launch {
+                            if (!graph.settingsStore.update { it.copy(expertMode = on) }) {
+                                toast.error(s.tr("未能切换专家模式", "Failed to switch mode"))
+                            }
+                        }
+                    }
+                },
+            )
+        }
+    }
+
     SettingsGroupPanel(title = s.appearance) {
         Row(
             Modifier.fillMaxWidth(),
@@ -534,35 +568,6 @@ internal fun SettingsGeneralSection(
                     }
                 }
             }
-        }
-    }
-    SettingsGroupPanel(title = s.tr("工作台模式", "Workspace Mode")) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(s.tr("专家模式", "Expert Mode"), style = WispDesktopType.bodyMedium, color = c.ink)
-                Text(
-                    s.tr(
-                        "解锁自定义策略组、跨订阅链式代理、组合规则、网络场景、DNS 映射与编译配置检视",
-                        "Unlock custom groups, proxy chains, composite rules, network scenes, DNS map & config inspector",
-                    ),
-                    style = WispDesktopType.small,
-                    color = c.quiet,
-                )
-            }
-            WispDesktopSwitch(
-                checked = settings.expertMode,
-                onCheckedChange = { on ->
-                    scope.launch {
-                        if (!graph.settingsStore.update { it.copy(expertMode = on) }) {
-                            toast.error(s.tr("未能切换专家模式", "Failed to toggle Expert Mode"))
-                        }
-                    }
-                },
-            )
         }
     }
     SettingsGroupPanel(title = s.offlineBackup) {

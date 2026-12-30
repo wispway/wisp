@@ -417,8 +417,9 @@ fun ProfilesScreen(
         }
     }
 
+    val s = com.wisp.app.ui.LocalAppStrings.current
     WispPage(
-        title = "配置",
+        title = s.tr("配置", "Profiles"),
         onBack = onBack,
         actions = {
             IconTool(WispIcons.Scan, "扫描二维码", onClick = { startImport(ImportKind.SCAN) })

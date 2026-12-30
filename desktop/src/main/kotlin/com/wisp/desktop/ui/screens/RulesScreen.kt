@@ -1,5 +1,10 @@
 package com.wisp.desktop.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -303,12 +308,34 @@ fun RulesScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Box(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+            Row(
+                modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()).animateContentSize(tween(220)),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 SlidingSegmentedControl(
                     items = basicTabs + expertTabs,
                     selected = tab,
                     onSelect = { requestedTab = it },
                 )
+                AnimatedVisibility(
+                    visible = !settings.expertMode,
+                    enter = fadeIn(tween(180)),
+                    exit = fadeOut(tween(120)),
+                ) {
+                    TextActionLink(
+                        text = s.tr("+ 专家", "+ Expert"),
+                        color = c.mid,
+                        onClick = {
+                            scope.launch {
+                                if (graph.settingsStore.update { it.copy(expertMode = true) }) {
+                                    requestedTab = 4
+                                    toast.info(s.tr("已开启专家模式", "Expert Mode enabled"))
+                                }
+                            }
+                        },
+                    )
+                }
             }
             DesktopTextField(
                 value = query,

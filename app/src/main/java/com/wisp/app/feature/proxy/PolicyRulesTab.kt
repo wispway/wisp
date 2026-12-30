@@ -543,19 +543,31 @@ fun RulesSection(
         if (settings.expertMode || profileCustomSets.isNotEmpty()) {
             InsetDivider(56.dp)
             val enabledCustomSets = remember(profileCustomSets) { profileCustomSets.count { it.enabled } }
+            val s = com.wisp.app.ui.LocalAppStrings.current
             WispRow(
-                title = "外部规则集",
+                title = s.tr("外部规则集", "External Rule Sets"),
                 leading = { RowIconBadge(WispIcons.CloudRules, tint = c.mid, containerColor = c.neutralBg) },
                 value = when {
-                    profileCustomSets.isEmpty() -> "未添加"
-                    enabledCustomSets == profileCustomSets.size -> "${profileCustomSets.size} 个"
-                    else -> "$enabledCustomSets / ${profileCustomSets.size} 个"
+                    profileCustomSets.isEmpty() -> s.tr("未添加", "None")
+                    enabledCustomSets == profileCustomSets.size -> s.tr("${profileCustomSets.size} 个", "${profileCustomSets.size}")
+                    else -> "$enabledCustomSets / ${profileCustomSets.size}"
                 },
                 onClick = {
                     sheets.open(SheetSpec("custom-rulesets-$profileId") { ctl ->
                         CustomRuleSetsSheet(graph, profileId, config, ctl)
                     })
                 },
+            )
+        } else {
+            val s = com.wisp.app.ui.LocalAppStrings.current
+            val scope = rememberCoroutineScope()
+            InsetDivider(56.dp)
+            WispRow(
+                title = s.tr("开启专家模式", "Enable Expert Mode"),
+                subtitle = s.tr("解锁外部规则集与高级分流编排", "Unlock external rule sets & advanced routing"),
+                value = s.tr("开启", "Turn on"),
+                valueColor = c.accent,
+                onClick = { scope.launch { graph.settingsStore.setExpertMode(true) } },
             )
         }
         InsetDivider(56.dp)

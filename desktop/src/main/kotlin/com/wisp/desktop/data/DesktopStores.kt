@@ -186,6 +186,7 @@ class DesktopProfileStore(
                 configVersion = UUID.randomUUID().toString(),
                 quota = quota ?: existing?.quota?.takeIf { sourceUrl.isNullOrBlank() },
                 override = effectiveOverride,
+                importWarnings = parsed.warnings.map { "[${it.code}] ${it.message}" }.distinct().take(12),
             )
             val nextList = if (existing == null) cur.profiles + meta else cur.profiles.map { if (it.id == id) meta else it }
             val shouldActivate = if (vaultEntry == null) activate else cur.profiles.isEmpty()

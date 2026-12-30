@@ -116,6 +116,7 @@ data class DesktopProfileMeta(
     val vaultId: String? = null,
     val quota: SubscriptionQuota? = null,
     val override: DesktopProfileOverride = DesktopProfileOverride(),
+    val importWarnings: List<String> = emptyList(),
 )
 
 data class LoadedDesktopProfile(
@@ -144,7 +145,11 @@ data class DesktopPolicyState(
     val proxyChains: List<ProxyChainDef> = emptyList(),
     val customRuleSets: List<CustomRuleSet> = emptyList(),
     val dnsMappings: Map<String, String> = emptyMap(),
+    val favoriteNodes: Set<String> = emptySet(),
 ) {
+    internal fun withFavoriteToggled(key: String): DesktopPolicyState = copy(
+        favoriteNodes = if (key in favoriteNodes) favoriteNodes - key else favoriteNodes + key,
+    )
     internal fun withServiceTarget(id: String, target: String): DesktopPolicyState {
         val policy = (servicePolicies[id] ?: ServicePolicy(id)).copy(target = target)
         val services = if (policy == ServicePolicy(id)) servicePolicies - id else servicePolicies + (id to policy)

@@ -192,13 +192,13 @@ fun ActivityScreen(
 
             if (tab == 0 || tab == 1) {
                 SlidingSegmentedControl(
-                    items = listOf(0 to "全部", 1 to "代理", 2 to "直连", 3 to "拦截"),
+                    items = listOf(0 to s.tr("全部", "All"), 1 to s.tr("代理", "Proxy"), 2 to s.tr("直连", "Direct"), 3 to s.tr("拦截", "Blocked")),
                     selected = filter,
                     onSelect = { filter = it },
                 )
 
                 SlidingSegmentedControl(
-                    items = listOf(false to "明细", true to "按应用"),
+                    items = listOf(false to s.tr("明细", "List"), true to s.tr("按应用", "By App")),
                     selected = groupByApp,
                     onSelect = { groupByApp = it },
                 )
@@ -206,7 +206,7 @@ fun ActivityScreen(
                 DesktopTextField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = "筛选进程或域名",
+                    placeholder = s.tr("筛选进程或域名", "Filter app or host…"),
                     modifier = Modifier.weight(1f),
                     leading = { Icon(Icons.Rounded.Search, contentDescription = null, tint = c.quiet, modifier = Modifier.size(14.dp)) },
                 )
@@ -391,12 +391,12 @@ fun ActivityScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text("进程", style = WispDesktopType.small, color = c.quiet, modifier = Modifier.width(126.dp))
-                    Text("目标主机", style = WispDesktopType.small, color = c.quiet, modifier = Modifier.weight(1.4f))
-                    Text("命中规则", style = WispDesktopType.small, color = c.quiet, modifier = Modifier.width(86.dp))
-                    Text("出站", style = WispDesktopType.small, color = c.quiet, modifier = Modifier.width(96.dp))
-                    Text("流量", style = WispDesktopType.small, color = c.quiet, textAlign = TextAlign.End, modifier = Modifier.width(76.dp))
-                    Text("时长", style = WispDesktopType.small, color = c.quiet, textAlign = TextAlign.End, modifier = Modifier.width(54.dp))
+                    Text(s.tr("进程", "App"), style = WispDesktopType.small, color = c.quiet, modifier = Modifier.width(126.dp))
+                    Text(s.tr("目标主机", "Destination"), style = WispDesktopType.small, color = c.quiet, modifier = Modifier.weight(1.4f))
+                    Text(s.tr("命中规则", "Rule"), style = WispDesktopType.small, color = c.quiet, modifier = Modifier.width(86.dp))
+                    Text(s.tr("出站", "Outbound"), style = WispDesktopType.small, color = c.quiet, modifier = Modifier.width(96.dp))
+                    Text(s.tr("流量", "Traffic"), style = WispDesktopType.small, color = c.quiet, textAlign = TextAlign.End, modifier = Modifier.width(76.dp))
+                    Text(s.tr("时长", "Age"), style = WispDesktopType.small, color = c.quiet, textAlign = TextAlign.End, modifier = Modifier.width(54.dp))
                 }
 
                 Spacer(Modifier.height(4.dp))
@@ -534,22 +534,22 @@ fun ActivityScreen(
                                 },
                             verticalArrangement = Arrangement.spacedBy(13.dp),
                         ) {
-                            ChainStepRow(c.quiet, selectedConn.process, "进程", mono = true)
-                            ChainStepRow(c.accent, DesktopFormat.formatRuleLabel(selectedConn.rule, selectedConn.rulePayload), "规则")
+                            ChainStepRow(c.quiet, selectedConn.process, s.tr("进程", "App"), mono = true)
+                            ChainStepRow(c.accent, DesktopFormat.formatRuleLabel(selectedConn.rule, selectedConn.rulePayload), s.tr("规则", "Rule"))
                             val chainText = selectedConn.displayChains.reversed().joinToString(" → ").ifBlank { selectedConn.displayOutbound }
-                            ChainStepRow(if (selectedConn.isReject) c.red else c.success, chainText, "出站", accentText = !selectedConn.isDirect)
+                            ChainStepRow(if (selectedConn.isReject) c.red else c.success, chainText, s.tr("出站", "Outbound"), accentText = !selectedConn.isDirect)
                         }
 
                         Spacer(Modifier.height(20.dp))
 
                         Row(Modifier.fillMaxWidth()) {
                             Column(Modifier.weight(1f)) {
-                                Text("↓ 下载", style = WispDesktopType.small, color = c.quiet)
+                                Text("↓ ${s.download}", style = WispDesktopType.small, color = c.quiet)
                                 Spacer(Modifier.height(3.dp))
                                 Text(DesktopFormat.bytes(selectedConn.downloadBytes), style = WispDesktopType.heading, color = c.accent)
                             }
                             Column(Modifier.weight(1f)) {
-                                Text("↑ 上传", style = WispDesktopType.small, color = c.quiet)
+                                Text("↑ ${s.upload}", style = WispDesktopType.small, color = c.quiet)
                                 Spacer(Modifier.height(3.dp))
                                 Text(DesktopFormat.bytes(selectedConn.uploadBytes), style = WispDesktopType.heading, color = c.amber)
                             }
@@ -559,10 +559,10 @@ fun ActivityScreen(
 
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             if (selectedConn.destinationIp.isNotBlank()) {
-                                DetailRow("目标地址", selectedConn.destinationIp, mono = true)
+                                DetailRow(s.tr("目标地址", "Dest IP"), selectedConn.destinationIp, mono = true)
                             }
                             if (selectedConn.rulePayload.isNotBlank()) {
-                                DetailRow("匹配条件", selectedConn.rulePayload, mono = true)
+                                DetailRow(s.tr("匹配条件", "Matched"), selectedConn.rulePayload, mono = true)
                             }
                         }
                         Spacer(Modifier.height(8.dp))
@@ -574,9 +574,9 @@ fun ActivityScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("生效时长", style = WispDesktopType.small, color = c.quiet)
+                            Text(s.tr("生效时长", "Duration"), style = WispDesktopType.small, color = c.quiet)
                             SlidingSegmentedControl(
-                                items = listOf(0 to "永久", 15 to "15 分", 60 to "1 时"),
+                                items = listOf(0 to s.tr("永久", "Always"), 15 to s.tr("15 分", "15m"), 60 to s.tr("1 时", "1h")),
                                 selected = quickRuleDurationMin,
                                 onSelect = { quickRuleDurationMin = it },
                             )
@@ -585,32 +585,32 @@ fun ActivityScreen(
                         val validProc = windowsProcessName(selectedConn.process) != null
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             DesktopButton(
-                                text = "域名直连",
+                                text = s.domainDirect,
                                 enabled = validHost,
                                 modifier = Modifier.weight(1f),
-                                onClick = { addRule(selectedConn.host, Targets.DIRECT, "直连") },
+                                onClick = { addRule(selectedConn.host, Targets.DIRECT, s.tr("直连", "Direct")) },
                             )
                             DesktopButton(
-                                text = "域名代理",
+                                text = s.domainProxy,
                                 enabled = validHost,
                                 primary = true,
                                 modifier = Modifier.weight(1f),
-                                onClick = { addRule(selectedConn.host, PolicyTargets.PROXY, "代理") },
+                                onClick = { addRule(selectedConn.host, PolicyTargets.PROXY, s.tr("代理", "Proxy")) },
                             )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             DesktopButton(
-                                text = "进程直连",
+                                text = s.processDirect,
                                 enabled = validProc,
                                 modifier = Modifier.weight(1f),
-                                onClick = { addProcessRule(selectedConn.process, Targets.DIRECT, "直连") },
+                                onClick = { addProcessRule(selectedConn.process, Targets.DIRECT, s.tr("直连", "Direct")) },
                             )
                             DesktopButton(
-                                text = "进程代理",
+                                text = s.processProxy,
                                 enabled = validProc,
                                 accentSoft = true,
                                 modifier = Modifier.weight(1f),
-                                onClick = { addProcessRule(selectedConn.process, PolicyTargets.PROXY, "代理") },
+                                onClick = { addProcessRule(selectedConn.process, PolicyTargets.PROXY, s.tr("代理", "Proxy")) },
                             )
                         }
                     }

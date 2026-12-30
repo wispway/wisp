@@ -29,9 +29,11 @@ import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -63,6 +65,7 @@ import com.wisp.desktop.ui.components.WispBrandMark
 import com.wisp.desktop.ui.components.WispDesktopSwitch
 import com.wisp.desktop.ui.theme.DesktopFormat
 import com.wisp.desktop.ui.theme.LocalDesktopColors
+import com.wisp.desktop.ui.theme.LocalDesktopStrings
 import com.wisp.desktop.ui.theme.WispDesktopType
 import java.awt.Point
 import java.awt.Rectangle
@@ -96,15 +99,17 @@ internal fun computeTrayPopoverLocation(
     return Point(x, y)
 }
 
-internal data class TrayTarget(val id: String, val name: String, val isNode: Boolean)
+internal data class TrayTarget(val id: String, val name: String, val isNode: Boolean, val favKey: String? = null)
 
 // Selectors can contain other selectors or URL-test groups. Those are valid
 // choices, but aren't individual nodes for latency tests or region labels.
 internal fun trayTargets(config: WispConfig, group: Group): List<TrayTarget> {
-    val names = config.nodes.associate { it.id to it.name }
+    val nodes = config.nodes.associateBy { it.id }
     val groups = config.groups.associate { it.id to it.name }
     return group.members.mapNotNull { id ->
-        names[id]?.let { TrayTarget(id, it, true) } ?: groups[id]?.let { TrayTarget(id, it, false) }
+        nodes[id]?.let {
+            TrayTarget(id, it.name, true, com.wisp.core.sync.NodeFavoriteKey.forNode(it.type, it.server, it.port))
+        } ?: groups[id]?.let { TrayTarget(id, it, false) }
     }
 }
 
@@ -123,20 +128,29 @@ fun WispTrayPanelContent(
     onQuit: () -> Unit,
 ) {
     val c = LocalDesktopColors.current
+    val s = LocalDesktopStrings.current
+    val policyState by graph.policyStore.state.collectAsState()
     var tab by remember { mutableIntStateOf(0) } // 0=控制, 1=节点
 
     val activeProfile = profileState.activeProfile
     val activeGroup = activeProfile?.config?.groups?.firstOrNull { it.id == activeProfile.config.defaultProxy }
         ?: activeProfile?.config?.groups?.firstOrNull()
-    val choices = remember(activeProfile?.config, activeGroup) {
+    val rawChoices = remember(activeProfile?.config, activeGroup) {
         if (activeProfile == null || activeGroup == null) emptyList() else trayTargets(activeProfile.config, activeGroup)
+    }
+    val choices = remember(rawChoices, policyState.favoriteNodes) {
+        if (policyState.favoriteNodes.isEmpty()) rawChoices
+        else rawChoices.sortedBy { if (it.favKey != null && it.favKey in policyState.favoriteNodes) 0 else 1 }
+    }
+    val starredChoices = remember(choices, policyState.favoriteNodes) {
+        choices.filter { it.favKey != null && it.favKey in policyState.favoriteNodes }.take(4)
     }
     val selectedId = activeGroup?.let { activeProfile?.meta?.selections?.get(it.id) ?: it.members.firstOrNull() }
     val activeTarget = choices.firstOrNull { it.id == selectedId }
     val activeNode = activeTarget?.takeIf { it.isNode }
     val nodeRegion = activeNode?.let { DesktopFormat.regionCode(it.name) } ?: runtime.egress.countryCode
     val cleanNodeTitle = activeNode?.let { DesktopFormat.cleanNodeName(it.name, nodeRegion.ifBlank { null }) }
-        ?: activeTarget?.name ?: activeProfile?.meta?.name ?: "尚未导入配置"
+        ?: activeTarget?.name ?: activeProfile?.meta?.name ?: s.tr("尚未导入配置", "No Profile")
     val activeDelay = activeNode?.let { runtime.nodeDelays[it.id] }?.takeIf { it > 0 }
 
     Column(
@@ -176,14 +190,14 @@ fun WispTrayPanelContent(
                     .clickable(interactionSource = gearHover, indication = null, onClick = onOpenSettings),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Outlined.Settings, contentDescription = "设置", tint = if (gearHovered) c.ink else c.mid, modifier = Modifier.size(16.dp))
+                Icon(Icons.Outlined.Settings, contentDescription = s.settingsTitle, tint = if (gearHovered) c.ink else c.mid, modifier = Modifier.size(16.dp))
             }
         }
 
         // Mode Tabs (控制 / 节点)
         Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp)) {
             SlidingSegmentedControl(
-                items = listOf(0 to "控制", 1 to "节点"),
+                items = listOf(0 to s.tr("控制", "Control"), 1 to s.tr("节点", "Nodes")),
                 selected = tab,
                 onSelect = { tab = it },
                 fillWidth = true,
@@ -232,7 +246,7 @@ fun WispTrayPanelContent(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             val sub = buildList {
-                                add(if (runtime.isRunning) "运行中" else "已就绪")
+                                add(if (runtime.isRunning) s.statusRunning else s.statusReady)
                                 if (nodeRegion.isNotBlank()) add(nodeRegion)
                                 if (activeDelay != null) add("${activeDelay} ms")
                             }.joinToString("  ")
@@ -249,9 +263,9 @@ fun WispTrayPanelContent(
                     // Mode Segmented Control
                     SlidingSegmentedControl(
                         items = listOf(
-                            ProxyMode.RULE to "智能",
-                            ProxyMode.GLOBAL to "全局",
-                            ProxyMode.DIRECT to "直连",
+                            ProxyMode.RULE to s.modeRule,
+                            ProxyMode.GLOBAL to s.modeGlobal,
+                            ProxyMode.DIRECT to s.modeDirect,
                         ),
                         selected = settings.mode,
                         onSelect = { graph.controller.setMode(it) },
@@ -262,13 +276,13 @@ fun WispTrayPanelContent(
                     // 2x2 Metric & Quick Switch Grid
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         TrayStatTile(
-                            label = "↓ 下载",
+                            label = "↓ ${s.download}",
                             value = DesktopFormat.rateCompact(if (runtime.isRunning) runtime.downBps else 0L),
                             accent = c.accent,
                             modifier = Modifier.weight(1f),
                         )
                         TrayStatTile(
-                            label = "↑ 上传",
+                            label = "↑ ${s.upload}",
                             value = DesktopFormat.rateCompact(if (runtime.isRunning) runtime.upBps else 0L),
                             accent = c.amber,
                             modifier = Modifier.weight(1f),
@@ -277,20 +291,66 @@ fun WispTrayPanelContent(
 
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         TraySwitchTile(
-                            label = "系统代理",
+                            label = s.systemProxy,
                             checked = settings.systemProxy,
                             onCheckedChange = { graph.controller.setSystemProxy(it) },
                             modifier = Modifier.weight(1f),
                         )
                         TraySwitchTile(
-                            label = "TUN 网卡",
+                            label = s.tr("TUN 网卡", "TUN"),
                             checked = settings.tunEnabled,
                             onCheckedChange = { enable ->
-                                if (WindowsPrivilege.canSetTun(enable)) graph.controller.setTunEnabled(enable)
-                                else onOpenMain()
+                                if (WindowsPrivilege.canSetTun(enable, WindowsPrivilege.isElevated(), runtime.tunServiceInstalled)) {
+                                    graph.controller.setTunEnabled(enable)
+                                } else onOpenMain()
                             },
                             modifier = Modifier.weight(1f),
                         )
+                    }
+
+                    if (starredChoices.isNotEmpty() && activeGroup != null && activeProfile != null) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(c.surface)
+                                .border(1.dp, c.surfaceBorder, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(s.tr("常用收藏节点", "Starred Nodes"), style = WispDesktopType.small, color = c.quiet)
+                            starredChoices.forEach { fav ->
+                                val isSel = fav.id == selectedId
+                                val cc = DesktopFormat.regionCode(fav.name)
+                                val d = runtime.nodeDelays[fav.id]?.takeIf { it > 0 }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(if (isSel) c.rowActive else Color.Transparent)
+                                        .pointerHoverIcon(PointerIcon.Hand)
+                                        .clickable {
+                                            graph.controller.selectNode(activeProfile.meta, activeGroup.id, fav.id)
+                                        }
+                                        .padding(horizontal = 7.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Star, contentDescription = null, tint = c.amber, modifier = Modifier.size(12.dp))
+                                    Text(
+                                        text = DesktopFormat.cleanNodeName(fav.name, cc),
+                                        style = if (isSel) WispDesktopType.small.copy(fontWeight = FontWeight.SemiBold) else WispDesktopType.small,
+                                        color = if (isSel) c.accent else c.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (d != null) {
+                                        Text("${d}ms", style = WispDesktopType.mono, color = if (d < 180) c.success else if (d < 420) c.amber else c.red)
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // Session summary strip
@@ -306,11 +366,11 @@ fun WispTrayPanelContent(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("会话用量", style = WispDesktopType.small, color = c.quiet)
+                            Text(s.sessionUsage, style = WispDesktopType.small, color = c.quiet)
                             Text(DesktopFormat.bytes(totalBytes), style = WispDesktopType.bodyStrong, color = c.ink)
                         }
                         Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("活跃连接", style = WispDesktopType.small, color = c.quiet)
+                            Text(s.tr("活跃连接", "Active"), style = WispDesktopType.small, color = c.quiet)
                             Text("${runtime.connections.size}", style = WispDesktopType.bodyStrong, color = c.ink)
                         }
                     }
@@ -324,12 +384,12 @@ fun WispTrayPanelContent(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = activeGroup?.name ?: "全部节点",
+                            text = activeGroup?.name ?: s.tr("全部节点", "All Nodes"),
                             style = WispDesktopType.small,
                             color = c.mid,
                         )
                         if (choices.any { it.isNode }) {
-                            TextActionLink(if (runtime.testingNodes) "测速中…" else "测速") {
+                            TextActionLink(if (runtime.testingNodes) s.testing else s.testLatency) {
                                 if (!runtime.testingNodes) {
                                     graph.controller.batchTestNodes(choices.filter { it.isNode }.map { it.id })
                                 }
@@ -339,7 +399,7 @@ fun WispTrayPanelContent(
 
                     if (choices.isEmpty()) {
                         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            Text("尚未导入节点配置", style = WispDesktopType.caption, color = c.quiet)
+                            Text(s.tr("尚未导入节点配置", "No profile imported"), style = WispDesktopType.caption, color = c.quiet)
                         }
                     } else {
                         LazyColumn(
@@ -354,6 +414,7 @@ fun WispTrayPanelContent(
                         ) {
                             items(choices, key = { it.id }) { node ->
                                 val isSel = node.id == selectedId
+                                val isStarred = node.favKey != null && node.favKey in policyState.favoriteNodes
                                 val cc = if (node.isNode) DesktopFormat.regionCode(node.name) else null
                                 val delayMs = runtime.nodeDelays[node.id]
                                 val hover = remember { MutableInteractionSource() }
@@ -374,11 +435,14 @@ fun WispTrayPanelContent(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
+                                    if (isStarred) {
+                                        Icon(Icons.Rounded.Star, contentDescription = null, tint = c.amber, modifier = Modifier.size(13.dp))
+                                    }
                                     if (!cc.isNullOrBlank()) {
                                         Text(cc, style = WispDesktopType.monoStrong, color = if (isSel) c.accent else c.quiet)
                                     }
                                     Text(
-                                        text = if (node.isNode) DesktopFormat.cleanNodeName(node.name, cc) else "组 · ${node.name}",
+                                        text = if (node.isNode) DesktopFormat.cleanNodeName(node.name, cc) else "${s.tr("组", "Group")} · ${node.name}",
                                         style = if (isSel) WispDesktopType.bodyStrong else WispDesktopType.caption,
                                         color = if (isSel) c.accent else c.ink,
                                         maxLines = 1,
@@ -386,7 +450,7 @@ fun WispTrayPanelContent(
                                         modifier = Modifier.weight(1f),
                                     )
                                     if (delayMs != null) {
-                                        val (lbl, col) = if (delayMs < 0) "超时" to c.quiet else "$delayMs ms" to when {
+                                        val (lbl, col) = if (delayMs < 0) s.tr("超时", "Timeout") to c.quiet else "$delayMs ms" to when {
                                             delayMs < 180 -> c.success
                                             delayMs < 420 -> c.amber
                                             else -> c.red
@@ -416,12 +480,12 @@ fun WispTrayPanelContent(
         ) {
             TrayFooterButton(
                 icon = Icons.AutoMirrored.Outlined.OpenInNew,
-                label = "打开主窗口",
+                label = s.tr("打开主窗口", "Open Wisp"),
                 onClick = onOpenMain,
             )
             TrayFooterButton(
                 icon = Icons.Outlined.PowerSettingsNew,
-                label = "退出",
+                label = s.tr("退出", "Quit"),
                 danger = true,
                 onClick = onQuit,
             )
@@ -443,6 +507,7 @@ fun WispTrayMenuContent(
     onQuit: () -> Unit,
 ) {
     val c = LocalDesktopColors.current
+    val s = LocalDesktopStrings.current
 
     Column(
         modifier = Modifier
@@ -452,42 +517,44 @@ fun WispTrayMenuContent(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        TrayMenuRow(label = "打开 Wisp", bold = true) {
+        TrayMenuRow(label = s.tr("打开 Wisp", "Open Wisp"), bold = true) {
             onDismiss()
             onOpenMain()
         }
         TrayMenuDivider()
         TrayMenuRow(
-            label = if (runtime.isRunning) "停止代理" else "启动代理",
+            label = if (runtime.isRunning) s.tr("停止代理", "Disconnect") else s.tr("启动代理", "Connect"),
             dotColor = if (runtime.isRunning) c.success else c.quiet,
         ) {
             graph.controller.setRunning(!runtime.isRunning)
             onDismiss()
         }
-        TrayMenuRow(label = "智能分流", checked = settings.mode == ProxyMode.RULE) {
+        TrayMenuRow(label = s.modeRule, checked = settings.mode == ProxyMode.RULE) {
             graph.controller.setMode(ProxyMode.RULE)
             onDismiss()
         }
-        TrayMenuRow(label = "全局代理", checked = settings.mode == ProxyMode.GLOBAL) {
+        TrayMenuRow(label = s.tr("全局代理", "Global Proxy"), checked = settings.mode == ProxyMode.GLOBAL) {
             graph.controller.setMode(ProxyMode.GLOBAL)
             onDismiss()
         }
-        TrayMenuRow(label = "直连模式", checked = settings.mode == ProxyMode.DIRECT) {
+        TrayMenuRow(label = s.tr("直连模式", "Direct Mode"), checked = settings.mode == ProxyMode.DIRECT) {
             graph.controller.setMode(ProxyMode.DIRECT)
             onDismiss()
         }
         TrayMenuDivider()
-        TrayMenuRow(label = "系统代理", checked = settings.systemProxy) {
+        TrayMenuRow(label = s.systemProxy, checked = settings.systemProxy) {
             graph.controller.setSystemProxy(!settings.systemProxy)
             onDismiss()
         }
-        TrayMenuRow(label = "TUN 虚拟网卡", checked = settings.tunEnabled) {
+        TrayMenuRow(label = s.tunVirtualNic, checked = settings.tunEnabled) {
             onDismiss()
             val enable = !settings.tunEnabled
-            if (WindowsPrivilege.canSetTun(enable)) graph.controller.setTunEnabled(enable) else onOpenMain()
+            if (WindowsPrivilege.canSetTun(enable, WindowsPrivilege.isElevated(), runtime.tunServiceInstalled)) {
+                graph.controller.setTunEnabled(enable)
+            } else onOpenMain()
         }
         TrayMenuDivider()
-        TrayMenuRow(label = "退出 Wisp", danger = true) {
+        TrayMenuRow(label = s.tr("退出 Wisp", "Quit Wisp"), danger = true) {
             onDismiss()
             onQuit()
         }

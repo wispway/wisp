@@ -5,6 +5,11 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -182,44 +187,70 @@ fun SettingsScreen(
             )
         }
 
+        Panel(padding = PaddingValues(14.dp), modifier = Modifier.padding(bottom = 14.dp)) {
+            Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = s.tr("工作台模式", "Workspace Mode"),
+                        style = WispType.bodyStrong,
+                        color = c.ink,
+                    )
+                    Text(
+                        text = if (settings.expertMode) {
+                            s.tr("已解锁内核调优、网络场景、链式代理与规则集", "Kernel tuning, scenes, proxy chains & rule sets active")
+                        } else {
+                            s.tr("标准极简视图，随时一键切换专家模式", "Clean default view; switch to Expert anytime")
+                        },
+                        style = WispType.caption,
+                        color = c.mid,
+                    )
+                }
+                com.wisp.app.ui.WispSegment(
+                    options = listOf(s.tr("标准模式", "Standard"), s.tr("专家模式", "Expert")),
+                    selectedIndex = if (settings.expertMode) 1 else 0,
+                    onSelect = { idx ->
+                        val next = idx == 1
+                        if (next != settings.expertMode) {
+                            scope.launch { graph.settingsStore.setExpertMode(next) }
+                        }
+                    },
+                )
+            }
+        }
+
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
             WispRow(
                 title = s.networkControl,
                 leading = { RowSymbol(WispIcons.Shield, tint = c.mid) },
                 onClick = { showNetworkControl = true },
             )
-            if (settings.expertMode) {
-                InsetDivider(start = 52.dp)
-                WispRow(
-                    title = s.networkRuntime,
-                    leading = { RowSymbol(WispIcons.Layers, tint = c.mid) },
-                    onClick = { showRuntime = true },
-                )
-                InsetDivider(start = 52.dp)
-                val sceneValue = when {
-                    !sceneState.enabled -> s.tr("已关闭", "Off")
-                    state.activeSceneName != null -> state.activeSceneName!!
-                    sceneState.scenes.isEmpty() -> s.tr("未配置", "Not configured")
-                    else -> s.tr("${sceneState.scenes.count { it.enabled }} 个场景", "${sceneState.scenes.count { it.enabled }} active")
+            AnimatedVisibility(
+                visible = settings.expertMode,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                Column {
+                    InsetDivider(start = 52.dp)
+                    WispRow(
+                        title = s.networkRuntime,
+                        leading = { RowSymbol(WispIcons.Layers, tint = c.mid) },
+                        onClick = { showRuntime = true },
+                    )
+                    InsetDivider(start = 52.dp)
+                    val sceneValue = when {
+                        !sceneState.enabled -> s.tr("已关闭", "Off")
+                        state.activeSceneName != null -> state.activeSceneName!!
+                        sceneState.scenes.isEmpty() -> s.tr("未配置", "Not configured")
+                        else -> s.tr("${sceneState.scenes.count { it.enabled }} 个场景", "${sceneState.scenes.count { it.enabled }} active")
+                    }
+                    WispRow(
+                        title = s.networkScenes,
+                        value = sceneValue,
+                        leading = { RowSymbol(WispIcons.Wifi, tint = c.mid) },
+                        onClick = { showNetworkScenes = true },
+                    )
                 }
-                WispRow(
-                    title = s.networkScenes,
-                    value = sceneValue,
-                    leading = { RowSymbol(WispIcons.Wifi, tint = c.mid) },
-                    onClick = { showNetworkScenes = true },
-                )
             }
-        }
-
-        Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
-            ToggleRow(
-                title = s.tr("专家模式", "Expert Mode"),
-                subtitle = s.tr("展开内核调优、网络场景、链式代理与组合规则", "Unlock kernel tuning, network scenes, chains & composite rules"),
-                checked = settings.expertMode,
-                onChange = { enabled ->
-                    scope.launch { graph.settingsStore.setExpertMode(enabled) }
-                },
-            )
         }
 
         Panel(padding = PaddingValues(0.dp)) {

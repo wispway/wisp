@@ -936,6 +936,19 @@ class DesktopCloudService(
                 }
             }
 
+            val prevFavs = previous?.favoriteNodes.orEmpty().associateBy { it.id }
+            val curFavs = policyState.favoriteNodes
+            val favRecords = buildList<SyncRecord<Boolean>> {
+                for (key in curFavs) {
+                    val prev = prevFavs[key]
+                    if (prev != null && !prev.deleted && prev.value == true) add(prev)
+                    else add(SyncRecord(key, nowMs, deviceId, false, true))
+                }
+                for ((key, prev) in prevFavs) {
+                    if (key !in curFavs) add(if (prev.deleted) prev else SyncRecord(key, nowMs, deviceId, true, null))
+                }
+            }
+
             return SyncPayload(
                 schemaVersion = SyncPayload.SCHEMA_VERSION,
                 revision = previous?.revision ?: 0L,
@@ -950,6 +963,7 @@ class DesktopCloudService(
                 proxyChains = chainRecords,
                 customRuleSets = ruleSetRecords,
                 dnsMappings = dnsRecords,
+                favoriteNodes = favRecords,
             )
         }
 
@@ -998,6 +1012,12 @@ class DesktopCloudService(
                     .filter { !it.deleted && !it.value.isNullOrBlank() }
                     .associate { it.id to it.value!! }
             } else expected.dnsMappings
+            val mergedFavs = if (merged.favoriteNodes.isNotEmpty() || rollback) {
+                merged.favoriteNodes
+                    .filter { !it.deleted && it.value == true }
+                    .map { it.id }
+                    .toSet()
+            } else expected.favoriteNodes
 
             val next = expected.copy(
                 global = expected.global.copy(personalRules = mergedRules, appPolicies = mergedWinApps),
@@ -1007,6 +1027,7 @@ class DesktopCloudService(
                 proxyChains = mergedChains,
                 customRuleSets = mergedRuleSets,
                 dnsMappings = mergedDns,
+                favoriteNodes = mergedFavs,
             )
             currentCoroutineContext().ensureActive()
             return withContext(NonCancellable) {

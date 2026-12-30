@@ -1151,14 +1151,33 @@ internal fun WindowScope.WispDesktopApp(
                         )
                     }
 
-                    // Bottom-Left Footer: STRICTLY ONE outer rounded card + bare Settings gear icon + update badge & hover hint.
+                    // Bottom-Left Footer: STRICTLY ONE outer rounded card + Precision ExpertCore toggle + Settings gear.
                     val gearHover = remember { MutableInteractionSource() }
                     val gearHovered by gearHover.collectIsHoveredAsState()
                     val gearRot by animateFloatAsState(if (gearHovered) 30f else 0f, spring(0.7f, 380f))
+                    val expertHover = remember { MutableInteractionSource() }
+                    val expertHovered by expertHover.collectIsHoveredAsState()
+                    val expertTint by animateColorAsState(
+                        targetValue = when {
+                            settings.expertMode -> c.accent
+                            expertHovered -> c.ink
+                            else -> c.mid
+                        },
+                        animationSpec = tween(180),
+                    )
                     val updateReady = updates.available
+                    val footerTooltipText: String? = when {
+                        expertHovered -> if (settings.expertMode) {
+                            s.tr("专家模式 · 点击切回标准", "Expert Mode · Switch to Standard")
+                        } else {
+                            s.tr("标准模式 · 点击切换专家工作台", "Standard · Switch to Expert")
+                        }
+                        gearHovered && updateReady != null -> s.formatUpdateTooltip(updateReady.versionName)
+                        else -> null
+                    }
 
                     AnimatedVisibility(
-                        visible = gearHovered && updateReady != null,
+                        visible = footerTooltipText != null,
                         enter = fadeIn(tween(140)),
                         exit = fadeOut(tween(110)),
                     ) {
@@ -1170,7 +1189,7 @@ internal fun WindowScope.WispDesktopApp(
                         ) {
                             val tipShape = RoundedCornerShape(9.dp)
                             Text(
-                                text = s.formatUpdateTooltip(updateReady?.versionName.orEmpty()),
+                                text = footerTooltipText.orEmpty(),
                                 style = WispDesktopType.small.copy(fontWeight = FontWeight.Medium),
                                 color = c.ink,
                                 maxLines = 1,
@@ -1260,33 +1279,63 @@ internal fun WindowScope.WispDesktopApp(
                             }
                         }
 
-                        Box(
-                            modifier = Modifier
-                                .size(22.dp)
-                                .pointerHoverIcon(PointerIcon.Hand)
-                                .clickable(interactionSource = gearHover, indication = null) {
-                                    profileDropdownOpen = false
-                                    lifecycle.settingsVisible = !lifecycle.settingsVisible
-                                },
-                            contentAlignment = Alignment.Center,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Settings,
-                                contentDescription = "设置",
-                                tint = if (lifecycle.settingsVisible) c.accent else if (gearHovered) c.ink else c.mid,
+                            Box(
                                 modifier = Modifier
-                                    .size(17.dp)
-                                    .rotate(gearRot),
-                            )
-                            if (updateReady != null) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(c.accent)
-                                        .border(1.2.dp, c.accountBg, CircleShape),
+                                    .size(22.dp)
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .hoverable(expertHover)
+                                    .clickable(interactionSource = expertHover, indication = null) {
+                                        val next = !settings.expertMode
+                                        scope.launch {
+                                            if (graph.settingsStore.update { it.copy(expertMode = next) }) {
+                                                toastController.info(
+                                                    if (next) s.tr("已开启专家模式", "Expert Mode enabled")
+                                                    else s.tr("已切回标准模式", "Switched to Standard Mode"),
+                                                )
+                                            }
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                com.wisp.desktop.ui.components.ExpertCoreIcon(
+                                    active = settings.expertMode,
+                                    tint = expertTint,
+                                    size = 17.dp,
                                 )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .clickable(interactionSource = gearHover, indication = null) {
+                                        profileDropdownOpen = false
+                                        lifecycle.settingsVisible = !lifecycle.settingsVisible
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Settings,
+                                    contentDescription = s.settingsTitle,
+                                    tint = if (lifecycle.settingsVisible) c.accent else if (gearHovered) c.ink else c.mid,
+                                    modifier = Modifier
+                                        .size(17.dp)
+                                        .rotate(gearRot),
+                                )
+                                if (updateReady != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(c.accent)
+                                            .border(1.2.dp, c.accountBg, CircleShape),
+                                    )
+                                }
                             }
                         }
                     }
