@@ -311,10 +311,10 @@ val ZhDesktopStrings = DesktopStrings(
     signInToSyncAction = "登录同步",
     backToImport = "返回导入订阅",
     whatsNewHighlights = listOf(
-        "全新导入优先启动与常驻故障恢复" to "首次打开直达订阅导入，首页空态极简化、支持策略组原地切节点与常驻报错一键重试",
-        "默认极简 + 一键专家模式分层" to "日常界面清爽克制，开启专家模式即解锁跨订阅链式代理、组合逻辑规则、网络场景与高级内核参数",
-        "编译配置透明检视与单节点二次编辑" to "专家模式下可实时查看并复制最终编译的 sing-box.json、修改节点参数并追加持久化规则覆写",
-        "底层架构模块重构与双语体验升级" to "全面拆解巨型交互模块、统一双端模式命名与中英文表达，三轮独立审计零回归加固",
+        "精密芯片图标与标准 / 专家一键动效切换" to "左下角底栏新增矢量芯片切换按钮与悬停提示，设置首屏顶部与分流页同步支持一键丝滑切换工作台模式",
+        "节点星标收藏置顶与跨端云同步" to "代理页与托盘面板支持收藏置顶、快捷切常用节点与筛选，基于无凭据标识实现跨设备云同步与回滚保护",
+        "托盘免 UAC 状态修复与导入转换说明" to "托盘直接识别 TUN 系统服务免提权切换，订阅导入与刷新可展开查看兼容转换说明",
+        "面向海外的完整英文界面覆盖" to "全量补齐桌面端各主页面、网络设置、托盘面板与弹窗的地道英文文案，支持中英无缝切换",
     ),
 )
 
@@ -453,10 +453,10 @@ val EnDesktopStrings = DesktopStrings(
     signInToSyncAction = "Sign in",
     backToImport = "Back to import",
     whatsNewHighlights = listOf(
-        "Import-First Onboarding & Inline Recovery" to "Jump straight into profile import on first launch with persistent error recovery and in-place group switching",
-        "Clean Default UI + Optional Expert Mode" to "Keep everyday screens calm while unlocking cross-profile chains, composite rules & network scenes in one toggle",
-        "Compiled Config Inspector & Node DIY" to "Inspect live sing-box.json with warnings, edit imported node parameters, and persist per-profile rule overrides",
-        "Modular UI Architecture & Unified i18n" to "Decomposed monolith screens and unified Smart/Global/Direct naming across Desktop and Android",
+        "One-Click Standard / Expert Mode with Motion" to "New precision-core footer toggle, top-of-settings selector, and smooth transitions across Rules, Diagnostics & Network panels",
+        "Starred Nodes Pinning & Cloud Sync" to "Pin favorite nodes to the top of Proxies and Tray with credential-free cross-device sync and rollback safety",
+        "Tray TUN Service Support & Import Notes" to "Switch TUN directly from Tray when the Windows service is installed, and inspect compatibility notes per profile",
+        "Complete Overseas English Localization" to "Polished idiomatic English copy across all Desktop screens, Network Settings, Tray popover, and Android tabs",
     ),
 )
 
