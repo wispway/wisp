@@ -141,8 +141,16 @@ data class DesktopStrings(
     val hasAccountPrompt: String,
     val hasAccountAction: String,
     val orContinueWith: String,
+    val quickStartTitle: String,
+    val quickStartPlaceholder: String,
+    val pasteFromClipboard: String,
+    val importAndStart: String,
+    val signInToSyncPrompt: String,
+    val signInToSyncAction: String,
+    val backToImport: String,
     val whatsNewHighlights: List<Pair<String, String>>,
 ) {
+    fun tr(zh: String, en: String): String = if (isEnglish) en else zh
     val whatsNewItems: List<String> get() = whatsNewHighlights.map { it.first }
     fun accentLabel(key: String): String = if (isEnglish) {
         when (key) {
@@ -193,7 +201,7 @@ val ZhDesktopStrings = DesktopStrings(
     download = "下载",
     totalPrefix = "累计",
     proxyAndTakeover = "代理与接管",
-    modeRule = "智能",
+    modeRule = "智能分流",
     modeGlobal = "全局",
     modeDirect = "直连",
     systemProxy = "系统代理",
@@ -295,6 +303,13 @@ val ZhDesktopStrings = DesktopStrings(
     hasAccountPrompt = "已有账号？",
     hasAccountAction = "返回登录",
     orContinueWith = "或使用以下方式继续",
+    quickStartTitle = "开始使用",
+    quickStartPlaceholder = "粘贴订阅链接、节点链接或配置内容",
+    pasteFromClipboard = "从剪贴板粘贴",
+    importAndStart = "导入并开始",
+    signInToSyncPrompt = "已有云同步账号？",
+    signInToSyncAction = "登录同步",
+    backToImport = "返回导入订阅",
     whatsNewHighlights = listOf(
         "流式解锁检测与即时取消" to "点击检测解锁立即展开 5 项实时状态，每项完成即刻刷新并支持随时中断",
         "统一镂空微光加载动效" to "移除冗余进度条，测速、单节点检测、连通性与诊断全面升级轻量渐变弧动效",
@@ -328,7 +343,7 @@ val EnDesktopStrings = DesktopStrings(
     download = "Download",
     totalPrefix = "Total",
     proxyAndTakeover = "Proxy & Mode",
-    modeRule = "Rule",
+    modeRule = "Smart",
     modeGlobal = "Global",
     modeDirect = "Direct",
     systemProxy = "System Proxy",
@@ -430,6 +445,13 @@ val EnDesktopStrings = DesktopStrings(
     hasAccountPrompt = "Already have an account?",
     hasAccountAction = "Sign in",
     orContinueWith = "Or continue with",
+    quickStartTitle = "Get started",
+    quickStartPlaceholder = "Paste a subscription URL, node link, or config",
+    pasteFromClipboard = "Paste from clipboard",
+    importAndStart = "Import & Start",
+    signInToSyncPrompt = "Have a cloud sync account?",
+    signInToSyncAction = "Sign in",
+    backToImport = "Back to import",
     whatsNewHighlights = listOf(
         "Live Streaming Unlock Checks" to "Expands all 5 services immediately with per-row live updates and instant cancel",
         "Refined Hollow Comet Spinners" to "Removed redundant progress bars in favor of crisp inline loading arcs everywhere",

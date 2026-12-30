@@ -130,7 +130,6 @@ import com.wisp.desktop.ui.components.NodeShareDialog
 import com.wisp.desktop.ui.components.WispBrandMark
 import com.wisp.desktop.ui.components.resolveDesktopWelcomeKind
 import com.wisp.desktop.ui.dialogs.AccountCloudDialog
-import com.wisp.desktop.ui.dialogs.ProfilesDialog
 import com.wisp.desktop.ui.dialogs.SettingsDialog
 import com.wisp.desktop.ui.screens.ActivityScreen
 import com.wisp.desktop.ui.screens.DiagnosticsScreen
@@ -1422,6 +1421,7 @@ internal fun WindowScope.WispDesktopApp(
                                     },
                                     onOpenActivity = { navigation.select(DesktopTab.ACTIVITY) },
                                     onOpenImportProfile = { navigation.select(DesktopTab.PROFILES) },
+                                    onOpenDiagnostics = { navigation.select(DesktopTab.DIAGNOSTICS) },
                                 )
                                 DesktopTab.PROXIES -> ProxiesScreen(
                                     graph = graph,

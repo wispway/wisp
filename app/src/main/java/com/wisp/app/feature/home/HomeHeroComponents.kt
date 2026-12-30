@@ -981,10 +981,11 @@ internal fun WispOutboundModeCard(
     onLongClick: (() -> Unit)? = null,
 ) {
     val c = LocalWispColors.current
+    val s = com.wisp.app.ui.LocalAppStrings.current
     val items = listOf(
-        Triple(ProxyMode.RULE, "规则", WispIcons.RoutingOutline),
-        Triple(ProxyMode.GLOBAL, "全局", WispIcons.Globe),
-        Triple(ProxyMode.DIRECT, "直连", WispIcons.ArrowRight),
+        Triple(ProxyMode.RULE, s.modeRule, WispIcons.RoutingOutline),
+        Triple(ProxyMode.GLOBAL, s.modeGlobal, WispIcons.Globe),
+        Triple(ProxyMode.DIRECT, s.modeDirect, WispIcons.ArrowRight),
     )
 
     Panel(padding = PaddingValues(0.dp), shape = RoundedCornerShape(22.dp)) {
@@ -1006,7 +1007,7 @@ internal fun WispOutboundModeCard(
                 Icon(WispIcons.Route, contentDescription = null, tint = c.mid, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(7.dp))
                 Text(
-                    "出站模式",
+                    s.tr("出站模式", "Outbound Mode"),
                     style = WispType.bodyStrong.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
                     color = c.ink,
                     modifier = Modifier.weight(1f),

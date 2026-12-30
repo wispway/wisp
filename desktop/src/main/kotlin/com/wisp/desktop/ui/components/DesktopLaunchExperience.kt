@@ -53,6 +53,7 @@ import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.VerifiedUser
@@ -87,6 +88,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -117,6 +119,12 @@ import kotlin.math.sin
 internal enum class DesktopWelcomeKind {
     FIRST_LAUNCH,
     POST_UPDATE,
+}
+
+internal enum class DesktopFirstLaunchStep {
+    QUICK_IMPORT,
+    SIGN_IN,
+    REGISTER,
 }
 
 internal fun resolveDesktopWelcomeKind(
@@ -249,7 +257,11 @@ internal fun WindowScope.DesktopWelcomeOverlay(
     var bloomActive by remember(kind, skipInitialBloom) {
         mutableStateOf(!skipInitialBloom)
     }
-    var isRegister by remember { mutableStateOf(false) }
+    var step by remember { mutableStateOf(DesktopFirstLaunchStep.QUICK_IMPORT) }
+    val isRegister = step == DesktopFirstLaunchStep.REGISTER
+    val isImportStep = step == DesktopFirstLaunchStep.QUICK_IMPORT
+    var quickImportText by remember { mutableStateOf("") }
+    var quickImportError by remember { mutableStateOf<String?>(null) }
     var loginIdentifier by remember { mutableStateOf("") }
     var regUsername by remember { mutableStateOf("") }
     var regEmail by remember { mutableStateOf("") }
@@ -258,6 +270,7 @@ internal fun WindowScope.DesktopWelcomeOverlay(
     var busy by remember { mutableStateOf(false) }
     var authConfigAttempt by remember { mutableIntStateOf(0) }
     var bloomPivotTurns by remember { mutableIntStateOf(0) }
+    val clipboard = LocalClipboardManager.current
 
     LaunchedEffect(kind, skipInitialBloom) {
         if (bloomActive) {
@@ -266,7 +279,7 @@ internal fun WindowScope.DesktopWelcomeOverlay(
         }
     }
 
-    val regState = if (kind == DesktopWelcomeKind.FIRST_LAUNCH && !exiting) {
+    val regState = if (kind == DesktopWelcomeKind.FIRST_LAUNCH && !exiting && !isImportStep) {
         registrationConfig(attempt = authConfigAttempt, registering = isRegister) {
             graph.cloudService.fetchAuthConfig()
         }
@@ -338,10 +351,15 @@ internal fun WindowScope.DesktopWelcomeOverlay(
         }
     } else Modifier
 
-    fun toggleMode() {
-        if (busy) return
-        isRegister = !isRegister
+    fun switchStep(next: DesktopFirstLaunchStep) {
+        if (busy || step == next) return
+        step = next
+        quickImportError = null
         bloomPivotTurns++
+    }
+
+    fun toggleMode() {
+        switchStep(if (isRegister) DesktopFirstLaunchStep.SIGN_IN else DesktopFirstLaunchStep.REGISTER)
     }
 
     Box(
@@ -383,18 +401,22 @@ internal fun WindowScope.DesktopWelcomeOverlay(
                             ) {
                                 // Kinetic masked vertical title slide (zero subtitle)
                                 AnimatedContent(
-                                    targetState = isRegister,
+                                    targetState = step,
                                     transitionSpec = {
-                                        val dir = if (targetState) 1 else -1
+                                        val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
                                         (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
                                             slideInVertically(tween(280, easing = FastOutSlowInEasing)) { (it * 0.45f * dir).toInt() }) togetherWith
                                             (fadeOut(tween(140)) +
                                                 slideOutVertically(tween(200, easing = FastOutSlowInEasing)) { (-it * 0.35f * dir).toInt() })
                                     },
                                     label = "welcome_title",
-                                ) { reg ->
+                                ) { currentStep ->
                                     Text(
-                                        text = if (reg) s.createAccount else s.welcomeBack,
+                                        text = when (currentStep) {
+                                            DesktopFirstLaunchStep.QUICK_IMPORT -> s.quickStartTitle
+                                            DesktopFirstLaunchStep.SIGN_IN -> s.welcomeBack
+                                            DesktopFirstLaunchStep.REGISTER -> s.createAccount
+                                        },
                                         style = WispDesktopType.hero.copy(
                                             fontSize = 30.sp,
                                             fontWeight = FontWeight.Bold,
@@ -405,80 +427,155 @@ internal fun WindowScope.DesktopWelcomeOverlay(
                                 }
 
                                 AnimatedContent(
-                                    targetState = isRegister,
+                                    targetState = step,
                                     transitionSpec = {
-                                        val dir = if (targetState) 1 else -1
+                                        val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
                                         (fadeIn(tween(260, easing = FastOutSlowInEasing)) +
                                             slideInHorizontally(tween(300, easing = FastOutSlowInEasing)) { (it * 0.09f * dir).toInt() }) togetherWith
                                             (fadeOut(tween(150)) +
                                                 slideOutHorizontally(tween(190, easing = FastOutSlowInEasing)) { (-it * 0.07f * dir).toInt() })
                                     },
                                     label = "welcome_fields",
-                                ) { registering ->
+                                ) { currentStep ->
                                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        if (!registering) {
-                                            CraftedAuthField(
-                                                value = loginIdentifier,
-                                                onValueChange = { if (!busy) loginIdentifier = it },
-                                                placeholder = "邮箱或用户名",
-                                                leadingIcon = Icons.Outlined.PersonOutline,
-                                            )
-                                            CraftedAuthField(
-                                                value = password,
-                                                onValueChange = { if (!busy) password = it },
-                                                placeholder = "密码",
-                                                leadingIcon = Icons.Outlined.Lock,
-                                                visualTransformation = PasswordVisualTransformation(),
-                                            )
-                                        } else {
-                                            CraftedAuthField(
-                                                value = regUsername,
-                                                onValueChange = { if (!busy) regUsername = it },
-                                                placeholder = "用户名（3 至 32 位）",
-                                                leadingIcon = Icons.Outlined.PersonOutline,
-                                            )
-                                            CraftedAuthField(
-                                                value = password,
-                                                onValueChange = { if (!busy) password = it },
-                                                placeholder = "密码（8–128 字节）",
-                                                leadingIcon = Icons.Outlined.Lock,
-                                                visualTransformation = PasswordVisualTransformation(),
-                                            )
-                                            CraftedAuthField(
-                                                value = regEmail,
-                                                onValueChange = { if (!busy) regEmail = it },
-                                                placeholder = "邮箱地址",
-                                                leadingIcon = Icons.Outlined.Email,
-                                            )
-                                            CraftedAuthField(
-                                                value = inviteCode,
-                                                onValueChange = { if (!busy) inviteCode = it.uppercase() },
-                                                placeholder = invitePolicy.placeholder,
-                                                leadingIcon = Icons.Outlined.Key,
-                                            )
+                                        when (currentStep) {
+                                            DesktopFirstLaunchStep.QUICK_IMPORT -> {
+                                                CraftedAuthField(
+                                                    value = quickImportText,
+                                                    onValueChange = { if (!busy) { quickImportText = it; quickImportError = null } },
+                                                    placeholder = s.quickStartPlaceholder,
+                                                    leadingIcon = Icons.Outlined.Link,
+                                                )
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Text(
+                                                        text = s.tr("支持 Clash / sing-box 订阅与常见分享链接", "Supports Clash, sing-box URLs & share links"),
+                                                        style = WispDesktopType.small,
+                                                        color = c.quiet,
+                                                    )
+                                                    TextActionLink(
+                                                        text = s.pasteFromClipboard,
+                                                        color = c.accent,
+                                                        onClick = {
+                                                            if (busy) return@TextActionLink
+                                                            val clip = clipboard.getText()?.text?.trim().orEmpty()
+                                                            if (clip.isEmpty()) {
+                                                                quickImportError = s.tr("剪贴板为空，请先复制订阅链接", "Clipboard is empty")
+                                                            } else {
+                                                                quickImportText = clip
+                                                                quickImportError = null
+                                                            }
+                                                        },
+                                                    )
+                                                }
+                                                if (!quickImportError.isNullOrBlank()) {
+                                                    Text(
+                                                        text = quickImportError!!,
+                                                        style = WispDesktopType.caption,
+                                                        color = c.red,
+                                                    )
+                                                }
+                                            }
+                                            DesktopFirstLaunchStep.SIGN_IN -> {
+                                                CraftedAuthField(
+                                                    value = loginIdentifier,
+                                                    onValueChange = { if (!busy) loginIdentifier = it },
+                                                    placeholder = s.tr("邮箱或用户名", "Email or username"),
+                                                    leadingIcon = Icons.Outlined.PersonOutline,
+                                                )
+                                                CraftedAuthField(
+                                                    value = password,
+                                                    onValueChange = { if (!busy) password = it },
+                                                    placeholder = s.tr("密码", "Password"),
+                                                    leadingIcon = Icons.Outlined.Lock,
+                                                    visualTransformation = PasswordVisualTransformation(),
+                                                )
+                                            }
+                                            DesktopFirstLaunchStep.REGISTER -> {
+                                                CraftedAuthField(
+                                                    value = regUsername,
+                                                    onValueChange = { if (!busy) regUsername = it },
+                                                    placeholder = s.tr("用户名（3 至 32 位）", "Username (3–32 chars)"),
+                                                    leadingIcon = Icons.Outlined.PersonOutline,
+                                                )
+                                                CraftedAuthField(
+                                                    value = password,
+                                                    onValueChange = { if (!busy) password = it },
+                                                    placeholder = s.tr("密码（8–128 字节）", "Password (8–128 bytes)"),
+                                                    leadingIcon = Icons.Outlined.Lock,
+                                                    visualTransformation = PasswordVisualTransformation(),
+                                                )
+                                                CraftedAuthField(
+                                                    value = regEmail,
+                                                    onValueChange = { if (!busy) regEmail = it },
+                                                    placeholder = s.tr("邮箱地址", "Email address"),
+                                                    leadingIcon = Icons.Outlined.Email,
+                                                )
+                                                CraftedAuthField(
+                                                    value = inviteCode,
+                                                    onValueChange = { if (!busy) inviteCode = it.uppercase() },
+                                                    placeholder = invitePolicy.placeholder,
+                                                    leadingIcon = Icons.Outlined.Key,
+                                                )
+                                            }
                                         }
                                     }
                                 }
 
                                 val trimmedUser = regUsername.trim()
-                                val canSubmit = if (isRegister) {
-                                    !busy &&
-                                        trimmedUser.toByteArray(Charsets.UTF_8).size in 3..32 &&
-                                        trimmedUser.none(Char::isWhitespace) &&
-                                        DesktopCloudService.validNewPassword(password) &&
-                                        regEmail.trim().contains("@") &&
-                                        invitePolicy.accepts(inviteCode)
-                                } else {
-                                    !busy && loginIdentifier.trim().isNotEmpty() && password.isNotEmpty()
+                                val canSubmit = when (step) {
+                                    DesktopFirstLaunchStep.QUICK_IMPORT -> !busy && quickImportText.trim().isNotEmpty()
+                                    DesktopFirstLaunchStep.REGISTER ->
+                                        !busy &&
+                                            trimmedUser.toByteArray(Charsets.UTF_8).size in 3..32 &&
+                                            trimmedUser.none(Char::isWhitespace) &&
+                                            DesktopCloudService.validNewPassword(password) &&
+                                            regEmail.trim().contains("@") &&
+                                            invitePolicy.accepts(inviteCode)
+                                    DesktopFirstLaunchStep.SIGN_IN -> !busy && loginIdentifier.trim().isNotEmpty() && password.isNotEmpty()
                                 }
 
                                 CraftedAuthButton(
-                                    text = if (busy) "请稍候…" else if (isRegister) s.createAccount else s.signInAction,
+                                    text = when {
+                                        busy && isImportStep -> s.tr("正在导入…", "Importing…")
+                                        busy -> s.tr("请稍候…", "Please wait…")
+                                        isImportStep -> s.importAndStart
+                                        isRegister -> s.createAccount
+                                        else -> s.signInAction
+                                    },
                                     enabled = canSubmit,
                                     onClick = {
                                         if (busy) return@CraftedAuthButton
                                         busy = true
+                                        quickImportError = null
                                         authScope.launch {
+                                            if (isImportStep) {
+                                                val raw = quickImportText.trim()
+                                                val isSingleUrl = !raw.contains('\n') &&
+                                                    (raw.startsWith("http://", true) || raw.startsWith("https://", true))
+                                                val res = if (isSingleUrl) {
+                                                    graph.profileStore.importFromUrl(raw, null, activate = true)
+                                                } else {
+                                                    graph.profileStore.importFromText(raw, s.tr("快速导入", "Quick Import"), activate = true)
+                                                }
+                                                busy = false
+                                                res.onSuccess { p ->
+                                                    toast.success(
+                                                        s.tr(
+                                                            "已导入「${p.meta.name}」（${p.meta.nodeCount} 个节点）",
+                                                            "Imported \"${p.meta.name}\" (${p.meta.nodeCount} nodes)",
+                                                        ),
+                                                    )
+                                                    onFinish()
+                                                }.onFailure { err ->
+                                                    quickImportError = err.message?.takeIf { it.isNotBlank() }
+                                                        ?: s.tr("未能识别订阅或节点内容，请确认链接有效", "Could not parse subscription or node content")
+                                                }
+                                                return@launch
+                                            }
                                             val res = if (isRegister) {
                                                 graph.cloudService.register(
                                                     email = regEmail.trim(),
@@ -494,7 +591,10 @@ internal fun WindowScope.DesktopWelcomeOverlay(
                                                 is DesktopCloudResult.Success -> {
                                                     password = ""
                                                     inviteCode = ""
-                                                    toast.success(if (isRegister) "注册并登录成功" else "登录成功")
+                                                    toast.success(
+                                                        if (isRegister) s.tr("注册并登录成功", "Account created")
+                                                        else s.tr("登录成功", "Signed in"),
+                                                    )
                                                     onFinish()
                                                 }
                                                 is DesktopCloudResult.Error -> {
@@ -516,20 +616,40 @@ internal fun WindowScope.DesktopWelcomeOverlay(
                                     horizontalArrangement = Arrangement.Center,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text(
-                                        text = if (isRegister) s.hasAccountPrompt else s.noAccountPrompt,
-                                        style = WispDesktopType.caption,
-                                        color = c.mid,
-                                    )
-                                    Spacer(Modifier.width(5.dp))
-                                    TextActionLink(
-                                        text = if (isRegister) s.hasAccountAction else s.noAccountAction,
-                                        color = c.accent,
-                                        onClick = ::toggleMode,
-                                    )
+                                    if (isImportStep) {
+                                        Text(
+                                            text = s.signInToSyncPrompt,
+                                            style = WispDesktopType.caption,
+                                            color = c.mid,
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                        TextActionLink(
+                                            text = s.signInToSyncAction,
+                                            color = c.accent,
+                                            onClick = { switchStep(DesktopFirstLaunchStep.SIGN_IN) },
+                                        )
+                                    } else {
+                                        Text(
+                                            text = if (isRegister) s.hasAccountPrompt else s.noAccountPrompt,
+                                            style = WispDesktopType.caption,
+                                            color = c.mid,
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                        TextActionLink(
+                                            text = if (isRegister) s.hasAccountAction else s.noAccountAction,
+                                            color = c.accent,
+                                            onClick = ::toggleMode,
+                                        )
+                                        Spacer(Modifier.width(12.dp))
+                                        TextActionLink(
+                                            text = s.backToImport,
+                                            color = c.mid,
+                                            onClick = { switchStep(DesktopFirstLaunchStep.QUICK_IMPORT) },
+                                        )
+                                    }
                                 }
 
-                                if (oauthProviders.isNotEmpty()) {
+                                if (!isImportStep && oauthProviders.isNotEmpty()) {
                                     ThirdPartyProviderSlot(
                                         label = s.orContinueWith,
                                         providers = oauthProviders,

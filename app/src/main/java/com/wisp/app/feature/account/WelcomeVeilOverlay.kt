@@ -73,6 +73,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -85,6 +86,8 @@ import androidx.compose.ui.unit.sp
 import com.wisp.app.AppGraph
 import com.wisp.app.BuildConfig
 import com.wisp.app.R
+import com.wisp.app.data.SubFetchException
+import com.wisp.app.data.SubscriptionUserinfo
 import com.wisp.app.service.cloud.AndroidOAuthBus
 import com.wisp.app.service.cloud.CloudAuthConfig
 import com.wisp.app.service.cloud.CloudAuthProvider
@@ -95,9 +98,12 @@ import com.wisp.app.ui.LocalAppStrings
 import com.wisp.app.ui.LocalWispColors
 import com.wisp.app.ui.WispIcons
 import com.wisp.app.ui.WispType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -107,6 +113,12 @@ internal fun welcomeSheetVisible(bloomActive: Boolean, alpha: Float) = !bloomAct
 internal enum class AppWelcomeKind {
     FIRST_LAUNCH,
     POST_UPDATE,
+}
+
+internal enum class AppFirstLaunchStep {
+    QUICK_IMPORT,
+    SIGN_IN,
+    REGISTER,
 }
 
 internal fun resolveAppWelcomeKind(
@@ -148,10 +160,14 @@ internal fun WelcomeVeilOverlay(
     val c = LocalWispColors.current
     val s = LocalAppStrings.current
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
     var bloomActive by remember(kind) { mutableStateOf(true) }
-    var isRegister by remember { mutableStateOf(false) }
+    var step by remember { mutableStateOf(AppFirstLaunchStep.QUICK_IMPORT) }
+    val isRegister = step == AppFirstLaunchStep.REGISTER
+    val isImportStep = step == AppFirstLaunchStep.QUICK_IMPORT
+    var quickImportText by remember { mutableStateOf("") }
     var identifier by remember { mutableStateOf("") }
     var regUsername by remember { mutableStateOf("") }
     var regEmail by remember { mutableStateOf("") }
@@ -160,8 +176,8 @@ internal fun WelcomeVeilOverlay(
     var busy by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
     var configAttempt by remember { mutableIntStateOf(0) }
-    var authConfig by remember(isRegister, configAttempt) { mutableStateOf<CloudAuthConfig?>(null) }
-    var loadingConfig by remember(isRegister, configAttempt) { mutableStateOf(true) }
+    var authConfig by remember(step, configAttempt) { mutableStateOf<CloudAuthConfig?>(null) }
+    var loadingConfig by remember(step, configAttempt) { mutableStateOf(true) }
     var bloomPivotTurns by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(kind) {
@@ -169,8 +185,8 @@ internal fun WelcomeVeilOverlay(
         bloomActive = false
     }
 
-    LaunchedEffect(kind, isRegister, configAttempt) {
-        if (kind == AppWelcomeKind.FIRST_LAUNCH) {
+    LaunchedEffect(kind, step, configAttempt) {
+        if (kind == AppWelcomeKind.FIRST_LAUNCH && !isImportStep) {
             authConfig = graph.cloudService.fetchAuthConfig()
             loadingConfig = false
         }
@@ -202,18 +218,22 @@ internal fun WelcomeVeilOverlay(
         }
     }
 
-    fun toggleMode() {
-        if (busy) return
-        isRegister = !isRegister
+    fun switchStep(next: AppFirstLaunchStep) {
+        if (busy || step == next) return
+        step = next
         feedback = null
         bloomPivotTurns++
     }
 
+    fun toggleMode() {
+        switchStep(if (isRegister) AppFirstLaunchStep.SIGN_IN else AppFirstLaunchStep.REGISTER)
+    }
+
     BackHandler(enabled = !exiting && !busy) {
-        if (kind == AppWelcomeKind.FIRST_LAUNCH && isRegister) {
-            toggleMode()
-        } else {
-            onFinish()
+        when {
+            kind == AppWelcomeKind.FIRST_LAUNCH && step == AppFirstLaunchStep.REGISTER -> switchStep(AppFirstLaunchStep.SIGN_IN)
+            kind == AppWelcomeKind.FIRST_LAUNCH && step == AppFirstLaunchStep.SIGN_IN -> switchStep(AppFirstLaunchStep.QUICK_IMPORT)
+            else -> onFinish()
         }
     }
 
@@ -431,14 +451,16 @@ internal fun WelcomeVeilOverlay(
                 val cleanId = identifier.trim()
                 val cleanRegUser = regUsername.trim()
                 val cleanRegEmail = regEmail.trim()
-                val canSubmit = if (isRegister) {
-                    !busy &&
-                        WispCloudService.validUsername(cleanRegUser) &&
-                        WispCloudService.validNewPassword(password) &&
-                        WispCloudService.isLikelyEmail(cleanRegEmail) &&
-                        inviteReady
-                } else {
-                    !busy && cleanId.isNotEmpty() && !cleanId.any { it.isWhitespace() } && password.isNotEmpty()
+                val canSubmit = when (step) {
+                    AppFirstLaunchStep.QUICK_IMPORT -> !busy && quickImportText.trim().isNotEmpty()
+                    AppFirstLaunchStep.REGISTER ->
+                        !busy &&
+                            WispCloudService.validUsername(cleanRegUser) &&
+                            WispCloudService.validNewPassword(password) &&
+                            WispCloudService.isLikelyEmail(cleanRegEmail) &&
+                            inviteReady
+                    AppFirstLaunchStep.SIGN_IN ->
+                        !busy && cleanId.isNotEmpty() && !cleanId.any { it.isWhitespace() } && password.isNotEmpty()
                 }
 
                 Column(
@@ -453,16 +475,20 @@ internal fun WelcomeVeilOverlay(
                         verticalArrangement = Arrangement.spacedBy(18.dp),
                     ) {
                         AnimatedContent(
-                            targetState = isRegister,
+                            targetState = step,
                             transitionSpec = {
-                                val dir = if (targetState) 1 else -1
+                                val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
                                 (fadeIn(tween(240)) + slideInVertically(tween(260)) { (it * 0.42f * dir).toInt() }) togetherWith
                                     (fadeOut(tween(130)) + slideOutVertically(tween(180)) { (-it * 0.32f * dir).toInt() })
                             },
                             label = "veilAuthTitle",
-                        ) { reg ->
+                        ) { currentStep ->
                             Text(
-                                text = if (reg) s.createAccount else s.welcomeBack,
+                                text = when (currentStep) {
+                                    AppFirstLaunchStep.QUICK_IMPORT -> s.quickStartTitle
+                                    AppFirstLaunchStep.SIGN_IN -> s.welcomeBack
+                                    AppFirstLaunchStep.REGISTER -> s.createAccount
+                                },
                                 style = WispType.title.copy(
                                     fontSize = 29.sp,
                                     fontWeight = FontWeight.Bold,
@@ -472,7 +498,9 @@ internal fun WelcomeVeilOverlay(
                             )
                         }
 
-                        CustomServerNotice(graph.accountStore.current().customServerUrl)
+                        if (!isImportStep) {
+                            CustomServerNotice(graph.accountStore.current().customServerUrl)
+                        }
                         val fieldShape = RoundedCornerShape(16.dp)
                         val surfaceBg = if (c.dark) Color(0xFF151821) else Color.White
                         Column(
@@ -488,55 +516,98 @@ internal fun WelcomeVeilOverlay(
                                 .background(surfaceBg)
                                 .border(0.8.dp, c.cardBorder, fieldShape),
                         ) {
-                            if (!isRegister) {
-                                VeilInputField(
-                                    value = identifier,
-                                    onValueChange = { if (!busy) { identifier = it; feedback = null } },
-                                    placeholder = "邮箱或用户名",
-                                    keyboardType = KeyboardType.Email,
-                                    imeAction = ImeAction.Next,
+                            when (step) {
+                                AppFirstLaunchStep.QUICK_IMPORT -> {
+                                    VeilInputField(
+                                        value = quickImportText,
+                                        onValueChange = { if (!busy) { quickImportText = it; feedback = null } },
+                                        placeholder = s.quickStartPlaceholder,
+                                        keyboardType = KeyboardType.Uri,
+                                        imeAction = ImeAction.Done,
+                                    )
+                                }
+                                AppFirstLaunchStep.SIGN_IN -> {
+                                    VeilInputField(
+                                        value = identifier,
+                                        onValueChange = { if (!busy) { identifier = it; feedback = null } },
+                                        placeholder = s.tr("邮箱或用户名", "Email or username"),
+                                        keyboardType = KeyboardType.Email,
+                                        imeAction = ImeAction.Next,
+                                    )
+                                    InsetDivider()
+                                    VeilInputField(
+                                        value = password,
+                                        onValueChange = { if (!busy) { password = it; feedback = null } },
+                                        placeholder = s.tr("密码", "Password"),
+                                        isPassword = true,
+                                        imeAction = ImeAction.Done,
+                                    )
+                                }
+                                AppFirstLaunchStep.REGISTER -> {
+                                    VeilInputField(
+                                        value = regUsername,
+                                        onValueChange = { if (!busy) { regUsername = it; feedback = null } },
+                                        placeholder = s.tr("用户名（3 至 32 位）", "Username (3–32 chars)"),
+                                        imeAction = ImeAction.Next,
+                                    )
+                                    InsetDivider()
+                                    VeilInputField(
+                                        value = password,
+                                        onValueChange = { if (!busy) { password = it; feedback = null } },
+                                        placeholder = s.tr("密码（8–128 字节）", "Password (8–128 bytes)"),
+                                        isPassword = true,
+                                        imeAction = ImeAction.Next,
+                                    )
+                                    InsetDivider()
+                                    VeilInputField(
+                                        value = regEmail,
+                                        onValueChange = { if (!busy) { regEmail = it; feedback = null } },
+                                        placeholder = s.tr("邮箱地址", "Email address"),
+                                        keyboardType = KeyboardType.Email,
+                                        imeAction = ImeAction.Next,
+                                    )
+                                    InsetDivider()
+                                    VeilInputField(
+                                        value = inviteCode,
+                                        onValueChange = { if (!busy) { inviteCode = it.uppercase(); feedback = null } },
+                                        placeholder = when {
+                                            loadingConfig -> s.tr("邀请码（读取中…）", "Invite code (loading…)")
+                                            requireInvite -> s.tr("邀请码（必填）", "Invite code (required)")
+                                            else -> s.tr("邀请码（选填）", "Invite code (optional)")
+                                        },
+                                        imeAction = ImeAction.Done,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (isImportStep) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = s.tr("支持订阅链接、分享链接与配置文本", "Subscriptions, share links, or configs"),
+                                    style = WispType.caption,
+                                    color = c.mid,
                                 )
-                                InsetDivider()
-                                VeilInputField(
-                                    value = password,
-                                    onValueChange = { if (!busy) { password = it; feedback = null } },
-                                    placeholder = "密码",
-                                    isPassword = true,
-                                    imeAction = ImeAction.Done,
-                                )
-                            } else {
-                                VeilInputField(
-                                    value = regUsername,
-                                    onValueChange = { if (!busy) { regUsername = it; feedback = null } },
-                                    placeholder = "用户名（3 至 32 位）",
-                                    imeAction = ImeAction.Next,
-                                )
-                                InsetDivider()
-                                VeilInputField(
-                                    value = password,
-                                    onValueChange = { if (!busy) { password = it; feedback = null } },
-                                    placeholder = "密码（8–128 字节）",
-                                    isPassword = true,
-                                    imeAction = ImeAction.Next,
-                                )
-                                InsetDivider()
-                                VeilInputField(
-                                    value = regEmail,
-                                    onValueChange = { if (!busy) { regEmail = it; feedback = null } },
-                                    placeholder = "邮箱地址",
-                                    keyboardType = KeyboardType.Email,
-                                    imeAction = ImeAction.Next,
-                                )
-                                InsetDivider()
-                                VeilInputField(
-                                    value = inviteCode,
-                                    onValueChange = { if (!busy) { inviteCode = it.uppercase(); feedback = null } },
-                                    placeholder = when {
-                                        loadingConfig -> "邀请码（读取中…）"
-                                        requireInvite -> "邀请码（必填）"
-                                        else -> "邀请码（选填）"
-                                    },
-                                    imeAction = ImeAction.Done,
+                                Text(
+                                    text = s.pasteFromClipboard,
+                                    style = WispType.bodyStrong.copy(fontSize = 13.sp),
+                                    color = c.accent,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(enabled = !busy) {
+                                            val clip = clipboard.getText()?.text?.trim().orEmpty()
+                                            if (clip.isEmpty()) {
+                                                feedback = s.tr("剪贴板为空，请先复制订阅链接", "Clipboard is empty")
+                                            } else {
+                                                quickImportText = clip
+                                                feedback = null
+                                            }
+                                        }
+                                        .padding(horizontal = 4.dp, vertical = 2.dp),
                                 )
                             }
                         }
@@ -577,6 +648,56 @@ internal fun WelcomeVeilOverlay(
                                     busy = true
                                     feedback = null
                                     scope.launch {
+                                        if (isImportStep) {
+                                            val raw = quickImportText.trim()
+                                            val isSingleUrl = !raw.contains('\n') &&
+                                                (raw.startsWith("http://", true) || raw.startsWith("https://", true))
+                                            val report = try {
+                                                if (isSingleUrl) {
+                                                    val response = withContext(Dispatchers.IO) {
+                                                        graph.http.fetchSubscriptionWithHeader(raw)
+                                                    }
+                                                    val info = SubscriptionUserinfo.parse(response.userinfoHeader)
+                                                    val resolvedName = response.suggestedName
+                                                        ?: com.wisp.core.parse.SubscriptionIntelligence.parseInlineMeta(response.text)?.title
+                                                    graph.controller.importProfile(
+                                                        text = response.text,
+                                                        name = resolvedName,
+                                                        sourceUrl = raw,
+                                                        userinfo = info,
+                                                        refreshUserinfo = true,
+                                                        contentType = response.contentType,
+                                                        headerAnnounce = response.announce,
+                                                        headerWebUrl = response.webPageUrl,
+                                                        suggestedIntervalHours = response.updateIntervalHours,
+                                                    )
+                                                } else {
+                                                    withContext(Dispatchers.IO) {
+                                                        graph.controller.importProfile(raw, null, null)
+                                                    }
+                                                }
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (e: SubFetchException) {
+                                                busy = false
+                                                feedback = e.message?.takeIf { it.isNotBlank() }
+                                                    ?: s.tr("订阅下载失败，请检查链接或网络", "Failed to download subscription")
+                                                return@launch
+                                            } catch (_: Exception) {
+                                                busy = false
+                                                feedback = s.tr("订阅导入失败，请检查链接或内容格式", "Failed to import subscription")
+                                                return@launch
+                                            }
+                                            busy = false
+                                            if (report.ok) {
+                                                report.profileId?.let { graph.controller.selectProfile(it) }
+                                                onFinish()
+                                            } else {
+                                                feedback = report.errors.firstOrNull()?.message?.takeIf { it.isNotBlank() }
+                                                    ?: s.tr("未能识别有效的订阅或节点内容", "No valid subscription or nodes found")
+                                            }
+                                            return@launch
+                                        }
                                         val res = if (isRegister) {
                                             graph.cloudService.register(
                                                 username = cleanRegUser,
@@ -605,7 +726,13 @@ internal fun WelcomeVeilOverlay(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = if (busy) "请稍候…" else if (isRegister) s.createAccount else s.signInAction,
+                                text = when {
+                                    busy && isImportStep -> s.tr("正在导入…", "Importing…")
+                                    busy -> s.tr("请稍候…", "Please wait…")
+                                    isImportStep -> s.importAndStart
+                                    isRegister -> s.createAccount
+                                    else -> s.signInAction
+                                },
                                 style = WispType.bodyStrong.copy(fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold),
                                 color = Color.White,
                             )
@@ -617,31 +744,69 @@ internal fun WelcomeVeilOverlay(
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = if (isRegister) s.hasAccountPrompt else s.noAccountPrompt,
-                                style = WispType.caption.copy(fontSize = 13.5.sp),
-                                color = c.mid,
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                text = if (isRegister) s.hasAccountAction else s.noAccountAction,
-                                style = WispType.bodyStrong.copy(fontSize = 13.5.sp),
-                                color = c.accent,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable(
-                                        enabled = !busy,
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                        onClick = ::toggleMode,
-                                    )
-                                    .padding(vertical = 4.dp, horizontal = 4.dp),
-                            )
+                            if (isImportStep) {
+                                Text(
+                                    text = s.signInToSyncPrompt,
+                                    style = WispType.caption.copy(fontSize = 13.5.sp),
+                                    color = c.mid,
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = s.signInToSyncAction,
+                                    style = WispType.bodyStrong.copy(fontSize = 13.5.sp),
+                                    color = c.accent,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(
+                                            enabled = !busy,
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            onClick = { switchStep(AppFirstLaunchStep.SIGN_IN) },
+                                        )
+                                        .padding(vertical = 4.dp, horizontal = 4.dp),
+                                )
+                            } else {
+                                Text(
+                                    text = if (isRegister) s.hasAccountPrompt else s.noAccountPrompt,
+                                    style = WispType.caption.copy(fontSize = 13.5.sp),
+                                    color = c.mid,
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = if (isRegister) s.hasAccountAction else s.noAccountAction,
+                                    style = WispType.bodyStrong.copy(fontSize = 13.5.sp),
+                                    color = c.accent,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(
+                                            enabled = !busy,
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            onClick = ::toggleMode,
+                                        )
+                                        .padding(vertical = 4.dp, horizontal = 4.dp),
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Text(
+                                    text = s.backToImport,
+                                    style = WispType.caption.copy(fontSize = 13.sp),
+                                    color = c.mid,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(
+                                            enabled = !busy,
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            onClick = { switchStep(AppFirstLaunchStep.QUICK_IMPORT) },
+                                        )
+                                        .padding(vertical = 4.dp, horizontal = 4.dp),
+                                )
+                            }
                         }
 
                         // Extensible Third-Party OAuth Provider Slot (hidden when empty)
                         val providers = authConfig?.browserProviders.orEmpty()
-                        if (providers.isNotEmpty()) {
+                        if (!isImportStep && providers.isNotEmpty()) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Row(
                                     Modifier.fillMaxWidth(),
