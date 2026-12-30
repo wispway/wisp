@@ -165,12 +165,13 @@ internal fun SettingsAppearanceSection(
     graph: DesktopAppGraph,
     settings: DesktopSettings,
     scope: CoroutineScope,
+    drafts: SettingsDrafts,
     applySettings: ((DesktopSettings) -> DesktopSettings) -> Unit,
 ) {
     val c = LocalDesktopColors.current
     val s = LocalDesktopStrings.current
     val toast = LocalDesktopToast.current
-    var accentExpanded by remember { mutableStateOf(false) }
+    var accentExpanded by drafts.accentExpanded
     val swatches = remember {
         mapOf(
             DesktopSettings.ACCENT_BLUE to Color(0xFF0066FF),
@@ -375,20 +376,21 @@ internal fun SettingsGeneralSection(
     graph: DesktopAppGraph,
     settings: DesktopSettings,
     scope: CoroutineScope,
+    drafts: SettingsDrafts,
     applySettings: ((DesktopSettings) -> DesktopSettings) -> Unit,
 ) {
     val c = LocalDesktopColors.current
     val s = LocalDesktopStrings.current
     val toast = LocalDesktopToast.current
     val clipboard = LocalClipboardManager.current
-    var shellKind by remember { mutableStateOf("powershell") }
-    var backupMode by remember { mutableStateOf<String?>(null) }
-    var backupPassphrase by remember { mutableStateOf("") }
-    var backupBusy by remember { mutableStateOf(false) }
-    var bootBusy by remember { mutableStateOf(false) }
-    var hkProxy by remember(settings.hotkeyToggleProxy) { mutableStateOf(settings.hotkeyToggleProxy) }
-    var hkMode by remember(settings.hotkeyCycleMode) { mutableStateOf(settings.hotkeyCycleMode) }
-    var hkWindow by remember(settings.hotkeyToggleWindow) { mutableStateOf(settings.hotkeyToggleWindow) }
+    var shellKind by drafts.shellKind
+    var backupMode by drafts.backupMode
+    var backupPassphrase by drafts.backupPassphrase
+    var backupBusy by drafts.backupBusy
+    var bootBusy by drafts.bootBusy
+    var hkProxy by drafts.hkProxy
+    var hkMode by drafts.hkMode
+    var hkWindow by drafts.hkWindow
     SettingsGroupPanel(title = s.tr("启动与订阅", "Startup & Subscriptions")) {
         SettingSwitchRow(s.startOnBoot, settings.startOnBoot) { on ->
             if (bootBusy) return@SettingSwitchRow
@@ -582,6 +584,7 @@ internal fun SettingsGeneralSection(
                         primary = true,
                         enabled = !backupBusy && backupPassphrase.length >= 6,
                         onClick = {
+                            if (backupBusy) return@DesktopButton
                             val mode = backupMode ?: return@DesktopButton
                             val pass = backupPassphrase
                             val chosen = pickWispBackupFile(isSave = mode == "export")
@@ -631,11 +634,11 @@ internal fun SettingsAboutSection(
     onCheckUpdate: () -> Unit,
     onQuitForUpdate: () -> Unit,
     openExternalUrl: (String) -> Unit,
+    scope: CoroutineScope,
 ) {
     val c = LocalDesktopColors.current
     val s = LocalDesktopStrings.current
     val toast = LocalDesktopToast.current
-    val scope = rememberCoroutineScope()
     // Single unified Brand + Update card (zero redundant second card, progress bar embedded inside)
     val found = availableUpdate
     val prog = download.progress

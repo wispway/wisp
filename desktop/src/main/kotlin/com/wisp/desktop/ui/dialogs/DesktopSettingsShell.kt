@@ -67,6 +67,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -372,6 +373,67 @@ fun SettingsDialog(
 }
 
 
+// AnimatedContent disposes inactive sections. Keep their edits and in-flight guards
+// in the same composition as the scope that runs the work, never in saved state.
+internal class SettingsDrafts(
+    val accentExpanded: MutableState<Boolean>,
+    val shellKind: MutableState<String>,
+    val backupMode: MutableState<String?>,
+    val backupPassphrase: MutableState<String>,
+    val backupBusy: MutableState<Boolean>,
+    val bootBusy: MutableState<Boolean>,
+    val hkProxy: MutableState<String>,
+    val hkMode: MutableState<String>,
+    val hkWindow: MutableState<String>,
+    val saving: MutableState<Boolean>,
+    val tunSvcBusy: MutableState<Boolean>,
+    val portText: MutableState<String>,
+    val directDns: MutableState<String>,
+    val remoteDoh: MutableState<String>,
+    val probeUrlText: MutableState<String>,
+    val bypassText: MutableState<String>,
+    val binPath: MutableState<String>,
+    val newDnsDomain: MutableState<String>,
+    val newDnsServer: MutableState<String>,
+    val detectedNet: MutableState<DesktopNetworkInfo>,
+    val newWifiSsid: MutableState<String>,
+    val newWifiMode: MutableState<ProxyMode>,
+    val draftAllow: MutableState<Boolean>,
+    val newProcessName: MutableState<String>,
+)
+
+@Composable
+internal fun rememberSettingsDrafts(settings: DesktopSettings): SettingsDrafts {
+    val draftAllow = remember(settings.processProxyMode, settings.allowProcesses) { mutableStateOf(false) }
+    val processMode = if (draftAllow.value) PerAppMode.ALLOW else settings.processProxyMode
+    return SettingsDrafts(
+        accentExpanded = remember { mutableStateOf(false) },
+        shellKind = remember { mutableStateOf("powershell") },
+        backupMode = remember { mutableStateOf<String?>(null) },
+        backupPassphrase = remember { mutableStateOf("") },
+        backupBusy = remember { mutableStateOf(false) },
+        bootBusy = remember { mutableStateOf(false) },
+        hkProxy = remember(settings.hotkeyToggleProxy) { mutableStateOf(settings.hotkeyToggleProxy) },
+        hkMode = remember(settings.hotkeyCycleMode) { mutableStateOf(settings.hotkeyCycleMode) },
+        hkWindow = remember(settings.hotkeyToggleWindow) { mutableStateOf(settings.hotkeyToggleWindow) },
+        saving = remember { mutableStateOf(false) },
+        tunSvcBusy = remember { mutableStateOf(false) },
+        portText = remember(settings.mixedPort) { mutableStateOf(settings.mixedPort.toString()) },
+        directDns = remember(settings.directDns) { mutableStateOf(settings.directDns) },
+        remoteDoh = remember(settings.remoteDoh) { mutableStateOf(settings.remoteDoh) },
+        probeUrlText = remember(settings.probeUrl) { mutableStateOf(settings.probeUrl) },
+        bypassText = remember(settings.systemProxyBypass) { mutableStateOf(settings.systemProxyBypass) },
+        binPath = remember(settings.singBoxPath) { mutableStateOf(settings.singBoxPath.orEmpty()) },
+        newDnsDomain = remember { mutableStateOf("") },
+        newDnsServer = remember { mutableStateOf("") },
+        detectedNet = remember { mutableStateOf(DesktopNetworkInfo()) },
+        newWifiSsid = remember { mutableStateOf("") },
+        newWifiMode = remember { mutableStateOf(ProxyMode.DIRECT) },
+        draftAllow = draftAllow,
+        newProcessName = remember(processMode) { mutableStateOf("") },
+    )
+}
+
 @Composable
 internal fun SettingsDetailBody(
     graph: DesktopAppGraph,
@@ -387,6 +449,8 @@ internal fun SettingsDetailBody(
 ) {
     val toast = LocalDesktopToast.current
     val scope = rememberCoroutineScope()
+
+    val drafts = rememberSettingsDrafts(settings)
 
     fun openExternalUrl(url: String) {
         runCatching {
@@ -424,9 +488,9 @@ internal fun SettingsDetailBody(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             when (current) {
-                SettingsSection.APPEARANCE -> SettingsAppearanceSection(graph, settings, scope, ::applySettings)
-                SettingsSection.GENERAL -> SettingsGeneralSection(graph, settings, scope, ::applySettings)
-                SettingsSection.NETWORK -> SettingsNetworkSection(graph, settings, runtime, scope, ::applySettings)
+                SettingsSection.APPEARANCE -> SettingsAppearanceSection(graph, settings, scope, drafts, ::applySettings)
+                SettingsSection.GENERAL -> SettingsGeneralSection(graph, settings, scope, drafts, ::applySettings)
+                SettingsSection.NETWORK -> SettingsNetworkSection(graph, settings, runtime, scope, drafts, ::applySettings)
                 SettingsSection.ABOUT -> SettingsAboutSection(
                     graph = graph,
                     runtime = runtime,
@@ -436,6 +500,7 @@ internal fun SettingsDetailBody(
                     onCheckUpdate = onCheckUpdate,
                     onQuitForUpdate = onQuitForUpdate,
                     openExternalUrl = ::openExternalUrl,
+                    scope = scope,
                 )
             }
         }

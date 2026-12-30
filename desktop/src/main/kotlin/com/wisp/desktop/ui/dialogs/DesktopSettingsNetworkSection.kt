@@ -166,27 +166,28 @@ internal fun SettingsNetworkSection(
     settings: DesktopSettings,
     runtime: DesktopRuntimeState,
     scope: CoroutineScope,
+    drafts: SettingsDrafts,
     applySettings: ((DesktopSettings) -> DesktopSettings) -> Unit,
 ) {
     val c = LocalDesktopColors.current
     val s = LocalDesktopStrings.current
     val toast = LocalDesktopToast.current
-    var saving by remember { mutableStateOf(false) }
-    var tunSvcBusy by remember { mutableStateOf(false) }
-    var portText by remember(settings.mixedPort) { mutableStateOf(settings.mixedPort.toString()) }
-    var directDns by remember(settings.directDns) { mutableStateOf(settings.directDns) }
-    var remoteDoh by remember(settings.remoteDoh) { mutableStateOf(settings.remoteDoh) }
-    var probeUrlText by remember(settings.probeUrl) { mutableStateOf(settings.probeUrl) }
-    var bypassText by remember(settings.systemProxyBypass) { mutableStateOf(settings.systemProxyBypass) }
-    var binPath by remember(settings.singBoxPath) { mutableStateOf(settings.singBoxPath.orEmpty()) }
-    var newDnsDomain by remember { mutableStateOf("") }
-    var newDnsServer by remember { mutableStateOf("") }
-    var detectedNet by remember { mutableStateOf(DesktopNetworkInfo()) }
-    var newWifiSsid by remember { mutableStateOf("") }
-    var newWifiMode by remember { mutableStateOf(ProxyMode.DIRECT) }
-    var draftAllow by remember(settings.processProxyMode, settings.allowProcesses) { mutableStateOf(false) }
+    var saving by drafts.saving
+    var tunSvcBusy by drafts.tunSvcBusy
+    var portText by drafts.portText
+    var directDns by drafts.directDns
+    var remoteDoh by drafts.remoteDoh
+    var probeUrlText by drafts.probeUrlText
+    var bypassText by drafts.bypassText
+    var binPath by drafts.binPath
+    var newDnsDomain by drafts.newDnsDomain
+    var newDnsServer by drafts.newDnsServer
+    var detectedNet by drafts.detectedNet
+    var newWifiSsid by drafts.newWifiSsid
+    var newWifiMode by drafts.newWifiMode
+    var draftAllow by drafts.draftAllow
     val processMode = if (draftAllow) PerAppMode.ALLOW else settings.processProxyMode
-    var newProcessName by remember(processMode) { mutableStateOf("") }
+    var newProcessName by drafts.newProcessName
     val policyDataState by graph.policyDataUpdater.state.collectAsState()
     val policyState by graph.policyStore.state.collectAsState()
 
@@ -259,6 +260,7 @@ internal fun SettingsNetworkSection(
                 accentSoft = !runtime.tunServiceInstalled,
                 enabled = !tunSvcBusy,
                 onClick = {
+                    if (tunSvcBusy) return@DesktopButton
                     tunSvcBusy = true
                     scope.launch {
                         val res = if (runtime.tunServiceInstalled) {
