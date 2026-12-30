@@ -187,6 +187,7 @@ fun ProfilesScreen(
     var ovKeywords by remember { mutableStateOf("") }
     var ovRegex by remember { mutableStateOf("") }
     var ovRenames by remember { mutableStateOf("") }
+    var ovExtraRules by remember { mutableStateOf("") }
 
     // Manual single-node builder state (tab == 3)
     var nodeProto by remember { mutableStateOf(NodeTypes.VLESS) }
@@ -347,6 +348,7 @@ fun ProfilesScreen(
                                     ovKeywords = p.override.excludeKeywords.joinToString(", ")
                                     ovRegex = p.override.excludeRegex
                                     ovRenames = NodeRenameRule.formatLines(p.override.renameRules)
+                                    ovExtraRules = p.override.extraRulesText
                                 }
                             },
                             onDelete = {
@@ -408,7 +410,15 @@ fun ProfilesScreen(
                             onValueChange = { ovRenames = it },
                             placeholder = "批量重命名（每行：原文本 => 替换文本，支持 re: 前缀）",
                             singleLine = false,
-                            modifier = Modifier.fillMaxWidth().height(110.dp),
+                            modifier = Modifier.fillMaxWidth().height(92.dp),
+                        )
+                        Text("规则覆写仅在规则模式的原配置方案下生效", style = WispDesktopType.caption, color = c.mid)
+                        DesktopTextField(
+                            value = ovExtraRules,
+                            onValueChange = { ovExtraRules = it },
+                            placeholder = "追加规则覆写（每行：DOMAIN-SUFFIX,corp.local,DIRECT）",
+                            singleLine = false,
+                            modifier = Modifier.fillMaxWidth().height(92.dp),
                         )
 
                         Row(
@@ -422,11 +432,17 @@ fun ProfilesScreen(
                                     toast.warning("排除正则表达式无效")
                                     return@DesktopButton
                                 }
+                                val (_, invalidRules) = com.wisp.desktop.data.parseExtraOverrideRules(ovExtraRules, "PROXY")
+                                if (invalidRules.isNotEmpty()) {
+                                    toast.warning("规则覆写格式无效：${invalidRules.first()}")
+                                    return@DesktopButton
+                                }
                                 val nextOverride = DesktopProfileOverride(
                                     filterInfoNodes = ovFilterInfo,
                                     excludeKeywords = ovKeywords.split(',', '，').map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
                                     excludeRegex = regexTrim,
                                     renameRules = NodeRenameRule.parseLines(ovRenames),
+                                    extraRulesText = ovExtraRules.trim(),
                                 )
                                 val pending = operations.submit {
                                     graph.profileStore.updateProfileOverride(editingProfile.id, nextOverride)

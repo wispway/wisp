@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,6 +68,8 @@ import androidx.compose.ui.unit.dp
 import com.wisp.core.model.Group
 import com.wisp.core.model.GroupType
 import com.wisp.core.model.Node
+import com.wisp.core.model.NodeTypes
+import com.wisp.core.model.TlsConfig
 import com.wisp.core.parse.ShareLinkEncoder
 import com.wisp.desktop.data.DesktopProfileState
 import com.wisp.desktop.data.DesktopRuntimeState
@@ -109,6 +112,33 @@ internal fun proxyGroupTabs(groups: List<Group>, nodes: Set<String>): List<Pair<
 @Composable
 internal fun rememberRegionFilter(profileId: String, groupId: String, regions: List<String>) =
     remember(profileId, groupId, regions) { mutableStateOf<String?>(null) }
+
+internal class NodeEditDraft(private val node: Node) {
+    var name by mutableStateOf(node.name)
+    var server by mutableStateOf(node.server)
+    var port by mutableStateOf(node.port.toString())
+    var sni by mutableStateOf(node.tls?.sni.orEmpty())
+    var fingerprint by mutableStateOf(node.tls?.fingerprint.orEmpty())
+    var insecure by mutableStateOf(node.tls?.insecure == true)
+    val canEditTls = node.type !in setOf(NodeTypes.SHADOWSOCKS, NodeTypes.SOCKS, NodeTypes.WIREGUARD)
+    val portHopping = node.type == NodeTypes.HYSTERIA2 && !node.params.serverPorts.isNullOrEmpty()
+
+    fun build(): Node? {
+        val number = port.trim().toIntOrNull() ?: return null
+        if (number !in 1..65535 || name.isBlank() || server.isBlank()) return null
+        val tls = node.tls
+        val nextSni = sni.trim().ifEmpty { null }
+        val nextFingerprint = fingerprint.trim().ifEmpty { null }
+        val tlsChanged = nextSni != tls?.sni || nextFingerprint != tls?.fingerprint || insecure != (tls?.insecure == true)
+        val nextTls = if (!canEditTls || !tlsChanged) tls else (tls ?: TlsConfig()).copy(
+            enabled = tls?.enabled == true || nextSni != null || nextFingerprint != null || insecure,
+            sni = nextSni,
+            fingerprint = nextFingerprint,
+            insecure = insecure,
+        )
+        return node.copy(name = name.trim(), server = server.trim(), port = number, tls = nextTls)
+    }
+}
 
 @Composable
 fun ProxiesScreen(
@@ -153,6 +183,11 @@ fun ProxiesScreen(
     var unlockJob by remember(activeProfile.meta.id, activeProfile.meta.configVersion) { mutableStateOf<Job?>(null) }
     var unlockRunSeq by remember(activeProfile.meta.id, activeProfile.meta.configVersion) { mutableStateOf(0L) }
     var unlockReports by remember(activeProfile.meta.id, activeProfile.meta.configVersion) { mutableStateOf<Map<String, NodeUnlockReport>>(emptyMap()) }
+    val settings by graph.settingsStore.state.collectAsState()
+    var editingNodeId by remember(activeProfile.meta.id, activeProfile.meta.configVersion) { mutableStateOf<String?>(null) }
+    val profileProgress by graph.profileOperations.progress.collectAsState()
+    // Publishing an edit changes configVersion before the reload finishes.
+    val editScope = rememberCoroutineScope()
     val scope = androidx.compose.runtime.key(activeProfile.meta.id, activeProfile.meta.configVersion) { rememberCoroutineScope() }
 
     val currentGroup = groups.firstOrNull { it.id == activeGroupId }
@@ -411,13 +446,74 @@ fun ProxiesScreen(
                         InspectorKv("传输加密", if (inspectedNode.tls?.enabled == true) "TLS 已启用" else "无")
                     }
 
+                    val editing = settings.expertMode && editingNodeId == inspectedNode.id
+                    if (editing) {
+                        val draft = remember(inspectedNode) { NodeEditDraft(inspectedNode) }
+                        Spacer(Modifier.height(14.dp))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth().weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(c.surfaceSubtle)
+                                .border(0.75.dp, c.surfaceBorder, RoundedCornerShape(12.dp))
+                                .verticalScroll(rememberScrollState())
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text("编辑节点参数", style = WispDesktopType.small.copy(fontWeight = FontWeight.SemiBold), color = c.ink)
+                            DesktopTextField(draft.name, { draft.name = it }, "节点名称", modifier = Modifier.fillMaxWidth())
+                            DesktopTextField(draft.server, { draft.server = it }, "服务器地址", modifier = Modifier.fillMaxWidth())
+                            if (draft.portHopping) {
+                                Text("已启用端口跳跃", style = WispDesktopType.small, color = c.mid)
+                            } else {
+                                DesktopTextField(draft.port, { draft.port = it }, "端口 (1–65535)", modifier = Modifier.fillMaxWidth())
+                            }
+                            if (draft.canEditTls) {
+                                DesktopTextField(draft.sni, { draft.sni = it }, "TLS SNI（选填）", modifier = Modifier.fillMaxWidth())
+                                DesktopTextField(draft.fingerprint, { draft.fingerprint = it }, "uTLS 指纹（如 chrome / firefox）", modifier = Modifier.fillMaxWidth())
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text("跳过证书校验", style = WispDesktopType.small, color = c.mid)
+                                    com.wisp.desktop.ui.components.WispDesktopSwitch(checked = draft.insecure, onCheckedChange = { draft.insecure = it })
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                            ) {
+                                DesktopButton("取消") { editingNodeId = null }
+                                DesktopButton("保存", primary = true, enabled = profileProgress == null) {
+                                    val updatedNode = draft.build()
+                                    if (updatedNode == null) {
+                                        toast.warning("请填写有效的名称、服务器与端口")
+                                        return@DesktopButton
+                                    }
+                                    val pending = graph.profileOperations.submit {
+                                        graph.profileStore.updateNode(activeProfile.meta.id, updatedNode, activeProfile.meta)
+                                            .onSuccess { graph.controller.reloadIfRunning() }
+                                    } ?: return@DesktopButton
+                                    editScope.launch {
+                                        pending.await().onSuccess {
+                                            toast.success("节点参数已保存")
+                                        }.onFailure { err ->
+                                            toast.error(err.message ?: "保存节点参数失败")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Spacer(Modifier.height(16.dp))
 
                     val unlockReport = unlockReports[inspectedNode.id]
                     val checkingUnlock = unlockCheckingNodeId == inspectedNode.id
                     val testingSingle = inspectedNode.id in runtime.testingNodeIds
                     // Keep the cancel action reachable when the report expands in short windows.
-                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                    if (!editing) Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                         AnimatedVisibility(
                             visible = unlockReport != null,
                             enter = expandVertically() + fadeIn(),
@@ -555,6 +651,13 @@ fun ProxiesScreen(
                             )
                         }
                         val shareLink = remember(inspectedNode) { ShareLinkEncoder.encode(inspectedNode) }
+                        if (settings.expertMode) {
+                            TextActionLink(
+                                text = if (editing) "收起编辑" else "编辑参数",
+                                color = c.accent,
+                                onClick = { editingNodeId = if (editing) null else inspectedNode.id },
+                            )
+                        }
                         if (shareLink != null) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),

@@ -1,5 +1,6 @@
 package com.wisp.core.policy
 
+import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.model.RuleTypes
 import com.wisp.core.model.Targets
 import java.net.InetAddress
@@ -31,11 +32,10 @@ data class TemporaryException(
 
 object TemporaryRules {
     val allowedTargets = setOf(Targets.DIRECT, Targets.REJECT, PolicyTargets.PROXY)
-    private val fakeRange = requireNotNull(IpPrefix.parse("198.18.0.0/15"))
 
     fun isFakeIpHost(host: String): Boolean {
         val bytes = parseIpAddress(host.trim().removeSurrounding("[", "]")) ?: return false
-        return fakeRange.contains(bytes)
+        return PolicyQuery.isFakeIp(bytes)
     }
 
     /** Extracts a bare host from `domain:443`, `ip:port`, `[v6]:port`, URL or bare literal. */
@@ -72,6 +72,7 @@ object TemporaryRules {
         expiresAtMs: Long?,
         sessionId: String,
         port: Int? = null,
+        fakeIpInet4Range: String = EffectiveSettings.DEFAULT_FAKEIP_RANGE,
     ): TemporaryException? {
         if (profileId.isBlank() || id.isBlank()) return null
         if (target !in allowedTargets) return null
@@ -90,7 +91,7 @@ object TemporaryRules {
         }
         val ip = parseIpAddress(bare)
         if (ip != null) {
-            if (fakeRange.contains(ip)) return null
+            if (PolicyQuery.isFakeIp(ip, fakeIpInet4Range)) return null
             val canonical = runCatching { InetAddress.getByAddress(ip).hostAddress }.getOrNull() ?: return null
             val cidr = "$canonical/" + if (ip.size == 4) "32" else "128"
             IpPrefix.parse(cidr) ?: return null

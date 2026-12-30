@@ -2,6 +2,9 @@ package com.wisp.desktop.data
 
 import com.wisp.core.compile.EffectiveSettings
 import com.wisp.core.model.GroupType
+import com.wisp.core.model.Node
+import com.wisp.core.model.NodeTypes
+import com.wisp.core.model.Reserved
 import com.wisp.core.model.WispConfig
 import com.wisp.core.model.WispJson
 import com.wisp.core.parse.ProfileParser
@@ -10,6 +13,8 @@ import com.wisp.core.parse.SubscriptionQuota
 import com.wisp.core.sync.SyncPayload
 import com.wisp.core.sync.VaultPayload
 import com.wisp.core.sync.VaultProfileEntry
+import com.wisp.core.util.NetUtil
+import com.wisp.core.validate.Validator
 import com.wisp.desktop.runtime.DesktopUpdateChecker
 import com.wisp.desktop.runtime.DesktopUpdateHttp
 import com.wisp.desktop.runtime.SystemProxySnapshot
@@ -167,9 +172,7 @@ class DesktopProfileStore(
             val effectiveOverride = existing?.override ?: DesktopProfileOverride()
             val effectiveSourceUrl = sourceUrl?.trim()?.takeIf { it.isNotEmpty() } ?: existing?.sourceUrl
             val config = applyProfileOverride(rawConfig, effectiveSourceUrl, effectiveOverride)
-            if (config.nodes.isEmpty()) {
-                return@withLock Result.failure(IllegalArgumentException("覆写规则过滤后无可用节点，请放宽排除条件"))
-            }
+                .getOrElse { return@withLock Result.failure(it) }
             val meta = DesktopProfileMeta(
                 id = id,
                 name = name.trim().ifBlank { config.name.ifBlank { "未命名配置" } },
@@ -232,30 +235,95 @@ class DesktopProfileStore(
         else -> legacyRawFile(meta)
     }
 
-    internal fun applyProfileOverride(
+    private fun loadOriginalLocked(meta: DesktopProfileMeta): Result<WispConfig> = runCatching {
+        val file = originalFile(meta)
+        val text = file.readText(Charsets.UTF_8)
+        if (file == legacyRawFile(meta)) {
+            requireNotNull(ProfileParser.parse(text, meta.id, meta.name, java.time.Instant.now().toString(), meta.sourceUrl).config) {
+                "无法读取原始配置内容"
+            }
+        } else {
+            WispJson.json.decodeFromString(WispConfig.serializer(), text)
+        }
+    }
+
+    private fun applyProfileOverride(
         config: WispConfig,
         sourceUrl: String?,
         override: DesktopProfileOverride,
-    ): WispConfig {
-        if (!override.isActive) return config
-        val filtered = SubscriptionIntelligence.extractPlaceholderNodesAndFilter(
-            nodes = config.nodes,
-            groups = config.groups,
-            sourceUrl = sourceUrl ?: "https://override.local",
-            excludeKeywords = override.excludeKeywords,
-            stripInfoNodes = override.filterInfoNodes,
-            excludeRegex = override.excludeRegex.takeIf { it.isNotBlank() },
-            renameRules = override.renameRules,
+    ): Result<WispConfig> {
+        if (!override.isActive) return Result.success(config)
+        val (extraRules, invalid) = parseExtraOverrideRules(
+            override.extraRulesText, config.defaultProxy, config.rules.mapTo(mutableSetOf()) { it.id },
         )
-        val validGroupIds = filtered.groups.map { it.id }.toSet()
-        val nextDefault = config.defaultProxy.takeIf { it in validGroupIds || filtered.nodes.any { node -> node.id == it } }
-            ?: filtered.groups.firstOrNull()?.id
-            ?: filtered.nodes.firstOrNull()?.id ?: config.defaultProxy
-        return config.copy(
-            nodes = filtered.nodes,
-            groups = filtered.groups,
-            defaultProxy = nextDefault,
+        if (invalid.isNotEmpty()) return Result.failure(IllegalArgumentException("规则覆写格式无效：${invalid.first()}"))
+        // A rules-only override must not run subscription placeholder filtering on manual nodes.
+        val filtered = if (override.copy(extraRulesText = "").isActive) {
+            SubscriptionIntelligence.extractPlaceholderNodesAndFilter(
+                nodes = config.nodes,
+                groups = config.groups,
+                sourceUrl = sourceUrl ?: "https://override.local",
+                excludeKeywords = override.excludeKeywords,
+                stripInfoNodes = override.filterInfoNodes,
+                excludeRegex = override.excludeRegex.takeIf { it.isNotBlank() },
+                renameRules = override.renameRules,
+            )
+        } else null
+        val effective = config.copy(
+            nodes = filtered?.nodes ?: config.nodes,
+            groups = filtered?.groups ?: config.groups,
+            rules = extraRules + config.rules,
         )
+        if (effective.nodes.isEmpty()) {
+            return Result.failure(IllegalArgumentException("覆写规则过滤后无可用节点，请放宽排除条件"))
+        }
+        Validator.validate(effective).firstOrNull()?.let { return Result.failure(IllegalArgumentException(it.message)) }
+        return Result.success(effective)
+    }
+
+    suspend fun updateNode(
+        profileId: String,
+        updated: Node,
+        expected: DesktopProfileMeta? = null,
+    ): Result<LoadedDesktopProfile> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val cur = _state.value
+            val existing = cur.profiles.firstOrNull { it.id == profileId }
+                ?: return@withLock Result.failure(IllegalStateException("配置不存在"))
+            if (expected != null && (expected.id != profileId || expected.configVersion != existing.configVersion)) {
+                return@withLock Result.failure(IllegalStateException("配置已更新，请重新编辑节点"))
+            }
+            val currentConfig = cur.activeProfile?.takeIf { it.meta.id == profileId }?.config
+                ?: loadConfigLocked(existing)
+                ?: return@withLock Result.failure(IllegalStateException("配置内容缺失"))
+            val current = currentConfig.nodes.singleOrNull { it.id == updated.id }
+                ?: return@withLock Result.failure(IllegalArgumentException("节点不存在"))
+            if (current.tls?.fingerprint != updated.tls?.fingerprint && updated.tls?.fingerprint != null &&
+                updated.tls?.fingerprint !in Reserved.UTLS_FINGERPRINTS
+            ) return@withLock Result.failure(IllegalArgumentException("不支持的 uTLS 指纹"))
+            if (current.type == NodeTypes.HYSTERIA2 && !updated.params.serverPorts.isNullOrEmpty() && updated.port != current.port) {
+                return@withLock Result.failure(IllegalArgumentException("启用端口跳跃时无法修改单个端口"))
+            }
+            // Always edit the original generation. Never promote filtered nodes or prepended rules to the base.
+            val base = if (existing.override.isActive) {
+                loadOriginalLocked(existing).getOrElse { return@withLock Result.failure(it) }
+            } else currentConfig
+            val original = base.nodes.singleOrNull { it.id == updated.id }
+                ?: return@withLock Result.failure(IllegalStateException("原始配置中找不到节点"))
+            val edit = if (updated.name == current.name) updated.copy(name = original.name) else updated
+            val baseConfig = base.copy(nodes = base.nodes.map { if (it.id == edit.id) edit else it })
+            Validator.validate(baseConfig).firstOrNull()?.let {
+                return@withLock Result.failure(IllegalArgumentException(it.message))
+            }
+            val candidate = applyProfileOverride(baseConfig, existing.sourceUrl, existing.override)
+                .getOrElse { return@withLock Result.failure(it) }
+            if (candidate.nodes.none { it.id == edit.id }) {
+                return@withLock Result.failure(IllegalArgumentException("编辑后的节点会被当前覆写规则过滤"))
+            }
+            val nextMeta = existing.copy(configVersion = UUID.randomUUID().toString(), updatedAtMs = System.currentTimeMillis())
+            val nextList = cur.profiles.map { if (it.id == profileId) nextMeta else it }
+            publishProfileLocked(existing, LoadedDesktopProfile(nextMeta, candidate), baseConfig, nextList, cur.activeProfileId)
+        }
     }
 
     suspend fun updateProfileOverride(
@@ -266,22 +334,9 @@ class DesktopProfileStore(
             val cur = _state.value
             val existing = cur.profiles.firstOrNull { it.id == profileId }
                 ?: return@withLock Result.failure(IllegalStateException("配置不存在"))
-            val baseConfig = try {
-                val file = originalFile(existing)
-                val text = file.readText(Charsets.UTF_8)
-                if (file == legacyRawFile(existing)) {
-                    ProfileParser.parse(text, existing.id, existing.name, java.time.Instant.now().toString(), existing.sourceUrl).config
-                } else {
-                    WispJson.json.decodeFromString(WispConfig.serializer(), text)
-                }
-            } catch (ex: Exception) {
-                return@withLock Result.failure(ex)
-            } ?: return@withLock Result.failure(IllegalStateException("无法读取原始配置内容"))
-
+            val baseConfig = loadOriginalLocked(existing).getOrElse { return@withLock Result.failure(it) }
             val updatedConfig = applyProfileOverride(baseConfig, existing.sourceUrl, override)
-            if (updatedConfig.nodes.isEmpty()) {
-                return@withLock Result.failure(IllegalArgumentException("覆写规则过滤后无可用节点，请放宽排除条件"))
-            }
+                .getOrElse { return@withLock Result.failure(it) }
             val nextMeta = existing.copy(
                 nodeCount = updatedConfig.nodes.size,
                 selections = existing.selections.filter { (group, choice) ->
@@ -470,6 +525,59 @@ class DesktopProfileStore(
         paths.profilesDir.mkdirs()
         writeTextAtomic(indexFile, WispJson.json.encodeToString(ProfileIndexFile.serializer(), index))
     }
+}
+
+internal fun parseExtraOverrideRules(
+    raw: String,
+    defaultProxy: String,
+    existingIds: Set<String> = emptySet(),
+): Pair<List<com.wisp.core.model.Rule>, List<String>> {
+    val rules = mutableListOf<com.wisp.core.model.Rule>()
+    val invalid = mutableListOf<String>()
+    var nextId = 1
+    raw.lineSequence().forEach { line ->
+        val trimmed = line.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("//")) return@forEach
+        val parts = trimmed.split(',').map { it.trim() }
+        if (parts.size != 3) {
+            invalid += trimmed
+            return@forEach
+        }
+        val kindRaw = parts[0].uppercase().replace('-', '_')
+        val value = parts[1]
+        val targetRaw = parts[2].uppercase()
+        val type = when (kindRaw) {
+            "DOMAIN" -> com.wisp.core.model.RuleTypes.DOMAIN
+            "DOMAIN_SUFFIX" -> com.wisp.core.model.RuleTypes.DOMAIN_SUFFIX
+            "DOMAIN_KEYWORD" -> com.wisp.core.model.RuleTypes.DOMAIN_KEYWORD
+            "IP_CIDR" -> com.wisp.core.model.RuleTypes.IP_CIDR
+            "IP_CIDR6" -> com.wisp.core.model.RuleTypes.IP_CIDR6
+            else -> null
+        }
+        val target = when (targetRaw) {
+            "DIRECT" -> com.wisp.core.model.Targets.DIRECT
+            "REJECT" -> com.wisp.core.model.Targets.REJECT
+            "PROXY" -> defaultProxy
+            else -> null
+        }
+        if (type == null || target == null || value.isEmpty()) {
+            invalid += trimmed
+            return@forEach
+        }
+        val okValue = when (type) {
+            com.wisp.core.model.RuleTypes.IP_CIDR -> NetUtil.isSingBoxCidr(value, ipv6 = false)
+            com.wisp.core.model.RuleTypes.IP_CIDR6 -> NetUtil.isSingBoxCidr(value, ipv6 = true)
+            com.wisp.core.model.RuleTypes.DOMAIN_KEYWORD -> '/' !in value && !value.any(Char::isWhitespace)
+            else -> NetUtil.isValidHost(value) && !NetUtil.isIp(value)
+        }
+        if (!okValue) {
+            invalid += trimmed
+            return@forEach
+        }
+        while ("r_override_$nextId" in existingIds) nextId++
+        rules += com.wisp.core.model.Rule(id = "r_override_${nextId++}", type = type, value = value, target = target)
+    }
+    return rules to invalid
 }
 
 class DesktopPolicyStore(private val paths: DesktopPaths, private val onLocalEdit: () -> Unit = {}) {

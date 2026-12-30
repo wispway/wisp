@@ -47,6 +47,80 @@ internal fun DesktopPolicyState.resolveRouting(
     return CustomGroupResolver.attachChains(groups, chains, config.defaultProxy) to chains
 }
 
+internal fun compileDesktopPreview(
+    profileId: String,
+    config: WispConfig,
+    settings: DesktopSettings,
+    policyState: DesktopPolicyState,
+    selections: Map<String, String>,
+    extraSourceConfigs: Map<String, WispConfig> = emptyMap(),
+    temporaryRules: List<TemporaryException> = emptyList(),
+    resources: ResourceSnapshot = ResourceSnapshot(workDirRel = "session"),
+): CompileResult {
+    val now = System.currentTimeMillis()
+    return compileDesktopConfig(
+        config, settings, policyState, selections, policyState.resolveRouting(profileId, config, extraSourceConfigs),
+        temporaryRules.filter { it.profileId == profileId && !it.isExpired(now) }, resources,
+    )
+}
+
+// Preview omits the per-session control endpoint but uses the same routing and validation as startup.
+private fun compileDesktopConfig(
+    config: WispConfig,
+    settings: DesktopSettings,
+    policyState: DesktopPolicyState,
+    selections: Map<String, String>,
+    routing: Pair<CustomGroupResolution, ProxyChainResolution>,
+    temporaryRules: List<TemporaryException>,
+    resources: ResourceSnapshot,
+    apiAddr: String? = null,
+    apiSecret: String? = null,
+): CompileResult {
+    val (customGroupsRes, chainsRes) = routing
+    val allowed = settings.processScope(PerAppMode.ALLOW)
+    require(settings.processProxyMode != PerAppMode.ALLOW || allowed.isNotEmpty()) { "E-APP-001: 没有可用的所选进程" }
+    val effectiveSettings = EffectiveSettings(
+        fakeIp = settings.fakeIp && settings.tunEnabled,
+        directDns = settings.directDns.ifBlank { "223.5.5.5" },
+        remoteDoh = settings.remoteDoh.ifBlank { "https://1.1.1.1/dns-query" },
+        dnsMappings = policyState.dnsMappings,
+        probeUrl = settings.probeUrl,
+        logLevel = settings.logLevel,
+        sniffTimeoutMs = EffectiveSettings.normalizeSniffTimeoutMs(settings.sniffTimeoutMs),
+        fakeIpInet4Range = EffectiveSettings.normalizeFakeIpRange(settings.fakeIpInet4Range),
+        enableProbeSlots = false,
+        enableSelectorCache = false,
+        enableTun = settings.tunEnabled,
+        enableMixedInbound = true,
+        allowLan = settings.allowLan,
+        mixedPort = settings.mixedPort,
+        tunStack = EffectiveSettings.normalizeTunStack(settings.tunStack),
+        tunMtu = settings.tunMtu,
+        ipv6Enabled = settings.ipv6Enabled,
+        clashApiAddress = apiAddr,
+        clashApiSecret = apiSecret,
+        perAppMode = settings.processProxyMode,
+        allowPackages = allowed,
+        disallowPackages = settings.processScope(PerAppMode.DISALLOW),
+        useProcessNameForApps = true,
+    )
+    return Compiler.compile(
+        config = config,
+        mode = if (settings.mode == ProxyMode.DIRECT) ProxyMode.RULE else settings.mode,
+        settings = effectiveSettings,
+        selections = selections,
+        resources = resources,
+        temporaryRules = temporaryRules,
+        adSettings = policyState.adSettings,
+        scheme = Scheme.normalize(settings.routingScheme),
+        globalPolicy = policyState.global,
+        customRuleSets = policyState.customRuleSets,
+        customGroups = customGroupsRes,
+        servicePolicies = policyState.servicePolicies.values.toList(),
+        proxyChains = chainsRes,
+    )
+}
+
 // Use the same injected outbounds as Compiler.compile. The store may already point at
 // a replacement profile while the old session is still returning connections.
 internal fun sessionOutboundResolver(
@@ -142,55 +216,12 @@ class SingBoxProcessManager(
             val sessionRel = "session"
             val sessionDir = File(workRoot, sessionRel).apply { mkdirs() }
 
-            val (customGroupsRes, chainsRes) = policyState.resolveRouting(profileId, config, extraSourceConfigs)
-
-            val allowed = settings.processScope(PerAppMode.ALLOW)
-            if (settings.processProxyMode == PerAppMode.ALLOW && allowed.isEmpty()) {
-                return@withLock Result.failure(IllegalArgumentException("E-APP-001: 没有可用的所选进程"))
-            }
-            val effectiveSettings = EffectiveSettings(
-                fakeIp = settings.fakeIp && settings.tunEnabled,
-                directDns = settings.directDns.ifBlank { "223.5.5.5" },
-                remoteDoh = settings.remoteDoh.ifBlank { "https://1.1.1.1/dns-query" },
-                dnsMappings = policyState.dnsMappings,
-                probeUrl = settings.probeUrl,
-                logLevel = settings.logLevel,
-                enableProbeSlots = false,
-                enableSelectorCache = false,
-                appRoutingSupported = true,
-                allowLan = settings.allowLan,
-                mixedPort = settings.mixedPort,
-                tunStack = settings.tunStack,
-                tunMtu = settings.tunMtu,
-                ipv6Enabled = settings.ipv6Enabled,
-                enableTun = settings.tunEnabled,
-                enableMixedInbound = true,
-                clashApiAddress = apiAddr,
-                clashApiSecret = apiSecret,
-                useProcessNameForApps = true,
-                perAppMode = settings.processProxyMode,
-                allowPackages = allowed,
-                disallowPackages = settings.processScope(PerAppMode.DISALLOW),
-            )
-
-            val resources = ruleSetManager?.buildResourceSnapshot(sessionRel, policyState.customRuleSets)
-                ?: ResourceSnapshot(workDirRel = sessionRel)
-            val compileMode = if (settings.mode == ProxyMode.DIRECT) ProxyMode.RULE else settings.mode
+            val routing = policyState.resolveRouting(profileId, config, extraSourceConfigs)
             val compiled = runCatching {
-                Compiler.compile(
-                    config = config,
-                    mode = compileMode,
-                    settings = effectiveSettings,
-                    selections = selections,
-                    resources = resources,
-                    adSettings = policyState.adSettings,
-                    scheme = Scheme.normalize(settings.routingScheme),
-                    temporaryRules = temporaryRules,
-                    globalPolicy = policyState.global,
-                    customRuleSets = policyState.customRuleSets,
-                    customGroups = customGroupsRes,
-                    servicePolicies = policyState.servicePolicies.values.toList(),
-                    proxyChains = chainsRes,
+                val resources = ruleSetManager?.buildResourceSnapshot(sessionRel, policyState.customRuleSets)
+                    ?: ResourceSnapshot(workDirRel = sessionRel)
+                compileDesktopConfig(
+                    config, settings, policyState, selections, routing, temporaryRules, resources, apiAddr, apiSecret,
                 )
             }.getOrElse { return@withLock Result.failure(it) }
 
@@ -199,7 +230,7 @@ class SingBoxProcessManager(
                 tunService != null &&
                 tunService.isReady()
 
-            val apiClient = ClashApiClient(apiAddr, apiSecret, sessionOutboundResolver(config, customGroupsRes, chainsRes))
+            val apiClient = ClashApiClient(apiAddr, apiSecret, sessionOutboundResolver(config, routing.first, routing.second))
 
             if (useTunService) {
                 val svc = tunService!!

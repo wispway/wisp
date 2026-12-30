@@ -30,8 +30,12 @@ data class PolicyQueryResult(
 }
 
 object PolicyQuery {
-    private val fakeRange = requireNotNull(IpPrefix.parse("198.18.0.0/15"))
-    fun isFakeIp(address: ByteArray): Boolean = fakeRange.contains(address)
+    private val fakeRange = requireNotNull(IpPrefix.parse(EffectiveSettings.DEFAULT_FAKEIP_RANGE))
+    fun isFakeIp(address: ByteArray, range: String = EffectiveSettings.DEFAULT_FAKEIP_RANGE): Boolean {
+        val normalized = EffectiveSettings.normalizeFakeIpRange(range)
+        val prefix = if (normalized == EffectiveSettings.DEFAULT_FAKEIP_RANGE) fakeRange else IpPrefix.parse(normalized)
+        return prefix?.contains(address) == true
+    }
 
     fun evaluate(
         config: WispConfig?,
@@ -103,7 +107,7 @@ object PolicyQuery {
         val conditions = mutableListOf<String>()
         if (scope == null) conditions += "未指定应用：若在接管范围外将直连"
 
-        if (ip != null && settings.fakeIp && isFakeIp(ip)) {
+        if (ip != null && settings.fakeIp && isFakeIp(ip, settings.fakeIpInet4Range)) {
             return PolicyQueryResult(error = "虚拟 IP 无法判断走向，请查询原域名")
         }
         val effective = appliedPolicy ?: PolicyEngine.build(

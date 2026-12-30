@@ -55,6 +55,9 @@ data class EffectiveSettings(
     val tunMtu: Int = 1500,
     val ipv6Enabled: Boolean = true,
     val fakeIpV6: Boolean = false,
+    /** v3.0.0: Expert kernel tuning knobs (defaults match legacy constants 1:1). */
+    val sniffTimeoutMs: Int = DEFAULT_SNIFF_TIMEOUT_MS,
+    val fakeIpInet4Range: String = DEFAULT_FAKEIP_RANGE,
     /** v2.3.0: Desktop/Windows runtime options (defaults preserve 100% Android golden behavior). */
     // Android uses libbox probe slots and a selector cache. Desktop uses Clash and persisted profile selections.
     val enableProbeSlots: Boolean = true,
@@ -70,6 +73,15 @@ data class EffectiveSettings(
         const val TUN_STACK_MIXED = "mixed"
         const val TUN_STACK_SYSTEM = "system"
         val TUN_STACKS = listOf(TUN_STACK_MIXED, TUN_STACK_GVISOR, TUN_STACK_SYSTEM)
+        const val DEFAULT_SNIFF_TIMEOUT_MS = 100
+        const val DEFAULT_FAKEIP_RANGE = "198.18.0.0/15"
+
+        fun normalizeSniffTimeoutMs(raw: Int): Int = raw.coerceIn(50, 1000)
+
+        fun normalizeFakeIpRange(raw: String?): String {
+            val trimmed = raw?.trim().orEmpty()
+            return if (NetUtil.isSingBoxCidr(trimmed, ipv6 = false)) trimmed else DEFAULT_FAKEIP_RANGE
+        }
 
         fun normalizeTunStack(raw: String?): String = when (raw?.trim()?.lowercase()) {
             TUN_STACK_MIXED -> TUN_STACK_MIXED

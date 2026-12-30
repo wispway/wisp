@@ -720,7 +720,10 @@ class DesktopEngineController(
                     val clean = windowsProcessName(value) ?: return@transition
                     TemporaryRules.createForApp(id, activeId, clean, target, now, expiresAt, sessionToken)
                 } else {
-                    TemporaryRules.create(id, activeId, value, target, now, expiresAt, sessionToken)
+                    TemporaryRules.create(
+                        id, activeId, value, target, now, expiresAt, sessionToken,
+                        fakeIpInet4Range = settingsStore.current().fakeIpInet4Range,
+                    )
                 } ?: return@transition
                 tempRules.removeAll {
                     it.profileId == activeId && it.isAppRule == isApp && it.value.equals(item.value, ignoreCase = true)

@@ -57,7 +57,6 @@ object Compiler {
     const val POLICY_AD_ALLOW_TAG = "policy-ad-allow"
     const val CUSTOM_RULESET_TAG_PREFIX = "custom-"
     const val SERVICE_RULESET_TAG_PREFIX = "service-"
-    private const val FAKEIP_RANGE = "198.18.0.0/15"
     private const val FAKEIP_RANGE6 = "fc00::/18"
 
     fun compile(
@@ -505,7 +504,7 @@ object Compiler {
                 add(JsonPrimitive("quic"))
                 add(JsonPrimitive("dns"))
             }
-            put("timeout", "100ms")
+            put("timeout", "${EffectiveSettings.normalizeSniffTimeoutMs(settings.sniffTimeoutMs)}ms")
         }
         routeRules += buildJsonObject {
             put("protocol", "dns")
@@ -1128,7 +1127,7 @@ object Compiler {
             servers += buildJsonObject {
                 put("type", "fakeip")
                 put("tag", DNS_FAKEIP)
-                put("inet4_range", FAKEIP_RANGE)
+                put("inet4_range", EffectiveSettings.normalizeFakeIpRange(settings.fakeIpInet4Range))
                 if (useFakeIpV6) put("inet6_range", FAKEIP_RANGE6)
             }
         }
