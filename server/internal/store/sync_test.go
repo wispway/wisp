@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -130,5 +131,45 @@ func TestStaleLogoutCannotRevokeReactivatedDevice(t *testing.T) {
 	}
 	if _, _, err := s.RotateRefreshToken(ctx, "new", model.RefreshToken{TokenHash: "next"}, now); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSyncFavoritesSurviveLegacyWritesAndRollbackBeatsOfflineCopies(t *testing.T) {
+	s := NewMemory()
+	params := SaveSyncParams{UserID: "u", SchemaVersion: 2, Now: time.UnixMilli(5)}
+	save := func(raw string) model.SyncState {
+		params.PayloadJSON = []byte(raw)
+		state, err := s.SaveSyncState(t.Context(), params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	save(`{}`)
+	save(`{"favoriteNodes":[{"id":"vless|a|443","updatedAtMs":1,"value":true}]}`)
+	save(`{"favoriteNodes":[{"id":"vless|a|443","updatedAtMs":7,"deleted":true},{"id":"vless|b|443","updatedAtMs":6,"value":true}]}`)
+	legacy := save(`{}`)
+	if !bytes.Contains(legacy.PayloadJSON, []byte(`"vless|b|443"`)) {
+		t.Fatal("legacy write erased favorites")
+	}
+	for _, rev := range []int64{2, 1} {
+		state, err := s.RollbackSyncState(t.Context(), "u", rev, "phone", 10, params.Now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			FavoriteNodes []struct {
+				ID             string
+				UpdatedAtMs    int64
+				Value, Deleted bool
+			}
+		}
+		if err := json.Unmarshal(state.PayloadJSON, &got); err != nil {
+			t.Fatal(err)
+		}
+		f := got.FavoriteNodes
+		if len(f) != 2 || f[0].ID != "vless|a|443" || f[0].UpdatedAtMs <= 7 || f[0].Deleted != (rev == 1) || f[0].Value != (rev == 2) || !f[1].Deleted || f[1].UpdatedAtMs <= 6 {
+			t.Fatalf("bad rollback: %s", state.PayloadJSON)
+		}
 	}
 }

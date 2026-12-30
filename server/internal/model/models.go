@@ -315,6 +315,7 @@ type syncPayloadEnvelope struct {
 	ProxyChains        []syncRecordEnvelope `json:"proxyChains"`
 	CustomRuleSets     []syncRecordEnvelope `json:"customRuleSets"`
 	DnsMappings        []syncRecordEnvelope `json:"dnsMappings"`
+	FavoriteNodes      []syncRecordEnvelope `json:"favoriteNodes"`
 }
 
 type encryptedVaultEnvelope struct {
@@ -342,7 +343,7 @@ func ValidateSyncPayload(raw json.RawMessage) (schemaVersion int, revision int64
 	p := &syncPayloadEnvelope{
 		SchemaVersion: &sv, GlobalRules: empty, AndroidAppPolicies: empty, WindowsAppPolicies: empty,
 		Scenes: empty, CustomGroups: empty, ServicePolicies: empty, ProxyChains: empty,
-		CustomRuleSets: empty, DnsMappings: empty,
+		CustomRuleSets: empty, DnsMappings: empty, FavoriteNodes: empty,
 	}
 	if err := json.Unmarshal(raw, &p); err != nil || p == nil {
 		return 0, 0, errors.New("invalid sync payload JSON")
@@ -359,7 +360,7 @@ func ValidateSyncPayload(raw json.RawMessage) (schemaVersion int, revision int64
 	}{
 		{p.GlobalRules, "rule"}, {p.AndroidAppPolicies, "app"}, {p.WindowsAppPolicies, "app"},
 		{p.Scenes, "scene"}, {p.CustomGroups, "group"}, {p.ServicePolicies, "service"}, {p.ProxyChains, "chain"},
-		{p.CustomRuleSets, "ruleset"}, {p.DnsMappings, "dns"},
+		{p.CustomRuleSets, "ruleset"}, {p.DnsMappings, "dns"}, {p.FavoriteNodes, "favorite"},
 	} {
 		if list.records == nil {
 			return 0, 0, errors.New("sync records must be an array")
@@ -382,6 +383,9 @@ func validateRecord(rec syncRecordEnvelope, kind string) error {
 	if strings.TrimSpace(rec.ID) == "" || rec.UpdatedAtMs == nil {
 		return errors.New("sync record requires id and updatedAtMs")
 	}
+	if kind == "favorite" && !validFavoriteKey(rec.ID) {
+		return errors.New("invalid favorite node key")
+	}
 	if kind == "dns" && !validMappingName(rec.ID) {
 		return errors.New("invalid DNS mapping host")
 	}
@@ -390,6 +394,12 @@ func validateRecord(rec syncRecordEnvelope, kind string) error {
 			return nil
 		}
 		return errors.New("non-deleted sync record must carry a value")
+	}
+	if kind == "favorite" {
+		if string(rec.Value) != "true" && string(rec.Value) != "false" {
+			return errors.New("favorite node value must be boolean")
+		}
+		return nil
 	}
 	if kind == "dns" && !rec.Deleted {
 		var upstream string

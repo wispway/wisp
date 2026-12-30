@@ -703,7 +703,9 @@ class DesktopCloudService(
                     } catch (_: Exception) {
                         return@withContext fail("已同步规则，但加密配置库导入失败")
                     } finally {
-                        if (mergedResult.remoteChangesApplied > 0 || importedProfiles > 0) {
+                        // Favorites are UI state. A star from another PC must not restart the proxy.
+                        val routingChanged = policyStore.current().copy(favoriteNodes = expectedPolicy.favoriteNodes) != expectedPolicy
+                        if ((mergedResult.remoteChangesApplied > 0 && routingChanged) || importedProfiles > 0) {
                             withContext(NonCancellable) { runCatching { onLocalPolicySynced() } }
                         }
                     }
@@ -936,16 +938,20 @@ class DesktopCloudService(
                 }
             }
 
-            val prevFavs = previous?.favoriteNodes.orEmpty().associateBy { it.id }
+            val prevFavs = SyncMergeEngine.mergeRecords(previous?.favoriteNodes.orEmpty(), emptyList()).first
+                .associateBy { it.id }
             val curFavs = policyState.favoriteNodes
-            val favRecords = buildList<SyncRecord<Boolean>> {
-                for (key in curFavs) {
-                    val prev = prevFavs[key]
-                    if (prev != null && !prev.deleted && prev.value == true) add(prev)
-                    else add(SyncRecord(key, nowMs, deviceId, false, true))
-                }
-                for ((key, prev) in prevFavs) {
-                    if (key !in curFavs) add(if (prev.deleted) prev else SyncRecord(key, nowMs, deviceId, true, null))
+            val favRecords = (curFavs + prevFavs.keys).map { key ->
+                val prev = prevFavs[key]
+                val active = key in curFavs
+                if (prev != null && active == (!prev.deleted && prev.value == true)) {
+                    prev
+                } else {
+                    // A deliberate change must beat the observed record, even after clock skew
+                    // or a re-star in the same millisecond as a tombstone.
+                    val stamp = if (prev == null || prev.updatedAtMs < nowMs) nowMs
+                    else prev.updatedAtMs.coerceAtMost(Long.MAX_VALUE - 1) + 1
+                    SyncRecord(key, stamp, deviceId, !active, true.takeIf { active })
                 }
             }
 
@@ -1013,7 +1019,7 @@ class DesktopCloudService(
                     .associate { it.id to it.value!! }
             } else expected.dnsMappings
             val mergedFavs = if (merged.favoriteNodes.isNotEmpty() || rollback) {
-                merged.favoriteNodes
+                SyncMergeEngine.mergeRecords(merged.favoriteNodes, emptyList()).first
                     .filter { !it.deleted && it.value == true }
                     .map { it.id }
                     .toSet()

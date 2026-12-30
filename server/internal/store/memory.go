@@ -357,7 +357,7 @@ func (m *MemoryStore) SaveSyncState(_ context.Context, params SaveSyncParams) (m
 		params.VaultJSON = cur.VaultJSON
 	}
 	nextRev := cur.Revision + 1
-	updatedPayload, err := setPayloadRevisionAndTimestamp(params.PayloadJSON, params.SchemaVersion, nextRev, params.Now.UnixMilli())
+	updatedPayload, err := prepareSyncPayload(params, cur.PayloadJSON, nextRev)
 	if err != nil {
 		return model.SyncState{}, err
 	}
@@ -428,6 +428,7 @@ func (m *MemoryStore) RollbackSyncState(ctx context.Context, userID string, targ
 		return model.SyncState{}, ErrNotFound
 	}
 	return m.SaveSyncState(ctx, SaveSyncParams{
+		rollback:      true,
 		UserID:        userID,
 		DeviceID:      deviceID,
 		SchemaVersion: found.SchemaVersion,

@@ -114,6 +114,11 @@ data class SyncRuleSetDef(
 
 /** Stable, credential-free node identity key shared across Android & Desktop favorites. */
 object NodeFavoriteKey {
+    // Validate the wire shape without resolving hosts or restricting future protocols.
+    private val pattern = Regex("""[a-z0-9_-]+\|[\p{L}\p{Nd}._:%-]+\|[1-9][0-9]{0,4}""")
+
+    fun isValid(key: String): Boolean = pattern.matches(key) && key.substringAfterLast('|').toInt() <= 65535
+
     fun forNode(type: String, server: String, port: Int): String =
         "${type.trim().lowercase()}|${server.trim().lowercase()}|$port"
 }
@@ -157,7 +162,7 @@ data class SyncPayload(
                     LocalNetworkOptions.host(it.id) != null &&
                     (it.deleted || NetUtil.isValidDirectDns(it.value.orEmpty()))
             } &&
-            favoriteNodes.all { it.valid() }
+            favoriteNodes.all { it.valid() && NodeFavoriteKey.isValid(it.id) }
     }
 
     companion object {

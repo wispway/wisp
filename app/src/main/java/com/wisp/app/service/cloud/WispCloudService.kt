@@ -730,6 +730,9 @@ class WispCloudService(
                 previous = state.lastSyncPayload,
                 deviceId = state.deviceId,
                 nowMs = now,
+                // Android's per-profile preferences are local. Mirror this attempt's pull,
+                // not an older snapshot that could undo a rollback (including on 409).
+                favoriteNodes = remoteEnvelope.payload.favoriteNodes,
             )
 
             val mergedResult = try {
@@ -1047,6 +1050,7 @@ class WispCloudService(
             previous: SyncPayload?,
             deviceId: String,
             nowMs: Long,
+            favoriteNodes: List<SyncRecord<Boolean>> = previous?.favoriteNodes.orEmpty(),
         ): SyncPayload {
             val prevRules = previous?.globalRules.orEmpty().associateBy { it.id }
             val currentGlobalRules = policyState.global.personalRules
@@ -1216,7 +1220,7 @@ class WispCloudService(
                 proxyChains = chainRecords,
                 customRuleSets = ruleSetRecords,
                 dnsMappings = dnsRecords,
-                favoriteNodes = previous?.favoriteNodes.orEmpty(),
+                favoriteNodes = favoriteNodes,
             )
         }
 
