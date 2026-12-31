@@ -148,6 +148,9 @@ data class SyncPayload(
     /** v3.1.0: cross-device favorite/pinned node keys (type|server|port, zero credentials). */
     val favoriteNodes: List<SyncRecord<Boolean>> = emptyList(),
 ) {
+    fun activeFavoriteKeys(): Set<String> = SyncMergeEngine.mergeRecords(favoriteNodes, emptyList()).first
+        .filter { !it.deleted && it.value == true }.mapTo(mutableSetOf()) { it.id }
+
     fun isSupported(): Boolean {
         fun <T> SyncRecord<T>.valid(key: ((T) -> String)? = null): Boolean =
             id.isNotBlank() && (deleted || (value != null && (key == null || key(value) == id)))
@@ -175,6 +178,7 @@ data class SyncMergeResult(
     val localOnlyChanges: Int,
     val remoteChangesApplied: Int,
     val conflictsResolved: Int,
+    val remoteFavoritesApplied: Int = 0,
 )
 
 /**
@@ -277,6 +281,7 @@ object SyncMergeEngine {
             localOnlyChanges = localChanges,
             remoteChangesApplied = remoteApplied,
             conflictsResolved = conflicts,
+            remoteFavoritesApplied = r11,
         )
     }
 

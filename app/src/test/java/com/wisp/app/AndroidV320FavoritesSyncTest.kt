@@ -116,4 +116,34 @@ class AndroidV320FavoritesSyncTest {
             AppLang.isEnglish = prev
         }
     }
+
+    @Test
+    fun portableFavoritesRestoreOnLaterImportAndRespectCasAndExplicitUnstar() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-android-portable-favs").toFile()
+        try {
+            val store = NodePrefsStore(dir)
+            val pcNode = node("n-pc", "vless", "pc.example.org", 443)
+            val pcKey = NodeFavoriteKey.forNode("vless", "pc.example.org", 443)
+
+            // Sync arrives before the subscription is installed on Android.
+            assertTrue(store.applySyncedFavorites(emptyList(), setOf(pcKey)))
+            assertEquals(setOf(pcKey), store.collectFavoriteSnapshot(emptyList()).starred)
+
+            // Later import restores the portable favorite automatically.
+            assertTrue(store.restorePortableFavorites("p-later", listOf(pcNode)))
+            assertTrue(store.pref("p-later", "n-pc").favorite)
+
+            // Take a snapshot, then mutate concurrently -> CAS apply must reject stale snapshot.
+            val staleSnap = store.collectFavoriteSnapshot(listOf("p-later" to listOf(pcNode)))
+            assertTrue(store.updatePref("p-later", "n-pc") { it.copy(favorite = false) })
+            assertFalse(store.applySyncedFavorites(listOf("p-later" to listOf(pcNode)), setOf(pcKey), expected = staleSnap))
+
+            // Explicit local unstar must appear in unstarred so sync emits a tombstone.
+            val afterUnstar = store.collectFavoriteSnapshot(listOf("p-later" to listOf(pcNode)))
+            assertTrue(pcKey in afterUnstar.unstarred)
+            assertFalse(pcKey in afterUnstar.starred)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

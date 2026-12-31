@@ -1284,6 +1284,9 @@ class RunController(
     )
 
     /** Node currently carrying proxied traffic, used only when the user runs diagnostics. */
+    internal fun compiledForDiagnostics(profileId: String): CompiledRuntime? =
+        active?.takeIf { it.profile.summary.id == profileId }?.compiled
+
     fun activeProxyForDiagnostics(): ActiveProxy? {
         val s = _state.value
         val session = active ?: return null
@@ -1913,7 +1916,7 @@ class RunController(
     // Apply field changes to the latest preference, not a stale copy held by the sheet.
     suspend fun saveNodePref(profileId: String, nodeId: String, change: (NodePref) -> NodePref): Boolean = gate.withLock {
         val old = nodePrefs.pref(profileId, nodeId)
-        if (!nodePrefs.setPref(profileId, nodeId, change(old))) return@withLock false
+        if (!nodePrefs.updatePref(profileId, nodeId, change)) return@withLock false
         repository.refreshEffective()
         val applied = nodePrefs.pref(profileId, nodeId)
         if (old.alias != applied.alias || old.edit != applied.edit) onAttachedSourceProfileChanged(profileId)

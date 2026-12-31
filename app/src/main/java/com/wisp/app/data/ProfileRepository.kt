@@ -964,6 +964,7 @@ class ProfileRepository(
                 runCatching { settingsStore.replaceSelections(prepared.profileId, selection.selections) }
             }
             _index.value = ProfileIndex(newCurrent, newProfiles)
+            nodePrefs.restorePortableFavorites(prepared.profileId, prepared.config.nodes)
             if (newCurrent == prepared.profileId) _currentConfig.value = effective(prepared.config)
             cleanupCaches()
         }
@@ -1238,6 +1239,7 @@ class ProfileRepository(
             store.writeIndex(index.copy(profiles = newProfiles))
             runCatching { store.pruneRevisions(profileId, setOf(expectedRevision)) }
             _index.value = store.readIndex()
+            nodePrefs.restorePortableFavorites(profileId, config.nodes)
             if (_index.value.currentId == profileId) _currentConfig.value = effective(config)
             cleanupCaches()
             true

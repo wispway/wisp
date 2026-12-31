@@ -17,6 +17,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -54,6 +56,8 @@ import com.wisp.app.ui.WispSegment
 import com.wisp.app.ui.WispType
 import com.wisp.core.compile.ProxyMode
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.currentCoroutineContext
@@ -161,7 +165,12 @@ fun DiagnosticsScreen(
             )
         }
         if (tab == 1 && settings.expertMode) {
-            CompiledConfigInspectorSection(graph = graph)
+            val index by graph.repository.index.collectAsStateWithLifecycle()
+            val id = state.runningProfileId ?: index.currentId
+            val revision = index.profiles.firstOrNull { it.id == id }?.revision
+            key(id, revision, state.runningProfileId, state.activeMode ?: state.mode, state.activeSceneName, s.isEnglish) {
+                CompiledConfigInspectorSection(graph = graph)
+            }
             return@WispPage
         }
         SiteDiagnosisSection(
@@ -209,36 +218,62 @@ fun DiagnosticsScreen(
     }
 }
 
+// Clipboard parcels contain UTF-16 text and share the Binder transaction buffer.
+internal const val MAX_CLIPBOARD_CHARS = 400_000
+internal data class ConfigPreview(val text: String, val truncated: Boolean, val totalLines: Int = 0)
+
+internal suspend fun configPreview(raw: String, filter: String): ConfigPreview {
+    val query = filter.trim()
+    val out = StringBuilder()
+    var matches = 0
+    var totalLines = 0
+    var truncated = false
+    for (line in raw.lineSequence()) {
+        currentCoroutineContext().ensureActive()
+        totalLines++
+        if (matches >= 400 || out.length >= 12_000) {
+            if (query.isEmpty() || line.indexOf(query, ignoreCase = true) >= 0) {
+                truncated = true
+            }
+            continue
+        }
+        val match = if (query.isEmpty()) 0 else line.indexOf(query, ignoreCase = true)
+        if (match < 0) continue
+        if (matches++ > 0) out.append('\n')
+        val start = (match - 80).coerceAtLeast(0)
+        val end = minOf(line.length, start + 512)
+        if (start > 0) out.append('…')
+        out.append(line, start, end)
+        if (end < line.length) out.append('…')
+        if (start > 0 || end < line.length) truncated = true
+    }
+    return ConfigPreview(out.toString(), truncated, totalLines)
+}
+
 @Composable
 private fun CompiledConfigInspectorSection(graph: AppGraph) {
     val c = LocalWispColors.current
     val s = LocalAppStrings.current
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    val scope = rememberCoroutineScope()
-    var loading by remember { mutableStateOf(true) }
-    var jsonText by remember { mutableStateOf<String?>(null) }
-    var warnings by remember { mutableStateOf<List<String>>(emptyList()) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var refresh by remember { mutableIntStateOf(0) }
     var filter by remember { mutableStateOf("") }
+    var loading by remember(refresh) { mutableStateOf(true) }
+    var jsonText by remember(refresh) { mutableStateOf<String?>(null) }
+    var warnings by remember(refresh) { mutableStateOf<List<String>>(emptyList()) }
+    var errorMsg by remember(refresh) { mutableStateOf<String?>(null) }
 
-    fun reload() {
-        loading = true
-        errorMsg = null
-        scope.launch {
-            graph.previewCompiledConfig()
-                .onSuccess { (raw, warns) ->
-                    jsonText = raw
-                    warnings = warns
-                }
-                .onFailure { err ->
-                    errorMsg = err.message ?: s.tr("无法编译当前配置", "Failed to compile config")
-                }
-            loading = false
+    LaunchedEffect(graph, refresh) {
+        val result = graph.previewCompiledConfig()
+        currentCoroutineContext().ensureActive()
+        result.onSuccess { (raw, warns) ->
+            jsonText = raw
+            warnings = warns
+        }.onFailure { err ->
+            errorMsg = err.message ?: s.tr("无法编译当前配置", "Failed to compile config")
         }
+        loading = false
     }
-
-    LaunchedEffect(Unit) { reload() }
 
     if (loading) {
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.fillMaxWidth()) {
@@ -259,18 +294,16 @@ private fun CompiledConfigInspectorSection(graph: AppGraph) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp)) {
                 Text(errorMsg!!, style = WispType.bodyStrong, color = c.warn)
                 Spacer(Modifier.height(8.dp))
-                RowAction(s.tr("重试", "Retry"), onClick = ::reload)
+                RowAction(s.tr("重试", "Retry"), onClick = { refresh++ })
             }
         }
         return
     }
 
     val raw = jsonText.orEmpty()
-    val lines = remember(raw) { raw.lines() }
-    val filtered = remember(lines, filter) {
-        val q = filter.trim()
-        if (q.isEmpty()) lines.take(400)
-        else lines.filter { it.contains(q, ignoreCase = true) }.take(400)
+    val preview by produceState<ConfigPreview?>(null, raw, filter) {
+        value = null
+        value = withContext(Dispatchers.Default) { configPreview(raw, filter) }
     }
 
     if (warnings.isNotEmpty()) {
@@ -294,29 +327,35 @@ private fun CompiledConfigInspectorSection(graph: AppGraph) {
     Panel(padding = PaddingValues(0.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                val lineMeta = preview?.let { s.tr("sing-box.json  (${it.totalLines} 行)", "sing-box.json  (${it.totalLines} lines)") } ?: "sing-box.json"
                 Text(
-                    s.tr("sing-box.json  (${lines.size} 行)", "sing-box.json  (${lines.size} lines)"),
+                    lineMeta,
                     style = WispType.caption.copy(fontWeight = FontWeight.SemiBold),
                     color = c.mid,
                     modifier = Modifier.weight(1f),
                 )
-                RowAction(s.tr("刷新", "Refresh"), onClick = ::reload)
+                RowAction(s.tr("刷新", "Refresh"), onClick = { refresh++ })
                 Spacer(Modifier.width(12.dp))
                 RowAction(s.tr("复制全文", "Copy JSON"), onClick = {
-                    clipboard.setText(AnnotatedString(raw))
-                    Toast.makeText(context, s.tr("已复制编译配置", "Compiled JSON copied"), Toast.LENGTH_SHORT).show()
+                    val message = when {
+                        raw.length > MAX_CLIPBOARD_CHARS -> s.tr("配置过大，无法复制全文", "Config is too large for the clipboard")
+                        runCatching { clipboard.setText(AnnotatedString(raw)) }.isSuccess ->
+                            s.tr("已复制编译配置", "Compiled JSON copied")
+                        else -> s.tr("复制失败", "Could not copy JSON")
+                    }
+                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                 })
             }
             Spacer(Modifier.height(10.dp))
             Text(
-                text = if (filtered.isEmpty()) s.tr("没有匹配的配置行", "No matching lines") else filtered.joinToString("\n"),
+                text = preview?.text?.ifEmpty { s.tr("没有匹配的配置行", "No matching lines") } ?: "…",
                 style = WispType.mono.copy(fontSize = 11.sp, lineHeight = 16.sp),
                 color = c.ink,
             )
-            if (lines.size > 400 && filter.isBlank()) {
+            if (preview?.truncated == true) {
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    s.tr("已预览前 400 行，可使用上方筛选或点击「复制全文」查看完整 JSON", "Showing first 400 lines. Filter above or tap Copy JSON for full output."),
+                    s.tr("预览已截断，请缩小筛选范围", "Preview truncated. Refine the filter to see more."),
                     style = WispType.caption,
                     color = c.quiet,
                 )

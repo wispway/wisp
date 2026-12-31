@@ -144,7 +144,7 @@ class AppGraph(val app: Application) {
     )
     private suspend fun installedProfileNodes(): List<Pair<String, List<com.wisp.core.model.Node>>> = withContext(Dispatchers.IO) {
         repository.index.value.profiles.mapNotNull { summary ->
-            repository.loadProfile(summary.id)?.let { loaded -> summary.id to loaded.config.nodes }
+            repository.loadProfile(summary.id, applyPrefs = false)?.let { loaded -> summary.id to loaded.config.nodes }
         }
     }
 
@@ -154,6 +154,10 @@ class AppGraph(val app: Application) {
             val st = controller.state.value
             val id = st.runningProfileId ?: repository.index.value.currentId
                 ?: error(com.wisp.app.ui.AppLang.tr("尚未导入配置", "No profile imported"))
+            // A live session may have scene overrides, manual selections or pending changes.
+            controller.compiledForDiagnostics(id)?.let { active ->
+                return@runCatching active.configJson to active.warnings.map { "[${it.code}] ${it.message}" }.distinct()
+            }
             val loaded = repository.loadProfile(id)
                 ?: error(com.wisp.app.ui.AppLang.tr("无法读取当前配置", "Could not load active profile"))
             val settings = settingsStore.current()
@@ -196,8 +200,8 @@ class AppGraph(val app: Application) {
         favoriteSnapshotProvider = {
             nodePrefs.collectFavoriteSnapshot(installedProfileNodes())
         },
-        applyFavoriteKeys = { activeKeys ->
-            nodePrefs.applySyncedFavorites(installedProfileNodes(), activeKeys)
+        applyFavoriteKeys = { activeKeys, expected, commit ->
+            nodePrefs.applySyncedFavorites(installedProfileNodes(), activeKeys, expected, commit)
         },
     )
 
@@ -283,13 +287,14 @@ class AppGraph(val app: Application) {
         val deviceId = accountStore.current().deviceId.ifBlank { "android-local" }
         val expectedPolicy = policyStore.current()
         val expectedScenes = networkSceneStore.current()
+        val favorites = nodePrefs.collectFavoriteSnapshot(installedProfileNodes())
         val localPayload = com.wisp.app.service.cloud.WispCloudService.buildLocalPayload(
             policyState = expectedPolicy,
             sceneState = expectedScenes,
             previous = null,
             deviceId = deviceId,
             nowMs = now,
-            favoriteSnapshot = nodePrefs.collectFavoriteSnapshot(installedProfileNodes()),
+            favoriteSnapshot = favorites,
         )
         val merged = snapshot.mergePolicyInto(localPayload)
         val localVault = repository.exportVaultPayload()
@@ -305,18 +310,11 @@ class AppGraph(val app: Application) {
                     sceneStore = networkSceneStore,
                     expectedPolicy = expectedPolicy,
                     curSceneState = expectedScenes,
+                    commit = { nodePrefs.applySyncedFavorites(installedProfileNodes(), merged.activeFavoriteKeys(), favorites) },
                 ),
-            ) { "本地规则写入失败" }
+            ) { com.wisp.app.ui.AppLang.tr("本地规则或收藏写入失败", "Could not save rules or favorites") }
             try {
-                val imported = importVaultEntries(mergedVault.profiles, reportFailures = true)
-                if (merged.favoriteNodes.isNotEmpty()) {
-                    val favKeys = com.wisp.core.sync.SyncMergeEngine.mergeRecords(merged.favoriteNodes, emptyList()).first
-                        .filter { !it.deleted && it.value == true }
-                        .map { it.id }
-                        .toSet()
-                    runCatching { nodePrefs.applySyncedFavorites(installedProfileNodes(), favKeys) }
-                }
-                imported
+                importVaultEntries(mergedVault.profiles, reportFailures = true)
             } finally {
                 controller.reapplySettings()
             }

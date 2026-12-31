@@ -3,6 +3,7 @@ package com.wisp.app.service.cloud
 import android.os.Build
 import com.wisp.app.BuildConfig
 import com.wisp.app.data.NetworkScene
+import com.wisp.app.data.NodeFavoriteSnapshot
 import com.wisp.app.data.NetworkSceneState
 import com.wisp.app.data.NetworkSceneStore
 import com.wisp.app.data.PolicyState
@@ -261,8 +262,8 @@ class WispCloudService(
     private val vaultExportProvider: suspend () -> String? = { null },
     private val vaultImportHandler: suspend (List<VaultProfileEntry>) -> Int = { 0 },
     private val onLocalPolicySynced: suspend () -> Unit = {},
-    private val favoriteSnapshotProvider: (suspend () -> com.wisp.app.data.NodeFavoriteSnapshot)? = null,
-    private val applyFavoriteKeys: (suspend (Set<String>) -> Boolean)? = null,
+    private val favoriteSnapshotProvider: (suspend () -> NodeFavoriteSnapshot)? = null,
+    private val applyFavoriteKeys: (suspend (Set<String>, NodeFavoriteSnapshot?, () -> Boolean) -> Boolean)? = null,
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val deviceNameProvider: () -> String = { defaultDeviceName() },
 ) {
@@ -622,6 +623,11 @@ class WispCloudService(
         }
     }
 
+    private suspend fun commitFavorites(payload: SyncPayload, snapshot: NodeFavoriteSnapshot?, commit: () -> Boolean): Boolean {
+        val apply = applyFavoriteKeys ?: return commit()
+        return apply(payload.activeFavoriteKeys(), snapshot, commit)
+    }
+
     suspend fun rollbackSyncSnapshot(targetRevision: Long): CloudResult<SyncOutcome> = syncMutex.withLock {
         withContext(Dispatchers.IO) {
             val state = accountStore.current()
@@ -630,6 +636,7 @@ class WispCloudService(
                 ?: return@withContext CloudResult.Unavailable("未配置云端服务器")
             val policy = policyStore.current()
             val scenes = sceneStore.current()
+            val favorites = favoriteSnapshotProvider?.invoke()
             when (val res = executeAuthedRequest(state, "POST", "$baseUrl/v1/sync/snapshots/$targetRevision/rollback", "{}")) {
                 is HttpOutcome.Success -> {
                     val parsed = runCatching {
@@ -645,17 +652,14 @@ class WispCloudService(
                     }
                     val syncedAt = parsed.updatedAtMs.takeIf { it > 0L } ?: clock()
                     val saved = accountStore.recordSyncComplete(rev, syncedAt, rolledPayload.copy(revision = rev), session.accountId, state) { commit ->
-                        applyMergedPayload(rolledPayload, policyStore, sceneStore, policy, scenes, rollback = true, commit = commit)
+                        applyMergedPayload(rolledPayload, policyStore, sceneStore, policy, scenes, rollback = true) {
+                            commitFavorites(rolledPayload, favorites, commit)
+                        }
                     }
                     if (!saved) return@withContext CloudResult.Error("本地应用快照失败")
-                    applyFavoriteKeys?.let { apply ->
-                        val rolledFavs = SyncMergeEngine.mergeRecords(rolledPayload.favoriteNodes, emptyList()).first
-                            .filter { !it.deleted && it.value == true }
-                            .map { it.id }
-                            .toSet()
-                        runCatching { apply(rolledFavs) }
+                    if (policyStore.current() != policy || sceneStore.current() != scenes) {
+                        runCatching { onLocalPolicySynced() }
                     }
-                    runCatching { onLocalPolicySynced() }
                     CloudResult.Success(
                         SyncOutcome(
                             revision = rev,
@@ -814,20 +818,15 @@ class WispCloudService(
                     val nextRev = resp?.revision ?: pushPayload.revision
                     val finalPayload = pushPayload.copy(revision = nextRev)
                     val syncedAt = resp?.updatedAtMs?.takeIf { it > 0L } ?: now
-                    val applyRemote = mergedResult.remoteChangesApplied > 0
+                    val applyRemote = mergedResult.remoteChangesApplied > mergedResult.remoteFavoritesApplied
                     val saved = accountStore.recordSyncComplete(nextRev, syncedAt, finalPayload, session.accountId, state, importPending = mergedVaultProfiles != null) { commit ->
-                        if (applyRemote) applyMergedPayload(finalPayload, policyStore, sceneStore, policy, scenes, commit = commit) else commit()
+                        if (applyRemote) {
+                            applyMergedPayload(finalPayload, policyStore, sceneStore, policy, scenes) {
+                                commitFavorites(finalPayload, localFavSnap, commit)
+                            }
+                        } else commitFavorites(finalPayload, localFavSnap, commit)
                     }
                     if (!saved) return@withContext fail("本地保存同步结果失败")
-                    val mergedFavs = if (applyFavoriteKeys != null && (finalPayload.favoriteNodes.isNotEmpty() || applyRemote)) {
-                        SyncMergeEngine.mergeRecords(finalPayload.favoriteNodes, emptyList()).first
-                            .filter { !it.deleted && it.value == true }
-                            .map { it.id }
-                            .toSet()
-                    } else null
-                    if (mergedFavs != null) {
-                        runCatching { applyFavoriteKeys?.invoke(mergedFavs) }
-                    }
                     var importedProfiles = 0
                     val profiles = mergedVaultProfiles
                     try {
@@ -835,9 +834,6 @@ class WispCloudService(
                             importedProfiles = importVaultProfiles(profiles, accountStore.state, {
                                 it.sessionEpoch == state.sessionEpoch && it.session?.vaultEnabled == true
                             }, vaultImportHandler)
-                            if (importedProfiles > 0 && mergedFavs != null) {
-                                runCatching { applyFavoriteKeys?.invoke(mergedFavs) }
-                            }
                             if (!accountStore.setSyncStatus(state, SyncUiStatus.SYNCED)) {
                                 return@withContext CloudResult.Error("账号状态已变更")
                             }
@@ -1073,7 +1069,7 @@ class WispCloudService(
             previous: SyncPayload?,
             deviceId: String,
             nowMs: Long,
-            favoriteSnapshot: com.wisp.app.data.NodeFavoriteSnapshot? = null,
+            favoriteSnapshot: NodeFavoriteSnapshot? = null,
             favoriteNodes: List<SyncRecord<Boolean>> = previous?.favoriteNodes.orEmpty(),
         ): SyncPayload {
             val prevRules = previous?.globalRules.orEmpty().associateBy { it.id }
@@ -1233,10 +1229,10 @@ class WispCloudService(
             val favRecords = if (favoriteSnapshot != null) {
                 val prevFavs = SyncMergeEngine.mergeRecords(previous?.favoriteNodes.orEmpty(), emptyList()).first
                     .associateBy { it.id }
-                (favoriteSnapshot.starred + prevFavs.keys).map { key ->
+                (favoriteSnapshot.starred + prevFavs.keys + favoriteSnapshot.unstarred).map { key ->
                     val prev = prevFavs[key]
-                    // If this device does not have a matching node installed, never emit a false tombstone.
-                    if (prev != null && key !in favoriteSnapshot.known && key !in favoriteSnapshot.starred) {
+                    // A newly installed profile without a local overlay is not a deletion.
+                    if (prev != null && key !in favoriteSnapshot.unstarred && key !in favoriteSnapshot.starred) {
                         prev
                     } else {
                         val active = key in favoriteSnapshot.starred
@@ -1280,7 +1276,7 @@ class WispCloudService(
             expectedPolicy: PolicyState = policyStore.current(),
             curSceneState: NetworkSceneState = sceneStore.current(),
             rollback: Boolean = false,
-            commit: () -> Boolean = { true },
+            commit: suspend () -> Boolean = { true },
         ): Boolean {
             val ruleOrder = expectedPolicy.global.personalRules.withIndex().associate { it.value.id to it.index }
             val mergedGlobalRules = merged.globalRules.filterNot { it.deleted }.mapNotNull { it.value }
