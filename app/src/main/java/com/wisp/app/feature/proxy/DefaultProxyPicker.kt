@@ -193,16 +193,17 @@ fun DefaultProxyPicker(
         }
     }
 
-    SheetHeader(title = "默认代理", controller = controller)
+    val s = com.wisp.app.ui.LocalAppStrings.current
+    SheetHeader(title = s.tr("默认代理", "Default Proxy"), controller = controller)
 
     val canSearch = config.nodes.size > 1 || index.profiles.size > 1
     val canMenu = groupMembers.size > 1 || crossFavs.isNotEmpty() || query.isNotBlank()
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
             error ?: when {
-                query.isNotBlank() -> "${searchHits.size} 个匹配节点"
+                query.isNotBlank() -> s.tr("${searchHits.size} 个匹配节点", "${searchHits.size} matching")
                 defaultGroup != null -> defaultGroup.name
-                else -> "选择节点"
+                else -> s.tr("选择节点", "Select Node")
             },
             style = WispType.label,
             color = if (error != null) c.warn else c.mid,
@@ -212,7 +213,7 @@ fun DefaultProxyPicker(
         if (canSearch) {
             IconTool(
                 WispIcons.Search,
-                if (searching) "收起搜索" else "搜索节点",
+                if (searching) s.tr("收起搜索", "Close search") else s.tr("搜索节点", "Search nodes"),
                 onClick = {
                     searching = !searching
                     if (!searching) query = ""
@@ -223,7 +224,7 @@ fun DefaultProxyPicker(
         if (canMenu) {
             IconTool(
                 WispIcons.Filter,
-                "排序与筛选",
+                s.tr("排序与筛选", "Sort & Filter"),
                 onClick = { menuOpen = !menuOpen },
                 tint = if (menuOpen || sortMode != 0 || filterIndex != 0) c.accent else c.mid,
             )
@@ -233,7 +234,7 @@ fun DefaultProxyPicker(
         WispSearchField(
             value = query,
             onValueChange = { query = it },
-            placeholder = "搜索名称、来源、协议或服务器",
+            placeholder = s.tr("搜索名称、来源、协议或服务器", "Search name, profile, protocol, or host"),
             modifier = Modifier.padding(bottom = 8.dp),
         )
     }
@@ -243,7 +244,7 @@ fun DefaultProxyPicker(
 
     if (query.isNotBlank()) {
         SheetPanel {
-            if (searchHits.isEmpty()) SheetRow(title = "没有匹配节点")
+            if (searchHits.isEmpty()) SheetRow(title = s.tr("没有匹配节点", "No matching nodes"))
             searchHits.forEachIndexed { i, item ->
                 if (i > 0) InsetDivider(16.dp)
                 val node = effectiveCatalog.firstOrNull { it.profileId == item.profileId }
@@ -252,7 +253,7 @@ fun DefaultProxyPicker(
                 val rowBusy = busyKey != null
                 SheetRow(
                     title = item.nodeName,
-                    subtitle = (if (item.isCurrentProfile) "本配置" else item.profileName) +
+                    subtitle = (if (item.isCurrentProfile) s.tr("本配置", "Current") else item.profileName) +
                         (node?.let { "  ${nodeProtocolLabel(it)}" } ?: ""),
                     checked = checked,
                     onClick = if (rowBusy) null else ({ openItem(item) }),
@@ -268,9 +269,9 @@ fun DefaultProxyPicker(
     // Cross-source favorites first when present, with source labels to tell same-name nodes apart.
     if (crossFavs.isNotEmpty()) {
         val shownFavs = NodeQuickPick.arrangeQuickItems(crossFavs, ranking, sort, filter)
-        GroupTitle("其他来源收藏", top = 12.dp, bottom = 6.dp)
+        GroupTitle(s.tr("其他来源收藏", "Starred from Other Profiles"), top = 12.dp, bottom = 6.dp)
         SheetPanel {
-            if (shownFavs.isEmpty()) SheetRow(title = "无匹配收藏")
+            if (shownFavs.isEmpty()) SheetRow(title = s.tr("无匹配收藏", "No matching favorites"))
             shownFavs.forEachIndexed { i, item ->
                 if (i > 0) InsetDivider(16.dp)
                 val node = effectiveCatalog.firstOrNull { it.profileId == item.profileId }
@@ -288,7 +289,7 @@ fun DefaultProxyPicker(
         }
     }
 
-    if (crossFavs.isNotEmpty()) GroupTitle("本配置", top = 12.dp, bottom = 6.dp)
+    if (crossFavs.isNotEmpty()) GroupTitle(s.tr("本配置", "Current Profile"), top = 12.dp, bottom = 6.dp)
     SheetPanel {
         val memberLatency = { id: String ->
             nodesById[id]?.let { ranking[connectivity.catalog.keyFor(config.id, it)] }
@@ -303,7 +304,7 @@ fun DefaultProxyPicker(
             if (sort == ProbeSortMode.SOURCE) list
             else list.sortedBy { (memberLatency(it) as? SpeedState.Success)?.delayMs?.toLong() ?: Long.MAX_VALUE }
         }
-        if (visibleMembers.isEmpty()) SheetRow(title = if (groupMembers.isEmpty()) "没有可选节点" else "无匹配节点")
+        if (visibleMembers.isEmpty()) SheetRow(title = if (groupMembers.isEmpty()) s.tr("没有可选节点", "No selectable nodes") else s.tr("无匹配节点", "No matching nodes"))
         visibleMembers.forEachIndexed { i, id ->
             if (i > 0) InsetDivider(16.dp)
             val node = nodesById[id]
@@ -314,8 +315,8 @@ fun DefaultProxyPicker(
                 title = node?.name ?: subGroup?.name ?: id,
                 subtitle = when {
                     node != null -> nodeProtocolLabel(node)
-                    subGroup?.type == GroupType.URL_TEST -> "自动优选"
-                    subGroup != null -> "策略组"
+                    subGroup?.type == GroupType.URL_TEST -> s.tr("自动优选", "Auto-select")
+                    subGroup != null -> s.tr("策略组", "Group")
                     else -> null
                 },
                 checked = checked,

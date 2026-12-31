@@ -187,8 +187,13 @@ fun SettingsScreen(
             )
         }
 
-        Panel(padding = PaddingValues(14.dp), modifier = Modifier.padding(bottom = 14.dp)) {
-            Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
+        Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp),
+            ) {
                 Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = s.tr("工作台模式", "Workspace Mode"),
@@ -334,9 +339,10 @@ private fun AppearanceSheet(
     controller: SheetController,
 ) {
     val c = LocalWispColors.current
+    val s = LocalAppStrings.current
     val scope = rememberCoroutineScope()
     val liveSettings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = settings)
-    val themes = listOf(null to "跟随系统", false to "浅色", true to "深色")
+    val themes = listOf(null to s.tr("跟随系统", "System"), false to s.tr("浅色", "Light"), true to s.tr("深色", "Dark"))
     val swatchMap = mapOf(
         AppSettings.ACCENT_BLUE to Color(0xFF0A66E6),
         AppSettings.ACCENT_CYAN to Color(0xFF0891B2),
@@ -344,7 +350,7 @@ private fun AppearanceSheet(
         AppSettings.ACCENT_AMBER to Color(0xFFD97706),
     )
 
-    SheetHeader(title = "外观与布局", controller = controller)
+    SheetHeader(title = s.appearanceAndLayout, controller = controller)
 
     WispSegment(
         options = themes.map { it.second },
@@ -356,12 +362,12 @@ private fun AppearanceSheet(
         modifier = Modifier.padding(bottom = 14.dp),
     )
 
-    com.wisp.app.ui.GroupTitle("强调色", top = 0.dp, bottom = 6.dp)
+    com.wisp.app.ui.GroupTitle(s.tr("强调色", "Accent Color"), top = 0.dp, bottom = 6.dp)
     SheetPanel {
-        AppSettings.ACCENT_THEMES.forEachIndexed { i, (key, label) ->
+        AppSettings.ACCENT_THEMES.forEachIndexed { i, (key, _) ->
             if (i > 0) InsetDivider(16.dp)
             SheetRow(
-                title = label,
+                title = com.wisp.app.ui.AppLang.accentLabel(key, s.isEnglish),
                 checked = liveSettings.accentTheme == key,
                 leading = {
                     Box(
@@ -380,10 +386,10 @@ private fun AppearanceSheet(
         }
     }
 
-    com.wisp.app.ui.GroupTitle("首页布局", top = 14.dp, bottom = 6.dp)
+    com.wisp.app.ui.GroupTitle(s.tr("首页布局", "Home Layout"), top = 14.dp, bottom = 6.dp)
     SheetPanel {
         SheetRow(
-            title = "编排首页卡片",
+            title = s.tr("编排首页卡片", "Customize Dashboard Cards"),
             trailing = { com.wisp.app.ui.Chevron() },
             onClick = {
                 controller.open(SheetSpec("dashboard-layout-editor") { ctl ->
@@ -397,7 +403,7 @@ private fun AppearanceSheet(
         )
         InsetDivider(16.dp)
         ToggleRow(
-            title = "首页出口信息",
+            title = s.tr("首页出口信息", "Hero Egress IP"),
             checked = AppSettings.CARD_HERO_EGRESS !in liveSettings.hiddenDashboardCards,
             onChange = { show ->
                 val next = if (show) liveSettings.hiddenDashboardCards - AppSettings.CARD_HERO_EGRESS
@@ -407,9 +413,9 @@ private fun AppearanceSheet(
         )
     }
 
-    com.wisp.app.ui.GroupTitle("代理列表视图", top = 14.dp, bottom = 6.dp)
+    com.wisp.app.ui.GroupTitle(s.tr("代理列表视图", "Proxy List Style"), top = 14.dp, bottom = 6.dp)
     WispSegment(
-        options = listOf("双列卡片", "紧凑列表"),
+        options = listOf(s.tr("双列卡片", "2-Column Grid"), s.tr("紧凑列表", "Compact List")),
         selectedIndex = if (liveSettings.compactNodeList) 1 else 0,
         onSelect = { idx ->
             val compact = idx == 1
@@ -434,24 +440,25 @@ private fun NetworkControlScreen(
 ) {
     androidx.activity.compose.BackHandler(onBack = onBack)
     val c = LocalWispColors.current
+    val s = LocalAppStrings.current
     val accountState by graph.accountStore.state.collectAsStateWithLifecycle()
     val scopeLabel = when (settings.perAppMode) {
-        PerAppMode.ALL -> "全部"
-        PerAppMode.ALLOW -> "仅代理 ${settings.allowPackages.size} 个"
-        PerAppMode.DISALLOW -> "已排除 ${settings.disallowPackages.size} 个"
+        PerAppMode.ALL -> s.tr("全部", "All Apps")
+        PerAppMode.ALLOW -> s.tr("仅代理 ${settings.allowPackages.size} 个", "Allow ${settings.allowPackages.size}")
+        PerAppMode.DISALLOW -> s.tr("已排除 ${settings.disallowPackages.size} 个", "Bypass ${settings.disallowPackages.size}")
     }
     val cloudValue = when {
         accountState.session != null -> accountState.session!!.username
-        graph.cloudService.isServiceConfigured -> "未登录"
-        else -> "未配置"
+        graph.cloudService.isServiceConfigured -> s.tr("未登录", "Not signed in")
+        else -> s.tr("未配置", "Not configured")
     }
     WispPage(
-        title = "网络与控制",
+        title = s.networkControl,
         onBack = onBack,
     ) {
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
             WispRow(
-                title = "代理范围",
+                title = s.tr("代理范围", "Per-App Proxy"),
                 value = scopeLabel,
                 valueColor = if (settings.perAppMode == PerAppMode.ALL) c.mid else c.accent,
                 leading = { RowSymbol(WispIcons.Shield, tint = c.mid) },
@@ -465,7 +472,7 @@ private fun NetworkControlScreen(
 
         Panel(padding = PaddingValues(0.dp)) {
             WispRow(
-                title = "云端同步",
+                title = s.tr("云端同步", "Cloud Sync"),
                 value = cloudValue,
                 valueColor = if (accountState.session != null) c.accent else c.mid,
                 leading = { RowSymbol(WispIcons.Devices, tint = c.mid) },
@@ -473,13 +480,13 @@ private fun NetworkControlScreen(
             )
             InsetDivider(start = 52.dp)
             WispRow(
-                title = "网络诊断",
+                title = s.tr("网络诊断", "Diagnostics"),
                 leading = { RowSymbol(WispIcons.Radar, tint = c.mid) },
                 onClick = onOpenDiagnostics,
             )
             InsetDivider(start = 52.dp)
             WispRow(
-                title = "策略迁移",
+                title = s.tr("策略迁移", "Backup & Transfer"),
                 leading = { RowSymbol(WispIcons.Transfer, tint = c.mid) },
                 onClick = onOpenPolicyTransfer,
             )
@@ -497,19 +504,20 @@ private fun NetworkRuntimeScreen(
     onBack: () -> Unit,
 ) {
     androidx.activity.compose.BackHandler(onBack = onBack)
+    val s = LocalAppStrings.current
     val scope = rememberCoroutineScope()
     val dnsLabel = when (settings.fakeIpOverride) {
-        null -> state.desiredEffective?.let { if (it.fakeIp) "Fake-IP" else "Fake-IP 关" } ?: "继承配置"
-        true -> "Fake-IP 开"
-        false -> "Fake-IP 关"
+        null -> state.desiredEffective?.let { if (it.fakeIp) "Fake-IP" else s.tr("Fake-IP 关", "Fake-IP Off") } ?: s.tr("继承配置", "Profile default")
+        true -> s.tr("Fake-IP 开", "Fake-IP On")
+        false -> s.tr("Fake-IP 关", "Fake-IP Off")
     }
     WispPage(
-        title = "网络与运行",
+        title = s.networkRuntime,
         onBack = onBack,
     ) {
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
             ToggleRow(
-                title = "节点异常自动切换",
+                title = s.tr("节点异常自动切换", "Auto-Failover on Node Error"),
                 checked = settings.autoFailover,
                 onChange = { on ->
                     scope.launch { graph.settingsStore.setAutoFailover(on) }
@@ -517,7 +525,7 @@ private fun NetworkRuntimeScreen(
             )
             InsetDivider(16.dp)
             ToggleRow(
-                title = "离开直连时自动连接",
+                title = s.tr("离开直连时自动连接", "Auto-Connect Leaving Direct"),
                 checked = settings.autoReconnect,
                 onChange = { on ->
                     scope.launch { graph.settingsStore.setAutoReconnect(on) }
@@ -525,7 +533,7 @@ private fun NetworkRuntimeScreen(
             )
             InsetDivider(16.dp)
             ToggleRow(
-                title = "开机自动连接",
+                title = s.tr("开机自动连接", "Auto-Connect on Boot"),
                 checked = settings.bootConnect,
                 onChange = { on ->
                     scope.launch {
@@ -539,12 +547,12 @@ private fun NetworkRuntimeScreen(
             val liveLan = state.appliedEffective.takeIf { state.phase == com.wisp.app.service.ConnPhase.CONNECTED }
             val lanActive = liveLan?.allowLan ?: settings.allowLan
             WispRow(
-                title = "局域网共享",
-                subtitle = if (lanActive) "HTTP / SOCKS5  端口 ${liveLan?.mixedPort ?: settings.mixedPort}" else null,
+                title = s.tr("局域网共享", "LAN Proxy Sharing"),
+                subtitle = if (lanActive) s.tr("HTTP / SOCKS5  端口 ${liveLan?.mixedPort ?: settings.mixedPort}", "HTTP / SOCKS5  Port ${liveLan?.mixedPort ?: settings.mixedPort}") else null,
                 value = when {
-                    !lanActive -> "已关闭"
-                    liveLan == null -> "连接后开启"
-                    else -> "已开启"
+                    !lanActive -> s.tr("已关闭", "Off")
+                    liveLan == null -> s.tr("连接后开启", "When connected")
+                    else -> s.tr("已开启", "On")
                 },
                 onClick = {
                     sheets.open(SheetSpec("settings-lan") { ctl ->
@@ -554,7 +562,7 @@ private fun NetworkRuntimeScreen(
             )
             InsetDivider(16.dp)
             WispRow(
-                title = "DNS 解析",
+                title = s.tr("DNS 解析", "DNS Settings"),
                 value = dnsLabel,
                 onClick = {
                     sheets.open(SheetSpec("settings-dns") { ctl ->
@@ -567,10 +575,10 @@ private fun NetworkRuntimeScreen(
                 append(settings.tunStack.uppercase())
                 append("  MTU ")
                 append(settings.tunMtu)
-                if (!settings.ipv6Enabled) append("  仅 IPv4")
+                if (!settings.ipv6Enabled) append(s.tr("  仅 IPv4", "  IPv4 only"))
             }
             WispRow(
-                title = "内核与 TUN",
+                title = s.tr("内核与 TUN", "Core & TUN"),
                 value = tunSummary,
                 onClick = {
                     sheets.open(SheetSpec("settings-engine") { ctl ->
@@ -580,8 +588,8 @@ private fun NetworkRuntimeScreen(
             )
             InsetDivider(16.dp)
             WispRow(
-                title = "本地 Host 映射",
-                value = if (settings.customHosts.isEmpty()) "未配置" else "${settings.customHosts.size} 条",
+                title = s.tr("本地 Host 映射", "Local Hosts"),
+                value = if (settings.customHosts.isEmpty()) s.tr("未配置", "None") else s.tr("${settings.customHosts.size} 条", "${settings.customHosts.size}"),
                 onClick = {
                     sheets.open(SheetSpec("settings-hosts") { ctl ->
                         LocalHostsSheet(graph = graph, settings = settings, controller = ctl)
@@ -590,22 +598,22 @@ private fun NetworkRuntimeScreen(
             )
             InsetDivider(16.dp)
             WispRow(
-                title = "切网恢复",
-                value = if (state.phase == com.wisp.app.service.ConnPhase.CONNECTED) state.recovery.settingsSummary else "自动",
+                title = s.tr("切网恢复", "Network Recovery"),
+                value = if (state.phase == com.wisp.app.service.ConnPhase.CONNECTED) state.recovery.settingsSummary else s.tr("自动", "Auto"),
                 onClick = {
                     sheets.open(SheetSpec("settings-recovery") { ctl -> RecoveryStatusSheet(graph, ctl) })
                 },
             )
             InsetDivider(16.dp)
             WispRow(
-                title = "后台运行",
+                title = s.tr("后台运行", "Background Keep-Alive"),
                 onClick = {
                     sheets.open(SheetSpec("settings-background") { ctl -> BackgroundSheet(controller = ctl) })
                 },
             )
             InsetDivider(16.dp)
             WispRow(
-                title = "日志级别",
+                title = s.tr("日志级别", "Log Level"),
                 value = settings.logLevel,
                 onClick = {
                     sheets.open(SheetSpec("settings-log") { ctl ->
@@ -625,6 +633,7 @@ private fun EngineTuningSheet(
     controller: SheetController,
 ) {
     val c = LocalWispColors.current
+    val s = LocalAppStrings.current
     val scope = rememberCoroutineScope()
     val state by graph.controller.state.collectAsStateWithLifecycle()
     val connected = state.phase == com.wisp.app.service.ConnPhase.CONNECTED
@@ -641,9 +650,9 @@ private fun EngineTuningSheet(
         com.wisp.core.compile.EffectiveSettings.TUN_STACK_SYSTEM to "System",
     )
 
-    SheetHeader(title = "内核与 TUN", controller = controller)
+    SheetHeader(title = s.tr("内核与 TUN", "Core & TUN"), controller = controller)
     Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
-        Text("TUN 协议栈", style = WispType.label, color = c.mid)
+        Text(s.tr("TUN 协议栈", "TUN Stack"), style = WispType.label, color = c.mid)
         Spacer(Modifier.height(8.dp))
         WispSegment(
             options = stacks.map { it.second },
@@ -655,7 +664,7 @@ private fun EngineTuningSheet(
             value = mtuText,
             onValueChange = { v -> mtuText = v.filter { it.isDigit() }.take(4); error = null },
             label = "TUN MTU",
-            placeholder = "1280–9000，默认 1500",
+            placeholder = s.tr("1280–9000，默认 1500", "1280–9000, default 1500"),
         )
         Spacer(Modifier.height(6.dp))
         Row(
@@ -675,7 +684,7 @@ private fun EngineTuningSheet(
     Spacer(Modifier.height(14.dp))
     SheetPanel {
         ToggleRow(
-            title = "IPv6 流量支持",
+            title = s.tr("IPv6 流量支持", "IPv6 Traffic"),
             checked = ipv6Enabled,
             onChange = { on ->
                 ipv6Enabled = on
@@ -701,11 +710,11 @@ private fun EngineTuningSheet(
         ipv6Enabled != settings.ipv6Enabled || fakeIpV6 != settings.fakeIpV6
     if (changed) {
         PrimaryButton(
-            text = if (connected) "保存并重载" else "保存",
+            text = if (connected) s.tr("保存并重载", "Save & Reload") else s.tr("保存", "Save"),
             busy = saving,
             onClick = {
                 if (mtuVal == null || mtuVal !in 1280..9000) {
-                    error = "MTU 需在 1280 到 9000 之间"
+                    error = s.tr("MTU 需在 1280 到 9000 之间", "MTU must be between 1280 and 9000")
                     return@PrimaryButton
                 }
                 saving = true
@@ -735,6 +744,7 @@ private fun DnsSheet(
     settings: AppSettings,
     controller: SheetController,
 ) {
+    val s = LocalAppStrings.current
     val scope = rememberCoroutineScope()
     val state by graph.controller.state.collectAsStateWithLifecycle()
     var saving by remember { mutableStateOf(false) }
@@ -750,25 +760,25 @@ private fun DnsSheet(
         state.runtimeWarnings.any { it.code == com.wisp.core.model.Codes.W_COMPILE_GEOSITE_CN_MISSING }
     }
 
-    SheetHeader(title = "DNS 解析", controller = controller)
+    SheetHeader(title = s.tr("DNS 解析", "DNS Settings"), controller = controller)
     Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
         Text("Fake-IP", style = WispType.label, color = c.mid)
         Spacer(Modifier.height(8.dp))
         val options = listOf(null, true, false)
         WispSegment(
-            options = listOf("跟随配置", "开启", "关闭"),
+            options = listOf(s.tr("跟随配置", "Profile"), s.tr("开启", "On"), s.tr("关闭", "Off")),
             selectedIndex = options.indexOf(fakeIp), onSelect = { fakeIp = options[it] },
         )
         if (missingCn) {
-            Text("国内域名列表不可用，已改用默认解析", style = WispType.caption, color = c.warn,
+            Text(s.tr("国内域名列表不可用，已改用默认解析", "CN domain list unavailable; using fallback DNS"), style = WispType.caption, color = c.warn,
                 modifier = Modifier.padding(top = 10.dp))
         }
         Spacer(Modifier.height(12.dp))
         WispTextField(
             value = dnsDirect,
             onValueChange = { dnsDirect = it; fieldError = null },
-            label = "直连 DNS",
-            placeholder = "留空跟随配置，如 223.5.5.5、https:// 或 tls://",
+            label = s.tr("直连 DNS", "Direct DNS"),
+            placeholder = s.tr("留空跟随配置，如 223.5.5.5、https:// 或 tls://", "Blank for profile default (e.g. 223.5.5.5, https://, tls://)"),
         )
         Spacer(Modifier.height(6.dp))
         Row(
@@ -787,8 +797,8 @@ private fun DnsSheet(
         WispTextField(
             value = dnsRemote,
             onValueChange = { dnsRemote = it; fieldError = null },
-            label = "远程 DoH",
-            placeholder = "留空跟随配置，如 https://dns.google/dns-query",
+            label = s.tr("远程 DoH", "Remote DoH"),
+            placeholder = s.tr("留空跟随配置，如 https://dns.google/dns-query", "Blank for profile default (e.g. https://dns.google/dns-query)"),
         )
         Spacer(Modifier.height(6.dp))
         Row(
@@ -810,7 +820,7 @@ private fun DnsSheet(
             ) {
                 Text(msg, style = WispType.label, color = c.warn, modifier = Modifier.weight(1f))
                 errorIsDirect?.let { direct ->
-                    RowAction("清除", onClick = {
+                    RowAction(s.tr("清除", "Clear"), onClick = {
                         if (direct) dnsDirect = "" else dnsRemote = ""
                         fieldError = null
                     })
@@ -820,7 +830,7 @@ private fun DnsSheet(
         if (applied != null && connected) {
             Spacer(Modifier.height(10.dp))
             Text(
-                "Fake-IP ${if (applied.fakeIp) "开" else "关"}  ${applied.directDns}  ${com.wisp.app.data.hostOfUrl(applied.remoteDoh) ?: "默认"}",
+                "Fake-IP ${if (applied.fakeIp) s.tr("开", "On") else s.tr("关", "Off")}  ${applied.directDns}  ${com.wisp.app.data.hostOfUrl(applied.remoteDoh) ?: s.tr("默认", "Default")}",
                 style = WispType.caption,
                 color = c.mid,
             )
@@ -829,18 +839,18 @@ private fun DnsSheet(
     val changed = dnsDirect.trim() != settings.dnsDirect.orEmpty() ||
         dnsRemote.trim() != settings.dnsRemote.orEmpty() || fakeIp != settings.fakeIpOverride
     if (changed) PrimaryButton(
-        text = if (connected) "保存并重载" else "保存",
+        text = if (connected) s.tr("保存并重载", "Save & Reload") else s.tr("保存", "Save"),
         busy = saving,
         onClick = {
             val direct = dnsDirect.trim()
             val remote = dnsRemote.trim()
             if (direct.isNotEmpty() && !NetUtil.isValidDirectDns(direct)) {
-                fieldError = "直连 DNS 需为 IPv4、DoH (https://) 或 DoT (tls://) 地址"
+                fieldError = s.tr("直连 DNS 需为 IPv4、DoH (https://) 或 DoT (tls://) 地址", "Direct DNS must be IPv4, DoH (https://), or DoT (tls://)")
                 errorIsDirect = true
                 return@PrimaryButton
             }
             if (remote.isNotEmpty() && !NetUtil.isValidHttpsUrl(remote)) {
-                fieldError = "远程 DoH 需为 HTTPS 地址（不含账号与参数）"
+                fieldError = s.tr("远程 DoH 需为 HTTPS 地址（不含账号与参数）", "Remote DoH must be a clean HTTPS URL")
                 errorIsDirect = false
                 return@PrimaryButton
             }
@@ -891,15 +901,19 @@ private fun LanShareSheet(
         }
     }
 
+    val s = LocalAppStrings.current
     SheetHeader(
-        title = "局域网共享",
+        title = s.tr("局域网共享", "LAN Proxy Sharing"),
         controller = controller,
     )
     SheetPanel {
         ToggleRow(
-            title = "允许局域网接入",
+            title = s.tr("允许局域网接入", "Allow LAN Connections"),
             subtitle = if (connected && state.activeSceneLanOverride != null) {
-                "全局默认  当前场景${if (sharing) "已开启" else "已关闭"}共享"
+                s.tr(
+                    "全局默认  当前场景${if (sharing) "已开启" else "已关闭"}共享",
+                    "Global default; current scene ${if (sharing) "enabled" else "disabled"} LAN",
+                )
             } else null,
             checked = enabled,
             enabled = !saving,
@@ -910,8 +924,8 @@ private fun LanShareSheet(
     WispTextField(
         value = portText,
         onValueChange = { v -> portText = v.filter { it.isDigit() }.take(5); portError = null },
-        label = "混合代理端口",
-        placeholder = "默认 7890，范围 1024–65535",
+        label = s.tr("混合代理端口", "Mixed Proxy Port"),
+        placeholder = s.tr("默认 7890，范围 1024–65535", "Default 7890 (1024–65535)"),
     )
     portError?.let { msg ->
         Text(msg, style = WispType.caption, color = c.warn, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
@@ -922,20 +936,20 @@ private fun LanShareSheet(
         SheetPanel {
             val portNum = applied.mixedPort
             if (lanIps.isEmpty()) {
-                WispEmptyRow("当前未检测到 Wi-Fi 或热点局域网地址")
+                WispEmptyRow(s.tr("当前未检测到 Wi-Fi 或热点局域网地址", "No Wi-Fi or hotspot LAN address detected"))
             } else {
                 lanIps.take(3).forEachIndexed { idx, ip ->
                     if (idx > 0) InsetDivider(16.dp)
                     val addr = "$ip:$portNum"
                     SheetRow(
                         title = addr,
-                        subtitle = "点击复制并在其他设备填入 HTTP 或 SOCKS5 代理",
-                        value = "复制",
+                        subtitle = s.tr("点击复制并在其他设备填入 HTTP 或 SOCKS5 代理", "Tap to copy as HTTP or SOCKS5 proxy address"),
+                        value = s.tr("复制", "Copy"),
                         valueColor = c.accent,
                         onClick = {
                             val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
                             cm?.setPrimaryClip(android.content.ClipData.newPlainText("Wisp LAN Proxy", addr))
-                            Toast.makeText(context, "已复制 $addr", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, s.tr("已复制 $addr", "Copied $addr"), Toast.LENGTH_SHORT).show()
                         },
                     )
                 }
@@ -946,16 +960,16 @@ private fun LanShareSheet(
     val changed = enabled != settings.allowLan || portText.toIntOrNull() != settings.mixedPort
     if (changed) {
         PrimaryButton(
-            text = if (connected) "保存并重载" else "保存",
+            text = if (connected) s.tr("保存并重载", "Save & Reload") else s.tr("保存", "Save"),
             busy = saving,
             onClick = {
                 val p = portText.toIntOrNull()
                 if (p == null || p !in 1024..65535) {
-                    portError = "端口号需在 1024 到 65535 之间"
+                    portError = s.tr("端口号需在 1024 到 65535 之间", "Port must be between 1024 and 65535")
                     return@PrimaryButton
                 }
                 if (!LocalNetworkOptions.validPort(p)) {
-                    portError = "该端口由内核测速占用，请更换端口"
+                    portError = s.tr("该端口由内核测速占用，请更换端口", "Reserved for internal probing; choose another port")
                     return@PrimaryButton
                 }
                 saving = true
@@ -988,39 +1002,40 @@ private fun LocalHostsSheet(
     var ip by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
 
+    val s = LocalAppStrings.current
     SheetHeader(
-        title = "本地 Host 映射",
+        title = s.tr("本地 Host 映射", "Local Hosts"),
         controller = controller,
     )
     WispTextField(
         value = domain,
         onValueChange = { domain = it; error = null },
-        label = "域名",
+        label = s.tr("域名", "Domain"),
         placeholder = "nas.home",
     )
     Spacer(Modifier.height(10.dp))
     WispTextField(
         value = ip,
         onValueChange = { ip = it; error = null },
-        label = "目标 IP",
+        label = s.tr("目标 IP", "Target IP"),
         placeholder = "192.168.1.10",
     )
     error?.let { msg ->
         Text(msg, style = WispType.caption, color = c.warn, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
     }
     PrimaryButton(
-        text = if (connected) "添加并重载" else "添加映射",
+        text = if (connected) s.tr("添加并重载", "Add & Reload") else s.tr("添加映射", "Add Mapping"),
         enabled = domain.isNotBlank() && ip.isNotBlank(),
         busy = saving,
         onClick = {
             val d = LocalNetworkOptions.host(domain)
             val targetIp = LocalNetworkOptions.address(ip)
             if (d == null) {
-                error = "请输入有效域名"
+                error = s.tr("请输入有效域名", "Enter a valid domain")
                 return@PrimaryButton
             }
             if (targetIp == null) {
-                error = "请输入有效的 IPv4 或 IPv6 地址"
+                error = s.tr("请输入有效的 IPv4 或 IPv6 地址", "Enter a valid IPv4 or IPv6 address")
                 return@PrimaryButton
             }
             saving = true
@@ -1039,14 +1054,14 @@ private fun LocalHostsSheet(
     Spacer(Modifier.height(14.dp))
     SheetPanel {
         if (hosts.isEmpty()) {
-            WispEmptyRow("尚未添加本地 Host 映射")
+            WispEmptyRow(s.tr("尚未添加本地 Host 映射", "No local host mappings yet"))
         } else {
             hosts.entries.sortedBy { it.key }.forEachIndexed { idx, (h, v) ->
                 if (idx > 0) InsetDivider(16.dp)
                 SheetRow(
                     title = h,
                     subtitle = v,
-                    value = "删除",
+                    value = s.tr("删除", "Remove"),
                     valueColor = c.red,
                     onClick = {
                         if (!saving) {
@@ -1065,41 +1080,43 @@ private fun LocalHostsSheet(
 
 @Composable
 private fun BackgroundSheet(controller: SheetController) {
+    val s = LocalAppStrings.current
     val context = LocalContext.current
     val colorOs = Build.MANUFACTURER.equals("OnePlus", true) ||
         Build.MANUFACTURER.equals("OPPO", true) ||
         Build.MANUFACTURER.equals("realme", true) ||
         Build.MANUFACTURER.contains("color", true)
     fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-    SheetHeader(title = "后台运行", controller = controller)
+    SheetHeader(title = s.tr("后台运行", "Background Keep-Alive"), controller = controller)
     SheetPanel {
-        WispRow(title = "电池优化", subtitle = "允许 Wisp 在后台运行", onClick = {
+        WispRow(title = s.tr("电池优化", "Battery Optimization"), subtitle = s.tr("允许 Wisp 在后台运行", "Allow Wisp to run reliably in background"), onClick = {
             runCatching { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
-                .onFailure { toast("无法打开电池优化设置") }
+                .onFailure { toast(s.tr("无法打开电池优化设置", "Could not open battery settings")) }
         })
         InsetDivider(16.dp)
-        WispRow(title = "应用详情", subtitle = if (colorOs) "允许自启动和完全后台行为" else null, onClick = {
+        WispRow(title = s.tr("应用详情", "App Info"), subtitle = if (colorOs) s.tr("允许自启动和完全后台行为", "Allow auto-launch and unrestricted background") else null, onClick = {
             runCatching {
                 context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
-            }.onFailure { toast("无法打开应用详情") }
+            }.onFailure { toast(s.tr("无法打开应用详情", "Could not open app info")) }
         })
     }
 }
 
 @Composable
 private fun LogLevelSheet(graph: com.wisp.app.AppGraph, settings: AppSettings, controller: SheetController) {
+    val s = LocalAppStrings.current
     val scope = rememberCoroutineScope()
-    SheetHeader(title = "日志级别", controller = controller)
+    SheetHeader(title = s.tr("日志级别", "Log Level"), controller = controller)
     SheetPanel {
         AppSettings.LOG_LEVELS.forEachIndexed { index, lvl ->
             if (index > 0) InsetDivider(16.dp)
             SheetRow(
                 title = when (lvl) {
-                    "trace" -> "全部记录"
-                    "debug" -> "调试"
-                    "info" -> "常规"
-                    "warn" -> "警告与错误"
-                    else -> "仅错误"
+                    "trace" -> s.tr("全部记录", "Trace")
+                    "debug" -> s.tr("调试", "Debug")
+                    "info" -> s.tr("常规", "Info")
+                    "warn" -> s.tr("警告与错误", "Warnings & Errors")
+                    else -> s.tr("仅错误", "Errors Only")
                 },
                 value = lvl,
                 checked = settings.logLevel == lvl,
@@ -1122,6 +1139,7 @@ private fun LogLevelSheet(graph: com.wisp.app.AppGraph, settings: AppSettings, c
 /** 代理范围 sheet: mode switch + searchable app list with bounded height. */
 @Composable
 internal fun PerAppSheet(graph: com.wisp.app.AppGraph, settings: AppSettings, connected: Boolean, controller: SheetController) {
+    val s = LocalAppStrings.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val c = LocalWispColors.current
@@ -1145,17 +1163,17 @@ internal fun PerAppSheet(graph: com.wisp.app.AppGraph, settings: AppSettings, co
         }
     }
 
-    SheetHeader(title = "代理范围", controller = controller)
+    SheetHeader(title = s.tr("代理范围", "Per-App Proxy"), controller = controller)
     SheetPanel {
         listOf(
-            PerAppMode.ALL to "全部应用",
-            PerAppMode.ALLOW to "仅代理所选",
-            PerAppMode.DISALLOW to "排除所选",
+            PerAppMode.ALL to s.tr("全部应用", "All Apps"),
+            PerAppMode.ALLOW to s.tr("仅代理所选", "Allow Selected"),
+            PerAppMode.DISALLOW to s.tr("排除所选", "Bypass Selected"),
         ).forEachIndexed { i, (item, title) ->
             if (i > 0) InsetDivider(16.dp)
             SheetRow(
                 title = title, checked = mode == item,
-                value = if (needsApps && mode == item) "已选 ${selectedSet.size}" else null,
+                value = if (needsApps && mode == item) s.tr("已选 ${selectedSet.size}", "${selectedSet.size} selected") else null,
                 onClick = { mode = item; query = "" },
             )
         }
@@ -1165,14 +1183,14 @@ internal fun PerAppSheet(graph: com.wisp.app.AppGraph, settings: AppSettings, co
             WispSearchField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = "搜索应用名或包名",
+                placeholder = s.tr("搜索应用名或包名", "Search app name or package"),
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
             Spacer(Modifier.height(6.dp))
             if (loading) {
-                WispLoadingRow("加载已安装应用…")
+                WispLoadingRow(s.tr("加载已安装应用…", "Loading installed apps…"))
             } else if (shown.isEmpty()) {
-                WispEmptyRow("没有匹配的应用")
+                WispEmptyRow(s.tr("没有匹配的应用", "No matching apps"))
             } else {
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 340.dp)) {
                     items(shown, key = { it.packageName }) { app ->
@@ -1208,7 +1226,7 @@ internal fun PerAppSheet(graph: com.wisp.app.AppGraph, settings: AppSettings, co
                                 contentAlignment = Alignment.Center,
                             ) {
                                 if (checked) {
-                                    Icon(WispIcons.Check, contentDescription = "已选择", tint = c.onAccent, modifier = Modifier.size(13.dp))
+                                    Icon(WispIcons.Check, contentDescription = s.tr("已选择", "Selected"), tint = c.onAccent, modifier = Modifier.size(13.dp))
                                 }
                             }
                             Spacer(Modifier.width(12.dp))
@@ -1230,10 +1248,10 @@ internal fun PerAppSheet(graph: com.wisp.app.AppGraph, settings: AppSettings, co
     }
     val valid = mode != PerAppMode.ALLOW || allow.isNotEmpty()
     val changed = mode != settings.perAppMode || allow != settings.allowPackages || disallow != settings.disallowPackages
-    if (!valid) SheetHint("至少选择一个应用")
+    if (!valid) SheetHint(s.tr("至少选择一个应用", "Select at least one app"))
     if (changed) {
         PrimaryButton(
-            text = if (connected) "保存并重载" else "保存", enabled = valid,
+            text = if (connected) s.tr("保存并重载", "Save & Reload") else s.tr("保存", "Save"), enabled = valid,
             onClick = {
                 scope.launch {
                     graph.settingsStore.setPerApp(mode, allow, disallow)

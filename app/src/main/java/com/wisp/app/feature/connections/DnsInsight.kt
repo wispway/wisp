@@ -213,11 +213,12 @@ internal fun LazyListScope.inlineDnsInsightItems(
     }
 
     item(key = "dns-controls") {
+        val s = com.wisp.app.ui.LocalAppStrings.current
         Column(Modifier.fillMaxWidth()) {
             WispSearchField(
                 value = query,
                 onValueChange = onQueryChange,
-                placeholder = "搜索域名或解析结果",
+                placeholder = s.tr("搜索域名或解析结果", "Search domain or answer"),
                 modifier = Modifier.padding(bottom = 8.dp),
             )
             Row(
@@ -228,12 +229,12 @@ internal fun LazyListScope.inlineDnsInsightItems(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ChoiceChip("全部 ${records.size}", selected = kindFilter == null, onClick = { onSelectKind(null) })
+                ChoiceChip(s.tr("全部 ${records.size}", "All ${records.size}"), selected = kindFilter == null, onClick = { onSelectKind(null) })
                 ChoiceChip("Fake-IP $fakeCount", selected = kindFilter == DnsRouteKind.FAKE_IP, onClick = { onSelectKind(DnsRouteKind.FAKE_IP) })
-                ChoiceChip("直连 $directCount", selected = kindFilter == DnsRouteKind.DIRECT, onClick = { onSelectKind(DnsRouteKind.DIRECT) })
-                ChoiceChip("远程 $remoteCount", selected = kindFilter == DnsRouteKind.REMOTE, onClick = { onSelectKind(DnsRouteKind.REMOTE) })
+                ChoiceChip(s.tr("直连 $directCount", "Direct $directCount"), selected = kindFilter == DnsRouteKind.DIRECT, onClick = { onSelectKind(DnsRouteKind.DIRECT) })
+                ChoiceChip(s.tr("远程 $remoteCount", "Remote $remoteCount"), selected = kindFilter == DnsRouteKind.REMOTE, onClick = { onSelectKind(DnsRouteKind.REMOTE) })
                 if (blockCount > 0 || kindFilter == DnsRouteKind.BLOCKED) {
-                    ChoiceChip("拦截 $blockCount", selected = kindFilter == DnsRouteKind.BLOCKED, onClick = { onSelectKind(DnsRouteKind.BLOCKED) })
+                    ChoiceChip(s.tr("拦截 $blockCount", "Blocked $blockCount"), selected = kindFilter == DnsRouteKind.BLOCKED, onClick = { onSelectKind(DnsRouteKind.BLOCKED) })
                 }
             }
         }
@@ -242,11 +243,13 @@ internal fun LazyListScope.inlineDnsInsightItems(
     if (shown.isEmpty()) {
         item(key = "dns-empty") {
             val c = LocalWispColors.current
+            val s = com.wisp.app.ui.LocalAppStrings.current
             Panel(padding = PaddingValues(0.dp)) {
                 Text(
                     if (records.isEmpty()) {
-                        if (live) "暂无 DNS 解析记录，访问网页后将自动汇总" else "连接后可实时查看域名解析与拦截情况"
-                    } else "没有匹配的 DNS 记录",
+                        if (live) s.tr("暂无 DNS 解析记录，访问网页后将自动汇总", "No DNS lookups yet; browsing will populate live records")
+                        else s.tr("连接后可实时查看域名解析与拦截情况", "Connect to inspect live DNS queries and ad blocks")
+                    } else s.tr("没有匹配的 DNS 记录", "No matching DNS records"),
                     style = WispType.label,
                     color = c.mid,
                     modifier = Modifier.padding(16.dp),

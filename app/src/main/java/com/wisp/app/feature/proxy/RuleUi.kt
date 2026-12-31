@@ -103,19 +103,19 @@ fun ruleDraftForDestination(destination: String): RuleDraft? {
 }
 
 fun personalTypeLabel(type: String): String = when (type) {
-    RuleTypes.DOMAIN -> "域名"
-    RuleTypes.DOMAIN_SUFFIX -> "域名及子域名"
-    RuleTypes.DOMAIN_KEYWORD -> "关键词"
-    RuleTypes.IP_CIDR, RuleTypes.IP_CIDR6 -> "IP / 网段"
-    RuleTypes.COMPOSITE -> "组合条件"
+    RuleTypes.DOMAIN -> com.wisp.app.ui.AppLang.tr("域名", "Domain")
+    RuleTypes.DOMAIN_SUFFIX -> com.wisp.app.ui.AppLang.tr("域名及子域名", "Domain Suffix")
+    RuleTypes.DOMAIN_KEYWORD -> com.wisp.app.ui.AppLang.tr("关键词", "Keyword")
+    RuleTypes.IP_CIDR, RuleTypes.IP_CIDR6 -> com.wisp.app.ui.AppLang.tr("IP / 网段", "IP / CIDR")
+    RuleTypes.COMPOSITE -> com.wisp.app.ui.AppLang.tr("组合条件", "Composite")
     else -> type
 }
 
 fun ruleValueHint(type: String): String = when (type) {
     RuleTypes.DOMAIN -> "example.com"
-    RuleTypes.DOMAIN_SUFFIX -> "example.com（含子域名）"
-    RuleTypes.DOMAIN_KEYWORD -> "域名包含的关键词"
-    RuleTypes.IP_CIDR, RuleTypes.IP_CIDR6 -> "1.2.3.4 或 10.0.0.0/8"
+    RuleTypes.DOMAIN_SUFFIX -> com.wisp.app.ui.AppLang.tr("example.com（含子域名）", "example.com (incl. subdomains)")
+    RuleTypes.DOMAIN_KEYWORD -> com.wisp.app.ui.AppLang.tr("域名包含的关键词", "Keyword in domain")
+    RuleTypes.IP_CIDR, RuleTypes.IP_CIDR6 -> com.wisp.app.ui.AppLang.tr("1.2.3.4 或 10.0.0.0/8", "1.2.3.4 or 10.0.0.0/8")
     else -> ""
 }
 
@@ -175,8 +175,10 @@ fun cleanPolicyTargetLabel(config: WispConfig?, target: com.wisp.core.policy.Pol
                 c.groups.firstOrNull { it.id == c.defaultProxy }?.name
                     ?: c.nodes.firstOrNull { it.id == c.defaultProxy }?.name
             }?.trim()
-            actual?.takeIf { it.isNotEmpty() } ?: "默认代理"
+            actual?.takeIf { it.isNotEmpty() } ?: com.wisp.app.ui.AppLang.tr("默认代理", "Default Proxy")
         }
+        com.wisp.core.policy.PolicyTargetKind.DIRECT -> com.wisp.app.ui.AppLang.tr("直连", "Direct")
+        com.wisp.core.policy.PolicyTargetKind.REJECT -> com.wisp.app.ui.AppLang.tr("拒绝", "Reject")
         else -> PolicyEngine.targetLabel(config, target)
     }
 
@@ -187,7 +189,7 @@ fun policyTargetLabel(
     customGroups: List<com.wisp.core.policy.CustomGroupDef> = emptyList(),
     proxyChains: List<com.wisp.core.policy.ProxyChainDef> = emptyList(),
 ): String {
-    if (raw == APP_FOLLOW || raw == com.wisp.core.policy.SERVICE_FOLLOW) return "跟随规则"
+    if (raw == APP_FOLLOW || raw == com.wisp.core.policy.SERVICE_FOLLOW) return com.wisp.app.ui.AppLang.tr("跟随规则", "Follow rules")
     if (PolicyTargets.isChain(raw)) {
         val id = raw.removePrefix("CHAIN:")
         proxyChains.firstOrNull { it.id == id }?.let { return it.name }
@@ -211,9 +213,9 @@ fun policyTargetLabel(
     }
     if (config == null) {
         return when {
-            raw == "DIRECT" -> "直连"
-            raw == "REJECT" -> "拒绝"
-            raw == PolicyTargets.PROXY || raw.isBlank() -> "默认代理"
+            raw == "DIRECT" -> com.wisp.app.ui.AppLang.tr("直连", "Direct")
+            raw == "REJECT" -> com.wisp.app.ui.AppLang.tr("拒绝", "Reject")
+            raw == PolicyTargets.PROXY || raw.isBlank() -> com.wisp.app.ui.AppLang.tr("默认代理", "Default Proxy")
             raw.startsWith("NODE:") -> raw.removePrefix("NODE:")
             raw.startsWith("GROUP:") -> raw.removePrefix("GROUP:")
             else -> raw
@@ -233,31 +235,31 @@ fun policyTargetOptions(
     proxyChains: List<com.wisp.core.policy.ProxyChainDef> = emptyList(),
 ): List<TargetOption> {
     val out = mutableListOf<TargetOption>()
-    if (includeFollow) out += TargetOption("FOLLOW", "跟随规则", "按方案与其他规则决定")
-    out += TargetOption(PolicyTargets.PROXY, "默认代理", config?.let { c ->
+    if (includeFollow) out += TargetOption("FOLLOW", com.wisp.app.ui.AppLang.tr("跟随规则", "Follow rules"), com.wisp.app.ui.AppLang.tr("按方案与其他规则决定", "Decided by scheme & other rules"))
+    out += TargetOption(PolicyTargets.PROXY, com.wisp.app.ui.AppLang.tr("默认代理", "Default Proxy"), config?.let { c ->
         c.groups.firstOrNull { it.id == c.defaultProxy }?.name ?: c.nodes.firstOrNull { it.id == c.defaultProxy }?.name
     })
-    out += TargetOption("DIRECT", "直连")
-    if (includeReject) out += TargetOption("REJECT", "拒绝")
+    out += TargetOption("DIRECT", com.wisp.app.ui.AppLang.tr("直连", "Direct"))
+    if (includeReject) out += TargetOption("REJECT", com.wisp.app.ui.AppLang.tr("拒绝", "Reject"))
     proxyChains.filter { it.enabled }.sortedWith(compareBy({ it.order }, { it.name })).forEach { ch ->
         out += TargetOption(
             raw = ch.policyTarget,
             label = ch.name,
-            sub = "链式代理  ${ch.front.cachedLabel.ifBlank { "前置" }} → ${ch.exit.cachedLabel.ifBlank { "落地" }}",
+            sub = "${com.wisp.app.ui.AppLang.tr("链式代理", "Chain")}  ${ch.front.cachedLabel.ifBlank { com.wisp.app.ui.AppLang.tr("前置", "Entry") }} → ${ch.exit.cachedLabel.ifBlank { com.wisp.app.ui.AppLang.tr("落地", "Exit") }}",
         )
     }
     customGroups.filter { it.enabled }.sortedWith(compareBy({ it.order }, { it.name })).forEach { cg ->
         out += TargetOption(
             raw = cg.policyTarget,
             label = cg.name,
-            sub = "自建策略组  ${com.wisp.core.policy.CustomGroupStrategy.label(cg.strategy)}",
+            sub = "${com.wisp.app.ui.AppLang.tr("自建策略组", "Custom Group")}  ${com.wisp.core.policy.CustomGroupStrategy.label(cg.strategy)}",
         )
     }
     attachedNodes.resolved.forEach { item ->
         out += TargetOption(
             raw = item.ref.policyTarget,
             label = item.sourceNodeName,
-            sub = "附加  ${item.sourceProfileName}",
+            sub = "${com.wisp.app.ui.AppLang.tr("附加", "Attached")}  ${item.sourceProfileName}",
         )
     }
     config?.nodes?.forEach { node ->
@@ -342,7 +344,7 @@ fun PersonalRuleSheet(
 
     val attachedRefs = policyState.policyFor(profileId).attachedNodes
     val attachedRes = rememberAttachedResolution(graph, profileId, attachedRefs) ?: AttachedNodeResolution()
-    val options = remember(config, attachedRes, policyState.customGroups, policyState.proxyChains) {
+    val options = remember(com.wisp.app.ui.LocalAppStrings.current.isEnglish, config, attachedRes, policyState.customGroups, policyState.proxyChains) {
         policyTargetOptions(
             config, includeFollow = false, includeReject = true,
             attachedNodes = attachedRes, customGroups = policyState.customGroups,

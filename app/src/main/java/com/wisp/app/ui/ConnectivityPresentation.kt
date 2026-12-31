@@ -11,27 +11,29 @@ data class ConnectivityRowDisplay(
     val text: String?,
     val running: Boolean,
     val contentDescription: String,
+    val noReply: Boolean = false,
 ) {
     enum class Kind { UNTESTED, RUNNING, COMPLETED, PARTIAL }
 }
 
-fun connectivityRowDisplay(state: ConnectivityUiState, latencyVisible: Boolean = false): ConnectivityRowDisplay {
+fun connectivityRowDisplay(state: ConnectivityUiState, latencyVisible: Boolean = false, en: Boolean = AppLang.isEnglish): ConnectivityRowDisplay {
     val s = state.summary
+    fun t(zh: String, e: String) = if (en) e else zh
     val text = when {
-        state.testingOne -> "测试中"
-        state.preparing -> "准备中"
-        state.running && s.completed == s.total && state.addresses.values.any { it is AddressCheckState.Checking } -> "检查订阅中"
+        state.testingOne -> t("测试中", "Testing")
+        state.preparing -> t("准备中", "Preparing")
+        state.running && s.completed == s.total && state.addresses.values.any { it is AddressCheckState.Checking } -> t("检查订阅中", "Checking subs")
         state.running -> "${s.completed}/${s.total}"
-        state.probeError != null -> "测试异常"
-        state.lastRunCancelled && s.completed == 0 -> "已取消"
+        state.probeError != null -> t("测试异常", "Test error")
+        state.lastRunCancelled && s.completed == 0 -> t("已取消", "Cancelled")
         s.completed == 0 -> null
-        s.completed < s.total -> "${s.completed}/${s.total} 已测"
-        s.total == 1 && latencyVisible -> "查看结果"
+        s.completed < s.total -> if (en) "${s.completed}/${s.total} tested" else "${s.completed}/${s.total} 已测"
+        s.total == 1 && latencyVisible -> t("查看结果", "View result")
         s.total == 1 -> when (val result = state.results[state.catalog.entries.single().key]) {
             is SpeedState.Success -> "${result.delayMs} ms"
-            else -> "未测得"
+            else -> t("未测得", "No reply")
         }
-        else -> "${s.ok}/${s.total} 可用"
+        else -> if (en) "${s.ok}/${s.total} ok" else "${s.ok}/${s.total} 可用"
     }
     val kind = when {
         state.running -> ConnectivityRowDisplay.Kind.RUNNING
@@ -41,16 +43,17 @@ fun connectivityRowDisplay(state: ConnectivityUiState, latencyVisible: Boolean =
     }
     return ConnectivityRowDisplay(
         kind, text, state.running,
-        if (text == null) "测试全部节点" else "连通性测试 $text，查看明细",
+        if (text == null) t("测试全部节点", "Test all nodes") else if (en) "Connectivity $text, view details" else "连通性测试 $text，查看明细",
+        noReply = kind == ConnectivityRowDisplay.Kind.COMPLETED && s.total == 1 && s.ok == 0 && !latencyVisible,
     )
 }
 
-fun addressCheckLabel(st: AddressCheckState?): String = when (st) {
-    null, is AddressCheckState.Untested -> "未测"
-    is AddressCheckState.Checking -> "检查中"
-    is AddressCheckState.Reachable -> "可达"
-    is AddressCheckState.Failed -> "不可达"
-    is AddressCheckState.Cancelled -> "已取消"
+fun addressCheckLabel(st: AddressCheckState?, en: Boolean = AppLang.isEnglish): String = when (st) {
+    null, is AddressCheckState.Untested -> if (en) "Untested" else "未测"
+    is AddressCheckState.Checking -> if (en) "Checking" else "检查中"
+    is AddressCheckState.Reachable -> if (en) "Reachable" else "可达"
+    is AddressCheckState.Failed -> if (en) "Unreachable" else "不可达"
+    is AddressCheckState.Cancelled -> if (en) "Cancelled" else "已取消"
 }
 
 /**
@@ -66,8 +69,9 @@ data class ConnectivityBentoDisplay(
     val warnSubline: Boolean = false,
 )
 
-fun connectivityBentoDisplay(state: ConnectivityUiState): ConnectivityBentoDisplay {
+fun connectivityBentoDisplay(state: ConnectivityUiState, en: Boolean = AppLang.isEnglish): ConnectivityBentoDisplay {
     val s = state.summary
+    fun t(zh: String, e: String) = if (en) e else zh
     val keys = state.catalog.entryKeys
     val bestMs = state.results.entries
         .asSequence()
@@ -79,8 +83,8 @@ fun connectivityBentoDisplay(state: ConnectivityUiState): ConnectivityBentoDispl
 
     return when {
         state.testingOne || state.preparing -> ConnectivityBentoDisplay(
-            headline = "测速中…",
-            subline = "正在准备节点",
+            headline = t("测速中…", "Testing…"),
+            subline = t("正在准备节点", "Preparing nodes"),
             running = true,
             hasResult = s.completed > 0,
         )
@@ -88,33 +92,33 @@ fun connectivityBentoDisplay(state: ConnectivityUiState): ConnectivityBentoDispl
             val checkingSubs = s.completed == s.total &&
                 state.addresses.values.any { it is AddressCheckState.Checking }
             ConnectivityBentoDisplay(
-                headline = if (s.total > 0) "${s.completed} / ${s.total}" else "测速中…",
+                headline = if (s.total > 0) "${s.completed} / ${s.total}" else t("测速中…", "Testing…"),
                 subline = when {
-                    checkingSubs -> "检查订阅地址"
-                    bestMs != null -> "最快 $bestMs ms"
-                    else -> "测试进度"
+                    checkingSubs -> t("检查订阅地址", "Checking sub URL")
+                    bestMs != null -> if (en) "Best $bestMs ms" else "最快 $bestMs ms"
+                    else -> t("测试进度", "Testing")
                 },
                 running = true,
                 hasResult = true,
             )
         }
         state.probeError != null -> ConnectivityBentoDisplay(
-            headline = "测试异常",
-            subline = "轻触查看原因",
+            headline = t("测试异常", "Test Error"),
+            subline = t("轻触查看原因", "Tap for details"),
             running = false,
             hasResult = true,
             warnHeadline = true,
             warnSubline = true,
         )
         s.completed == 0 -> ConnectivityBentoDisplay(
-            headline = "一键测速",
-            subline = if (state.lastRunCancelled) "上次已取消" else "",
+            headline = t("一键测速", "Speed Test"),
+            subline = if (state.lastRunCancelled) t("上次已取消", "Cancelled") else "",
             running = false,
             hasResult = false,
         )
         s.ok == 0 -> ConnectivityBentoDisplay(
-            headline = "未测得",
-            subline = if (addressFailed) "订阅地址异常" else "全部超时",
+            headline = t("未测得", "No Reply"),
+            subline = if (addressFailed) t("订阅地址异常", "Sub URL error") else t("全部超时", "All timed out"),
             running = false,
             hasResult = true,
             warnHeadline = true,
@@ -123,10 +127,10 @@ fun connectivityBentoDisplay(state: ConnectivityUiState): ConnectivityBentoDispl
         else -> {
             val headline = if (s.total == 1 && bestMs != null) "$bestMs ms" else "${s.ok} / ${s.total}"
             val (subline, warnSub) = when {
-                addressFailed -> "订阅地址异常" to true
-                bestMs != null -> "最快 $bestMs ms" to false
-                failedCount > 0 -> "$failedCount 个超时" to true
-                else -> "全部可用" to false
+                addressFailed -> t("订阅地址异常", "Sub URL error") to true
+                bestMs != null -> (if (en) "Best $bestMs ms" else "最快 $bestMs ms") to false
+                failedCount > 0 -> (if (en) "$failedCount timed out" else "$failedCount 个超时") to true
+                else -> t("全部可用", "All reachable") to false
             }
             ConnectivityBentoDisplay(
                 headline = headline,

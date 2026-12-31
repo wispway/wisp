@@ -191,7 +191,7 @@ internal fun AboutScreen(
                 onClick = {
                     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(WISP_GITHUB_URL))
                     runCatching { context.startActivity(intent) }
-                        .onFailure { Toast.makeText(context, "未找到可用的浏览器应用", Toast.LENGTH_SHORT).show() }
+                        .onFailure { Toast.makeText(context, s.tr("未找到可用的浏览器应用", "No browser app found"), Toast.LENGTH_SHORT).show() }
                 },
             )
         }
@@ -201,11 +201,12 @@ internal fun AboutScreen(
 @Composable
 private fun LicenseScreen(onBack: () -> Unit) {
     BackHandler(onBack = onBack)
+    val s = LocalAppStrings.current
     val paragraphs = remember {
         checkNotNull(BuildConfig::class.java.getResourceAsStream("/wisp-license.txt"))
             .bufferedReader().use { it.readText() }.replace("\r\n", "\n").trim().split("\n\n")
     }
-    WispLazyPage(title = "开源许可", onBack = onBack) {
+    WispLazyPage(title = s.openSourceLicense, onBack = onBack) {
         items(paragraphs.size) { index ->
             Text(
                 paragraphs[index].trim().replace(Regex("\\s+"), " "),

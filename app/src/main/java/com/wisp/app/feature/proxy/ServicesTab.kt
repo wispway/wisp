@@ -152,11 +152,12 @@ fun ServicesSection(
         settings.hiddenServiceIds.isNotEmpty() ||
         (settings.serviceCategoryOrder.isNotEmpty() && orderedCategories != defaultCategories)
 
+    val s = com.wisp.app.ui.LocalAppStrings.current
     Column(Modifier.fillMaxWidth()) {
         WispSearchField(
             value = query,
             onValueChange = { query = it },
-            placeholder = "搜索服务名称或域名",
+            placeholder = s.tr("搜索服务名称或域名", "Search service or domain"),
             modifier = Modifier.padding(bottom = 8.dp),
         )
         Row(
@@ -170,15 +171,15 @@ fun ServicesSection(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ChoiceChip("全部", selected = filterMode == 0, onClick = { filterMode = 0 })
+                ChoiceChip(s.tr("全部", "All"), selected = filterMode == 0, onClick = { filterMode = 0 })
                 ChoiceChip(
-                    text = if (customCount > 0) "自定义 $customCount" else "自定义",
+                    text = if (customCount > 0) s.tr("自定义 $customCount", "Custom $customCount") else s.tr("自定义", "Custom"),
                     selected = filterMode == 1,
                     onClick = { filterMode = 1 },
                 )
                 if (pinnedCount > 0 || filterMode == 2) {
                     ChoiceChip(
-                        text = "已钉选 $pinnedCount",
+                        text = s.tr("已钉选 $pinnedCount", "Pinned $pinnedCount"),
                         selected = filterMode == 2,
                         onClick = { filterMode = 2 },
                     )
@@ -191,7 +192,7 @@ fun ServicesSection(
             ) {
                 ServiceToolIconButton(
                     icon = WispIcons.Filter,
-                    contentDescription = "筛选服务",
+                    contentDescription = s.tr("筛选服务", "Filter services"),
                     active = hasTempFilter,
                     onClick = {
                         sheets.open(SheetSpec("service-filter") { ctl ->
@@ -211,7 +212,7 @@ fun ServicesSection(
                 )
                 ServiceToolIconButton(
                     icon = WispIcons.Edit,
-                    contentDescription = "编辑显示服务",
+                    contentDescription = s.tr("编辑显示服务", "Manage visible services"),
                     active = hasCustomDisplay,
                     onClick = {
                         sheets.open(SheetSpec("service-visibility") { ctl ->
@@ -240,7 +241,7 @@ fun ServicesSection(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "筛选：${parts.joinToString(" · ")}",
+                    text = s.tr("筛选：${parts.joinToString(" · ")}", "Filter: ${parts.joinToString(" · ")}"),
                     style = WispType.caption.copy(fontWeight = FontWeight.Medium),
                     color = c.accent,
                     maxLines = 1,
@@ -248,7 +249,7 @@ fun ServicesSection(
                     modifier = Modifier.weight(1f),
                 )
                 RowAction(
-                    text = "清除",
+                    text = s.tr("清除", "Clear"),
                     color = c.accent,
                     onClick = {
                         routeFilterKey = ServiceRouteFilter.ALL.key
@@ -296,7 +297,7 @@ fun ServicesSection(
                             val pinned = sp?.pinnedOnHome == true
                             val targetText = if (active) {
                                 policyTargetLabel(config, sp!!.target, attachedRefs, policyState.customGroups, policyState.proxyChains)
-                            } else "跟随规则"
+                            } else s.tr("跟随规则", "Follow rules")
                             val shape = RoundedCornerShape(15.dp)
                             Box(
                                 modifier = Modifier
@@ -368,24 +369,24 @@ fun ServicesSection(
                 ) {
                     Text(
                         when {
-                            allHidden -> "当前已隐藏所有服务分组"
-                            hasTempFilter -> "当前筛选条件下暂无匹配服务"
-                            filterMode == 1 -> "暂未自定义任何服务分流"
-                            filterMode == 2 -> "暂未钉选任何服务到首页"
-                            else -> "未找到匹配的服务"
+                            allHidden -> s.tr("当前已隐藏所有服务分组", "All service categories are hidden")
+                            hasTempFilter -> s.tr("当前筛选条件下暂无匹配服务", "No services match the current filter")
+                            filterMode == 1 -> s.tr("暂未自定义任何服务分流", "No custom service routes yet")
+                            filterMode == 2 -> s.tr("暂未钉选任何服务到首页", "No services pinned to Overview")
+                            else -> s.tr("未找到匹配的服务", "No matching services")
                         },
                         style = WispType.label,
                         color = c.mid,
                         modifier = Modifier.weight(1f),
                     )
                     if (allHidden) {
-                        RowAction("编辑显示", onClick = {
+                        RowAction(s.tr("编辑显示", "Customize"), onClick = {
                             sheets.open(SheetSpec("service-visibility") { ctl ->
                                 ServiceVisibilitySheet(graph = graph, settings = settings, controller = ctl)
                             })
                         })
                     } else if (hasTempFilter) {
-                        RowAction("清除筛选", onClick = {
+                        RowAction(s.tr("清除筛选", "Clear Filter"), onClick = {
                             routeFilterKey = ServiceRouteFilter.ALL.key
                             filterCategory = null
                         })
@@ -657,7 +658,7 @@ internal fun ServiceDetailSheet(
 
     val attachedRefs = policyState.policyFor(profileId).attachedNodes
     val attachedRes = rememberAttachedResolution(graph, profileId, attachedRefs) ?: AttachedNodeResolution()
-    val options = remember(config, attachedRes, policyState.customGroups, policyState.proxyChains) {
+    val options = remember(com.wisp.app.ui.LocalAppStrings.current.isEnglish, config, attachedRes, policyState.customGroups, policyState.proxyChains) {
         policyTargetOptions(
             config = config,
             includeFollow = true,

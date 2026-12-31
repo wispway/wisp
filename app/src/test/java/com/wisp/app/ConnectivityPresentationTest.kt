@@ -88,6 +88,13 @@ class ConnectivityPresentationTest {
         val done = ConnectivityUiState(catalog = single, results = mapOf(keyed(single, 0) to SpeedState.Success(84, 1L)))
         assertEquals("84 ms", connectivityRowDisplay(done).text)
         assertEquals("查看结果", connectivityRowDisplay(done, latencyVisible = true).text)
-        assertEquals("未测得", connectivityRowDisplay(done.copy(results = mapOf(keyed(single, 0) to SpeedState.Failed))).text)
+        val failed = done.copy(results = mapOf(keyed(single, 0) to SpeedState.Failed))
+        assertEquals("未测得", connectivityRowDisplay(failed, en = false).text)
+        assertEquals("No reply", connectivityRowDisplay(failed, en = true).text)
+        for (en in listOf(false, true)) {
+            assertTrue(connectivityRowDisplay(failed, en = en).noReply)
+            assertFalse(connectivityRowDisplay(failed, latencyVisible = true, en = en).noReply)
+            assertFalse(connectivityRowDisplay(done, en = en).noReply)
+        }
     }
 }

@@ -22,7 +22,7 @@ internal fun LatencyValue(state: SpeedState?, modifier: Modifier = Modifier, pro
             },
         )
         SpeedState.Testing -> Box(modifier) { SmallSpinner(color = c.accent, size = 16.dp) }
-        SpeedState.Failed -> Text("未测得", modifier = modifier, style = WispType.label, color = c.warn)
+        SpeedState.Failed -> Text(LocalAppStrings.current.tr("未测得", "No reply"), modifier = modifier, style = WispType.label, color = c.warn)
         SpeedState.Cancelled, SpeedState.Untested, null -> Unit
     }
 }

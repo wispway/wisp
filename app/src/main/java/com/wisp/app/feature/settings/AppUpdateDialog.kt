@@ -79,6 +79,7 @@ fun AppUpdateDialog(
     onDismiss: () -> Unit,
 ) {
     val c = LocalWispColors.current
+    val s = com.wisp.app.ui.LocalAppStrings.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var downloading by remember(release.tag) { mutableStateOf(false) }
@@ -101,7 +102,7 @@ fun AppUpdateDialog(
 
     fun openExternalRelease() {
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.htmlUrl))) }
-            .onFailure { Toast.makeText(context, "未找到可用的浏览器应用", Toast.LENGTH_SHORT).show() }
+            .onFailure { Toast.makeText(context, s.tr("未找到可用的浏览器应用", "No browser app found"), Toast.LENGTH_SHORT).show() }
     }
 
     fun startDownload() {
@@ -128,7 +129,7 @@ fun AppUpdateDialog(
                     readyFile = res.apkFile
                     canInstall = graph.updater.canRequestInstall()
                     if (canInstall && !graph.updater.launchInstall(res.apkFile)) {
-                        Toast.makeText(context, "无法拉起系统安装器，请重试", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, s.tr("无法拉起系统安装器，请重试", "Could not open system installer; please retry"), Toast.LENGTH_SHORT).show()
                     }
                 }
                 is UpdateDownloadResult.Error -> {
@@ -192,7 +193,7 @@ fun AppUpdateDialog(
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        text = if (forceUpdate) "重要版本更新" else "发现新版本",
+                        text = if (forceUpdate) s.tr("重要版本更新", "Required Update") else s.tr("发现新版本", "Update Available"),
                         style = WispType.bodyStrong.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold),
                         color = c.ink,
                     )
@@ -221,7 +222,7 @@ fun AppUpdateDialog(
                                     .padding(horizontal = 6.dp, vertical = 1.5.dp),
                             ) {
                                 Text(
-                                    text = "需升级",
+                                    text = s.tr("需升级", "Required"),
                                     style = WispType.caption.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
                                     color = c.warn,
                                 )
@@ -241,7 +242,7 @@ fun AppUpdateDialog(
             if (forceUpdate) {
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    text = "当前版本需升级后继续使用",
+                    text = s.tr("当前版本需升级后继续使用", "This version must be updated to continue"),
                     style = WispType.caption.copy(fontSize = 13.sp),
                     color = c.mid,
                 )
@@ -252,7 +253,7 @@ fun AppUpdateDialog(
                 Spacer(Modifier.height(14.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = if (!downloadViaProxy.isNullOrBlank()) "经由代理下载中" else "正在下载",
+                        text = if (!downloadViaProxy.isNullOrBlank()) s.tr("经由代理下载中", "Downloading via proxy") else s.tr("正在下载", "Downloading"),
                         style = WispType.caption.copy(fontSize = 12.sp),
                         color = c.mid,
                         modifier = Modifier.weight(1f),
@@ -278,10 +279,10 @@ fun AppUpdateDialog(
             } else if (readyFile != null) {
                 Spacer(Modifier.height(12.dp))
                 val readyLabel = when (installEvent) {
-                    is AppInstallEvent.Installing -> "正在提交系统安装，请稍候…"
-                    is AppInstallEvent.PendingUserAction -> "请在系统弹窗中确认安装"
-                    is AppInstallEvent.Success -> "更新安装完成"
-                    else -> "已校验签名与完整性，可覆盖安装"
+                    is AppInstallEvent.Installing -> s.tr("正在提交系统安装，请稍候…", "Submitting to system installer…")
+                    is AppInstallEvent.PendingUserAction -> s.tr("请在系统弹窗中确认安装", "Confirm installation in system dialog")
+                    is AppInstallEvent.Success -> s.tr("更新安装完成", "Update installed")
+                    else -> s.tr("已校验签名与完整性，可覆盖安装", "Verified and ready to install")
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -325,7 +326,7 @@ fun AppUpdateDialog(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "下载中…",
+                        text = s.tr("下载中…", "Downloading…"),
                         style = WispType.bodyStrong.copy(fontSize = 14.sp),
                         color = c.mid,
                     )
@@ -346,7 +347,7 @@ fun AppUpdateDialog(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = "稍后再说",
+                                text = s.skipForNow,
                                 style = WispType.bodyStrong.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
                                 color = c.mid,
                             )
@@ -363,20 +364,20 @@ fun AppUpdateDialog(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = "前往下载",
+                                text = s.tr("前往下载", "Download"),
                                 style = WispType.bodyStrong.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
                                 color = c.mid,
                             )
                         }
                     }
                     val primaryLabel = when {
-                        installing -> "正在安装…"
-                        pending != null -> "确认安装"
-                        readyFile != null && canInstall -> "立即安装"
-                        readyFile != null -> "允许安装"
-                        errorMsg != null -> "重试更新"
-                        release.apkUrl != null -> "立即更新"
-                        else -> "前往下载"
+                        installing -> s.tr("正在安装…", "Installing…")
+                        pending != null -> s.tr("确认安装", "Confirm")
+                        readyFile != null && canInstall -> s.tr("立即安装", "Install Now")
+                        readyFile != null -> s.tr("允许安装", "Allow Install")
+                        errorMsg != null -> s.tr("重试更新", "Retry")
+                        release.apkUrl != null -> s.tr("立即更新", "Update Now")
+                        else -> s.tr("前往下载", "Download")
                     }
                     Box(
                         modifier = Modifier

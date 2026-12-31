@@ -59,7 +59,7 @@ class AppGraph(val app: Application) {
     val temporaryRuleStore = com.wisp.app.data.TemporaryRuleStore(app.filesDir)
     val store = ProfileStore(app.filesDir)
     val maintenanceStore = MaintenanceStore(app.filesDir)
-    val nodePrefs = NodePrefsStore(app.filesDir)
+    val nodePrefs = NodePrefsStore(app.filesDir, autoSync::onLocalEdit)
     val nodeQualityStore = com.wisp.app.data.NodeQualityStore(app.filesDir)
     val nodeTestStore = com.wisp.app.data.NodeTestStore(app.filesDir)
     val usageStore = UsageStore(app.filesDir)
@@ -142,6 +142,45 @@ class AppGraph(val app: Application) {
         activeProxyNodeId = { controller.activeProxyForDiagnostics()?.nodeId },
         onDataApplied = controller::applyPolicyData,
     )
+    private suspend fun installedProfileNodes(): List<Pair<String, List<com.wisp.core.model.Node>>> = withContext(Dispatchers.IO) {
+        repository.index.value.profiles.mapNotNull { summary ->
+            repository.loadProfile(summary.id, applyPrefs = false)?.let { loaded -> summary.id to loaded.config.nodes }
+        }
+    }
+
+    /** Compiles the active profile's sing-box JSON in memory for Expert Mode inspection. */
+    suspend fun previewCompiledConfig(): Result<Pair<String, List<String>>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val st = controller.state.value
+            val id = st.runningProfileId ?: repository.index.value.currentId
+                ?: error(com.wisp.app.ui.AppLang.tr("尚未导入配置", "No profile imported"))
+            // A live session may have scene overrides, manual selections or pending changes.
+            controller.compiledForDiagnostics(id)?.let { active ->
+                return@runCatching active.configJson to active.warnings.map { "[${it.code}] ${it.message}" }.distinct()
+            }
+            val loaded = repository.loadProfile(id)
+                ?: error(com.wisp.app.ui.AppLang.tr("无法读取当前配置", "Could not load active profile"))
+            val settings = settingsStore.current()
+            val mode = st.activeMode ?: st.mode
+            val effective = com.wisp.app.data.SettingsResolver.effectiveSettings(
+                config = loaded.config,
+                settings = settings,
+                dnsMappings = policyStore.current().dnsMappings,
+            )
+            val selections = settings.savedSelections[id].orEmpty()
+            val compiled = repository.compileRuntime(
+                config = loaded.config,
+                manifest = loaded.manifest,
+                mode = mode,
+                settings = effective,
+                selections = selections,
+                slot = com.wisp.app.data.RuntimeSlot.FIRST,
+            )
+            val warns = compiled.warnings.map { "[${it.code}] ${it.message}" }.distinct()
+            compiled.configJson to warns
+        }
+    }
+
     val cloudService = com.wisp.app.service.cloud.WispCloudService(
         accountStore = accountStore,
         policyStore = policyStore,
@@ -157,6 +196,12 @@ class AppGraph(val app: Application) {
         vaultImportHandler = { importVaultEntries(it) },
         onLocalPolicySynced = {
             controller.reapplySettings()
+        },
+        favoriteSnapshotProvider = {
+            nodePrefs.collectFavoriteSnapshot(installedProfileNodes())
+        },
+        applyFavoriteKeys = { activeKeys, expected, commit ->
+            nodePrefs.applySyncedFavorites(installedProfileNodes(), activeKeys, expected, commit = commit)
         },
     )
 
@@ -223,6 +268,7 @@ class AppGraph(val app: Application) {
             previous = null,
             deviceId = deviceId,
             nowMs = now,
+            favoriteSnapshot = nodePrefs.collectFavoriteSnapshot(installedProfileNodes()),
         )
         val vault = repository.exportVaultPayload()
         val snapshot = com.wisp.core.sync.WispOfflineSnapshot(
@@ -241,12 +287,14 @@ class AppGraph(val app: Application) {
         val deviceId = accountStore.current().deviceId.ifBlank { "android-local" }
         val expectedPolicy = policyStore.current()
         val expectedScenes = networkSceneStore.current()
+        val favorites = nodePrefs.collectFavoriteSnapshot(installedProfileNodes())
         val localPayload = com.wisp.app.service.cloud.WispCloudService.buildLocalPayload(
             policyState = expectedPolicy,
             sceneState = expectedScenes,
             previous = null,
             deviceId = deviceId,
             nowMs = now,
+            favoriteSnapshot = favorites,
         )
         val merged = snapshot.mergePolicyInto(localPayload)
         val localVault = repository.exportVaultPayload()
@@ -262,8 +310,13 @@ class AppGraph(val app: Application) {
                     sceneStore = networkSceneStore,
                     expectedPolicy = expectedPolicy,
                     curSceneState = expectedScenes,
+                    commit = {
+                        nodePrefs.applySyncedFavorites(
+                            installedProfileNodes(), merged.activeFavoriteKeys(), favorites, cloudCheckpoint = false,
+                        )
+                    },
                 ),
-            ) { "本地规则写入失败" }
+            ) { com.wisp.app.ui.AppLang.tr("本地规则或收藏写入失败", "Could not save rules or favorites") }
             try {
                 importVaultEntries(mergedVault.profiles, reportFailures = true)
             } finally {
@@ -343,6 +396,9 @@ class AppGraph(val app: Application) {
                 runCatching { usageStore.initialize() }
                 runCatching { appUsageStore.initialize() }
                 val legacySettings = runCatching { settingsStore.current() }.getOrNull()
+                if (legacySettings != null) {
+                    com.wisp.app.ui.AppLang.isEnglish = com.wisp.app.ui.resolveAppLanguage(legacySettings.language) == com.wisp.app.data.AppSettings.LANG_EN
+                }
                 runCatching { networkSceneStore.initialize(legacySettings) }
                 runCatching { accountStore.initialize() }
                 accountReady.complete(Unit)

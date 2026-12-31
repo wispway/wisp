@@ -257,10 +257,10 @@ internal fun PageTitleBar(
                         .clip(CircleShape)
                         .background(c.tile)
                         .border(0.5.dp, c.cardBorder, CircleShape)
-                        .rowPressFeedback(onClick = onBack, role = Role.Button, stateDescription = "返回"),
+                        .rowPressFeedback(onClick = onBack, role = Role.Button, stateDescription = AppLang.tr("返回", "Back")),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(WispIcons.Back, contentDescription = "返回", tint = c.ink, modifier = Modifier.size(18.dp))
+                    Icon(WispIcons.Back, contentDescription = AppLang.tr("返回", "Back"), tint = c.ink, modifier = Modifier.size(18.dp))
                 }
                 Spacer(Modifier.width(10.dp))
             }
@@ -768,7 +768,7 @@ fun WispSearchField(
                         role = Role.Button,
                         onClick = { onValueChange("") },
                     )
-                    .semantics { contentDescription = "清除搜索" },
+                    .semantics { contentDescription = AppLang.tr("清除搜索", "Clear search") },
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
@@ -1189,14 +1189,21 @@ fun WispSegment(
                             .weight(1f)
                             .heightIn(min = 34.dp),
                     ) {
-                        Box(Modifier.fillMaxWidth().heightIn(min = 34.dp), contentAlignment = Alignment.Center) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 34.dp)
+                                .padding(horizontal = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
                             Text(
                                 label,
-                                style = WispType.label,
+                                style = if (count >= 4) WispType.label.copy(fontSize = 12.5.sp) else WispType.label,
                                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                 color = if (active) c.ink else c.mid,
                                 textAlign = TextAlign.Center,
                                 maxLines = 1,
+                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -1370,7 +1377,7 @@ fun WispAlert(
     confirmText: String,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
-    dismissText: String = "取消",
+    dismissText: String = AppLang.tr("取消", "Cancel"),
     danger: Boolean = false,
 ) {
     val c = LocalWispColors.current

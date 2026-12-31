@@ -311,10 +311,9 @@ val ZhDesktopStrings = DesktopStrings(
     signInToSyncAction = "登录同步",
     backToImport = "返回导入订阅",
     whatsNewHighlights = listOf(
-        "精密芯片图标与标准 / 专家一键动效切换" to "左下角底栏新增矢量芯片切换按钮与悬停提示，设置首屏顶部与分流页同步支持一键丝滑切换工作台模式",
-        "节点星标收藏置顶与跨端云同步" to "代理页与托盘面板支持收藏置顶、快捷切常用节点与筛选，基于无凭据标识实现跨设备云同步与回滚保护",
-        "托盘免 UAC 状态修复与导入转换说明" to "托盘直接识别 TUN 系统服务免提权切换，订阅导入与刷新可展开查看兼容转换说明",
-        "面向海外的完整英文界面覆盖" to "全量补齐桌面端各主页面、网络设置、托盘面板与弹窗的地道英文文案，支持中英无缝切换",
+        "Android 全主界面中英双语与布局精修" to "Android 端全面补齐中英双语并修复设置边距、图标对齐、窄屏分段与大字体裁切问题，概览顶栏同步加入精密芯片专家开关",
+        "跨端收藏节点原子同步闭环" to "桌面与 Android 端收藏节点实现完整双向云同步、便携保留与 CAS 原子提交，仅收藏变更与快照回滚不再无谓重启代理核心",
+        "Android 专家编译配置检视与导入说明" to "Android 端对齐桌面专业能力，支持实时检视编译后的 sing-box.json 并查看订阅兼容转换说明",
     ),
 )
 
@@ -453,10 +452,9 @@ val EnDesktopStrings = DesktopStrings(
     signInToSyncAction = "Sign in",
     backToImport = "Back to import",
     whatsNewHighlights = listOf(
-        "One-Click Standard / Expert Mode with Motion" to "New precision-core footer toggle, top-of-settings selector, and smooth transitions across Rules, Diagnostics & Network panels",
-        "Starred Nodes Pinning & Cloud Sync" to "Pin favorite nodes to the top of Proxies and Tray with credential-free cross-device sync and rollback safety",
-        "Tray TUN Service Support & Import Notes" to "Switch TUN directly from Tray when the Windows service is installed, and inspect compatibility notes per profile",
-        "Complete Overseas English Localization" to "Polished idiomatic English copy across all Desktop screens, Network Settings, Tray popover, and Android tabs",
+        "Android Bilingual UI & Layout Polish" to "Aligned Android primary screens, notifications, and Quick Tile for English with fixed card margins, alignment, and Overview Expert toggle",
+        "Atomic Cross-Device Starred Node Sync" to "End-to-end favorite sync across Desktop and Android with portable preservation and CAS commits—no core restart on favorites-only updates",
+        "Android Compiled Config & Import Notes" to "Inspect live sing-box.json in Android Expert Diagnostics and view expandable compatibility conversion notes per profile",
     ),
 )
 

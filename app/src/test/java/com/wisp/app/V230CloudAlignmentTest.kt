@@ -86,7 +86,14 @@ class V230CloudAlignmentTest {
             val policies = PolicyStore(dir) { edits++ }
             val scenes = NetworkSceneStore(dir)
             val remote = SyncPayload(androidAppPolicies = listOf(SyncRecord("app", 1, value = Targets.DIRECT)))
+            val before = policies.current()
+            val failure = runCatching {
+                WispCloudService.applyMergedPayload(remote, policies, scenes) { error("checkpoint") }
+            }
+            assertEquals("checkpoint", failure.exceptionOrNull()?.message)
+            assertEquals(before, policies.current())
             assertFalse(WispCloudService.applyMergedPayload(remote, policies, scenes, commit = { false }))
+            assertEquals(before, policies.current())
             assertTrue(WispCloudService.applyMergedPayload(remote, policies, scenes))
             assertEquals(0, edits)
             val state = policies.current()

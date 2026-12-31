@@ -131,14 +131,15 @@ internal fun ProxyChainsSection(
         }
     }
 
+    val s = com.wisp.app.ui.LocalAppStrings.current
     Row(
         modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        GroupTitle("链式代理", top = 0.dp, bottom = 0.dp)
+        GroupTitle(s.tr("链式代理", "Proxy Chains"), top = 0.dp, bottom = 0.dp)
         RowAction(
-            text = "新建链路",
+            text = s.tr("新建链路", "New Chain"),
             onClick = { openEditor(null) },
         )
     }
@@ -155,11 +156,11 @@ internal fun ProxyChainsSection(
                 Icon(WispIcons.Route, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("组合入口中转与落地出口", style = WispType.bodyStrong, color = c.ink)
+                    Text(s.tr("组合入口中转与落地出口", "Chain entry relay with exit node"), style = WispType.bodyStrong, color = c.ink)
                     Spacer(Modifier.height(2.dp))
-                    Text("支持策略组作为前置自动优选", style = WispType.caption, color = c.mid)
+                    Text(s.tr("支持策略组作为前置自动优选", "Supports auto-selecting relay groups"), style = WispType.caption, color = c.mid)
                 }
-                Icon(WispIcons.Plus, contentDescription = "新建链路", tint = c.accent, modifier = Modifier.size(16.dp))
+                Icon(WispIcons.Plus, contentDescription = s.tr("新建链路", "New Chain"), tint = c.accent, modifier = Modifier.size(16.dp))
             }
         }
         return

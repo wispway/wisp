@@ -933,6 +933,11 @@ class ProfileRepository(
                 ruleSets = prepared.config.ruleSets.size,
                 revision = prepared.revision,
                 warningCount = prepared.warnings.count { it.severity == Diagnostic.SEV_WARNING },
+                importWarnings = prepared.warnings
+                    .filter { it.severity == Diagnostic.SEV_WARNING }
+                    .map { "[${it.code}] ${it.message}" }
+                    .distinct()
+                    .take(12),
                 lastSuccessAt = lastSuccessAt,
                 resourceWarnings = prepared.warnings.resourceWarnings(),
                 userinfo = userinfo,
@@ -959,6 +964,7 @@ class ProfileRepository(
                 runCatching { settingsStore.replaceSelections(prepared.profileId, selection.selections) }
             }
             _index.value = ProfileIndex(newCurrent, newProfiles)
+            nodePrefs.restorePortableFavorites(prepared.profileId, prepared.config.nodes)
             if (newCurrent == prepared.profileId) _currentConfig.value = effective(prepared.config)
             cleanupCaches()
         }
@@ -1220,6 +1226,11 @@ class ProfileRepository(
                 rules = config.rules.size,
                 ruleSets = config.ruleSets.size,
                 warningCount = pending.warnings.count { it.severity == Diagnostic.SEV_WARNING },
+                importWarnings = pending.warnings
+                    .filter { it.severity == Diagnostic.SEV_WARNING }
+                    .map { "[${it.code}] ${it.message}" }
+                    .distinct()
+                    .take(12),
                 resourceWarnings = pending.warnings.resourceWarnings(),
                 pendingUpdate = null,
                 lastChanges = pending.changes.takeIf { !it.isEmpty } ?: summary.lastChanges,
@@ -1228,6 +1239,7 @@ class ProfileRepository(
             store.writeIndex(index.copy(profiles = newProfiles))
             runCatching { store.pruneRevisions(profileId, setOf(expectedRevision)) }
             _index.value = store.readIndex()
+            nodePrefs.restorePortableFavorites(profileId, config.nodes)
             if (_index.value.currentId == profileId) _currentConfig.value = effective(config)
             cleanupCaches()
             true

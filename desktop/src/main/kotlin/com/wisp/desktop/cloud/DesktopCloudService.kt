@@ -558,7 +558,9 @@ class DesktopCloudService(
                         accountStore.recordSyncComplete(rev, syncedAt, payload.copy(revision = rev), state)
                     })
                     if (!applied) return@withContext DesktopCloudResult.Error("本地应用快照失败")
-                    runCatching { onLocalPolicySynced() }
+                    if (policyStore.current().copy(favoriteNodes = expected.favoriteNodes) != expected) {
+                        runCatching { onLocalPolicySynced() }
+                    }
                     DesktopCloudResult.Success(DesktopSyncOutcome(rev, 1, 0))
                 }
                 is HttpOutcome.Failure -> DesktopCloudResult.Error(res.message)
@@ -684,6 +686,7 @@ class DesktopCloudService(
                         merged = finalPayload,
                         policyStore = policyStore,
                         expected = expectedPolicy,
+                        favoritesOnly = mergedResult.remoteChangesApplied == mergedResult.remoteFavoritesApplied,
                         commit = { accountStore.recordSyncComplete(nextRev, syncedAt, finalPayload, state, importPending = mergedVault != null) },
                     )
                     if (!ok) return@withContext fail("本地保存同步结果失败")
@@ -978,8 +981,14 @@ class DesktopCloudService(
             policyStore: DesktopPolicyStore,
             expected: DesktopPolicyState = policyStore.current(),
             rollback: Boolean = false,
+            favoritesOnly: Boolean = false,
             commit: suspend () -> Boolean = { true },
         ): Boolean {
+            if (favoritesOnly) {
+                val next = expected.copy(favoriteNodes = merged.activeFavoriteKeys())
+                currentCoroutineContext().ensureActive()
+                return withContext(NonCancellable) { policyStore.replaceState(expected, next, commit) }
+            }
             val ruleOrder = expected.global.personalRules.withIndex().associate { it.value.id to it.index }
             val mergedRules = merged.globalRules.filterNot { it.deleted }.mapNotNull { it.value }
                 .sortedBy { ruleOrder[it.id] ?: Int.MAX_VALUE }
@@ -1019,10 +1028,7 @@ class DesktopCloudService(
                     .associate { it.id to it.value!! }
             } else expected.dnsMappings
             val mergedFavs = if (merged.favoriteNodes.isNotEmpty() || rollback) {
-                SyncMergeEngine.mergeRecords(merged.favoriteNodes, emptyList()).first
-                    .filter { !it.deleted && it.value == true }
-                    .map { it.id }
-                    .toSet()
+                merged.activeFavoriteKeys()
             } else expected.favoriteNodes
 
             val next = expected.copy(

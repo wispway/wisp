@@ -215,7 +215,8 @@ fun HomeScreen(
             atmosphere = atmosphere,
             contentPadding = PaddingValues(bottom = 24.dp),
         ) {
-            // ---- Airy Top Header: Clean Title (left) + Dashboard Layout & Settings Gear (right)
+            val s = com.wisp.app.ui.LocalAppStrings.current
+            // ---- Airy Top Header: Clean Title (left) + Dashboard Layout, Expert Core & Settings Gear (right)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -225,7 +226,7 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = if (config != null) "概览" else "Wisp",
+                    text = if (config != null) s.navOverview else "Wisp",
                     style = WispType.title,
                     color = c.ink,
                 )
@@ -236,14 +237,21 @@ fun HomeScreen(
                     if (config != null) {
                         WispTopIconButton(
                             icon = WispIcons.GridView,
-                            contentDescription = "编排首页卡片",
+                            contentDescription = s.tr("编排首页卡片", "Customize dashboard"),
                             onClick = ::openDashboardLayout,
                             tint = c.mid,
                         )
                     }
+                    com.wisp.app.ui.WispExpertToggleButton(
+                        active = settings.expertMode,
+                        onClick = {
+                            val next = !settings.expertMode
+                            graph.scope.launch { graph.settingsStore.setExpertMode(next) }
+                        },
+                    )
                     WispTopIconButton(
                         icon = WispIcons.Gear,
-                        contentDescription = "设置",
+                        contentDescription = s.settingsTitle,
                         onClick = onOpenSettings,
                         tint = c.ink,
                     )
@@ -279,7 +287,7 @@ fun HomeScreen(
                             }
                         }
                         Spacer(Modifier.width(8.dp))
-                        RowAction("知道了", onClick = {
+                        RowAction(s.tr("知道了", "Got it"), onClick = {
                             val key = activeAnnouncement.dismissKey(endpoint.orEmpty())
                             graph.scope.launch { runCatching { graph.settingsStore.dismissAnnouncement(key) } }
                         })
@@ -294,13 +302,13 @@ fun HomeScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             StatusDot(tone = StatusTone.ACCENT, size = 8.dp)
                             Spacer(Modifier.width(9.dp))
-                            Text("开始使用 Wisp", style = WispType.heroTitle, color = c.ink)
+                            Text(s.tr("开始使用 Wisp", "Get Started with Wisp"), style = WispType.heroTitle, color = c.ink)
                         }
                         Spacer(Modifier.height(6.dp))
-                        Text("导入订阅、节点链接或本地配置文件即可启动", style = WispType.label, color = c.mid)
+                        Text(s.tr("导入订阅、节点链接或本地配置文件即可启动", "Import a subscription, share link, or local config to begin"), style = WispType.label, color = c.mid)
                     }
                 }
-                GroupTitle("导入配置", top = 16.dp)
+                GroupTitle(s.tr("导入配置", "Import Profile"), top = 16.dp)
                 Panel(padding = PaddingValues(0.dp)) {
                     ImportOptions(onPick = onImport)
                 }
@@ -327,11 +335,11 @@ fun HomeScreen(
                     ?: summary?.scheme,
             )
             val schemeLabel = when {
-                live && state.activeSceneName != null -> "场景 · ${state.activeSceneName}"
-                previewMatch?.sceneName != null -> "场景 · ${previewMatch.sceneName}"
-                activeMode == ProxyMode.RULE -> Scheme.label(currentScheme)
-                activeMode == ProxyMode.GLOBAL -> "全局代理"
-                else -> "系统直连"
+                live && state.activeSceneName != null -> s.tr("场景 · ${state.activeSceneName}", "Scene · ${state.activeSceneName}")
+                previewMatch?.sceneName != null -> s.tr("场景 · ${previewMatch.sceneName}", "Scene · ${previewMatch.sceneName}")
+                activeMode == ProxyMode.RULE -> com.wisp.app.ui.AppLang.schemeLabel(currentScheme, s.isEnglish)
+                activeMode == ProxyMode.GLOBAL -> s.tr("全局代理", "Global Proxy")
+                else -> s.tr("系统直连", "Direct")
             }
 
             fun openQuickDiagnosis() {
@@ -354,10 +362,10 @@ fun HomeScreen(
             // ---- Live health issue banner (silent when healthy)
             if (live && health != ConnectionHealth.HEALTHY && health != ConnectionHealth.CHECKING) {
                 val issueText = when (health) {
-                    ConnectionHealth.WAITING_NETWORK -> state.recovery.statusText ?: "等待网络恢复"
-                    ConnectionHealth.RECOVERING -> "正在恢复连接"
-                    ConnectionHealth.UNCONFIRMED -> "未能确认代理连接"
-                    ConnectionHealth.RECOVERY_FAILED -> "连接恢复未完成"
+                    ConnectionHealth.WAITING_NETWORK -> state.recovery.statusText ?: s.tr("等待网络恢复", "Waiting for network")
+                    ConnectionHealth.RECOVERING -> s.tr("正在恢复连接", "Reconnecting…")
+                    ConnectionHealth.UNCONFIRMED -> s.tr("未能确认代理连接", "Proxy connectivity unconfirmed")
+                    ConnectionHealth.RECOVERY_FAILED -> s.tr("连接恢复未完成", "Recovery incomplete")
                     else -> ""
                 }
                 Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 10.dp)) {
@@ -370,11 +378,11 @@ fun HomeScreen(
                         Text(issueText, style = WispType.label.copy(fontWeight = FontWeight.Medium), color = c.warn, modifier = Modifier.weight(1f))
                         when (health) {
                             ConnectionHealth.RECOVERING -> SmallSpinner(color = c.warn, size = 16.dp)
-                            ConnectionHealth.WAITING_NETWORK -> RowAction("排查原因", onClick = ::openQuickDiagnosis)
+                            ConnectionHealth.WAITING_NETWORK -> RowAction(s.tr("排查原因", "Diagnose"), onClick = ::openQuickDiagnosis)
                             ConnectionHealth.UNCONFIRMED, ConnectionHealth.RECOVERY_FAILED -> {
-                                RowAction("排查原因", onClick = ::openQuickDiagnosis)
+                                RowAction(s.tr("排查原因", "Diagnose"), onClick = ::openQuickDiagnosis)
                                 Spacer(Modifier.width(12.dp))
-                                RowAction("重试", onClick = { graph.controller.recoverNow() })
+                                RowAction(s.tr("重试", "Retry"), onClick = { graph.controller.recoverNow() })
                             }
                             else -> Unit
                         }
@@ -443,7 +451,7 @@ fun HomeScreen(
                         StatusDot(tone = StatusTone.WARN, size = 7.dp)
                         Spacer(Modifier.width(9.dp))
                         Text(msg, style = WispType.caption, color = c.warn, modifier = Modifier.weight(1f), maxLines = 2)
-                        RowAction("知道了", color = c.mid, onClick = { graph.controller.dismissSceneNotice() })
+                        RowAction(s.tr("知道了", "Got it"), color = c.mid, onClick = { graph.controller.dismissSceneNotice() })
                     }
                 }
             }
@@ -457,7 +465,7 @@ fun HomeScreen(
                         StatusDot(tone = StatusTone.WARN, size = 7.dp)
                         Spacer(Modifier.width(9.dp))
                         Text(msg, style = WispType.caption, color = c.warn, modifier = Modifier.weight(1f), maxLines = 2)
-                        RowAction("知道了", color = c.mid, onClick = { graph.controller.dismissMissingAttachedNotice() })
+                        RowAction(s.tr("知道了", "Got it"), color = c.mid, onClick = { graph.controller.dismissMissingAttachedNotice() })
                     }
                 }
             }
@@ -471,7 +479,7 @@ fun HomeScreen(
                     title = err.title,
                     hint = err.hint,
                     detail = buildString {
-                        if (err.code.isNotBlank()) append("错误码 ${err.code}")
+                        if (err.code.isNotBlank()) append(s.tr("错误码 ${err.code}", "Code ${err.code}"))
                         if (!err.detail.isNullOrBlank()) {
                             if (isNotEmpty()) append("  ")
                             append(err.detail)
@@ -562,7 +570,7 @@ fun HomeScreen(
                         ) {
                             DefaultProxyBentoCard(
                                 label = view.label,
-                                subtitle = if (favCount > 0) "已收藏 $favCount 个" else (if (view.isAuto) "自动优选" else "默认出口"),
+                                subtitle = if (favCount > 0) s.tr("已收藏 $favCount 个", "$favCount starred") else (if (view.isAuto) s.tr("自动优选", "Auto-select") else s.tr("默认出口", "Default exit")),
                                 speedState = selectedSpeed,
                                 onClick = {
                                     if (view.canQuickPick || view.singleNodeId != null) onPickDefault() else onOpenProxy(view.complex)
@@ -635,7 +643,7 @@ fun HomeScreen(
                     }
                     AppSettings.MODULE_PINNED_SERVICES -> {
                         if (pinnedServices.isNotEmpty()) {
-                            GroupTitle("快捷服务", top = 14.dp, bottom = 6.dp)
+                            GroupTitle(s.tr("快捷服务", "Pinned Services"), top = 14.dp, bottom = 6.dp)
                             val attachedRefs = policyState.policyFor(config.id).attachedNodes
                             val rows = pinnedServices.chunked(2)
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -649,7 +657,7 @@ fun HomeScreen(
                                                 com.wisp.app.feature.proxy.policyTargetLabel(
                                                     config, sp.target, attachedRefs, policyState.customGroups, policyState.proxyChains,
                                                 )
-                                            } else "跟随规则"
+                                            } else s.tr("跟随规则", "Follow rules")
                                             Panel(
                                                 modifier = Modifier.weight(1f).fillMaxHeight(),
                                                 padding = PaddingValues(0.dp),
@@ -715,8 +723,9 @@ private fun DefaultProxyBentoCard(
     onLongClick: (() -> Unit)? = null,
 ) {
     val c = LocalWispColors.current
+    val s = com.wisp.app.ui.LocalAppStrings.current
     WispBentoMetricCard(
-        title = "默认代理",
+        title = s.tr("默认代理", "Default Proxy"),
         headline = label,
         onClick = onClick,
         onLongClick = onLongClick,
@@ -750,9 +759,10 @@ private fun ConnectivityBentoCard(
     onLongClick: (() -> Unit)? = null,
 ) {
     val c = LocalWispColors.current
-    val bento = com.wisp.app.ui.connectivityBentoDisplay(connectivity)
+    val s = com.wisp.app.ui.LocalAppStrings.current
+    val bento = com.wisp.app.ui.connectivityBentoDisplay(connectivity, s.isEnglish)
     WispBentoMetricCard(
-        title = "连通性测试",
+        title = s.tr("连通性测试", "Latency Test"),
         headline = bento.headline,
         headlineColor = when {
             bento.running -> c.accent
@@ -770,12 +780,12 @@ private fun ConnectivityBentoCard(
                     modifier = Modifier
                         .size(24.dp)
                         .clip(CircleShape)
-                        .rowPressFeedback(onClick = onTestAll, stateDescription = "测试全部节点"),
+                        .rowPressFeedback(onClick = onTestAll, stateDescription = s.tr("测试全部节点", "Test all nodes")),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         WispIcons.Refresh,
-                        contentDescription = "测试全部节点",
+                        contentDescription = s.tr("测试全部节点", "Test all nodes"),
                         tint = if (bento.warnHeadline) c.warn else c.accent,
                         modifier = Modifier.size(15.dp),
                     )
@@ -810,6 +820,7 @@ private fun ProfileStatusBentoCard(
     onLongClick: (() -> Unit)? = null,
 ) {
     val c = LocalWispColors.current
+    val s = com.wisp.app.ui.LocalAppStrings.current
     val isSub = !summary?.sourceUrl.isNullOrBlank()
     val busy = update?.busy == true
     val failed = update?.ok == false
@@ -826,18 +837,18 @@ private fun ProfileStatusBentoCard(
 
     val profileTitle = summary?.name ?: config.name
     val metaLine = when {
-        busy -> "正在更新…"
-        failed -> "更新失败"
-        expired -> "订阅已到期"
-        isSub && info?.hasQuota == true && info.exhausted -> "流量已用尽"
-        summary?.pendingUpdate != null -> "更新待应用"
-        daysLeft != null -> "剩 $daysLeft 天 · ${config.nodes.size} 节点"
-        isSub -> "${config.nodes.size} 节点 · ${relativeTime(summary?.lastSuccessAt ?: summary?.updatedAt)}"
-        else -> "${config.nodes.size} 节点 · 本地配置"
+        busy -> s.tr("正在更新…", "Updating…")
+        failed -> s.tr("更新失败", "Update failed")
+        expired -> s.tr("订阅已到期", "Expired")
+        isSub && info?.hasQuota == true && info.exhausted -> s.tr("流量已用尽", "Quota exceeded")
+        summary?.pendingUpdate != null -> s.tr("更新待应用", "Update ready")
+        daysLeft != null -> s.tr("剩 $daysLeft 天 · ${config.nodes.size} 节点", "${daysLeft}d left · ${config.nodes.size} nodes")
+        isSub -> s.tr("${config.nodes.size} 节点 · ${relativeTime(summary?.lastSuccessAt ?: summary?.updatedAt, en = false)}", "${config.nodes.size} nodes · ${relativeTime(summary?.lastSuccessAt ?: summary?.updatedAt, en = true)}")
+        else -> s.tr("${config.nodes.size} 节点 · 本地配置", "${config.nodes.size} nodes · Local")
     }
 
     WispBentoMetricCard(
-        title = "配置",
+        title = s.tr("配置", "Profile"),
         headline = profileTitle,
         headlineColor = if (failed || expired || info?.exhausted == true) c.warn else c.ink,
         onClick = onClick,
@@ -857,7 +868,7 @@ private fun ProfileStatusBentoCard(
                     ) {
                         Icon(
                             WispIcons.Refresh,
-                            contentDescription = "更新订阅",
+                            contentDescription = s.tr("更新订阅", "Update subscription"),
                             tint = if (failed) c.warn else c.accent,
                             modifier = Modifier.size(15.dp),
                         )
@@ -873,7 +884,7 @@ private fun ProfileStatusBentoCard(
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.Bottom) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            "余 ${formatTrafficAmount(info.remainingBytes!!)}",
+                            s.tr("余 ${formatTrafficAmount(info.remainingBytes!!)}", "${formatTrafficAmount(info.remainingBytes!!)} left"),
                             style = WispType.caption.copy(fontSize = 11.sp),
                             color = if (warnQuota) c.warn else c.mid,
                             maxLines = 1,
@@ -881,7 +892,7 @@ private fun ProfileStatusBentoCard(
                         )
                         if (daysLeft != null) {
                             Text(
-                                "${daysLeft}天",
+                                s.tr("${daysLeft}天", "${daysLeft}d"),
                                 style = WispType.caption.copy(fontSize = 11.sp),
                                 color = c.quiet,
                             )

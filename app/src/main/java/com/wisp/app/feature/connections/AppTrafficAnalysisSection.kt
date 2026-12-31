@@ -108,8 +108,15 @@ internal fun AppTrafficAnalysisSection(
         }
     }
 
+    val s = com.wisp.app.ui.LocalAppStrings.current
     WispSegment(
-        options = UsagePeriod.entries.map { it.label },
+        options = UsagePeriod.entries.map {
+            when (it) {
+                UsagePeriod.DAY -> s.tr("今日", "Today")
+                UsagePeriod.WEEK -> s.tr("本周", "Week")
+                UsagePeriod.MONTH -> s.tr("本月", "Month")
+            }
+        },
         selectedIndex = periodIdx,
         onSelect = { periodIdx = it },
         modifier = Modifier.padding(bottom = 12.dp),
@@ -120,14 +127,19 @@ internal fun AppTrafficAnalysisSection(
 
     // Per-app ranked breakdown
     GroupTitle(
-        text = if (report.rows.isNotEmpty()) "应用排行 ${report.rows.size}" else "应用排行",
+        text = if (report.rows.isNotEmpty()) s.tr("应用排行 ${report.rows.size}", "Top Apps (${report.rows.size})") else s.tr("应用排行", "Top Apps"),
         horizontal = 4.dp,
         top = 16.dp,
         bottom = 8.dp,
     )
     Panel(padding = PaddingValues(0.dp)) {
         if (report.rows.isEmpty() && report.unattributedTotal <= 0L) {
-            WispEmptyRow("${period.label}暂无统计流量，连接后亮屏使用应用将自动汇总")
+            val pLabel = when (period) {
+                UsagePeriod.DAY -> s.tr("今日", "Today")
+                UsagePeriod.WEEK -> s.tr("本周", "This week")
+                UsagePeriod.MONTH -> s.tr("本月", "This month")
+            }
+            WispEmptyRow(s.tr("${pLabel}暂无统计流量，连接后亮屏使用应用将自动汇总", "No recorded traffic for $pLabel yet"))
         } else {
             report.rows.take(limit).forEachIndexed { idx, row ->
                 if (idx > 0) InsetDivider(64.dp)
@@ -153,7 +165,7 @@ internal fun AppTrafficAnalysisSection(
             }
             if (report.rows.size > limit) {
                 InsetDivider(64.dp)
-                SheetRow(title = "显示更多应用", onClick = { limit += 40 })
+                SheetRow(title = s.tr("显示更多应用", "Show More Apps"), onClick = { limit += 40 })
             }
             if (report.unattributedTotal > 0L) {
                 if (report.rows.isNotEmpty()) InsetDivider(64.dp)
@@ -166,15 +178,21 @@ internal fun AppTrafficAnalysisSection(
 @Composable
 private fun TrafficOverviewCard(report: PeriodAppUsageReport) {
     val c = LocalWispColors.current
+    val s = com.wisp.app.ui.LocalAppStrings.current
     val total = report.displayTotal
     val downTotal = maxOf(report.deviceDown, report.attributedDown)
     val upTotal = maxOf(report.deviceUp, report.attributedUp)
+    val pLabel = when (report.period) {
+        UsagePeriod.DAY -> s.tr("今日", "Today's")
+        UsagePeriod.WEEK -> s.tr("本周", "Weekly")
+        UsagePeriod.MONTH -> s.tr("本月", "Monthly")
+    }
 
     Panel(padding = PaddingValues(0.dp)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
                 Column(Modifier.weight(1f)) {
-                    Text("${report.period.label}总流量", style = WispType.caption, color = c.mid)
+                    Text(s.tr("${pLabel}总流量", "$pLabel Total Traffic"), style = WispType.caption, color = c.mid)
                     Spacer(Modifier.height(4.dp))
                     Text(
                         formatBytes(total),

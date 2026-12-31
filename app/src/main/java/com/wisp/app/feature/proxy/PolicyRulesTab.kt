@@ -156,11 +156,12 @@ fun RulesSection(
     }
 
     // Silent when healthy: show a single crisp amber row only when concrete defects exist.
+    val s = com.wisp.app.ui.LocalAppStrings.current
     if (auditSummary != null) {
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 10.dp)) {
             IssueRow(
                 text = auditSummary,
-                actionLabel = "查看",
+                actionLabel = s.tr("查看", "View"),
                 onAction = {
                     sheets.open(SheetSpec("policy-audit-$profileId") { ctl ->
                         PolicyAuditSheet(graph, profileId, config, ctl)
@@ -200,13 +201,13 @@ fun RulesSection(
         (state.activeSceneId != null || state.recovery.appliedOverrideScheme != null)
     Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 4.dp)) {
         WispRow(
-            title = "分流方案",
+            title = s.tr("分流方案", "Routing Scheme"),
             leading = { RowIconBadge(WispIcons.Route) },
-            value = Scheme.label(scheme),
+            value = com.wisp.app.ui.AppLang.schemeLabel(scheme, s.isEnglish),
             trailing = if (autoSchemeActive) {
                 {
                     Spacer(Modifier.width(6.dp))
-                    StatusPill(text = "自动", tone = StatusTone.ACCENT)
+                    StatusPill(text = s.tr("自动", "Auto"), tone = StatusTone.ACCENT)
                 }
             } else null,
             onClick = {
@@ -220,14 +221,14 @@ fun RulesSection(
         )
         InsetDivider(56.dp)
         WispRow(
-            title = "其他流量",
+            title = s.tr("其他流量", "Fallback Traffic"),
             leading = { RowIconBadge(WispIcons.Globe, tint = c.mid, containerColor = c.neutralBg) },
             value = cleanPolicyTargetLabel(config, effectivePolicy.finalTarget),
             chevron = false,
         )
         InsetDivider(56.dp)
         WispRow(
-            title = "规则详情",
+            title = s.tr("规则详情", "Rule Breakdown"),
             leading = { RowIconBadge(WispIcons.Layers, tint = c.mid, containerColor = c.neutralBg) },
             onClick = {
                 sheets.open(SheetSpec("rule-detail-$profileId") { ctl ->
@@ -246,13 +247,13 @@ fun RulesSection(
         )
         InsetDivider(56.dp)
         WispRow(
-            title = "查询走向",
+            title = s.tr("查询走向", "Route Lookup"),
             leading = { RowIconBadge(WispIcons.Search, tint = c.mid, containerColor = c.neutralBg) },
             chevron = false,
             trailing = {
                 Icon(
                     if (queryVisible) WispIcons.Close else WispIcons.ChevronDown,
-                    contentDescription = if (queryVisible) "收起查询" else "展开查询",
+                    contentDescription = if (queryVisible) s.tr("收起查询", "Collapse lookup") else s.tr("展开查询", "Expand lookup"),
                     tint = if (queryVisible) c.accent else c.mid,
                     modifier = Modifier.size(16.dp),
                 )
@@ -296,7 +297,7 @@ fun RulesSection(
         }
     }
 
-    val filteredRules = remember(combinedRules, ruleQuery, config, policy.attachedNodes, policyState.customGroups, policyState.proxyChains) {
+    val filteredRules = remember(s.isEnglish, combinedRules, ruleQuery, config, policy.attachedNodes, policyState.customGroups, policyState.proxyChains) {
         val q = ruleQuery.trim()
         if (q.isEmpty()) combinedRules
         else combinedRules.filter { (_, r) ->
@@ -306,7 +307,7 @@ fun RulesSection(
                 policyTargetLabel(config, r.target, policy.attachedNodes, policyState.customGroups, policyState.proxyChains).contains(q, ignoreCase = true)
         }
     }
-    val filteredAppMatches = remember(apps, ruleQuery, appIdentities, config, policy.attachedNodes, policyState.customGroups, policyState.proxyChains) {
+    val filteredAppMatches = remember(s.isEnglish, apps, ruleQuery, appIdentities, config, policy.attachedNodes, policyState.customGroups, policyState.proxyChains) {
         val q = ruleQuery.trim()
         if (q.isEmpty()) emptyList()
         else apps.entries.filter { (pkg, target) ->
@@ -331,7 +332,7 @@ fun RulesSection(
     if (combinedRules.isEmpty() && apps.isEmpty()) {
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(top = 12.dp)) {
             WispRow(
-                title = "添加个人规则",
+                title = s.tr("添加个人规则", "Add Custom Rule"),
                 titleColor = c.accent,
                 chevron = false,
                 trailing = { Icon(WispIcons.PlusSmall, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp)) },
@@ -344,7 +345,7 @@ fun RulesSection(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             GroupTitle(
-                text = if (combinedRules.isEmpty()) "个人规则" else "个人规则 ${combinedRules.size}",
+                text = if (combinedRules.isEmpty()) s.tr("个人规则", "Custom Rules") else s.tr("个人规则 ${combinedRules.size}", "Custom Rules (${combinedRules.size})"),
                 modifier = Modifier.weight(1f),
                 top = 6.dp,
                 bottom = 6.dp,
@@ -517,22 +518,22 @@ fun RulesSection(
     Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(top = 14.dp, bottom = 4.dp)) {
         val adBuiltin = remember { BundledPolicyData.data.adDomains.size }
         ToggleRow(
-            title = "广告拦截",
+            title = s.tr("广告拦截", "Ad Blocking"),
             leading = { RowIconBadge(WispIcons.Shield) },
-            subtitle = if (adBuiltin == 0) "内置名单不可用" else null,
+            subtitle = if (adBuiltin == 0) s.tr("内置名单不可用", "Built-in list unavailable") else null,
             checked = ads.enabled,
             onChange = { on ->
                 scope.launch {
                     val result = graph.controller.policyCoordinator.updateAdSettings(profileId) { it.copy(enabled = on) }
-                    if (!result.ok) Toast.makeText(context, result.message ?: "修改失败", Toast.LENGTH_SHORT).show()
+                    if (!result.ok) Toast.makeText(context, result.message ?: s.tr("修改失败", "Update failed"), Toast.LENGTH_SHORT).show()
                 }
             },
         )
         InsetDivider(56.dp)
         WispRow(
-            title = "广告名单",
+            title = s.tr("广告名单", "Ad Block Lists"),
             leading = { RowIconBadge(WispIcons.Filter, tint = c.mid, containerColor = c.neutralBg) },
-            value = (ads.blockDomains.size + ads.allowDomains.size).takeIf { it > 0 }?.let { "$it 条自定义" },
+            value = (ads.blockDomains.size + ads.allowDomains.size).takeIf { it > 0 }?.let { s.tr("$it 条自定义", "$it custom") },
             onClick = {
                 sheets.open(SheetSpec("ad-block") { ctl -> AdBlockSheet(graph, ctl) })
             },
@@ -543,7 +544,6 @@ fun RulesSection(
         if (settings.expertMode || profileCustomSets.isNotEmpty()) {
             InsetDivider(56.dp)
             val enabledCustomSets = remember(profileCustomSets) { profileCustomSets.count { it.enabled } }
-            val s = com.wisp.app.ui.LocalAppStrings.current
             WispRow(
                 title = s.tr("外部规则集", "External Rule Sets"),
                 leading = { RowIconBadge(WispIcons.CloudRules, tint = c.mid, containerColor = c.neutralBg) },
@@ -559,12 +559,11 @@ fun RulesSection(
                 },
             )
         } else {
-            val s = com.wisp.app.ui.LocalAppStrings.current
-            val scope = rememberCoroutineScope()
             InsetDivider(56.dp)
             WispRow(
                 title = s.tr("开启专家模式", "Enable Expert Mode"),
                 subtitle = s.tr("解锁外部规则集与高级分流编排", "Unlock external rule sets & advanced routing"),
+                leading = { RowIconBadge(WispIcons.Layers, tint = c.accent, containerColor = c.focus) },
                 value = s.tr("开启", "Turn on"),
                 valueColor = c.accent,
                 onClick = { scope.launch { graph.settingsStore.setExpertMode(true) } },
@@ -572,14 +571,14 @@ fun RulesSection(
         }
         InsetDivider(56.dp)
         WispRow(
-            title = "应用分流",
+            title = s.tr("应用分流", "Per-App Routing"),
             leading = { RowIconBadge(WispIcons.AppIcon, tint = c.mid, containerColor = c.neutralBg) },
             enabled = supported,
             chevron = supported,
             value = when {
-                !supported -> "需要 Android 10 及以上"
-                apps.isEmpty() -> "跟随规则"
-                else -> "${apps.size} 个例外"
+                !supported -> s.tr("需要 Android 10 及以上", "Requires Android 10+")
+                apps.isEmpty() -> s.tr("跟随规则", "Follow rules")
+                else -> s.tr("${apps.size} 个例外", "${apps.size} exceptions")
             },
             onClick = {
                 sheets.open(SheetSpec("app-policy-$profileId") { ctl ->
@@ -786,9 +785,9 @@ private fun RulesDetailSheet(
     val c = LocalWispColors.current
     val scope = rememberCoroutineScope()
     val dataState by graph.policyDataUpdater.state.collectAsStateWithLifecycle()
-    val defaultName = com.wisp.app.data.DefaultProxyResolver.view(
+    val defaultView = com.wisp.app.data.DefaultProxyResolver.view(
         config, state.groups, settings.savedSelections[config.id].orEmpty(),
-    ).label
+    )
     val dns = state.appliedEffective ?: state.desiredEffective
     val metadata = remember { BundledPolicyData.metadata }
 
@@ -797,9 +796,9 @@ private fun RulesDetailSheet(
         SheetRow(title = "当前方案", value = Scheme.label(scheme))
         InsetDivider(16.dp)
         SheetRow(title = "其他流量", value = cleanPolicyTargetLabel(config, effectivePolicy.finalTarget))
-        if (defaultName != "默认代理") {
+        if (defaultView.selectedId != null || defaultView.groupName.isNotBlank()) {
             InsetDivider(16.dp)
-            SheetRow(title = "默认代理", value = defaultName)
+            SheetRow(title = "默认代理", value = defaultView.label)
         }
         InsetDivider(16.dp)
         SheetRow(

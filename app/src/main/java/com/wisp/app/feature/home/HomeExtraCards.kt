@@ -167,10 +167,11 @@ internal fun WispServiceProbesCard(
                     .padding(horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val s = com.wisp.app.ui.LocalAppStrings.current
                 Icon(WispIcons.Globe, contentDescription = null, tint = c.mid, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(7.dp))
                 Text(
-                    "常用服务状态",
+                    s.tr("常用服务状态", "Service Reachability"),
                     style = WispType.bodyStrong.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
                     color = c.ink,
                     modifier = Modifier.weight(1f),
@@ -179,7 +180,7 @@ internal fun WispServiceProbesCard(
                     SmallSpinner(size = 14.dp, color = c.accent)
                 } else {
                     Text(
-                        text = if (live || direct) "一键探活" else "连接后可测",
+                        text = if (live || direct) s.tr("一键探活", "Test All") else s.tr("连接后可测", "Connect to test"),
                         style = WispType.badge,
                         color = if (live || direct) c.accent else c.quiet,
                         modifier = Modifier
@@ -261,9 +262,10 @@ internal fun WispLanShareCard(
         }
     }
 
+    val s = com.wisp.app.ui.LocalAppStrings.current
     val primaryIp = lanIps.firstOrNull()
     val port = settings.mixedPort
-    val endpointText = primaryIp?.let { "$it:$port" } ?: "未检测到局域网 IP"
+    val endpointText = primaryIp?.let { "$it:$port" } ?: s.tr("未检测到局域网 IP", "No LAN IP detected")
 
     Panel(padding = PaddingValues(0.dp), shape = RoundedCornerShape(22.dp)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp)) {
@@ -294,7 +296,7 @@ internal fun WispLanShareCard(
                 Icon(WispIcons.Wifi, contentDescription = null, tint = if (settings.allowLan) c.accent else c.mid, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(7.dp))
                 Text(
-                    "局域网共享",
+                    s.tr("局域网共享", "LAN Proxy Sharing"),
                     style = WispType.bodyStrong.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
                     color = c.ink,
                     modifier = Modifier.weight(1f),
@@ -363,7 +365,7 @@ internal fun WispLanShareCard(
                 }
                 if (primaryIp != null) {
                     RowAction(
-                        text = if (copied) "已复制" else "复制",
+                        text = if (copied) s.tr("已复制", "Copied") else s.tr("复制", "Copy"),
                         onClick = {
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                             if (runCatching { cm?.setPrimaryClip(ClipData.newPlainText("lan-proxy", endpointText)) }.isSuccess) {
@@ -374,7 +376,7 @@ internal fun WispLanShareCard(
                     Spacer(Modifier.width(6.dp))
                     IconTool(
                         icon = WispIcons.QrCode,
-                        label = "局域网二维码",
+                        label = s.tr("局域网二维码", "LAN QR Code"),
                         tint = c.accent,
                         onClick = {
                             sheets.open(SheetSpec("lan-share-qr") { ctl ->
@@ -395,6 +397,7 @@ private fun LanShareQrSheet(
     controller: SheetController,
 ) {
     val c = LocalWispColors.current
+    val s = com.wisp.app.ui.LocalAppStrings.current
     val proxyUri = "http://$ip:$port"
     var bitmap by remember(proxyUri) { mutableStateOf<Bitmap?>(null) }
 
@@ -403,8 +406,8 @@ private fun LanShareQrSheet(
     }
 
     SheetHeader(
-        title = "局域网共享",
-        subtitle = "开启后允许同局域网设备接入",
+        title = s.tr("局域网共享", "LAN Proxy Sharing"),
+        subtitle = s.tr("开启后允许同局域网设备接入", "Allow devices on the same LAN to connect"),
         controller = controller,
     )
     SheetPanel {
@@ -414,7 +417,7 @@ private fun LanShareQrSheet(
         ) {
             val bmp = bitmap
             if (bmp == null) {
-                WispLoadingRow("正在生成二维码…")
+                WispLoadingRow(s.tr("正在生成二维码…", "Generating QR code…"))
             } else {
                 Box(
                     modifier = Modifier
@@ -427,16 +430,16 @@ private fun LanShareQrSheet(
                 ) {
                     Image(
                         bitmap = bmp.asImageBitmap(),
-                        contentDescription = "局域网代理二维码",
+                        contentDescription = s.tr("局域网代理二维码", "LAN proxy QR code"),
                         modifier = Modifier.size(188.dp),
                     )
                 }
             }
         }
         InsetDivider(16.dp)
-        SheetRow(title = "地址", value = ip)
+        SheetRow(title = s.tr("地址", "Address"), value = ip)
         InsetDivider(16.dp)
-        SheetRow(title = "端口", value = port.toString())
+        SheetRow(title = s.tr("端口", "Port"), value = port.toString())
     }
 }
 
@@ -451,27 +454,28 @@ fun DashboardLayoutSheet(
     controller: SheetController,
 ) {
     val c = LocalWispColors.current
+    val s = com.wisp.app.ui.LocalAppStrings.current
     val scope = rememberCoroutineScope()
     val liveSettings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = settings)
     val order = remember(liveSettings.dashboardCardOrder) {
         AppSettings.normalizeDashboardOrder(liveSettings.dashboardCardOrder)
     }
 
-    val moduleLabels = remember {
+    val moduleLabels = remember(s.isEnglish) {
         mapOf(
-            AppSettings.MODULE_SPEED to "网络速率",
-            AppSettings.MODULE_OUTBOUND to "出站模式",
-            AppSettings.MODULE_BENTO_PRIMARY to "默认代理与配置",
-            AppSettings.MODULE_BENTO_SECONDARY to "连通性测试与今日用量",
-            AppSettings.MODULE_SERVICE_PROBES to "常用服务状态",
-            AppSettings.MODULE_LAN_SHARE to "局域网共享",
-            AppSettings.MODULE_PINNED_SERVICES to "首页快捷服务",
+            AppSettings.MODULE_SPEED to s.tr("网络速率", "Network Speed"),
+            AppSettings.MODULE_OUTBOUND to s.tr("出站模式", "Outbound Mode"),
+            AppSettings.MODULE_BENTO_PRIMARY to s.tr("默认代理与配置", "Default Proxy & Profile"),
+            AppSettings.MODULE_BENTO_SECONDARY to s.tr("连通性测试与今日用量", "Latency Test & Today"),
+            AppSettings.MODULE_SERVICE_PROBES to s.tr("常用服务状态", "Service Reachability"),
+            AppSettings.MODULE_LAN_SHARE to s.tr("局域网共享", "LAN Proxy Sharing"),
+            AppSettings.MODULE_PINNED_SERVICES to s.tr("首页快捷服务", "Pinned Services"),
         )
     }
 
-    SheetHeader(title = "编排首页卡片", controller = controller)
+    SheetHeader(title = s.tr("编排首页卡片", "Dashboard Layout"), controller = controller)
 
-    GroupTitle("拖动排序与显示", top = 0.dp, bottom = 6.dp)
+    GroupTitle(s.tr("拖动排序与显示", "Order & Visibility"), top = 0.dp, bottom = 6.dp)
     WispDraggableReorderPanel(
         items = order,
         keyOf = { it },
@@ -499,7 +503,7 @@ fun DashboardLayoutSheet(
                 )
                 if (key == AppSettings.MODULE_SPEED) {
                     Text(
-                        "连接后显示",
+                        s.tr("连接后显示", "Shown while connected"),
                         style = WispType.caption,
                         color = c.quiet,
                         maxLines = 1,
@@ -518,7 +522,7 @@ fun DashboardLayoutSheet(
                         },
                         role = Role.Switch,
                         checked = visible,
-                        stateDescription = if (visible) "已显示" else "已隐藏",
+                        stateDescription = if (visible) s.tr("已显示", "Visible") else s.tr("已隐藏", "Hidden"),
                     )
                     .padding(horizontal = 4.dp, vertical = 4.dp),
             ) {
@@ -527,13 +531,13 @@ fun DashboardLayoutSheet(
         }
     }
 
-    GroupTitle("细节显示", top = 14.dp, bottom = 6.dp)
+    GroupTitle(s.tr("细节显示", "Details"), top = 14.dp, bottom = 6.dp)
     val detailToggles = listOf(
-        AppSettings.CARD_HERO_EGRESS to "首页出口信息",
-        AppSettings.CARD_PROFILE to "当前配置卡片",
-        AppSettings.CARD_CONNECTIVITY to "连通性测试卡片",
-        AppSettings.CARD_USAGE to "今日用量卡片",
-        AppSettings.CARD_LAST_SESSION to "待机上次会话",
+        AppSettings.CARD_HERO_EGRESS to s.tr("首页出口信息", "Hero Egress IP"),
+        AppSettings.CARD_PROFILE to s.tr("当前配置卡片", "Profile Card"),
+        AppSettings.CARD_CONNECTIVITY to s.tr("连通性测试卡片", "Latency Test Card"),
+        AppSettings.CARD_USAGE to s.tr("今日用量卡片", "Today Usage Card"),
+        AppSettings.CARD_LAST_SESSION to s.tr("待机上次会话", "Last Session Summary"),
     )
     SheetPanel {
         detailToggles.forEachIndexed { idx, (key, label) ->
@@ -554,7 +558,7 @@ fun DashboardLayoutSheet(
     val isCustom = order != AppSettings.DEFAULT_DASHBOARD_ORDER || liveSettings.hiddenDashboardCards.isNotEmpty()
     if (isCustom) {
         LaterButton(
-            text = "恢复默认布局",
+            text = s.tr("恢复默认布局", "Reset Layout"),
             onClick = {
                 scope.launch {
                     graph.settingsStore.setDashboardCardOrder(AppSettings.DEFAULT_DASHBOARD_ORDER)

@@ -237,7 +237,7 @@ internal fun AppRoutingSheet(
     var infoExpanded by rememberSaveable(packageName) { mutableStateOf(false) }
     var confirmExclude by remember { mutableStateOf(false) }
 
-    val options = remember(config, configuredRaw, attachedRes, policyState.customGroups, policyState.proxyChains) {
+    val options = remember(com.wisp.app.ui.LocalAppStrings.current.isEnglish, config, configuredRaw, attachedRes, policyState.customGroups, policyState.proxyChains) {
         val raw = policyTargetOptions(
             config, includeFollow = true, includeReject = false,
             attachedNodes = attachedRes, customGroups = policyState.customGroups,

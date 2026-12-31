@@ -109,10 +109,10 @@ fun WispStartStopFab(
     val iconDp = if (compact) 21.dp else 23.dp
     val shape = RoundedCornerShape(cornerDp)
     val labelText = when {
-        paused -> "恢复连接"
-        busy -> "正在连接"
-        live -> "断开连接"
-        else -> "启动连接"
+        paused -> AppLang.tr("恢复连接", "Resume")
+        busy -> AppLang.tr("正在连接", "Connecting")
+        live -> AppLang.tr("断开连接", "Disconnect")
+        else -> AppLang.tr("启动连接", "Connect")
     }
 
     Pressable(
@@ -177,7 +177,7 @@ fun WispTopProfilePill(
     Pressable(
         onClick = onClick,
         role = Role.Button,
-        stateDescription = "切换或管理配置",
+        stateDescription = AppLang.tr("切换或管理配置", "Switch or manage profiles"),
         modifier = modifier
             .heightIn(min = 40.dp)
             .widthIn(max = 220.dp)
@@ -249,6 +249,112 @@ fun WispTopIconButton(
     }
 }
 
+/**
+ * Custom vector Precision-Core Chip icon for Android matching Desktop's `ExpertCoreIcon`:
+ * - Standard mode: crisp hollow square frame + center dot + 4 short cardinal pin ticks.
+ * - Expert mode: damped-spring 90° precision micro-turn + inner core bloom.
+ */
+@Composable
+fun WispExpertToggleButton(
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = LocalWispColors.current
+    val s = LocalAppStrings.current
+    val anims = LocalWispAnimationsEnabled.current
+    val haptic = LocalHapticFeedback.current
+    val progress by animateFloatAsState(
+        targetValue = if (active) 1f else 0f,
+        animationSpec = if (!anims) tween(0) else androidx.compose.animation.core.spring(dampingRatio = 0.68f, stiffness = 420f),
+        label = "androidExpertCoreProgress",
+    )
+    val tint by animateColorAsState(
+        targetValue = if (active) c.accent else c.mid,
+        animationSpec = tween(effectiveMotionMs(180, anims)),
+        label = "androidExpertCoreTint",
+    )
+    val bg by animateColorAsState(
+        targetValue = if (active) c.focus else c.panel,
+        animationSpec = tween(effectiveMotionMs(180, anims)),
+        label = "androidExpertCoreBg",
+    )
+    val border by animateColorAsState(
+        targetValue = if (active) c.accent.copy(alpha = 0.30f) else c.cardBorder,
+        animationSpec = tween(effectiveMotionMs(180, anims)),
+        label = "androidExpertCoreBorder",
+    )
+    val desc = if (active) s.tr("专家模式 · 点击切回标准", "Expert Mode · Switch to Standard")
+    else s.tr("标准模式 · 点击开启专家模式", "Standard · Switch to Expert")
+    val shape = CircleShape
+
+    Pressable(
+        onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onClick()
+        },
+        role = Role.Switch,
+        stateDescription = desc,
+        modifier = modifier
+            .size(40.dp)
+            .clip(shape)
+            .background(bg)
+            .border(0.5.dp, border, shape)
+            .semantics { contentDescription = desc },
+    ) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            androidx.compose.foundation.Canvas(Modifier.size(19.dp)) {
+                val w = this.size.width
+                val h = this.size.height
+                val cx = w / 2f
+                val cy = h / 2f
+                val stroke = (1.55.dp.toPx()).coerceAtLeast(1.3f)
+                val bodySize = w * 0.56f
+                val bodyHalf = bodySize / 2f
+                val bodyCorner = bodySize * 0.24f
+                val pinLen = w * (0.14f + 0.03f * progress)
+                val pinStart = bodyHalf + w * 0.04f
+
+                val pins = listOf(
+                    androidx.compose.ui.geometry.Offset(cx, cy - pinStart) to androidx.compose.ui.geometry.Offset(cx, cy - pinStart - pinLen),
+                    androidx.compose.ui.geometry.Offset(cx, cy + pinStart) to androidx.compose.ui.geometry.Offset(cx, cy + pinStart + pinLen),
+                    androidx.compose.ui.geometry.Offset(cx - pinStart, cy) to androidx.compose.ui.geometry.Offset(cx - pinStart - pinLen, cy),
+                    androidx.compose.ui.geometry.Offset(cx + pinStart, cy) to androidx.compose.ui.geometry.Offset(cx + pinStart + pinLen, cy),
+                )
+                for ((start, end) in pins) {
+                    drawLine(
+                        color = tint.copy(alpha = 0.78f + 0.22f * progress),
+                        start = start,
+                        end = end,
+                        strokeWidth = stroke,
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                    )
+                }
+
+                drawContext.canvas.save()
+                drawContext.transform.rotate(degrees = 90f * progress, pivot = androidx.compose.ui.geometry.Offset(cx, cy))
+                drawRoundRect(
+                    color = tint,
+                    topLeft = androidx.compose.ui.geometry.Offset(cx - bodyHalf, cy - bodyHalf),
+                    size = androidx.compose.ui.geometry.Size(bodySize, bodySize),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(bodyCorner, bodyCorner),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke),
+                )
+                val coreSize = bodySize * (0.28f + 0.24f * progress)
+                val coreHalf = coreSize / 2f
+                val coreCorner = coreSize * (0.5f - 0.26f * progress)
+                drawRoundRect(
+                    color = tint.copy(alpha = 0.80f + 0.20f * progress),
+                    topLeft = androidx.compose.ui.geometry.Offset(cx - coreHalf, cy - coreHalf),
+                    size = androidx.compose.ui.geometry.Size(coreSize, coreSize),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(coreCorner, coreCorner),
+                )
+                drawContext.canvas.restore()
+            }
+        }
+    }
+}
+
 /** Semantic latency badge shared by Proxies grid, compact list and Dashboard. */
 @Composable
 fun WispLatencyBadge(
@@ -258,10 +364,11 @@ fun WispLatencyBadge(
     testing: Boolean = false,
 ) {
     val c = LocalWispColors.current
+    val s = LocalAppStrings.current
     when {
         testing -> SmallSpinner(size = 12.dp, color = c.accent, modifier = modifier)
         down -> Text(
-            text = "不可达",
+            text = s.tr("不可达", "Timeout"),
             style = WispType.badge.copy(fontSize = 10.5.sp),
             color = c.warn,
             maxLines = 1,

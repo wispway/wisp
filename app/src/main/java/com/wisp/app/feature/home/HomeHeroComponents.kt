@@ -156,17 +156,18 @@ internal fun WispHeroStatusCard(
     onOpenPause: (() -> Unit)? = null,
 ) {
     val c = LocalWispColors.current
+    val s = com.wisp.app.ui.LocalAppStrings.current
     val anims = LocalWispAnimationsEnabled.current
     val dur = effectiveMotionMs(320, anims)
     val cardShape = RoundedCornerShape(24.dp)
 
     val statusText = when {
-        paused -> "已暂停"
-        busy -> "连接中"
-        live && direct -> "直连中"
-        live -> "运行中"
-        direct -> "直连"
-        else -> "待机"
+        paused -> s.tr("已暂停", "Paused")
+        busy -> s.tr("连接中", "Connecting")
+        live && direct -> s.tr("直连中", "Direct")
+        live -> s.tr("运行中", "Running")
+        direct -> s.tr("直连", "Direct")
+        else -> s.tr("待机", "Ready")
     }
     val statusPillBg = when {
         paused -> c.warnBg
@@ -332,7 +333,7 @@ internal fun WispHeroStatusCard(
                                 if (live && !paused && onOpenPause != null) {
                                     Modifier.rowPressFeedback(
                                         onClick = onOpenPause,
-                                        stateDescription = "临时暂停",
+                                        stateDescription = s.tr("临时暂停", "Pause"),
                                     )
                                 } else {
                                     Modifier
@@ -367,7 +368,7 @@ internal fun WispHeroStatusCard(
                     }
                     if (paused) {
                         Text(
-                            "取消暂停",
+                            s.tr("取消暂停", "Resume"),
                             style = WispType.caption.copy(fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
                             color = c.accent,
                             modifier = Modifier
@@ -383,13 +384,13 @@ internal fun WispHeroStatusCard(
                 // Row 2: Single Crisp Focal Headline (identical rhythm across every state; zero extra subline)
                 when {
                     paused -> Text(
-                        pauseRemaining ?: "暂停中",
+                        pauseRemaining ?: s.tr("暂停中", "Paused"),
                         style = WispType.rate.copy(fontSize = 23.sp),
                         color = c.ink,
                         maxLines = 1,
                     )
                     busy -> Text(
-                        "正在连接",
+                        s.tr("正在连接", "Connecting"),
                         style = WispType.metricLarge.copy(fontSize = 22.sp),
                         color = c.ink,
                         maxLines = 1,
@@ -438,7 +439,7 @@ internal fun WispHeroStatusCard(
                             .then(if (!direct) Modifier.rowPressFeedback(onClick = onOpenEgress) else Modifier),
                     )
                     else -> Text(
-                        if (direct) "当前直连" else "准备就绪",
+                        if (direct) s.tr("当前直连", "Direct Mode") else s.tr("准备就绪", "Ready"),
                         style = WispType.metricLarge.copy(fontSize = 22.sp),
                         color = c.ink,
                         maxLines = 1,
@@ -455,36 +456,36 @@ internal fun WispHeroStatusCard(
                     when {
                         paused -> {
                             HeroMetaColumn(
-                                label = "恢复方式",
-                                value = "到期自动恢复",
+                                label = s.tr("恢复方式", "Auto Resume"),
+                                value = s.tr("到期自动恢复", "On timer"),
                                 modifier = Modifier.weight(1.1f),
                             )
                             HeroMetaColumn(
-                                label = "分流方案",
+                                label = s.tr("分流方案", "Scheme"),
                                 value = schemeLabel,
                                 modifier = Modifier.weight(0.95f),
                             )
                         }
                         busy -> {
                             HeroMetaColumn(
-                                label = "目标节点",
+                                label = s.tr("目标节点", "Target Node"),
                                 value = activeNodeName,
                                 modifier = Modifier.weight(1.15f),
                             )
                             HeroMetaColumn(
-                                label = "分流方案",
+                                label = s.tr("分流方案", "Scheme"),
                                 value = schemeLabel,
                                 modifier = Modifier.weight(0.9f),
                             )
                         }
                         liveEgress != null -> {
                             HeroMetaColumn(
-                                label = "运行时间",
+                                label = s.tr("运行时间", "Uptime"),
                                 value = formatDurationHms(elapsedMs),
                                 modifier = Modifier.weight(0.95f),
                             )
                             HeroMetaColumn(
-                                label = if (liveEgress.isp.isNotBlank()) "运营商" else "活动连接",
+                                label = if (liveEgress.isp.isNotBlank()) s.tr("运营商", "ISP") else s.tr("活动连接", "Active"),
                                 value = liveEgress.isp.ifBlank { connections.toString() },
                                 modifier = Modifier
                                     .weight(1.2f)
@@ -493,38 +494,38 @@ internal fun WispHeroStatusCard(
                         }
                         live -> {
                             HeroMetaColumn(
-                                label = "活动连接",
+                                label = s.tr("活动连接", "Active"),
                                 value = connections.toString(),
                                 modifier = Modifier
                                     .weight(0.9f)
                                     .rowPressFeedback(onClick = onOpenConnections),
                             )
                             HeroMetaColumn(
-                                label = "分流方案",
+                                label = s.tr("分流方案", "Scheme"),
                                 value = schemeLabel,
                                 modifier = Modifier.weight(1.1f),
                             )
                         }
                         lastSession != null -> {
                             HeroMetaColumn(
-                                label = "上次时长",
-                                value = formatCompactDuration(lastSession.durationMs),
+                                label = s.tr("上次时长", "Last Duration"),
+                                value = formatCompactDuration(lastSession.durationMs, s.isEnglish),
                                 modifier = Modifier.weight(0.95f),
                             )
                             HeroMetaColumn(
-                                label = "上次流量",
+                                label = s.tr("上次流量", "Last Traffic"),
                                 value = formatBytes(lastSession.totalBytes),
                                 modifier = Modifier.weight(1.1f),
                             )
                         }
                         else -> {
                             HeroMetaColumn(
-                                label = "可用节点",
-                                value = "$nodeCount 个",
+                                label = s.tr("可用节点", "Nodes"),
+                                value = s.tr("$nodeCount 个", "$nodeCount"),
                                 modifier = Modifier.weight(0.95f),
                             )
                             HeroMetaColumn(
-                                label = "分流方案",
+                                label = s.tr("分流方案", "Scheme"),
                                 value = schemeLabel,
                                 modifier = Modifier.weight(1.1f),
                             )
@@ -625,10 +626,10 @@ private fun WispHeroActionButton(
     }
 
     val labelText = when {
-        paused -> "恢复连接"
-        busy -> "正在连接"
-        live -> "断开连接"
-        else -> "启动连接"
+        paused -> com.wisp.app.ui.AppLang.tr("恢复连接", "Resume")
+        busy -> com.wisp.app.ui.AppLang.tr("正在连接", "Connecting")
+        live -> com.wisp.app.ui.AppLang.tr("断开连接", "Disconnect")
+        else -> com.wisp.app.ui.AppLang.tr("启动连接", "Connect")
     }
 
     val shadowPath = remember { Path() }
@@ -776,6 +777,7 @@ internal fun WispNetworkSpeedCard(
     onLongClick: (() -> Unit)? = null,
 ) {
     val c = LocalWispColors.current
+    val s = com.wisp.app.ui.LocalAppStrings.current
     val anims = LocalWispAnimationsEnabled.current
     val warmingUp = live && traffic.up.all { it == null } && traffic.down.all { it == null }
     val shimmerAlpha = if (warmingUp && anims) {
@@ -810,14 +812,14 @@ internal fun WispNetworkSpeedCard(
                 Icon(WispIcons.Gauge, contentDescription = null, tint = c.mid, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(7.dp))
                 Text(
-                    "网络速率",
+                    s.tr("网络速率", "Network Speed"),
                     style = WispType.bodyStrong.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
                     color = c.ink,
                     modifier = Modifier.weight(1f),
                 )
                 if (live && connections > 0) {
                     Text(
-                        "$connections 连接",
+                        s.tr("$connections 连接", "$connections active"),
                         style = WispType.caption,
                         color = c.mid,
                     )
@@ -834,10 +836,10 @@ internal fun WispNetworkSpeedCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 SpeedSparkTile(
-                    label = "↑ 上传",
+                    label = s.tr("↑ 上传", "↑ Upload"),
                     rateNumber = upNum,
                     rateUnit = upUnit,
-                    totalText = "今日 ${formatBytes(todayUsage.up)}",
+                    totalText = s.tr("今日 ${formatBytes(todayUsage.up)}", "Today ${formatBytes(todayUsage.up)}"),
                     samples = if (live) traffic.up else emptyList(),
                     accentColor = c.lineUp,
                     dimmed = !live,
@@ -846,10 +848,10 @@ internal fun WispNetworkSpeedCard(
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                 )
                 SpeedSparkTile(
-                    label = "↓ 下载",
+                    label = s.tr("↓ 下载", "↓ Download"),
                     rateNumber = dnNum,
                     rateUnit = dnUnit,
-                    totalText = "今日 ${formatBytes(todayUsage.down)}",
+                    totalText = s.tr("今日 ${formatBytes(todayUsage.down)}", "Today ${formatBytes(todayUsage.down)}"),
                     samples = if (live) traffic.down else emptyList(),
                     accentColor = c.lineDown,
                     dimmed = !live,
