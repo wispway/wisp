@@ -541,12 +541,12 @@ class DesktopShellTest {
 
     @Test fun updateMetadataHandlesPrereleasesBuildsAndMissingNotes() {
         val checker = DesktopUpdateChecker
-        assertEquals("3.1.0", checker.CURRENT_VERSION)
-        assertEquals(0, checker.compareSemver("v3.1.0+build.9", "3.1.0"))
+        assertEquals("3.2.0", checker.CURRENT_VERSION)
+        assertEquals(0, checker.compareSemver("v3.2.0+build.9", "3.2.0"))
         assertTrue(checker.compareSemver("2.9.0-rc.9", "2.9.0-rc.12") < 0)
         assertTrue(checker.compareSemver("2.9.0", "2.9.0-rc.1") > 0)
         assertTrue(runCatching { checker.compareSemver("invalid", "2.9.0") }.isFailure)
-        val release = checker.parseGitHubRelease("""{"tag_name":"v3.1.1+build.2","body":null,"assets":[
+        val release = checker.parseGitHubRelease("""{"tag_name":"v3.2.1+build.2","body":null,"assets":[
             {"name":"Wisp.msi.sha256","browser_download_url":"https://example.org/hash"},
             {"name":"Wisp.msi","browser_download_url":"https://example.org/setup"}]}""", checker.CURRENT_VERSION)
         assertTrue(release.isNewer)

@@ -144,9 +144,10 @@ val ZhAppStrings = AppStrings(
     modeGlobal = "全局",
     modeDirect = "直连",
     whatsNewHighlights = listOf(
-        "标准 / 专家模式一键切换与平滑动效" to "设置顶部常驻标准/专家模式分段切换，代理与规则页未开启时提供快捷解锁入口，面板展开丝滑过渡",
-        "跨端收藏节点云同步对齐" to "云同步协议与服务端全面支持收藏节点跨设备安全同步与快照回滚保护",
-        "全面海外英文界面覆盖" to "双端核心页面、导航、分流与设置全面补齐地道英文文案，中英切换无缝一致",
+        "Android 全主界面中英双语打通" to "统一语言状态与格式化器，修复概览、代理、分流、活动、订阅、账号、设置、通知栏与快捷磁贴在英文模式下的中文残留",
+        "Android 布局精修与概览一键专家开关" to "修复设置卡片边距缩进、规则图标对齐、4 分段窄屏截断与大字体裁切；概览顶栏新增与桌面一致的精密芯片专家开关",
+        "双端收藏节点云同步与便携保留" to "Android 端节点星标正式接入云同步与离线加密备份，未安装同订阅的桌面收藏自动保留并在后续导入时恢复，仅同步收藏不重启 VPN",
+        "专家编译配置检视与订阅兼容说明" to "专家模式诊断页新增实时 sing-box.json 检视、关键词筛选与一键复制；订阅详情支持展开查看兼容转换说明",
     ),
 )
 
@@ -195,9 +196,10 @@ val EnAppStrings = AppStrings(
     modeGlobal = "Global",
     modeDirect = "Direct",
     whatsNewHighlights = listOf(
-        "One-Tap Standard / Expert Switching" to "Switch between Standard and Expert Mode at the top of Settings with smooth reveal animations and quick prompts",
-        "Cross-Device Starred Node Sync" to "Cloud sync and server snapshots now seamlessly preserve starred nodes across Desktop and Android",
-        "Complete Overseas English Localization" to "Polished idiomatic English copy across top-level tabs, routing, profiles, activity, and settings",
+        "Android Bilingual UI & Live Switching" to "Unified language state and formatters across Overview, Proxies, Rules, Activity, Profiles, Account, Settings, notifications, and Quick Tile",
+        "Layout Polish & Overview Expert Toggle" to "Fixed card margins, row alignment, 4-tab segment spacing, and font scaling; added the precision-core Expert toggle to the Overview bar",
+        "Android Starred Nodes Cloud Sync" to "Starred nodes now sync across Android, Desktop, and encrypted backups—preserving PC-only stars and skipping unnecessary VPN restarts",
+        "Compiled Config Inspector & Import Notes" to "Inspect live compiled sing-box.json in Expert Diagnostics with fast filtering and copy, plus expandable compatibility notes in Profile Details",
     ),
 )
 
