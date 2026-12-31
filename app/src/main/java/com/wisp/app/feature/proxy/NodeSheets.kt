@@ -97,6 +97,7 @@ fun NodeDetailSheet(
     controller: SheetController,
 ) {
     val c = LocalWispColors.current
+    val s = com.wisp.app.ui.LocalAppStrings.current
     val nav = LocalRouteNavigator.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -110,12 +111,12 @@ fun NodeDetailSheet(
     val live = profileConfig?.nodes?.firstOrNull { it.id == nodeId }
     val sourceExists = index.profiles.any { it.id == profileId }
     if (live == null) {
-        SheetHeader(title = "节点详情", controller = controller)
+        SheetHeader(title = s.tr("节点详情", "Node Details"), controller = controller)
         if (!loaded) {
-            SheetPanel { SheetRow(title = "正在读取节点…") }
+            SheetPanel { SheetRow(title = s.tr("正在读取节点…", "Loading node…")) }
         } else {
             SheetPanel {
-                SheetRow(title = if (sourceExists) "节点已不存在" else "来源已删除")
+                SheetRow(title = if (sourceExists) s.tr("节点已不存在", "Node no longer exists") else s.tr("来源已删除", "Source profile deleted"))
             }
         }
         return
@@ -137,24 +138,24 @@ fun NodeDetailSheet(
         }
     }
 
-    SheetHeader(title = "节点详情", subtitle = live.name, controller = controller)
+    SheetHeader(title = s.tr("节点详情", "Node Details"), subtitle = live.name, controller = controller)
     SheetPanel {
-        SheetRow(title = "来源", value = profileName)
+        SheetRow(title = s.tr("来源", "Profile"), value = profileName)
         InsetDivider(16.dp)
-        SheetRow(title = "协议", value = nodeProtocolLabel(live))
+        SheetRow(title = s.tr("协议", "Protocol"), value = nodeProtocolLabel(live))
         InsetDivider(16.dp)
-        SheetRow(title = "服务器", value = live.server)
+        SheetRow(title = s.tr("服务器", "Server"), value = live.server)
         InsetDivider(16.dp)
-        SheetRow(title = "端口", value = live.port.toString())
+        SheetRow(title = s.tr("端口", "Port"), value = live.port.toString())
         val portHops = live.params.serverPorts
         if (!portHops.isNullOrEmpty()) {
             InsetDivider(16.dp)
-            SheetRow(title = "端口跳跃", value = portHops.joinToString(", "))
+            SheetRow(title = s.tr("端口跳跃", "Port Hopping"), value = portHops.joinToString(", "))
         }
         val localAddrs = live.params.localAddress
         if (!localAddrs.isNullOrEmpty()) {
             InsetDivider(16.dp)
-            SheetRow(title = "本地隧道地址", value = localAddrs.joinToString(", "))
+            SheetRow(title = s.tr("本地隧道地址", "Local Tunnel"), value = localAddrs.joinToString(", "))
         }
         val wgMtu = live.params.mtu
         if (wgMtu != null) {
@@ -164,20 +165,20 @@ fun NodeDetailSheet(
     }
 
     val diagSnap = remember(testState, profileId, nodeId) { graph.nodeTestStore.snapshot(profileId, nodeId) }
-    val diagSummary = remember(diagSnap) {
+    val diagSummary = remember(diagSnap, s.isEnglish) {
         when {
             diagSnap?.downloadMbps != null && diagSnap.avgLatencyMs != null ->
                 String.format(java.util.Locale.US, "%d ms  %.1f Mbps", diagSnap.avgLatencyMs, diagSnap.downloadMbps)
             diagSnap?.avgLatencyMs != null -> "${diagSnap.avgLatencyMs} ms"
             diagSnap?.downloadMbps != null -> String.format(java.util.Locale.US, "%.1f Mbps", diagSnap.downloadMbps)
-            diagSnap != null && diagSnap.lossPercent >= 100 -> "无响应"
-            else -> "未检测"
+            diagSnap != null && diagSnap.lossPercent >= 100 -> s.tr("无响应", "No reply")
+            else -> s.tr("未检测", "Not tested")
         }
     }
     Spacer(Modifier.height(12.dp))
     SheetPanel {
         WispRow(
-            title = "节点综合检测",
+            title = s.tr("节点综合检测", "Node Diagnostics"),
             value = diagSummary,
             valueColor = if (diagSnap?.avgLatencyMs != null) c.accent else c.mid,
             leading = { RowIconBadge(WispIcons.Radar, tint = c.accent, containerColor = c.focus) },
@@ -203,8 +204,8 @@ fun NodeDetailSheet(
         Spacer(Modifier.height(12.dp))
         SheetPanel {
             SheetRow(
-                title = "切换并选用此节点",
-                subtitle = "切换至 $profileName",
+                title = s.tr("切换并选用此节点", "Switch Profile & Use Node"),
+                subtitle = s.tr("切换至 $profileName", "Switch to $profileName"),
                 onClick = {
                     controller.open(SheetSpec("cross-pick-$profileId-${targetGroup.id}-${live.id}") { ctl ->
                         CrossProfilePickSheet(
@@ -273,11 +274,11 @@ fun NodeDetailSheet(
         Spacer(Modifier.height(12.dp))
         SheetPanel {
             SheetRow(
-                title = "被其他配置引用",
+                title = s.tr("被其他配置引用", "Referenced by Profiles"),
                 value = if (referencingHosts.size == 1) referencingHosts.first()
-                else "${referencingHosts.size} 个配置",
+                else s.tr("${referencingHosts.size} 个配置", "${referencingHosts.size} profiles"),
                 valueColor = c.accent,
-                subtitle = if (referencingHosts.size > 1) referencingHosts.joinToString("、") else null,
+                subtitle = if (referencingHosts.size > 1) referencingHosts.joinToString(s.tr("、", ", ")) else null,
             )
         }
     }
@@ -286,8 +287,8 @@ fun NodeDetailSheet(
         Spacer(Modifier.height(12.dp))
         SheetPanel {
             WispRow(
-                title = "复制分享链接",
-                value = if (linkCopied) "已复制" else null,
+                title = s.tr("复制分享链接", "Copy Share Link"),
+                value = if (linkCopied) s.tr("已复制", "Copied") else null,
                 valueColor = c.accent,
                 leading = { RowIconBadge(WispIcons.Copy, tint = c.accent, containerColor = c.focus) },
                 chevron = false,
@@ -300,7 +301,7 @@ fun NodeDetailSheet(
             )
             InsetDivider(56.dp)
             WispRow(
-                title = "显示二维码",
+                title = s.tr("显示二维码", "Show QR Code"),
                 leading = { RowIconBadge(WispIcons.QrCode, tint = c.mid, containerColor = c.neutralBg) },
                 onClick = {
                     controller.open(SheetSpec("node-qr-$nodeId") { ctl ->
@@ -313,11 +314,11 @@ fun NodeDetailSheet(
 
     Spacer(Modifier.height(12.dp))
     SheetPanel {
-        SheetRow(title = "本地别名", value = pref.alias ?: "未设置", onClick = { aliasDialog = true })
+        SheetRow(title = s.tr("本地别名", "Local Alias"), value = pref.alias ?: s.tr("未设置", "None"), onClick = { aliasDialog = true })
         if (!isSubscription) {
             InsetDivider(16.dp)
             SheetRow(
-                title = "编辑节点参数",
+                title = s.tr("编辑节点参数", "Edit Parameters"),
                 onClick = {
                     controller.open(SheetSpec("node-edit-$nodeId") { ctl ->
                         NodeEditSheet(graph, profileId, nodeId, ctl)
@@ -335,12 +336,12 @@ fun NodeDetailSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "参数已保存，重新加载后生效",
+                    s.tr("参数已保存，重新加载后生效", "Saved; reload to apply"),
                     style = WispType.label,
                     color = c.warn,
                     modifier = Modifier.weight(1f),
                 )
-                RowAction("重新加载", { graph.controller.reapplySettings() })
+                RowAction(s.tr("重新加载", "Reload"), { graph.controller.reapplySettings() })
             }
         }
     }
@@ -348,7 +349,7 @@ fun NodeDetailSheet(
     Spacer(Modifier.height(12.dp))
     SheetPanel {
         ToggleRow(
-            title = "收藏",
+            title = s.tr("收藏", "Starred"),
             checked = pref.favorite,
             onChange = { on ->
                 scope.launch { graph.controller.saveNodePref(profileId, nodeId) { it.copy(favorite = on) } }
@@ -356,7 +357,7 @@ fun NodeDetailSheet(
         )
         InsetDivider(16.dp)
         ToggleRow(
-            title = "置顶",
+            title = s.tr("置顶", "Pinned"),
             checked = pref.pinned,
             onChange = { on ->
                 scope.launch { graph.controller.saveNodePref(profileId, nodeId) { it.copy(pinned = on) } }
@@ -381,29 +382,30 @@ fun NodeDetailSheet(
 @Composable
 private fun NodeAliasDialog(initial: String, onDismiss: () -> Unit, onSave: (String?) -> Unit) {
     val c = LocalWispColors.current
+    val s = com.wisp.app.ui.LocalAppStrings.current
     var alias by remember(initial) { mutableStateOf(initial) }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = c.sheetCard,
         titleContentColor = c.ink,
         shape = RoundedCornerShape(18.dp),
-        title = { Text("本地别名", style = WispType.sheetTitle, color = c.ink) },
+        title = { Text(s.tr("本地别名", "Local Alias"), style = WispType.sheetTitle, color = c.ink) },
         text = {
             Column {
                 WispTextField(
                     value = alias,
                     onValueChange = { alias = it },
-                    label = "显示名称",
-                    placeholder = "留空恢复原名称",
+                    label = s.tr("显示名称", "Display Name"),
+                    placeholder = s.tr("留空恢复原名称", "Leave blank to restore original"),
                 )
             }
         },
         confirmButton = {
             TextButton(onClick = { onSave(alias.trim().takeIf { it.isNotEmpty() }) }) {
-                Text("保存", color = c.accent, fontWeight = FontWeight.SemiBold)
+                Text(s.tr("保存", "Save"), color = c.accent, fontWeight = FontWeight.SemiBold)
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消", color = c.mid) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(s.tr("取消", "Cancel"), color = c.mid) } },
     )
 }
 
@@ -416,12 +418,13 @@ fun NodeEditSheet(
     controller: SheetController,
 ) {
     val c = LocalWispColors.current
+    val s = com.wisp.app.ui.LocalAppStrings.current
     val scope = rememberCoroutineScope()
     val (profileConfig, loaded) = rememberProfileConfig(graph, profileId)
     val live: Node? = profileConfig?.nodes?.firstOrNull { it.id == nodeId }
     if (live == null) {
-        SheetHeader(title = "编辑节点参数", controller = controller)
-        SheetPanel { SheetRow(title = if (loaded) "节点已不存在" else "正在读取节点…") }
+        SheetHeader(title = s.tr("编辑节点参数", "Edit Node Parameters"), controller = controller)
+        SheetPanel { SheetRow(title = if (loaded) s.tr("节点已不存在", "Node no longer exists") else s.tr("正在读取节点…", "Loading node…")) }
         return
     }
     val tls = live.tls
@@ -445,39 +448,39 @@ fun NodeEditSheet(
     val portValid = portValue != null && portValue in 1..65535
     val valid = server.isNotBlank() && portValid
 
-    SheetHeader(title = "编辑节点参数", controller = controller)
+    SheetHeader(title = s.tr("编辑节点参数", "Edit Node Parameters"), controller = controller)
     Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        WispTextField(value = server, onValueChange = { server = it }, label = "服务器", placeholder = "域名或 IP")
-        WispTextField(value = port, onValueChange = { port = it }, label = "端口", placeholder = "1–65535")
+        WispTextField(value = server, onValueChange = { server = it }, label = s.tr("服务器", "Server"), placeholder = s.tr("域名或 IP", "Host or IP"))
+        WispTextField(value = port, onValueChange = { port = it }, label = s.tr("端口", "Port"), placeholder = "1–65535")
         if (port.isNotBlank() && !portValid) {
-            Text("端口范围 1–65535", style = WispType.caption, color = c.warn)
+            Text(s.tr("端口范围 1–65535", "Port must be 1–65535"), style = WispType.caption, color = c.warn)
         }
         if (live.params.uuid != null) {
-            WispTextField(value = uuid, onValueChange = { uuid = it }, label = "UUID", placeholder = "输入 UUID")
+            WispTextField(value = uuid, onValueChange = { uuid = it }, label = "UUID", placeholder = s.tr("输入 UUID", "Enter UUID"))
         }
         if (live.params.password != null) {
-            WispTextField(value = password, onValueChange = { password = it }, label = "密码", placeholder = "输入密码")
+            WispTextField(value = password, onValueChange = { password = it }, label = s.tr("密码", "Password"), placeholder = s.tr("输入密码", "Enter password"))
         }
         if (live.params.method != null) {
-            WispTextField(value = method, onValueChange = { method = it }, label = "加密方式", placeholder = "如 aes-256-gcm")
+            WispTextField(value = method, onValueChange = { method = it }, label = s.tr("加密方式", "Cipher"), placeholder = s.tr("如 aes-256-gcm", "e.g. aes-256-gcm"))
         }
         if (tls != null) {
-            WispTextField(value = sni, onValueChange = { sni = it }, label = "SNI", placeholder = "域名")
+            WispTextField(value = sni, onValueChange = { sni = it }, label = "SNI", placeholder = s.tr("域名", "Domain"))
         }
         if (reality != null) {
-            WispTextField(value = publicKey, onValueChange = { publicKey = it }, label = "Reality 公钥", placeholder = "输入公钥")
-            WispTextField(value = shortId, onValueChange = { shortId = it }, label = "Reality Short ID", placeholder = "可选")
+            WispTextField(value = publicKey, onValueChange = { publicKey = it }, label = s.tr("Reality 公钥", "Reality Public Key"), placeholder = s.tr("输入公钥", "Enter public key"))
+            WispTextField(value = shortId, onValueChange = { shortId = it }, label = "Reality Short ID", placeholder = s.tr("可选", "Optional"))
         }
         if (showTransport) {
-            WispTextField(value = wsPath, onValueChange = { wsPath = it }, label = "路径", placeholder = "/")
-            WispTextField(value = wsHost, onValueChange = { wsHost = it }, label = "Host", placeholder = "可选")
+            WispTextField(value = wsPath, onValueChange = { wsPath = it }, label = s.tr("路径", "Path"), placeholder = "/")
+            WispTextField(value = wsHost, onValueChange = { wsHost = it }, label = "Host", placeholder = s.tr("可选", "Optional"))
         }
     }
     PrimaryButton(
-        text = "保存",
+        text = s.tr("保存", "Save"),
         enabled = valid,
         onClick = {
             val edit = LocalNodeEdit(

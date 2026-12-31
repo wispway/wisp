@@ -149,6 +149,7 @@ fun AccountSettingsCard(
     modifier: Modifier = Modifier,
 ) {
     val c = LocalWispColors.current
+    val s = com.wisp.app.ui.LocalAppStrings.current
     val session = accountState.session
     Panel(padding = PaddingValues(0.dp), modifier = modifier) {
         Row(
@@ -162,7 +163,7 @@ fun AccountSettingsCard(
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    text = session?.username ?: "Wisp 账号",
+                    text = session?.username ?: s.tr("Wisp 账号", "Wisp Account"),
                     style = WispType.bodyStrong.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold),
                     color = c.ink,
                     maxLines = 1,
@@ -170,11 +171,11 @@ fun AccountSettingsCard(
                 )
                 Spacer(Modifier.height(2.dp))
                 val (subText, subColor) = when {
-                    session == null -> "跨端同步与配置备份" to c.mid
-                    accountState.syncStatus == SyncUiStatus.SYNCING -> "正在同步…" to c.accent
-                    accountState.syncStatus == SyncUiStatus.ERROR -> "同步未完成" to c.warn
-                    session.syncEnabled -> "云同步已开启" to c.mid
-                    else -> "已登录" to c.mid
+                    session == null -> s.tr("跨端同步与配置备份", "Cross-device sync & backup") to c.mid
+                    accountState.syncStatus == SyncUiStatus.SYNCING -> s.tr("正在同步…", "Syncing…") to c.accent
+                    accountState.syncStatus == SyncUiStatus.ERROR -> s.tr("同步未完成", "Sync incomplete") to c.warn
+                    session.syncEnabled -> s.tr("云同步已开启", "Cloud sync enabled") to c.mid
+                    else -> s.tr("已登录", "Signed in") to c.mid
                 }
                 Text(
                     text = subText,
@@ -425,8 +426,9 @@ fun AccountScreen(
         )
     } else {
         BackHandler(onBack = onBack)
+        val s = com.wisp.app.ui.LocalAppStrings.current
         WispPage(
-            title = "Wisp 账号",
+            title = s.tr("Wisp 账号", "Wisp Account"),
             onBack = onBack,
             contentPadding = PaddingValues(bottom = 32.dp),
         ) {
@@ -450,7 +452,8 @@ internal fun customServerOrigin(url: String?): String? {
 @Composable
 internal fun CustomServerNotice(url: String?) {
     val origin = remember(url) { customServerOrigin(url) } ?: return
-    Text("自定义服务器：$origin", style = WispType.caption, color = LocalWispColors.current.mid)
+    val s = com.wisp.app.ui.LocalAppStrings.current
+    Text(s.tr("自定义服务器：$origin", "Custom server: $origin"), style = WispType.caption, color = LocalWispColors.current.mid)
 }
 
 @Composable
@@ -521,9 +524,10 @@ private fun SignedOutAccountScreen(
     val inviteReady = !requireInvite || inviteCode.trim().isNotEmpty()
     val registerReady = regUserReady && passwordReady && regEmailReady && inviteReady
 
+    val s = com.wisp.app.ui.LocalAppStrings.current
     fun advanceToPassword() {
         if (!idReady) {
-            feedback = "请输入有效邮箱或用户名"
+            feedback = s.tr("请输入有效邮箱或用户名", "Enter a valid email or username")
             feedbackIsError = true
             return
         }
@@ -536,40 +540,40 @@ private fun SignedOutAccountScreen(
         if (busy) return
         if (isRegister) {
             if (!regUserReady) {
-                feedback = "用户名需为 3 至 32 位字符"
+                feedback = s.tr("用户名需为 3 至 32 位字符", "Username must be 3–32 characters")
                 feedbackIsError = true
                 return
             }
             if (!passwordReady) {
-                feedback = "密码长度需为 8 至 128 字节"
+                feedback = s.tr("密码长度需为 8 至 128 字节", "Password must be 8–128 bytes")
                 feedbackIsError = true
                 return
             }
             if (!regEmailReady) {
-                feedback = "请输入有效邮箱地址"
+                feedback = s.tr("请输入有效邮箱地址", "Enter a valid email address")
                 feedbackIsError = true
                 return
             }
             if (!inviteReady) {
-                feedback = "当前服务器需要填写邀请码"
+                feedback = s.tr("当前服务器需要填写邀请码", "An invite code is required on this server")
                 feedbackIsError = true
                 return
             }
         } else {
             if (!idReady) {
                 step = 0
-                feedback = "请输入有效邮箱或用户名"
+                feedback = s.tr("请输入有效邮箱或用户名", "Enter a valid email or username")
                 feedbackIsError = true
                 return
             }
             if (password.isEmpty()) {
-                feedback = "请输入密码"
+                feedback = s.tr("请输入密码", "Enter your password")
                 feedbackIsError = true
                 return
             }
         }
         if (serverUrl == null) {
-            feedback = "云端服务暂未开放"
+            feedback = s.tr("云端服务暂未开放", "Cloud service is currently unavailable")
             feedbackIsError = false
             return
         }
@@ -646,7 +650,7 @@ private fun SignedOutAccountScreen(
                 label = "iosAuthTitle",
             ) { reg ->
                 Text(
-                    text = if (reg) "创建账号" else "欢迎回来",
+                    text = if (reg) s.tr("创建账号", "Create Account") else s.tr("欢迎回来", "Welcome Back"),
                     style = WispType.title.copy(
                         fontSize = 28.sp,
                         fontWeight = FontWeight.Bold,
@@ -673,7 +677,7 @@ private fun SignedOutAccountScreen(
                     NativeInputRow(
                         value = regUsername,
                         onValueChange = { regUsername = it; feedback = null },
-                        placeholder = "用户名（3 至 32 位）",
+                        placeholder = s.tr("用户名（3 至 32 位）", "Username (3–32 chars)"),
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Text,
                             imeAction = ImeAction.Next,
@@ -684,7 +688,7 @@ private fun SignedOutAccountScreen(
                     NativeInputRow(
                         value = password,
                         onValueChange = { password = it; feedback = null },
-                        placeholder = "密码（8–128 字节）",
+                        placeholder = s.tr("密码（8–128 字节）", "Password (8–128 bytes)"),
                         modifier = Modifier.focusRequester(passwordFocus),
                         visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(
@@ -707,7 +711,7 @@ private fun SignedOutAccountScreen(
                             ) {
                                 Icon(
                                     if (showPassword) WispIcons.EyeOff else WispIcons.Eye,
-                                    contentDescription = if (showPassword) "隐藏密码" else "显示密码",
+                                    contentDescription = if (showPassword) s.tr("隐藏密码", "Hide password") else s.tr("显示密码", "Show password"),
                                     tint = c.mid,
                                     modifier = Modifier.size(18.dp),
                                 )
@@ -718,7 +722,7 @@ private fun SignedOutAccountScreen(
                     NativeInputRow(
                         value = regEmail,
                         onValueChange = { regEmail = it; feedback = null },
-                        placeholder = "邮箱地址",
+                        placeholder = s.tr("邮箱地址", "Email address"),
                         modifier = Modifier.focusRequester(emailFocus),
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Email,
@@ -730,7 +734,7 @@ private fun SignedOutAccountScreen(
                     NativeInputRow(
                         value = inviteCode,
                         onValueChange = { inviteCode = it.uppercase(); feedback = null },
-                        placeholder = if (requireInvite) "邀请码（必填）" else "邀请码（选填）",
+                        placeholder = if (requireInvite) s.tr("邀请码（必填）", "Invite code (required)") else s.tr("邀请码（选填）", "Invite code (optional)"),
                         modifier = Modifier.focusRequester(inviteFocus),
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Ascii,
@@ -743,7 +747,7 @@ private fun SignedOutAccountScreen(
                         NativeInputRow(
                             value = identifier,
                             onValueChange = { identifier = it; feedback = null },
-                            placeholder = "邮箱或用户名",
+                            placeholder = s.tr("邮箱或用户名", "Email or username"),
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Email,
                                 imeAction = ImeAction.Next,
@@ -763,7 +767,7 @@ private fun SignedOutAccountScreen(
                                             ),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        Icon(WispIcons.Close, contentDescription = "清除", tint = c.quiet, modifier = Modifier.size(14.dp))
+                                        Icon(WispIcons.Close, contentDescription = s.tr("清除", "Clear"), tint = c.quiet, modifier = Modifier.size(14.dp))
                                     }
                                 }
                             } else null,
@@ -785,7 +789,7 @@ private fun SignedOutAccountScreen(
                                 modifier = Modifier.weight(1f),
                             )
                             RowAction(
-                                text = "更改",
+                                text = s.tr("更改", "Change"),
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     step = 0
@@ -808,7 +812,7 @@ private fun SignedOutAccountScreen(
                             NativeInputRow(
                                 value = password,
                                 onValueChange = { password = it; feedback = null },
-                                placeholder = "密码",
+                                placeholder = s.tr("密码", "Password"),
                                 modifier = Modifier.focusRequester(passwordFocus),
                                 visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                                 keyboardOptions = KeyboardOptions(
@@ -831,7 +835,7 @@ private fun SignedOutAccountScreen(
                                     ) {
                                         Icon(
                                             if (showPassword) WispIcons.EyeOff else WispIcons.Eye,
-                                            contentDescription = if (showPassword) "隐藏密码" else "显示密码",
+                                            contentDescription = if (showPassword) s.tr("隐藏密码", "Hide password") else s.tr("显示密码", "Show password"),
                                             tint = c.mid,
                                             modifier = Modifier.size(18.dp),
                                         )
@@ -867,7 +871,7 @@ private fun SignedOutAccountScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Box(Modifier.weight(1f).height(0.75.dp).background(c.cardBorder))
-                    Text("或使用以下方式继续", style = WispType.caption, color = c.mid)
+                    Text(s.tr("或使用以下方式继续", "Or continue with"), style = WispType.caption, color = c.mid)
                     Box(Modifier.weight(1f).height(0.75.dp).background(c.cardBorder))
                 }
                 Spacer(Modifier.height(12.dp))
@@ -890,7 +894,7 @@ private fun SignedOutAccountScreen(
                                     runCatching {
                                         context.startActivity(Intent(Intent.ACTION_VIEW, targetUri))
                                     }.onFailure {
-                                        Toast.makeText(context, "未找到可用的浏览器应用", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, s.tr("未找到可用的浏览器应用", "No browser app available"), Toast.LENGTH_SHORT).show()
                                     }
                                 }
                                 .padding(horizontal = 12.dp),
@@ -914,9 +918,9 @@ private fun SignedOutAccountScreen(
         ) {
             PrimaryButton(
                 text = when {
-                    isRegister -> "创建账号"
-                    step == 0 -> "继续"
-                    else -> "登录"
+                    isRegister -> s.tr("创建账号", "Create Account")
+                    step == 0 -> s.tr("继续", "Continue")
+                    else -> s.tr("登录", "Sign In")
                 },
                 busy = busy,
                 enabled = when {
@@ -931,7 +935,7 @@ private fun SignedOutAccountScreen(
             )
             Spacer(Modifier.height(6.dp))
             LaterButton(
-                text = if (isRegister) "已有账号，直接登录" else "创建新账号",
+                text = if (isRegister) s.tr("已有账号，直接登录", "Already have an account? Sign in") else s.tr("创建新账号", "Create new account"),
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     if (busy) return@LaterButton
@@ -1053,7 +1057,7 @@ private fun SignedInAccountContent(
         if (accountState.syncStatus == SyncUiStatus.SYNCING) return
         scope.launch {
             when (val res = graph.cloudService.syncNow(passphrase, accountState)) {
-                is CloudResult.Success -> Toast.makeText(context, "同步完成", Toast.LENGTH_SHORT).show()
+                is CloudResult.Success -> Toast.makeText(context, com.wisp.app.ui.AppLang.tr("同步完成", "Sync complete"), Toast.LENGTH_SHORT).show()
                 is CloudResult.Unavailable -> Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
                 is CloudResult.Error -> Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
             }
@@ -1097,10 +1101,11 @@ private fun SignedInAccountContent(
         }
     }
 
-    GroupTitle("云同步", top = 2.dp, bottom = 6.dp)
+    val s = com.wisp.app.ui.LocalAppStrings.current
+    GroupTitle(s.tr("云同步", "Cloud Sync"), top = 2.dp, bottom = 6.dp)
     Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
         ToggleRow(
-            title = "规则与场景同步",
+            title = s.tr("规则、收藏与场景同步", "Sync Rules, Stars & Scenes"),
             checked = session.syncEnabled,
             onChange = { on ->
                 scope.launch { graph.accountStore.updateSyncPreferences(syncEnabled = on) }
@@ -1108,7 +1113,7 @@ private fun SignedInAccountContent(
         )
         InsetDivider(16.dp)
         ToggleRow(
-            title = "加密配置库",
+            title = s.tr("加密配置库", "Encrypted Profile Vault"),
             checked = session.vaultEnabled,
             onChange = { on ->
                 scope.launch { graph.accountStore.updateSyncPreferences(vaultEnabled = on) }
@@ -1117,13 +1122,13 @@ private fun SignedInAccountContent(
         InsetDivider(16.dp)
         val syncing = accountState.syncStatus == SyncUiStatus.SYNCING
         val syncValue = when {
-            syncing -> "同步中"
-            accountState.syncStatus == SyncUiStatus.ERROR -> "同步失败"
-            session.lastSyncedAtMs > 0L -> relativeTime(java.time.Instant.ofEpochMilli(session.lastSyncedAtMs).toString())
-            else -> "未同步"
+            syncing -> s.tr("同步中", "Syncing")
+            accountState.syncStatus == SyncUiStatus.ERROR -> s.tr("同步失败", "Failed")
+            session.lastSyncedAtMs > 0L -> relativeTime(java.time.Instant.ofEpochMilli(session.lastSyncedAtMs).toString(), en = s.isEnglish)
+            else -> s.tr("未同步", "Not synced")
         }
         WispRow(
-            title = "立即同步",
+            title = s.tr("立即同步", "Sync Now"),
             subtitle = accountState.lastError,
             titleColor = if (syncing) c.mid else c.accent,
             value = syncValue,
@@ -1147,7 +1152,7 @@ private fun SignedInAccountContent(
         )
         InsetDivider(16.dp)
         WispRow(
-            title = "历史快照",
+            title = s.tr("历史快照", "Snapshots"),
             value = if (session.lastSyncRevision > 0L) "v${session.lastSyncRevision}" else null,
             onClick = {
                 sheets.open(SheetSpec("sync-snapshots") { ctl ->
@@ -1157,13 +1162,13 @@ private fun SignedInAccountContent(
         )
     }
 
-    GroupTitle("已登录设备", top = 2.dp, bottom = 6.dp)
+    GroupTitle(s.tr("已登录设备", "Signed-in Devices"), top = 2.dp, bottom = 6.dp)
     Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
         val devices = session.devices.ifEmpty {
             listOf(
                 WispDeviceSession(
                     deviceId = accountState.deviceId,
-                    name = "本机",
+                    name = s.tr("本机", "This Device"),
                     platform = "android",
                     lastSeenAtMs = System.currentTimeMillis(),
                     current = true,
@@ -1178,10 +1183,10 @@ private fun SignedInAccountContent(
                 "macos" -> "macOS"
                 "ios" -> "iOS"
                 "web" -> "Web"
-                else -> device.platform.ifBlank { "设备" }
+                else -> device.platform.ifBlank { s.tr("设备", "Device") }
             }
             val seenText = if (device.lastSeenAtMs > 0L) {
-                relativeTime(java.time.Instant.ofEpochMilli(device.lastSeenAtMs).toString())
+                relativeTime(java.time.Instant.ofEpochMilli(device.lastSeenAtMs).toString(), en = s.isEnglish)
             } else null
             val sub = listOfNotNull(platformName, seenText).joinToString("  ")
             Row(
@@ -1218,7 +1223,7 @@ private fun SignedInAccountContent(
                 }
                 if (device.current) {
                     Text(
-                        text = "当前",
+                        text = s.tr("当前", "Current"),
                         style = WispType.caption.copy(fontWeight = FontWeight.SemiBold),
                         color = c.accent,
                     )
@@ -1226,7 +1231,7 @@ private fun SignedInAccountContent(
                     SmallSpinner(size = 16.dp)
                 } else {
                     RowAction(
-                        text = "下线",
+                        text = s.tr("下线", "Revoke"),
                         onClick = {
                             revokingId = device.deviceId
                             scope.launch {
@@ -1244,10 +1249,10 @@ private fun SignedInAccountContent(
         }
     }
 
-    GroupTitle("账号安全", top = 2.dp, bottom = 6.dp)
+    GroupTitle(s.tr("账号安全", "Account Security"), top = 2.dp, bottom = 6.dp)
     Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
         WispRow(
-            title = if (session.hasPassword) "修改密码" else "设置登录密码",
+            title = if (session.hasPassword) s.tr("修改密码", "Change Password") else s.tr("设置登录密码", "Set Password"),
             onClick = {
                 sheets.open(SheetSpec("account-change-password") { ctl ->
                     ChangePasswordSheet(graph = graph, hasPassword = session.hasPassword, controller = ctl)
@@ -1256,7 +1261,7 @@ private fun SignedInAccountContent(
         )
         InsetDivider(16.dp)
         WispRow(
-            title = "退出登录",
+            title = s.tr("退出登录", "Sign Out"),
             titleColor = c.red,
             chevron = false,
             onClick = { confirmSignOut = true },
@@ -1265,9 +1270,9 @@ private fun SignedInAccountContent(
 
     if (confirmSignOut) {
         WispAlert(
-            title = "退出登录",
-            message = "仅断开云端同步，本机配置与规则全部保留",
-            confirmText = "退出登录",
+            title = s.tr("退出登录", "Sign Out"),
+            message = s.tr("仅断开云端同步，本机配置与规则全部保留", "Disconnects cloud sync only. All local profiles and rules remain intact."),
+            confirmText = s.tr("退出登录", "Sign Out"),
             danger = true,
             onConfirm = {
                 confirmSignOut = false
@@ -1285,6 +1290,7 @@ private fun ChangePasswordSheet(
     controller: SheetController,
 ) {
     val c = LocalWispColors.current
+    val s = com.wisp.app.ui.LocalAppStrings.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var currentPw by remember { mutableStateOf("") }
@@ -1293,13 +1299,13 @@ private fun ChangePasswordSheet(
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    SheetHeader(title = if (hasPassword) "修改密码" else "设置登录密码", controller = controller)
+    SheetHeader(title = if (hasPassword) s.tr("修改密码", "Change Password") else s.tr("设置登录密码", "Set Password"), controller = controller)
     if (hasPassword) {
         WispTextField(
             value = currentPw,
             onValueChange = { currentPw = it; error = null },
-            label = "当前密码",
-            placeholder = "输入当前密码",
+            label = s.tr("当前密码", "Current Password"),
+            placeholder = s.tr("输入当前密码", "Enter current password"),
             visualTransformation = PasswordVisualTransformation(),
         )
         Spacer(Modifier.height(10.dp))
@@ -1307,28 +1313,28 @@ private fun ChangePasswordSheet(
     WispTextField(
         value = newPw,
         onValueChange = { newPw = it; error = null },
-        label = if (hasPassword) "新密码" else "登录密码",
-        placeholder = "8–128 字节",
+        label = if (hasPassword) s.tr("新密码", "New Password") else s.tr("登录密码", "Password"),
+        placeholder = s.tr("8–128 字节", "8–128 bytes"),
         visualTransformation = PasswordVisualTransformation(),
     )
     Spacer(Modifier.height(10.dp))
     WispTextField(
         value = confirmPw,
         onValueChange = { confirmPw = it; error = null },
-        label = if (hasPassword) "确认新密码" else "确认密码",
-        placeholder = if (hasPassword) "再次输入新密码" else "再次输入密码",
+        label = if (hasPassword) s.tr("确认新密码", "Confirm New Password") else s.tr("确认密码", "Confirm Password"),
+        placeholder = if (hasPassword) s.tr("再次输入新密码", "Re-enter new password") else s.tr("再次输入密码", "Re-enter password"),
         visualTransformation = PasswordVisualTransformation(),
     )
     if (error != null) {
         Text(error!!, style = WispType.caption, color = c.warn, modifier = Modifier.padding(start = 2.dp, top = 8.dp))
     }
     PrimaryButton(
-        text = if (hasPassword) "更新密码" else "设置密码",
+        text = if (hasPassword) s.tr("更新密码", "Update Password") else s.tr("设置密码", "Set Password"),
         busy = busy,
         enabled = (!hasPassword || currentPw.isNotEmpty()) && WispCloudService.validNewPassword(newPw) && confirmPw.isNotEmpty(),
         onClick = {
             if (newPw != confirmPw) {
-                error = "两次输入的密码不一致"
+                error = s.tr("两次输入的密码不一致", "Passwords do not match")
                 return@PrimaryButton
             }
             busy = true
@@ -1336,7 +1342,7 @@ private fun ChangePasswordSheet(
             scope.launch {
                 when (val res = graph.cloudService.changePassword(if (hasPassword) currentPw else "", newPw)) {
                     is CloudResult.Success -> {
-                        Toast.makeText(context, if (hasPassword) "密码已更新" else "已设置登录密码", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, if (hasPassword) s.tr("密码已更新", "Password updated") else s.tr("已设置登录密码", "Password set"), Toast.LENGTH_SHORT).show()
                         controller.close()
                     }
                     is CloudResult.Unavailable -> error = res.message
@@ -1355,6 +1361,7 @@ private fun SyncSnapshotsSheet(
     controller: SheetController,
 ) {
     val c = LocalWispColors.current
+    val s = com.wisp.app.ui.LocalAppStrings.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(true) }
@@ -1372,24 +1379,24 @@ private fun SyncSnapshotsSheet(
         loading = false
     }
 
-    SheetHeader(title = "历史快照", controller = controller)
+    SheetHeader(title = s.tr("历史快照", "Snapshots"), controller = controller)
     SheetPanel {
         when {
-            loading -> WispLoadingRow("正在加载历史快照")
+            loading -> WispLoadingRow(s.tr("正在加载历史快照", "Loading snapshots"))
             error != null -> WispEmptyRow(error!!)
-            snapshots.isEmpty() -> WispEmptyRow("暂无云端历史快照")
+            snapshots.isEmpty() -> WispEmptyRow(s.tr("暂无云端历史快照", "No cloud snapshots yet"))
             else -> {
                 snapshots.forEachIndexed { idx, item ->
                     if (idx > 0) InsetDivider(16.dp)
                     val timeText = if (item.createdAtMs > 0L) {
-                        relativeTime(java.time.Instant.ofEpochMilli(item.createdAtMs).toString())
+                        relativeTime(java.time.Instant.ofEpochMilli(item.createdAtMs).toString(), en = s.isEnglish)
                     } else ""
                     val subtitle = listOfNotNull(
                         timeText.takeIf { it.isNotBlank() },
-                        if (item.hasVault) "含加密配置库" else null,
+                        if (item.hasVault) s.tr("含加密配置库", "Includes encrypted vault") else null,
                     ).joinToString("  ")
                     WispRow(
-                        title = "版本 v${item.revision}",
+                        title = s.tr("版本 v${item.revision}", "Revision v${item.revision}"),
                         subtitle = subtitle.takeIf { it.isNotBlank() },
                         chevron = false,
                         trailing = {
@@ -1397,7 +1404,7 @@ private fun SyncSnapshotsSheet(
                                 SmallSpinner(size = 16.dp)
                             } else {
                                 RowAction(
-                                    text = "恢复",
+                                    text = s.tr("恢复", "Restore"),
                                     onClick = { confirmRev = item.revision },
                                     color = c.accent,
                                 )
@@ -1411,16 +1418,16 @@ private fun SyncSnapshotsSheet(
 
     confirmRev?.let { targetRev ->
         WispAlert(
-            title = "恢复至 v$targetRev",
-            message = "将以该历史快照生成新版本并覆盖当前云端与本机同步配置",
-            confirmText = "恢复",
+            title = s.tr("恢复至 v$targetRev", "Restore to v$targetRev"),
+            message = s.tr("将以该历史快照生成新版本并覆盖当前云端与本机同步配置", "Creates a new revision from this snapshot and overwrites synced settings on cloud and this device."),
+            confirmText = s.tr("恢复", "Restore"),
             onConfirm = {
                 confirmRev = null
                 rollingBackRev = targetRev
                 scope.launch {
                     when (val res = graph.cloudService.rollbackSyncSnapshot(targetRev)) {
                         is CloudResult.Success -> {
-                            Toast.makeText(context, "已恢复至 v${res.data.revision}", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, s.tr("已恢复至 v${res.data.revision}", "Restored to v${res.data.revision}"), Toast.LENGTH_SHORT).show()
                             controller.close()
                         }
                         is CloudResult.Unavailable -> Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
@@ -1440,26 +1447,27 @@ private fun VaultPassphraseSheet(
     onConfirm: (String) -> Unit,
 ) {
     val c = LocalWispColors.current
+    val s = com.wisp.app.ui.LocalAppStrings.current
     var passphrase by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
 
-    SheetHeader(title = "加密配置库口令", controller = controller)
+    SheetHeader(title = s.tr("加密配置库口令", "Vault Passphrase"), controller = controller)
     WispTextField(
         value = passphrase,
         onValueChange = { passphrase = it; error = null },
-        label = "同步口令",
-        placeholder = "输入同步口令",
+        label = s.tr("同步口令", "Sync Passphrase"),
+        placeholder = s.tr("输入同步口令", "Enter sync passphrase"),
         visualTransformation = PasswordVisualTransformation(),
     )
     if (error != null) {
         Text(error!!, style = WispType.caption, color = c.warn, modifier = Modifier.padding(start = 2.dp, top = 6.dp))
     }
     PrimaryButton(
-        text = "加密并同步",
+        text = s.tr("加密并同步", "Encrypt & Sync"),
         enabled = passphrase.isNotEmpty(),
         onClick = {
             if (passphrase.isBlank() || passphrase.length < 6) {
-                error = "口令至少需要 6 位"
+                error = s.tr("口令至少需要 6 位", "Passphrase must be at least 6 characters")
             } else {
                 onConfirm(passphrase)
             }

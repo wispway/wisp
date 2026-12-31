@@ -27,6 +27,8 @@ data class ProfileSummary(
     val ruleSets: Int = 0,
     val revision: String,
     val warningCount: Int = 0,
+    /** Compatibility conversion notes captured during import/refresh (credential-free). */
+    val importWarnings: List<String> = emptyList(),
     /** Last successful subscription fetch/import time (ISO-8601). Failed updates never change it. */
     val lastSuccessAt: String? = null,
     /** Latest valid `Subscription-Userinfo` fields; null when absent or invalid. Never synthesized. */

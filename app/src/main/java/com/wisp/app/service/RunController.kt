@@ -3060,6 +3060,11 @@ class RunController(
         ruleSets = prepared.config.ruleSets.size,
         revision = prepared.revision,
         warningCount = prepared.warnings.count { it.severity == Diagnostic.SEV_WARNING },
+        importWarnings = prepared.warnings
+            .filter { it.severity == Diagnostic.SEV_WARNING }
+            .map { "[${it.code}] ${it.message}" }
+            .distinct()
+            .take(12),
     )
 
     private fun resolveMemberName(config: com.wisp.core.model.WispConfig, id: String): String = when (id) {

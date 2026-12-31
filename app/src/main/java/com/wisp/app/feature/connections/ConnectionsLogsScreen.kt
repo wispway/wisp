@@ -373,17 +373,18 @@ private fun ActivityLazyPage(
         )
     }
 
+    val s = com.wisp.app.ui.LocalAppStrings.current
     val hasAnyContent = if (connSubMode == 0) orderedGroups.isNotEmpty() else (allActive.isNotEmpty() || recentClosed.isNotEmpty())
     val headerLabel = if (connSubMode == 0) {
         val appCount = orderedGroups.count { it.kind == AppBucketKind.SINGLE_APP }
         val shownAppCount = singleApps.size
         when {
-            orderedGroups.isEmpty() -> "按应用"
-            !filterState.isActive -> if (appCount > 0) "应用 $appCount" else "其他来源"
-            else -> "应用 $shownAppCount/$appCount"
+            orderedGroups.isEmpty() -> s.tr("按应用", "By App")
+            !filterState.isActive -> if (appCount > 0) s.tr("应用 $appCount", "Apps ($appCount)") else s.tr("其他来源", "Other")
+            else -> s.tr("应用 $shownAppCount/$appCount", "Apps ($shownAppCount/$appCount)")
         }
     } else {
-        "活动流" + when {
+        s.tr("活动流", "Active Flows") + when {
             allActive.isEmpty() -> ""
             selection.matches.size == allActive.size -> " ${allActive.size}"
             else -> " ${selection.matches.size}/${allActive.size}"
@@ -404,7 +405,6 @@ private fun ActivityLazyPage(
     val debugDns = settings.logLevel.equals("debug", true) || settings.logLevel.equals("trace", true)
     var confirmClearUsage by remember { mutableStateOf(false) }
 
-    val s = com.wisp.app.ui.LocalAppStrings.current
     WispLazyPage(
         title = s.navActivity,
         listState = when (topSection) {
@@ -416,11 +416,11 @@ private fun ActivityLazyPage(
         actions = {
             when (topSection) {
                 0 -> if (live && supportsAppView) {
-                    RowAction("专项排查", { openInspectorSheet(null) })
+                    RowAction(s.tr("专项排查", "Inspect"), { openInspectorSheet(null) })
                 }
                 1 -> if (live) {
                     RowAction(
-                        text = if (debugDns) "精简 DNS" else "完整 DNS",
+                        text = if (debugDns) s.tr("精简 DNS", "Brief DNS") else s.tr("完整 DNS", "Full DNS"),
                         color = if (debugDns) c.accent else c.mid,
                         onClick = {
                             val nextLvl = if (debugDns) "info" else "debug"
@@ -432,7 +432,7 @@ private fun ActivityLazyPage(
                     )
                 }
                 2 -> RowAction(
-                    text = "清空统计",
+                    text = s.tr("清空统计", "Clear Stats"),
                     color = c.mid,
                     onClick = { confirmClearUsage = true },
                 )
@@ -441,7 +441,7 @@ private fun ActivityLazyPage(
     ) {
         item(key = "activity-top-segment") {
             WispSegment(
-                options = listOf(s.tr("连接", "Connections"), "DNS", s.tr("统计", "Stats"), s.tr("日志", "Logs")),
+                options = listOf(s.tr("连接", "Live"), "DNS", s.tr("统计", "Stats"), s.tr("日志", "Logs")),
                 selectedIndex = topSection.coerceIn(0, 3),
                 onSelect = onSelectTopSection,
                 modifier = Modifier.padding(bottom = 10.dp),
@@ -498,13 +498,13 @@ private fun ActivityLazyPage(
             item(key = "disconnected-connections") {
                 Panel(padding = PaddingValues(0.dp)) {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp)) {
-                        Text("连接后可实时查看应用流向", style = WispType.bodyStrong, color = c.ink)
+                        Text(s.tr("连接后可实时查看应用流向", "Connect to inspect live app traffic"), style = WispType.bodyStrong, color = c.ink)
                         Spacer(Modifier.height(4.dp))
-                        Text("历史流量与内核日志可在上方切换查看", style = WispType.caption, color = c.mid)
+                        Text(s.tr("历史流量与内核日志可在上方切换查看", "Switch tabs above to view usage stats and core logs"), style = WispType.caption, color = c.mid)
                         Spacer(Modifier.height(12.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ChoiceChip("查看统计", selected = false, onClick = { onSelectTopSection(2) })
-                            ChoiceChip("查看日志", selected = false, onClick = { onSelectTopSection(3) })
+                            ChoiceChip(s.tr("查看统计", "View Stats"), selected = false, onClick = { onSelectTopSection(2) })
+                            ChoiceChip(s.tr("查看日志", "View Logs"), selected = false, onClick = { onSelectTopSection(3) })
                         }
                     }
                 }
@@ -520,8 +520,8 @@ private fun ActivityLazyPage(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    ChoiceChip("按应用", selected = connSubMode == 0, onClick = { connSubMode = 0; onlyPackage = null; policyTagFilter = null })
-                    ChoiceChip("按流", selected = connSubMode == 1, onClick = { connSubMode = 1 })
+                    ChoiceChip(s.tr("按应用", "By App"), selected = connSubMode == 0, onClick = { connSubMode = 0; onlyPackage = null; policyTagFilter = null })
+                    ChoiceChip(s.tr("按流", "Streams"), selected = connSubMode == 1, onClick = { connSubMode = 1 })
                 }
             }
             if (verificationSummary != null) {
@@ -550,7 +550,7 @@ private fun ActivityLazyPage(
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = if (summary.status == com.wisp.app.service.health.VerificationStatus.VERIFIED) "完成" else "关闭",
+                                text = if (summary.status == com.wisp.app.service.health.VerificationStatus.VERIFIED) s.tr("完成", "Done") else s.tr("关闭", "Dismiss"),
                                 style = WispType.caption,
                                 color = c.accent,
                                 modifier = Modifier
@@ -576,7 +576,7 @@ private fun ActivityLazyPage(
                             ) {
                                 if (summary.stalePreEdit.isNotEmpty()) {
                                     ChoiceChip(
-                                        text = "断开旧连接 ${summary.stalePreEdit.size}",
+                                        text = s.tr("断开旧连接 ${summary.stalePreEdit.size}", "Close Old (${summary.stalePreEdit.size})"),
                                         selected = true,
                                         onClick = {
                                             graph.controller.closeConnections(summary.stalePreEdit, summary.watch.displayName)
@@ -585,7 +585,7 @@ private fun ActivityLazyPage(
                                 }
                                 if (summary.status == com.wisp.app.service.health.VerificationStatus.MISMATCHED) {
                                     ChoiceChip(
-                                        text = "查看原因",
+                                        text = s.tr("查看原因", "Why"),
                                         selected = false,
                                         onClick = {
                                             if (summary.watch.kind == com.wisp.app.service.health.VerificationScopeKind.APP) {
@@ -612,7 +612,7 @@ private fun ActivityLazyPage(
                                     profileId != null
                                 ) {
                                     ChoiceChip(
-                                        text = "立即实测",
+                                        text = s.tr("立即实测", "Test Now"),
                                         selected = true,
                                         onClick = {
                                             if (nav != null) {
@@ -644,7 +644,7 @@ private fun ActivityLazyPage(
                     modifier = Modifier.weight(1f).padding(start = 4.dp),
                 )
                 if (filterState.isActive) {
-                    RowAction("清除", onClick = {
+                    RowAction(s.tr("清除", "Clear"), onClick = {
                         query = ""
                         kindFilter = 0
                         policyTagFilter = null
@@ -656,7 +656,7 @@ private fun ActivityLazyPage(
                 }
                 if (connSubMode == 1 && selection.matches.isNotEmpty()) {
                     RowAction(
-                        text = if (filterState.isActive) "断开筛选" else "断开全部",
+                        text = if (filterState.isActive) s.tr("断开筛选", "Close Filtered") else s.tr("断开全部", "Close All"),
                         color = c.red,
                         onClick = { confirmCloseBatch = selection.matches },
                     )
@@ -694,9 +694,9 @@ private fun ActivityLazyPage(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    StatusPill(text = "已暂停刷新", tone = StatusTone.WARN)
+                    StatusPill(text = s.tr("已暂停刷新", "Paused"), tone = StatusTone.WARN)
                     Spacer(Modifier.weight(1f))
-                    RowAction("恢复实时", onClick = { snapshot = null })
+                    RowAction(s.tr("恢复实时", "Resume"), onClick = { snapshot = null })
                 }
             }
             if (connSubMode == 1) {
@@ -707,13 +707,13 @@ private fun ActivityLazyPage(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         ChoiceChip(
-                            text = "只看：$label ×",
+                            text = s.tr("只看：$label ×", "Only: $label ×"),
                             selected = true,
                             onClick = { onlyPackage = null },
                         )
                         Spacer(Modifier.weight(1f))
                         if (supportsAppView) {
-                            RowAction("应用分流", onClick = { openAppSheet(pkg) })
+                            RowAction(s.tr("应用分流", "App Rule"), onClick = { openAppSheet(pkg) })
                         }
                     }
                 }
@@ -722,7 +722,7 @@ private fun ActivityLazyPage(
                 WispSearchField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = "应用名、包名、目标或出口",
+                    placeholder = s.tr("应用名、包名、目标或出口", "App, package, host, or outbound"),
                     modifier = Modifier.padding(bottom = 8.dp),
                 )
             }
@@ -732,7 +732,7 @@ private fun ActivityLazyPage(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     ChoiceChip(
-                        text = if (effectiveOnlyAfterEdit) "仅看改后新连接 ✓" else "仅看改后新连接",
+                        text = if (effectiveOnlyAfterEdit) s.tr("仅看改后新连接 ✓", "After Edit Only ✓") else s.tr("仅看改后新连接", "After Edit Only"),
                         selected = effectiveOnlyAfterEdit,
                         onClick = { onlyAfterEdit = !onlyAfterEdit },
                     )
@@ -743,7 +743,7 @@ private fun ActivityLazyPage(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    listOf(0 to "全部", 1 to "代理", 2 to "直连", 3 to "拒绝").forEach { (value, label) ->
+                    listOf(0 to s.tr("全部", "All"), 1 to s.tr("代理", "Proxy"), 2 to s.tr("直连", "Direct"), 3 to s.tr("拒绝", "Reject")).forEach { (value, label) ->
                         ChoiceChip(
                             text = label,
                             selected = kindFilter == value && policyTagFilter == null,
@@ -772,9 +772,9 @@ private fun ActivityLazyPage(
                 item(key = "app-empty") {
                     HintText(
                         when {
-                            orderedGroups.isEmpty() && !filterState.isActive -> "暂无网络连接"
-                            orderedGroups.isEmpty() -> "当前没有网络连接"
-                            else -> "没有匹配的应用"
+                            orderedGroups.isEmpty() && !filterState.isActive -> s.tr("暂无网络连接", "No network connections yet")
+                            orderedGroups.isEmpty() -> s.tr("当前没有网络连接", "No active connections")
+                            else -> s.tr("没有匹配的应用", "No matching apps")
                         },
                     )
                 }
@@ -825,7 +825,7 @@ private fun ActivityLazyPage(
                 if (otherBuckets.isNotEmpty()) {
                     if (singleApps.isNotEmpty()) {
                         item(key = "other-title") {
-                            GroupTitle("其他来源", horizontal = 4.dp, top = 14.dp, bottom = 6.dp)
+                            GroupTitle(s.tr("其他来源", "Other Sources"), horizontal = 4.dp, top = 14.dp, bottom = 6.dp)
                         }
                     }
                     itemsIndexed(otherBuckets, key = { _, b -> b.key }) { idx, bucket ->
@@ -862,11 +862,11 @@ private fun ActivityLazyPage(
     }
 
     confirmCloseBatch?.let { targets ->
-        val title = if (filterState.isActive) "断开筛选中的连接" else "断开全部活动连接"
+        val title = if (filterState.isActive) s.tr("断开筛选中的连接", "Close Filtered Connections") else s.tr("断开全部活动连接", "Close All Active Connections")
         WispAlert(
             title = title,
-            message = if (frozen) "仅断开暂停时选中的 ${targets.size} 条连接，不影响新连接。" else "将断开 ${targets.size} 条连接。应用可按最新规则重新连接。",
-            confirmText = "立即断开",
+            message = if (frozen) s.tr("仅断开暂停时选中的 ${targets.size} 条连接，不影响新连接。", "Closes only the ${targets.size} paused connections without affecting new ones.") else s.tr("将断开 ${targets.size} 条连接。应用可按最新规则重新连接。", "Closes ${targets.size} connections. Apps will reconnect using current rules."),
+            confirmText = s.tr("立即断开", "Close"),
             danger = true,
             onConfirm = {
                 confirmCloseBatch = null
@@ -879,9 +879,9 @@ private fun ActivityLazyPage(
 
     if (confirmClearUsage) {
         WispAlert(
-            title = "清空流量统计",
-            message = "将清除本地保存的今日、本周和本月设备及应用流量汇总，操作不可撤销",
-            confirmText = "清空",
+            title = s.tr("清空流量统计", "Clear Usage Statistics"),
+            message = s.tr("将清除本地保存的今日、本周和本月设备及应用流量汇总，操作不可撤销", "Clears local daily, weekly, and monthly device and app usage summaries. This cannot be undone."),
+            confirmText = s.tr("清空", "Clear"),
             danger = true,
             onConfirm = {
                 confirmClearUsage = false
@@ -907,11 +907,12 @@ private fun LazyListScope.flatConnectionsItems(
 ) {
     if (shown.isEmpty() && filteredRecent.isEmpty()) {
         item(key = "flat-empty") {
+            val s = com.wisp.app.ui.LocalAppStrings.current
             HintText(
                 when {
-                    filterState.onlyAfterEdit -> "等待规则调整后的新连接"
-                    recentTotal == 0 && !filterState.isActive -> "暂无活动连接"
-                    else -> "没有匹配的活动连接"
+                    filterState.onlyAfterEdit -> s.tr("等待规则调整后的新连接", "Waiting for new connections after rule edit")
+                    recentTotal == 0 && !filterState.isActive -> s.tr("暂无活动连接", "No active connections")
+                    else -> s.tr("没有匹配的活动连接", "No matching connections")
                 },
             )
         }
@@ -921,8 +922,9 @@ private fun LazyListScope.flatConnectionsItems(
         if (activeTotal > shown.size) {
             item(key = "flat-cap-hint") {
                 val c = LocalWispColors.current
+                val s = com.wisp.app.ui.LocalAppStrings.current
                 Text(
-                    "仅显示最近 ${shown.size} 条，共 $activeTotal 条",
+                    s.tr("仅显示最近 ${shown.size} 条，共 $activeTotal 条", "Showing latest ${shown.size} of $activeTotal"),
                     style = WispType.caption,
                     color = c.mid,
                     modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
@@ -938,13 +940,14 @@ private fun LazyListScope.flatConnectionsItems(
     if (filteredRecent.isNotEmpty()) {
         val showRecentList = shown.isEmpty() || recentExpanded || filterState.isActive
         item(key = "flat-recent-header") {
+            val s = com.wisp.app.ui.LocalAppStrings.current
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = if (shown.isNotEmpty()) 12.dp else 4.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                GroupTitle("最近结束 ${filteredRecent.size}", horizontal = 4.dp, top = 0.dp, bottom = 0.dp, modifier = Modifier.weight(1f))
+                GroupTitle(s.tr("最近结束 ${filteredRecent.size}", "Recently Closed (${filteredRecent.size})"), horizontal = 4.dp, top = 0.dp, bottom = 0.dp, modifier = Modifier.weight(1f))
                 if (shown.isNotEmpty() && !filterState.isActive) {
-                    RowAction(if (recentExpanded) "收起" else "展开", onClick = onToggleRecent)
+                    RowAction(if (recentExpanded) s.tr("收起", "Collapse") else s.tr("展开", "Expand"), onClick = onToggleRecent)
                 }
             }
         }
@@ -971,21 +974,22 @@ private fun AppSummaryRow(
     onClick: () -> Unit,
 ) {
     val c = LocalWispColors.current
+    val s = com.wisp.app.ui.LocalAppStrings.current
     val hasIssue = verification?.hasAnomaly == true
     val countText = when {
-        group.activeCount > 0 -> "${group.activeCount} 活动"
-        group.recentCount > 0 -> "最近 ${group.recentCount}"
+        group.activeCount > 0 -> s.tr("${group.activeCount} 活动", "${group.activeCount} active")
+        group.recentCount > 0 -> s.tr("最近 ${group.recentCount}", "${group.recentCount} recent")
         else -> ""
     }
     val subLine: Pair<String, Color>? = when {
         tempRule != null -> {
             val rem = TemporaryRules.formatRemaining(tempRule.expiresAtMs, System.currentTimeMillis())
-            "临时${TemporaryRules.targetLabel(tempRule.target)} · $rem" to if (tempRule.target == Targets.DIRECT) c.success else c.accent
+            s.tr("临时${TemporaryRules.targetLabel(tempRule.target)} · $rem", "Temp ${TemporaryRules.targetLabel(tempRule.target)} · $rem") to if (tempRule.target == Targets.DIRECT) c.success else c.accent
         }
-        hasIssue -> (verification?.issue?.reason ?: "规则异常") to c.warn
+        hasIssue -> (verification?.issue?.reason ?: s.tr("规则异常", "Rule anomaly")) to c.warn
         group.configuredPolicyRaw != null -> {
             val label = appPolicyDisplayLabel(config, group.configuredPolicyRaw, scheme, group.packageName)
-            val prefix = if (policyScope == PolicyScope.GLOBAL) "通用" else "当前"
+            val prefix = if (policyScope == PolicyScope.GLOBAL) s.tr("通用", "Global") else s.tr("当前", "Profile")
             val text = if (group.showPackageDisambiguator && group.packageName != null) {
                 "$prefix · $label · ${group.packageName}"
             } else "$prefix · $label"

@@ -98,7 +98,7 @@ fun RoutingScreen(
         actions = {
             WispTopIconButton(
                 icon = WispIcons.Search,
-                contentDescription = "网站走向与诊断",
+                contentDescription = s.tr("网站走向与诊断", "Site route lookup"),
                 tint = c.mid,
                 onClick = {
                     if (nav != null) {
@@ -147,6 +147,7 @@ private fun AppsRoutingSection(
     sheets: SheetController,
 ) {
     val c = LocalWispColors.current
+    val s = com.wisp.app.ui.LocalAppStrings.current
     val policyState by graph.policyStore.state.collectAsStateWithLifecycle()
     val index by graph.repository.index.collectAsStateWithLifecycle()
     val live = state.phase == ConnPhase.CONNECTED && state.runningProfileId == profileId
@@ -160,9 +161,9 @@ private fun AppsRoutingSection(
     val attachedRefs = policyState.policyFor(profileId).attachedNodes
 
     val scopeLabel = when (settings.perAppMode) {
-        PerAppMode.ALL -> "全部应用"
-        PerAppMode.ALLOW -> "仅代理 ${settings.allowPackages.size} 个"
-        PerAppMode.DISALLOW -> "已排除 ${settings.disallowPackages.size} 个"
+        PerAppMode.ALL -> s.tr("全部应用", "All Apps")
+        PerAppMode.ALLOW -> s.tr("仅代理 ${settings.allowPackages.size} 个", "Allow ${settings.allowPackages.size}")
+        PerAppMode.DISALLOW -> s.tr("已排除 ${settings.disallowPackages.size} 个", "Bypass ${settings.disallowPackages.size}")
     }
 
     if ((state.policyDirty || state.nodeDirty) && live) {
@@ -171,7 +172,7 @@ private fun AppsRoutingSection(
 
     Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 14.dp)) {
         WispRow(
-            title = "VPN 代理范围",
+            title = s.tr("VPN 代理范围", "VPN Per-App Scope"),
             value = scopeLabel,
             valueColor = if (settings.perAppMode == PerAppMode.ALL) c.mid else c.accent,
             leading = { RowIconBadge(WispIcons.Shield, tint = c.accent, containerColor = c.focus) },
@@ -186,7 +187,7 @@ private fun AppsRoutingSection(
     if (!supported) {
         Panel(padding = PaddingValues(0.dp)) {
             Text(
-                "按应用指定分流线路需要 Android 10 及以上系统",
+                s.tr("按应用指定分流线路需要 Android 10 及以上系统", "Per-app routing rules require Android 10 or higher"),
                 style = WispType.label,
                 color = c.mid,
                 modifier = Modifier.padding(16.dp),
@@ -222,13 +223,13 @@ private fun AppsRoutingSection(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         GroupTitle(
-            text = if (apps.isEmpty()) "应用分流例外" else "应用分流例外 ${apps.size}",
+            text = if (apps.isEmpty()) s.tr("应用分流例外", "App Routing Exceptions") else s.tr("应用分流例外 ${apps.size}", "App Exceptions (${apps.size})"),
             modifier = Modifier.weight(1f),
             top = 2.dp,
             bottom = 2.dp,
         )
         RowAction(
-            text = "添加例外",
+            text = s.tr("添加例外", "Add"),
             onClick = {
                 sheets.open(SheetSpec("app-policy-$profileId") { ctl ->
                     AppPolicySheet(graph, profileId, config, scheme, ctl)
@@ -241,7 +242,7 @@ private fun AppsRoutingSection(
         WispSearchField(
             value = query,
             onValueChange = { query = it },
-            placeholder = "搜索已配置的应用或包名",
+            placeholder = s.tr("搜索已配置的应用或包名", "Search app or package"),
             modifier = Modifier.padding(bottom = 8.dp),
         )
     }
@@ -249,7 +250,7 @@ private fun AppsRoutingSection(
     if (apps.isEmpty()) {
         Panel(padding = PaddingValues(0.dp)) {
             WispRow(
-                title = "为指定应用单独指定线路",
+                title = s.tr("为指定应用单独指定线路", "Assign custom routes per app"),
                 titleColor = c.accent,
                 chevron = false,
                 trailing = {
@@ -270,7 +271,7 @@ private fun AppsRoutingSection(
     } else if (sortedApps.isEmpty()) {
         Panel(padding = PaddingValues(0.dp)) {
             Text(
-                "没有匹配的应用例外",
+                s.tr("没有匹配的应用例外", "No matching app exceptions"),
                 style = WispType.label,
                 color = c.mid,
                 modifier = Modifier.padding(16.dp),
@@ -296,7 +297,7 @@ private fun AppsRoutingSection(
                         {
                             Spacer(Modifier.width(6.dp))
                             StatusPill(
-                                text = if (appScope == PolicyScope.GLOBAL) "通用" else "当前",
+                                text = if (appScope == PolicyScope.GLOBAL) s.tr("通用", "Global") else s.tr("当前", "Profile"),
                                 tone = if (appScope == PolicyScope.GLOBAL) StatusTone.ACCENT else StatusTone.NEUTRAL,
                             )
                         }

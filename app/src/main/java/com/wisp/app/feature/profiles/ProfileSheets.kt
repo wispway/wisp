@@ -156,46 +156,55 @@ fun ImportResultSheet(
     onRetryResources: (() -> Unit)? = null,
 ) {
     val c = LocalWispColors.current
+    val s = com.wisp.app.ui.LocalAppStrings.current
     val report = outcome.report
     val counts = report.counts
     val title = when {
-        !outcome.ok -> "导入未成功"
-        report.pendingConfirmation -> "更新待确认"
-        outcome.unchanged -> "订阅无变化"
-        counts != null -> "已导入 ${counts.nodes} 个节点"
-        else -> "导入完成"
+        !outcome.ok -> s.tr("导入未成功", "Import Failed")
+        report.pendingConfirmation -> s.tr("更新待确认", "Confirmation Needed")
+        outcome.unchanged -> s.tr("订阅无变化", "No Changes")
+        counts != null -> s.tr("已导入 ${counts.nodes} 个节点", "Imported ${counts.nodes} Nodes")
+        else -> s.tr("导入完成", "Import Complete")
     }
     SheetHeader(title = title, controller = controller)
     if (outcome.profileName != null) {
         Text(
-            "${outcome.profileName}  ${if (outcome.isCurrent) "当前配置" else "未切换"}",
+            "${outcome.profileName}  ${if (outcome.isCurrent) s.tr("当前配置", "Active") else s.tr("未切换", "Not active")}",
             style = WispType.body,
             color = c.mid,
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
         )
     }
     if (report.pendingConfirmation) {
-        Text("更新会影响附加节点，请在配置详情中确认", style = WispType.body, color = c.warn)
-        LaterButton(text = "关闭", onClick = { controller.close() })
+        Text(s.tr("更新会影响附加节点，请在配置详情中确认", "Update affects attached nodes. Confirm in profile details."), style = WispType.body, color = c.warn)
+        LaterButton(text = s.tr("关闭", "Close"), onClick = { controller.close() })
         return
     }
     if (!outcome.ok) {
         val first = report.errors.firstOrNull()
-        Panel(modifier = Modifier.padding(top = 12.dp)) {
+        SheetPanel(modifier = Modifier.padding(top = 12.dp)) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
-                Text(first?.message?.let { com.wisp.app.data.Redactor.sanitize(it) } ?: "配置未导入", style = WispType.bodyStrong, color = c.warn)
+                Text(first?.message?.let { com.wisp.app.data.Redactor.sanitize(it) } ?: s.tr("配置未导入", "Import failed"), style = WispType.bodyStrong, color = c.warn)
                 if (first != null && first.code.isNotBlank()) {
                     Spacer(Modifier.height(4.dp))
-                    Text("错误码 ${first.code}", style = WispType.caption, color = c.mid)
+                    Text(s.tr("错误码 ${first.code}", "Code ${first.code}"), style = WispType.caption, color = c.mid)
                 }
                 val stages = outcome.stages
                 if (stages != null) {
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        buildString {
-                            append("下载").append(if (stages.downloaded) "完成" else "失败")
-                            append("  校验").append(if (!stages.downloaded) "未执行" else if (stages.validated) "通过" else "失败")
-                            append("  应用").append(if (stages.applied) "已保存" else "未保存")
+                        if (s.isEnglish) {
+                            buildString {
+                                append("Download ").append(if (stages.downloaded) "OK" else "Failed")
+                                append("  Validate ").append(if (!stages.downloaded) "Skipped" else if (stages.validated) "OK" else "Failed")
+                                append("  Apply ").append(if (stages.applied) "Saved" else "Not saved")
+                            }
+                        } else {
+                            buildString {
+                                append("下载").append(if (stages.downloaded) "完成" else "失败")
+                                append("  校验").append(if (!stages.downloaded) "未执行" else if (stages.validated) "通过" else "失败")
+                                append("  应用").append(if (stages.applied) "已保存" else "未保存")
+                            }
                         },
                         style = WispType.caption,
                         color = c.mid,
@@ -206,13 +215,13 @@ fun ImportResultSheet(
     }
     if (outcome.resourceIssues.isNotEmpty()) {
         val dns = outcome.resourceIssues.firstOrNull { it.isDomesticDns }
-        Panel(modifier = Modifier.padding(top = 12.dp)) {
+        SheetPanel(modifier = Modifier.padding(top = 12.dp)) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
                 Text(
                     when {
-                        dns != null && dns.reusedCache -> "国内域名列表更新失败，已沿用缓存"
-                        dns != null -> "国内域名列表下载失败"
-                        else -> "部分资源未下载"
+                        dns != null && dns.reusedCache -> s.tr("国内域名列表更新失败，已沿用缓存", "CN domain list update failed; using cache")
+                        dns != null -> s.tr("国内域名列表下载失败", "CN domain list download failed")
+                        else -> s.tr("部分资源未下载", "Some resources could not be downloaded")
                     },
                     style = WispType.bodyStrong.copy(fontWeight = FontWeight.SemiBold),
                     color = c.ink,
@@ -228,7 +237,7 @@ fun ImportResultSheet(
                 }
                 if (onRetryResources != null) {
                     Spacer(Modifier.height(2.dp))
-                    RowAction("重试下载资源", onClick = onRetryResources)
+                    RowAction(s.tr("重试下载资源", "Retry Resources"), onClick = onRetryResources)
                 }
             }
         }
@@ -239,13 +248,13 @@ fun ImportResultSheet(
         Pressable(
             onClick = { expanded = !expanded },
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            stateDescription = if (expanded) "已展开" else "已折叠",
+            stateDescription = if (expanded) s.tr("已展开", "Expanded") else s.tr("已折叠", "Collapsed"),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("导入详情", style = WispType.label, color = c2.mid, modifier = Modifier.weight(1f))
+                Text(s.tr("导入详情", "Import Details"), style = WispType.label, color = c2.mid, modifier = Modifier.weight(1f))
                 Icon(
                     if (expanded) WispIcons.ChevronUp else WispIcons.ChevronDown,
                     contentDescription = null,
@@ -258,7 +267,10 @@ fun ImportResultSheet(
             Column(Modifier.padding(horizontal = 4.dp)) {
                 if (counts != null) {
                     Text(
-                        "${counts.nodes} 节点  ${counts.groups} 策略组  ${counts.rules} 规则  ${counts.ruleSets} 规则集",
+                        s.tr(
+                            "${counts.nodes} 节点  ${counts.groups} 策略组  ${counts.rules} 规则  ${counts.ruleSets} 规则集",
+                            "${counts.nodes} nodes  ${counts.groups} groups  ${counts.rules} rules  ${counts.ruleSets} rule sets",
+                        ),
                         style = WispType.label,
                         color = c2.mid,
                     )
@@ -267,9 +279,9 @@ fun ImportResultSheet(
                     Spacer(Modifier.height(4.dp))
                     Text(
                         when {
-                            outcome.autoAddedGroups && outcome.autoAddedMatch -> "已自动补全默认代理与兜底规则"
-                            outcome.autoAddedGroups -> "已自动补全默认代理"
-                            else -> "已自动补全兜底规则"
+                            outcome.autoAddedGroups && outcome.autoAddedMatch -> s.tr("已自动补全默认代理与兜底规则", "Added default group & fallback rule")
+                            outcome.autoAddedGroups -> s.tr("已自动补全默认代理", "Added default proxy group")
+                            else -> s.tr("已自动补全兜底规则", "Added fallback rule")
                         },
                         style = WispType.label,
                         color = c2.mid,
@@ -277,15 +289,23 @@ fun ImportResultSheet(
                 }
                 outcome.resourceIssues.forEach { issue ->
                     Spacer(Modifier.height(4.dp))
-                    Text("${issue.label}  ${if (issue.reusedCache) "已沿用缓存" else "不可用"}", style = WispType.caption, color = c2.mid)
+                    Text("${issue.label}  ${if (issue.reusedCache) s.tr("已沿用缓存", "Using cache") else s.tr("不可用", "Unavailable")}", style = WispType.caption, color = c2.mid)
                 }
                 outcome.stages?.let { stages ->
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        buildString {
-                            append("下载").append(if (stages.downloaded) "完成" else "失败")
-                            append("  校验").append(if (!stages.downloaded) "未执行" else if (stages.validated) "通过" else "失败")
-                            append("  应用").append(if (stages.applied) "已保存" else "未保存")
+                        if (s.isEnglish) {
+                            buildString {
+                                append("Download ").append(if (stages.downloaded) "OK" else "Failed")
+                                append("  Validate ").append(if (!stages.downloaded) "Skipped" else if (stages.validated) "OK" else "Failed")
+                                append("  Apply ").append(if (stages.applied) "Saved" else "Not saved")
+                            }
+                        } else {
+                            buildString {
+                                append("下载").append(if (stages.downloaded) "完成" else "失败")
+                                append("  校验").append(if (!stages.downloaded) "未执行" else if (stages.validated) "通过" else "失败")
+                                append("  应用").append(if (stages.applied) "已保存" else "未保存")
+                            }
                         },
                         style = WispType.caption,
                         color = c2.mid,
@@ -301,19 +321,19 @@ fun ImportResultSheet(
     if (outcome.ok) {
         Spacer(Modifier.height(8.dp))
         if (outcome.isCurrent) {
-            PrimaryButton(text = "返回首页", onClick = {
+            PrimaryButton(text = s.tr("返回首页", "Back to Overview"), onClick = {
                 controller.close()
                 onHome()
             }, modifier = Modifier.padding(top = 8.dp))
         } else {
-            PrimaryButton(text = "设为当前配置", onClick = {
+            PrimaryButton(text = s.tr("设为当前配置", "Set Active"), onClick = {
                 controller.close()
                 onSetCurrent()
             }, modifier = Modifier.padding(top = 8.dp))
-            LaterButton(text = "暂不切换", onClick = { controller.close() })
+            LaterButton(text = s.tr("暂不切换", "Keep Current"), onClick = { controller.close() })
         }
     } else {
-        LaterButton(text = "关闭", onClick = { controller.close() })
+        LaterButton(text = s.tr("关闭", "Close"), onClick = { controller.close() })
     }
 }
 
@@ -333,6 +353,7 @@ fun ProfileDetailSheet(
     onDelete: () -> Unit,
 ) {
     val c = LocalWispColors.current
+    val s = com.wisp.app.ui.LocalAppStrings.current
     val scope = rememberCoroutineScope()
     val index by graph.repository.index.collectAsStateWithLifecycle()
     val live = index.profiles.firstOrNull { it.id == profile.id } ?: profile
@@ -343,17 +364,18 @@ fun ProfileDetailSheet(
     val showAttachedRow = hasOtherSources || attachedRefs.isNotEmpty()
     val prefs = maintenance.auto[live.id] ?: AutoUpdatePrefs()
     var saveFailed by remember(live.id) { mutableStateOf(false) }
+    var notesExpanded by remember(live.id) { mutableStateOf(false) }
     fun updatePrefs(change: (AutoUpdatePrefs) -> AutoUpdatePrefs) {
         scope.launch { saveFailed = !graph.controller.setAutoUpdate(live.id, change) }
     }
     val isSubscription = !live.sourceUrl.isNullOrBlank()
     SheetHeader(
         title = live.name,
-        subtitle = "${if (isSubscription) "订阅" else "本地"}  ${live.nodes} 个节点",
+        subtitle = s.tr("${if (isSubscription) "订阅" else "本地"}  ${live.nodes} 个节点", "${if (isSubscription) "Subscription" else "Local"} · ${live.nodes} nodes"),
         controller = controller,
     )
     if (saveFailed) {
-        Text("设置未生效，请重试", style = WispType.caption, color = c.warn, modifier = Modifier.padding(bottom = 12.dp))
+        Text(s.tr("设置未生效，请重试", "Could not save setting; please retry"), style = WispType.caption, color = c.warn, modifier = Modifier.padding(bottom = 12.dp))
     }
     live.pendingUpdate?.let { pending ->
         PendingUpdatePanel(controller, graph, live.id, pending)
@@ -361,15 +383,36 @@ fun ProfileDetailSheet(
     }
     if (live.pendingUpdate == null) {
         live.lastChanges?.takeIf { !it.isEmpty }?.let { changes ->
-            ChangeSummaryBlock(title = "最近更新", changes = changes)
+            ChangeSummaryBlock(title = s.tr("最近更新", "Recent Changes"), changes = changes)
             Spacer(Modifier.height(12.dp))
         }
+    }
+    if (live.importWarnings.isNotEmpty()) {
+        val pad = LocalPageHorizontalPadding.current
+        SheetPanel {
+            SheetRow(
+                title = s.tr("兼容转换说明", "Import Compatibility Notes"),
+                value = if (notesExpanded) s.tr("收起", "Hide") else s.tr("${live.importWarnings.size} 项", "${live.importWarnings.size}"),
+                valueColor = c.warn,
+                onClick = { notesExpanded = !notesExpanded },
+            )
+            if (notesExpanded) {
+                InsetDivider(16.dp)
+                Column(Modifier.fillMaxWidth().padding(horizontal = pad, vertical = 10.dp)) {
+                    live.importWarnings.take(8).forEachIndexed { idx, w ->
+                        if (idx > 0) Spacer(Modifier.height(4.dp))
+                        Text("• $w", style = WispType.caption, color = c.mid, lineHeight = 18.sp)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
     }
     if (live.notices.isNotEmpty()) {
         val pad = LocalPageHorizontalPadding.current
         SheetPanel {
             Column(Modifier.fillMaxWidth().padding(horizontal = pad, vertical = 12.dp)) {
-                Text("订阅信息", style = WispType.bodyStrong, color = c.ink)
+                Text(s.tr("订阅信息", "Provider Notices"), style = WispType.bodyStrong, color = c.ink)
                 Spacer(Modifier.height(6.dp))
                 live.notices.forEachIndexed { i, notice ->
                     if (i > 0) Spacer(Modifier.height(4.dp))
@@ -381,12 +424,12 @@ fun ProfileDetailSheet(
     }
     val context = androidx.compose.ui.platform.LocalContext.current
     SheetPanel {
-        SheetRow(title = if (isSubscription) "上次更新" else "上次导入", value = relativeTime(live.lastSuccessAt ?: live.updatedAt))
+        SheetRow(title = if (isSubscription) s.tr("上次更新", "Last Updated") else s.tr("上次导入", "Imported"), value = relativeTime(live.lastSuccessAt ?: live.updatedAt, en = s.isEnglish))
         if (isSubscription) {
             if (!live.webPageUrl.isNullOrBlank()) {
                 InsetDivider(16.dp)
                 SheetRow(
-                    title = "打开订阅官网",
+                    title = s.tr("打开订阅官网", "Open Provider Portal"),
                     trailing = { com.wisp.app.ui.Chevron() },
                     onClick = {
                         runCatching {
@@ -401,8 +444,8 @@ fun ProfileDetailSheet(
             }
             InsetDivider(16.dp)
             ToggleRow(
-                title = "自动更新",
-                subtitle = live.suggestedIntervalHours?.let { "服务商建议每 $it 小时更新" },
+                title = s.tr("自动更新", "Auto-Update"),
+                subtitle = live.suggestedIntervalHours?.let { s.tr("服务商建议每 $it 小时更新", "Provider suggests every ${it}h") },
                 checked = prefs.enabled,
                 onChange = { on -> updatePrefs { it.copy(enabled = on) } },
             )
@@ -414,32 +457,32 @@ fun ProfileDetailSheet(
                 )
                 InsetDivider(16.dp)
                 ToggleRow(
-                    title = "仅 Wi-Fi 更新",
+                    title = s.tr("仅 Wi-Fi 更新", "Wi-Fi Only"),
                     checked = prefs.wifiOnly,
                     onChange = { on -> updatePrefs { it.copy(wifiOnly = on) } },
                 )
             }
             InsetDivider(16.dp)
             ToggleRow(
-                title = "到期提醒",
-                subtitle = "提前 3 天",
+                title = s.tr("到期提醒", "Expiry Reminder"),
+                subtitle = s.tr("提前 3 天", "3 days before expiry"),
                 checked = prefs.expiryReminder,
                 onChange = { on -> updatePrefs { it.copy(expiryReminder = on) } },
             )
             InsetDivider(16.dp)
             ToggleRow(
-                title = "流量提醒",
-                subtitle = "剩余不足 10%",
+                title = s.tr("流量提醒", "Low Quota Reminder"),
+                subtitle = s.tr("剩余不足 10%", "Below 10% remaining"),
                 checked = prefs.lowQuotaReminder,
                 onChange = { on -> updatePrefs { it.copy(lowQuotaReminder = on) } },
             )
             InsetDivider(16.dp)
             SheetRow(
-                title = "更新通道",
+                title = s.tr("更新通道", "Fetch Route"),
                 value = when (live.fetchProxyMode) {
-                    com.wisp.app.data.WispHttp.FETCH_PROXY_ONLY -> "仅经由代理"
-                    com.wisp.app.data.WispHttp.FETCH_PROXY_DIRECT -> "仅直连"
-                    else -> "自动优选"
+                    com.wisp.app.data.WispHttp.FETCH_PROXY_ONLY -> s.tr("仅经由代理", "Proxy Only")
+                    com.wisp.app.data.WispHttp.FETCH_PROXY_DIRECT -> s.tr("仅直连", "Direct Only")
+                    else -> s.tr("自动优选", "Auto")
                 },
                 trailing = { com.wisp.app.ui.Chevron() },
                 onClick = {

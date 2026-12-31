@@ -50,6 +50,7 @@ fun EgressLookupSheet(
     controller: SheetController,
 ) {
     val c = LocalWispColors.current
+    val s = com.wisp.app.ui.LocalAppStrings.current
     val context = LocalContext.current
     var attempt by remember { mutableIntStateOf(0) }
     val state by graph.controller.state.collectAsStateWithLifecycle()
@@ -66,19 +67,19 @@ fun EgressLookupSheet(
             invalidated = true
             return@LaunchedEffect
         }
-        response = if (proxy == null) EgressLookupResult.Error("当前没有可查询的代理节点") else {
+        response = if (proxy == null) EgressLookupResult.Error(s.tr("当前没有可查询的代理节点", "No active proxy node to inspect")) else {
             EgressChecker.lookup(proxy.nodeId) { nodeId, url ->
                 graph.nodeProbe.fetch(nodeId, url, timeoutMs = 6_000L, maxBodyBytes = 8192,
                     headers = mapOf("Accept" to "application/json"))
             }
         }
     }
-    val result = if (current) response else EgressLookupResult.Error("连接或节点已变化，请重新查询")
+    val result = if (current) response else EgressLookupResult.Error(s.tr("连接或节点已变化，请重新查询", "Connection or node changed; please retry"))
     val loading = result == null
 
     SheetHeader(
-        title = "实际出口信息",
-        subtitle = proxy?.takeIf { current }?.name ?: "按需查询代理出口",
+        title = s.tr("实际出口信息", "Egress IP Info"),
+        subtitle = proxy?.takeIf { current }?.name ?: s.tr("按需查询代理出口", "On-demand proxy egress lookup"),
         controller = controller,
     )
 
@@ -91,7 +92,7 @@ fun EgressLookupSheet(
                 ) {
                     SmallSpinner(size = 18.dp)
                     Spacer(Modifier.width(12.dp))
-                    Text("正在查询当前出口 IP 与归属地…", style = WispType.body, color = c.mid)
+                    Text(s.tr("正在查询当前出口 IP 与归属地…", "Checking egress IP and location…"), style = WispType.body, color = c.mid)
                 }
             }
         }
@@ -99,35 +100,35 @@ fun EgressLookupSheet(
             val info = result.info
             SheetPanel {
                 SheetRow(
-                    title = "出口 IP",
+                    title = s.tr("出口 IP", "Egress IP"),
                     value = info.ip,
                     valueColor = c.accent,
                     onClick = {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                         cm?.setPrimaryClip(ClipData.newPlainText("Egress IP", info.ip))
-                        Toast.makeText(context, "已复制出口 IP", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, s.tr("已复制出口 IP", "Egress IP copied"), Toast.LENGTH_SHORT).show()
                     },
                 )
                 InsetDivider(16.dp)
-                SheetRow(title = "归属地区", value = info.locationLabel)
+                SheetRow(title = s.tr("归属地区", "Location"), value = info.locationLabel)
                 if (info.isp.isNotBlank()) {
                     InsetDivider(16.dp)
-                    SheetRow(title = "运营商 / ASN", value = info.isp)
+                    SheetRow(title = s.tr("运营商 / ASN", "ISP / ASN"), value = info.isp)
                 }
                 InsetDivider(16.dp)
-                SheetRow(title = "查询耗时", value = "${info.latencyMs} ms", valueColor = c.success)
+                SheetRow(title = s.tr("查询耗时", "Latency"), value = "${info.latencyMs} ms", valueColor = c.success)
             }
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                RowAction("重新查询", onClick = { attempt++ })
+                RowAction(s.tr("重新查询", "Refresh"), onClick = { attempt++ })
                 Spacer(Modifier.weight(1f))
-                Text("点击 IP 行可复制", style = WispType.caption, color = c.quiet)
+                Text(s.tr("点击 IP 行可复制", "Tap IP to copy"), style = WispType.caption, color = c.quiet)
             }
         }
         else -> {
-            val msg = (result as? EgressLookupResult.Error)?.message ?: "查询失败"
+            val msg = (result as? EgressLookupResult.Error)?.message ?: s.tr("查询失败", "Lookup failed")
             SheetPanel {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
@@ -139,7 +140,7 @@ fun EgressLookupSheet(
                 }
             }
             Spacer(Modifier.height(14.dp))
-            PrimaryButton(text = "重新查询", onClick = { attempt++ })
+            PrimaryButton(text = s.tr("重新查询", "Retry"), onClick = { attempt++ })
         }
     }
 }

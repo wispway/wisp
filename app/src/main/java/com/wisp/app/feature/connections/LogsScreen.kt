@@ -87,10 +87,11 @@ internal fun rememberLogsHostState(graph: AppGraph): LogsHostState {
     }
 
     privacyAction?.let { action ->
+        val s = com.wisp.app.ui.LocalAppStrings.current
         WispAlert(
-            title = "隐私提示",
-            message = "日志可能包含访问域名与节点地址，请仅分享给可信对象",
-            confirmText = if (action == "save") "继续保存" else "继续分享",
+            title = s.tr("隐私提示", "Privacy Notice"),
+            message = s.tr("日志可能包含访问域名与节点地址，请仅分享给可信对象", "Logs may include visited domains and server hosts. Share only with trusted recipients."),
+            confirmText = if (action == "save") s.tr("继续保存", "Save") else s.tr("继续分享", "Share"),
             onConfirm = {
                 val text = graph.logStore.exportText(levelFilter, keyword)
                 privacyAction = null
@@ -100,7 +101,7 @@ internal fun rememberLogsHostState(graph: AppGraph): LogsHostState {
                 } else {
                     scope.launch {
                         val ok = shareTextFile(context, graph.repository.exportsDir(), "wisp-log.txt", text, "text/plain")
-                        if (!ok) logError = "分享日志失败"
+                        if (!ok) logError = s.tr("分享日志失败", "Failed to share logs")
                     }
                 }
             },
@@ -140,16 +141,17 @@ internal class LogsHostState(
 internal fun androidx.compose.foundation.lazy.LazyListScope.inlineLogsItems(state: LogsHostState) {
     item(key = "log-controls") {
         val c = LocalWispColors.current
+        val s = com.wisp.app.ui.LocalAppStrings.current
         Column(Modifier.fillMaxWidth()) {
             state.logError?.let { msg ->
                 Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 8.dp)) {
-                    IssueRow(text = msg, actionLabel = "知道了", onAction = state.onClearError)
+                    IssueRow(text = msg, actionLabel = s.tr("知道了", "Got it"), onAction = state.onClearError)
                 }
             }
             WispSearchField(
                 value = state.keyword,
                 onValueChange = state.onKeyword,
-                placeholder = "按关键词筛选日志",
+                placeholder = s.tr("按关键词筛选日志", "Filter logs by keyword"),
                 modifier = Modifier.padding(bottom = 8.dp),
             )
             Row(
@@ -157,10 +159,10 @@ internal fun androidx.compose.foundation.lazy.LazyListScope.inlineLogsItems(stat
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 val filters = listOf<Pair<String, Int?>>(
-                    "全部" to null,
-                    "常规" to LogStore.LEVEL_INFO,
-                    "警告" to LogStore.LEVEL_WARN,
-                    "错误" to LogStore.LEVEL_ERROR,
+                    s.tr("全部", "All") to null,
+                    s.tr("常规", "Info") to LogStore.LEVEL_INFO,
+                    s.tr("警告", "Warn") to LogStore.LEVEL_WARN,
+                    s.tr("错误", "Error") to LogStore.LEVEL_ERROR,
                 )
                 filters.forEach { (label, value) ->
                     ChoiceChip(

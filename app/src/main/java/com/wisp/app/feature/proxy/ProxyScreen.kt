@@ -138,7 +138,7 @@ fun ProxyScreen(
                 Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 18.dp)) {
                     Text(s.tr("还没有可用配置", "No profile imported yet"), style = WispType.bodyStrong, color = c.ink)
                     Spacer(Modifier.height(4.dp))
-                    Text("请在概览页导入订阅、节点链接或配置文件", style = WispType.label, color = c.mid)
+                    Text(s.tr("请在概览页导入订阅、节点链接或配置文件", "Import a subscription, share link, or config from Overview"), style = WispType.label, color = c.mid)
                 }
             }
         }
@@ -291,7 +291,7 @@ fun ProxyScreen(
                 // Layout switcher: toggles 2-column cards <-> compact single-column list in BOTH Policy Groups & All Nodes
                 WispTopIconButton(
                     icon = if (compactList) WispIcons.GridView else WispIcons.ListView,
-                    contentDescription = if (compactList) "切换为双列卡片" else "切换为紧凑列表",
+                    contentDescription = if (compactList) s.tr("切换为双列卡片", "Switch to 2-column grid") else s.tr("切换为紧凑列表", "Switch to compact list"),
                     active = compactList,
                     tint = c.mid,
                     onClick = { graph.scope.launch { graph.settingsStore.toggleCompactNodeList() } },
@@ -319,7 +319,7 @@ fun ProxyScreen(
                 Column(Modifier.fillMaxWidth()) {
                 if (view.singleNodeId == null) {
                     Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 8.dp)) {
-                        WispRow(title = "默认代理", value = view.label, onClick = {
+                        WispRow(title = s.tr("默认代理", "Default Proxy"), value = view.label, onClick = {
                             if (view.canQuickPick || com.wisp.app.data.NodeQuickPick.defaultSelectGroup(config) != null) {
                                 sheets.open(SheetSpec("default-proxy") { ctl ->
                                     DefaultProxyPicker(graph, config.id, ctl)
@@ -332,13 +332,13 @@ fun ProxyScreen(
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     GroupTitle(
-                        nodeSortSummary(config.nodes.size, sortMode, crossSearch),
+                        nodeSortSummary(config.nodes.size, sortMode, crossSearch, s.isEnglish),
                         Modifier.weight(1f), top = 4.dp, bottom = 6.dp,
                     )
                     if (config.nodes.size > 1 && !crossSearch) {
                         IconTool(
                             WispIcons.Sort,
-                            "节点排序",
+                            s.tr("节点排序", "Sort nodes"),
                             onClick = { sortMenu = !sortMenu },
                             tint = if (sortMenu || sortMode != 0 || hideUnmeasured) c.accent else c.mid,
                         )
@@ -346,7 +346,7 @@ fun ProxyScreen(
                     if (config.nodes.size > 1 || index.profiles.size > 1 || searching) {
                         IconTool(
                             WispIcons.Search,
-                            if (searching) "收起搜索" else "搜索节点",
+                            if (searching) s.tr("收起搜索", "Close search") else s.tr("搜索节点", "Search nodes"),
                             onClick = {
                                 searching = !searching
                                 if (!searching) query = ""
@@ -374,12 +374,12 @@ fun ProxyScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 ChoiceChip(
-                                    text = "隐藏未测得 / 超时",
+                                    text = s.tr("隐藏未测得 / 超时", "Hide unreachable"),
                                     selected = hideUnreachable,
                                     onClick = { hideUnreachable = !hideUnreachable },
                                 )
                                 Spacer(Modifier.weight(1f))
-                                RowAction("完成", onClick = { sortMenu = false })
+                                RowAction(s.tr("完成", "Done"), onClick = { sortMenu = false })
                             }
                         }
                     }
@@ -391,7 +391,7 @@ fun ProxyScreen(
                     ) {
                         item("all") {
                             ChoiceChip(
-                                text = "全部",
+                                text = s.tr("全部", "All"),
                                 selected = effectiveRegionFilter == com.wisp.app.data.NodeRegionClassifier.FILTER_ALL,
                                 onClick = { regionFilter = com.wisp.app.data.NodeRegionClassifier.FILTER_ALL },
                             )
@@ -399,7 +399,7 @@ fun ProxyScreen(
                         if (hasFavorites) {
                             item("fav") {
                                 ChoiceChip(
-                                    text = "收藏",
+                                    text = s.tr("收藏", "Starred"),
                                     selected = effectiveRegionFilter == com.wisp.app.data.NodeRegionClassifier.FILTER_FAV,
                                     onClick = { regionFilter = com.wisp.app.data.NodeRegionClassifier.FILTER_FAV },
                                 )
@@ -419,7 +419,7 @@ fun ProxyScreen(
                     WispSearchField(
                         value = query,
                         onValueChange = { query = it },
-                        placeholder = "名称、协议或服务器",
+                        placeholder = s.tr("名称、协议或服务器", "Name, protocol, or server"),
                         modifier = Modifier.padding(bottom = 8.dp),
                     )
                     if (index.profiles.size > 1) {
@@ -442,11 +442,11 @@ fun ProxyScreen(
                     Panel(padding = PaddingValues(0.dp)) {
                         if (hideUnmeasured) {
                             WispRow(
-                                title = "没有符合条件的节点",
-                                value = "显示未测得节点",
+                                title = s.tr("没有符合条件的节点", "No matching nodes"),
+                                value = s.tr("显示未测得节点", "Show all"),
                                 onClick = { hideUnreachable = false },
                             )
-                        } else WispEmptyRow("没有匹配的节点")
+                        } else WispEmptyRow(s.tr("没有匹配的节点", "No matching nodes"))
                     }
                 }
             } else if (shownNodes.size == 1 && config.nodes.size == 1) {
@@ -459,7 +459,7 @@ fun ProxyScreen(
                             title = node.name,
                             subtitle = nodeProtocolLabel(node).uppercase(),
                             value = (st as? SpeedState.Success)?.delayMs?.let { "$it ms" }
-                                ?: if (st is SpeedState.Failed) "不可达" else qHint,
+                                ?: if (st is SpeedState.Failed) s.tr("不可达", "Timeout") else qHint,
                             valueColor = if (st is SpeedState.Success) c.accent else c.warn,
                             onClick = { openDetail(node) },
                         )
@@ -499,14 +499,23 @@ fun ProxyScreen(
     }
 }
 
-internal fun nodeSortSummary(count: Int, sortMode: Int, crossSearch: Boolean): String {
-    if (crossSearch) return "全部配置"
-    val suffix = when (sortMode) {
-        1 -> "  名称"
-        2 -> "  延迟"
-        else -> ""
+internal fun nodeSortSummary(count: Int, sortMode: Int, crossSearch: Boolean, en: Boolean = com.wisp.app.ui.AppLang.isEnglish): String {
+    if (crossSearch) return if (en) "All Profiles" else "全部配置"
+    return if (en) {
+        val suffix = when (sortMode) {
+            1 -> " · Name"
+            2 -> " · Latency"
+            else -> ""
+        }
+        "$count Nodes$suffix"
+    } else {
+        val suffix = when (sortMode) {
+            1 -> "  名称"
+            2 -> "  延迟"
+            else -> ""
+        }
+        "节点 $count$suffix"
     }
-    return "节点 $count$suffix"
 }
 
 internal fun shouldShowGroupsTab(config: WispConfig): Boolean =
@@ -754,7 +763,7 @@ internal fun SurgeNodeTile(
                 )
                 when {
                     testing -> SmallSpinner(size = 11.dp, color = c.accent)
-                    down -> Text("不可达", style = WispType.badge.copy(fontSize = 10.5.sp), color = c.warn)
+                    down -> Text(com.wisp.app.ui.LocalAppStrings.current.tr("不可达", "Down"), style = WispType.badge.copy(fontSize = 10.5.sp), color = c.warn)
                     delayMs != null -> WispLatencyBadge(delayMs = delayMs)
                     !qualityHint.isNullOrBlank() -> {
                         Text(qualityHint, style = WispType.badge.copy(fontSize = 10.sp), color = c.warn.copy(alpha = 0.85f))
@@ -798,15 +807,17 @@ private fun GroupsSection(
     val showCategoryStrip = listOf(hasCustom, hasChains, hasNative).count { it } >= 2
     val effectiveCat = groupCategory(category, hasCustom, hasChains, hasNative)
 
+    val s = com.wisp.app.ui.LocalAppStrings.current
+    val scope = rememberCoroutineScope()
     if (showCategoryStrip) {
         LazyRow(
             modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            item("cat-all") { ChoiceChip("全部", effectiveCat == 0, onClick = { category = 0 }) }
-            if (hasCustom) item("cat-custom") { ChoiceChip("自建组 ${policyState.customGroups.size}", effectiveCat == 1, onClick = { category = 1 }) }
-            if (hasChains) item("cat-chains") { ChoiceChip("链式代理 ${policyState.proxyChains.size}", effectiveCat == 2, onClick = { category = 2 }) }
-            if (hasNative) item("cat-native") { ChoiceChip("订阅组 ${groups.size}", effectiveCat == 3, onClick = { category = 3 }) }
+            item("cat-all") { ChoiceChip(s.tr("全部", "All"), effectiveCat == 0, onClick = { category = 0 }) }
+            if (hasCustom) item("cat-custom") { ChoiceChip(s.tr("自建组 ${policyState.customGroups.size}", "Custom ${policyState.customGroups.size}"), effectiveCat == 1, onClick = { category = 1 }) }
+            if (hasChains) item("cat-chains") { ChoiceChip(s.tr("链式代理 ${policyState.proxyChains.size}", "Chains ${policyState.proxyChains.size}"), effectiveCat == 2, onClick = { category = 2 }) }
+            if (hasNative) item("cat-native") { ChoiceChip(s.tr("订阅组 ${groups.size}", "Profile ${groups.size}"), effectiveCat == 3, onClick = { category = 3 }) }
         }
     }
 
@@ -821,8 +832,6 @@ private fun GroupsSection(
 
     if (groups.isEmpty()) {
         if (policyState.customGroups.isEmpty() && policyState.proxyChains.isEmpty()) {
-            val s = com.wisp.app.ui.LocalAppStrings.current
-            val scope = rememberCoroutineScope()
             if (settings.expertMode) {
                 HintText(s.tr("当前配置没有自带策略组，可在上方新建自定义策略组", "No built-in proxy groups. Create a custom group above."))
             } else {
@@ -830,6 +839,7 @@ private fun GroupsSection(
                     WispRow(
                         title = s.tr("需要自建策略组或链式代理？", "Need custom groups or proxy chains?"),
                         subtitle = s.tr("一键开启专家模式解锁高级编排", "Enable Expert Mode to unlock"),
+                        leading = { com.wisp.app.ui.RowIconBadge(WispIcons.Layers, tint = c.accent, containerColor = c.focus) },
                         value = s.tr("开启", "Enable"),
                         valueColor = c.accent,
                         onClick = { scope.launch { graph.settingsStore.setExpertMode(true) } },
@@ -840,7 +850,7 @@ private fun GroupsSection(
         return
     }
 
-    GroupTitle("配置策略组", top = 2.dp, bottom = 6.dp)
+    GroupTitle(s.tr("配置策略组", "Profile Groups"), top = 2.dp, bottom = 6.dp)
 
     var expandedGroupId by rememberSaveable(config.id, groups.map { it.id }) {
         mutableStateOf(if (groups.size == 1) groups.first().id else null)
@@ -906,7 +916,7 @@ private fun GroupsSection(
                     ?: group.members.firstOrNull()
                 val selectedLabel = actual?.let { kernelTargetName(config, it) }
                     ?: effectiveSelected?.let { kernelTargetName(config, it) }
-                    ?: "未选择"
+                    ?: s.tr("未选择", "Not selected")
                 val gStrategy = strategies[GroupStrategy.keyFor(config.id, group.id)] ?: GroupStrategy()
                 CompactCollapsedPolicyGroupRow(
                     group = group,
@@ -930,7 +940,7 @@ private fun GroupsSection(
                             ?: group.members.firstOrNull()
                         val selectedLabel = actual?.let { kernelTargetName(config, it) }
                             ?: effectiveSelected?.let { kernelTargetName(config, it) }
-                            ?: "未选择"
+                            ?: s.tr("未选择", "Not selected")
                         val gStrategy = strategies[GroupStrategy.keyFor(config.id, group.id)] ?: GroupStrategy()
                         val isAuto = group.type == GroupType.URL_TEST
                         val isDefault = group.id == config.defaultProxy
@@ -948,6 +958,19 @@ private fun GroupsSection(
                     if (rowGroups.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
+        }
+    }
+    if (!settings.expertMode && !hasCustom && !hasChains) {
+        Spacer(Modifier.height(12.dp))
+        Panel(padding = PaddingValues(0.dp)) {
+            WispRow(
+                title = s.tr("需要自建策略组或链式代理？", "Need custom groups or proxy chains?"),
+                subtitle = s.tr("开启专家模式解锁自定义策略组与跨订阅链式代理", "Enable Expert Mode for custom groups & proxy chains"),
+                leading = { com.wisp.app.ui.RowIconBadge(WispIcons.Layers, tint = c.accent, containerColor = c.focus) },
+                value = s.tr("开启", "Enable"),
+                valueColor = c.accent,
+                onClick = { scope.launch { graph.settingsStore.setExpertMode(true) } },
+            )
         }
     }
 }
@@ -1083,7 +1106,7 @@ private fun CompactCollapsedPolicyGroupRow(
             )
             Spacer(Modifier.width(10.dp))
             Text(
-                text = if (allDown) "不可用" else selectedLabel,
+                text = if (allDown) com.wisp.app.ui.LocalAppStrings.current.tr("不可用", "Unavailable") else selectedLabel,
                 style = WispType.caption,
                 color = if (allDown) c.warn else c.mid,
                 maxLines = 1,
@@ -1142,7 +1165,7 @@ private fun CollapsedPolicyGroupCard(
                 }
                 Spacer(Modifier.weight(1f))
                 if (allDown) {
-                    StatusPill(text = "异常", tone = StatusTone.WARN)
+                    StatusPill(text = com.wisp.app.ui.LocalAppStrings.current.tr("异常", "Issue"), tone = StatusTone.WARN)
                 } else {
                     Text(
                         text = "${group.members.size}",
@@ -1229,9 +1252,10 @@ private fun ExpandedPolicyGroupCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(Modifier.height(2.dp))
+                    val s = com.wisp.app.ui.LocalAppStrings.current
                     val targetName = actual?.let { kernelTargetName(config, it) }
                         ?: effectiveSelected?.let { kernelTargetName(config, it) }
-                        ?: "未选择"
+                        ?: s.tr("未选择", "Not selected")
                     val modeTag = if (showStrategyControls && gStrategy.mode != GroupStrategy.MODE_INHERIT) {
                         " · ${GroupStrategy.labelShort(gStrategy.mode)}"
                     } else ""
@@ -1243,10 +1267,11 @@ private fun ExpandedPolicyGroupCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                val sAct = com.wisp.app.ui.LocalAppStrings.current
                 if (concreteMemberNodeIds.size >= 3) {
                     IconTool(
                         icon = WispIcons.Sort,
-                        label = if (sortByDelay) "恢复原序" else "按延迟排序",
+                        label = if (sortByDelay) sAct.tr("恢复原序", "Default Order") else sAct.tr("按延迟排序", "Sort by Latency"),
                         tint = if (sortByDelay) c.accent else c.mid,
                         onClick = { sortByDelay = !sortByDelay },
                     )
@@ -1254,7 +1279,7 @@ private fun ExpandedPolicyGroupCard(
                 if (showStrategyControls) {
                     IconTool(
                         icon = WispIcons.More,
-                        label = "分组策略",
+                        label = sAct.tr("分组策略", "Group Strategy"),
                         tint = if (gStrategy.mode != GroupStrategy.MODE_INHERIT) c.accent else c.mid,
                         onClick = {
                             sheets.open(SheetSpec("group-strategy-${group.id}") { ctl ->
@@ -1264,18 +1289,19 @@ private fun ExpandedPolicyGroupCard(
                     )
                 }
                 if (canCollapse) {
-                    IconTool(WispIcons.ChevronUp, "收起策略组", onClick = onCollapse, tint = c.mid)
+                    IconTool(WispIcons.ChevronUp, sAct.tr("收起策略组", "Collapse Group"), onClick = onCollapse, tint = c.mid)
                 }
             }
 
+            val sBody = com.wisp.app.ui.LocalAppStrings.current
             if (gUi?.allDown == true) {
                 Spacer(Modifier.height(8.dp))
-                Text("全部候选暂不可达，已保持当前节点", style = WispType.caption, color = c.warn)
+                Text(sBody.tr("全部候选暂不可达，已保持当前节点", "All candidates unreachable; kept current node"), style = WispType.caption, color = c.warn)
             }
 
             Spacer(Modifier.height(12.dp))
             if (orderedMembers.isEmpty()) {
-                Text("没有可用成员", style = WispType.label, color = c.warn)
+                Text(sBody.tr("没有可用成员", "No available members"), style = WispType.label, color = c.warn)
             } else {
                 var limit by remember(group.id, orderedMembers) { mutableIntStateOf(40) }
                 val visibleMembers = remember(orderedMembers, limit) { orderedMembers.take(limit) }

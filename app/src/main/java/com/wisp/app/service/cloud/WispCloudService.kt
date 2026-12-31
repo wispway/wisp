@@ -261,6 +261,8 @@ class WispCloudService(
     private val vaultExportProvider: suspend () -> String? = { null },
     private val vaultImportHandler: suspend (List<VaultProfileEntry>) -> Int = { 0 },
     private val onLocalPolicySynced: suspend () -> Unit = {},
+    private val favoriteSnapshotProvider: (suspend () -> com.wisp.app.data.NodeFavoriteSnapshot)? = null,
+    private val applyFavoriteKeys: (suspend (Set<String>) -> Boolean)? = null,
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val deviceNameProvider: () -> String = { defaultDeviceName() },
 ) {
@@ -646,6 +648,13 @@ class WispCloudService(
                         applyMergedPayload(rolledPayload, policyStore, sceneStore, policy, scenes, rollback = true, commit = commit)
                     }
                     if (!saved) return@withContext CloudResult.Error("本地应用快照失败")
+                    applyFavoriteKeys?.let { apply ->
+                        val rolledFavs = SyncMergeEngine.mergeRecords(rolledPayload.favoriteNodes, emptyList()).first
+                            .filter { !it.deleted && it.value == true }
+                            .map { it.id }
+                            .toSet()
+                        runCatching { apply(rolledFavs) }
+                    }
                     runCatching { onLocalPolicySynced() }
                     CloudResult.Success(
                         SyncOutcome(
@@ -724,14 +733,14 @@ class WispCloudService(
         for (attempt in 0..1) {
             val policy = policyStore.current()
             val scenes = sceneStore.current()
+            val localFavSnap = favoriteSnapshotProvider?.invoke()
             val localPayload = buildLocalPayload(
                 policyState = policy,
                 sceneState = scenes,
                 previous = state.lastSyncPayload,
                 deviceId = state.deviceId,
                 nowMs = now,
-                // Android's per-profile preferences are local. Mirror this attempt's pull,
-                // not an older snapshot that could undo a rollback (including on 409).
+                favoriteSnapshot = localFavSnap,
                 favoriteNodes = remoteEnvelope.payload.favoriteNodes,
             )
 
@@ -810,6 +819,15 @@ class WispCloudService(
                         if (applyRemote) applyMergedPayload(finalPayload, policyStore, sceneStore, policy, scenes, commit = commit) else commit()
                     }
                     if (!saved) return@withContext fail("本地保存同步结果失败")
+                    val mergedFavs = if (applyFavoriteKeys != null && (finalPayload.favoriteNodes.isNotEmpty() || applyRemote)) {
+                        SyncMergeEngine.mergeRecords(finalPayload.favoriteNodes, emptyList()).first
+                            .filter { !it.deleted && it.value == true }
+                            .map { it.id }
+                            .toSet()
+                    } else null
+                    if (mergedFavs != null) {
+                        runCatching { applyFavoriteKeys?.invoke(mergedFavs) }
+                    }
                     var importedProfiles = 0
                     val profiles = mergedVaultProfiles
                     try {
@@ -817,6 +835,9 @@ class WispCloudService(
                             importedProfiles = importVaultProfiles(profiles, accountStore.state, {
                                 it.sessionEpoch == state.sessionEpoch && it.session?.vaultEnabled == true
                             }, vaultImportHandler)
+                            if (importedProfiles > 0 && mergedFavs != null) {
+                                runCatching { applyFavoriteKeys?.invoke(mergedFavs) }
+                            }
                             if (!accountStore.setSyncStatus(state, SyncUiStatus.SYNCED)) {
                                 return@withContext CloudResult.Error("账号状态已变更")
                             }
@@ -826,7 +847,9 @@ class WispCloudService(
                     } catch (_: Exception) {
                         return@withContext fail("已同步规则，但加密配置库导入失败")
                     } finally {
-                        if (applyRemote || importedProfiles > 0) {
+                        // Starred nodes are UI-only preferences; only restart VPN when routing policy/scenes or profiles changed.
+                        val routingChanged = policyStore.current() != policy || sceneStore.current() != scenes
+                        if ((applyRemote && routingChanged) || importedProfiles > 0) {
                             withContext(NonCancellable) { runCatching { onLocalPolicySynced() } }
                         }
                     }
@@ -1050,6 +1073,7 @@ class WispCloudService(
             previous: SyncPayload?,
             deviceId: String,
             nowMs: Long,
+            favoriteSnapshot: com.wisp.app.data.NodeFavoriteSnapshot? = null,
             favoriteNodes: List<SyncRecord<Boolean>> = previous?.favoriteNodes.orEmpty(),
         ): SyncPayload {
             val prevRules = previous?.globalRules.orEmpty().associateBy { it.id }
@@ -1206,6 +1230,27 @@ class WispCloudService(
                 }
             }
 
+            val favRecords = if (favoriteSnapshot != null) {
+                val prevFavs = SyncMergeEngine.mergeRecords(previous?.favoriteNodes.orEmpty(), emptyList()).first
+                    .associateBy { it.id }
+                (favoriteSnapshot.starred + prevFavs.keys).map { key ->
+                    val prev = prevFavs[key]
+                    // If this device does not have a matching node installed, never emit a false tombstone.
+                    if (prev != null && key !in favoriteSnapshot.known && key !in favoriteSnapshot.starred) {
+                        prev
+                    } else {
+                        val active = key in favoriteSnapshot.starred
+                        if (prev != null && active == (!prev.deleted && prev.value == true)) {
+                            prev
+                        } else {
+                            val stamp = if (prev == null || prev.updatedAtMs < nowMs) nowMs
+                            else prev.updatedAtMs.coerceAtMost(Long.MAX_VALUE - 1) + 1
+                            SyncRecord(key, stamp, deviceId, !active, true.takeIf { active })
+                        }
+                    }
+                }
+            } else favoriteNodes
+
             return SyncPayload(
                 schemaVersion = SyncPayload.SCHEMA_VERSION,
                 revision = previous?.revision ?: 0L,
@@ -1220,7 +1265,7 @@ class WispCloudService(
                 proxyChains = chainRecords,
                 customRuleSets = ruleSetRecords,
                 dnsMappings = dnsRecords,
-                favoriteNodes = favoriteNodes,
+                favoriteNodes = favRecords,
             )
         }
 

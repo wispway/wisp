@@ -17,16 +17,17 @@ fun ProbeSortFilterBar(
     onFilter: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val s = LocalAppStrings.current
     SheetPanel(modifier = modifier) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
             WispSegment(
-                options = listOf("来源顺序", "按延迟"),
+                options = listOf(s.tr("来源顺序", "Source"), s.tr("按延迟", "Latency")),
                 selectedIndex = sortIndex,
                 onSelect = onSort,
             )
             Spacer(Modifier.height(8.dp))
             WispSegment(
-                options = listOf("全部", "只看可用", "只看失败"),
+                options = listOf(s.tr("全部", "All"), s.tr("只看可用", "Available"), s.tr("只看失败", "Failed")),
                 selectedIndex = filterIndex,
                 onSelect = onFilter,
             )

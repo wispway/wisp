@@ -71,7 +71,8 @@ class ConnectionNotification(private val context: Context) {
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
         if (connected && mode != null && mode != ProxyMode.DIRECT) {
-            val switchLabel = if (mode == ProxyMode.RULE) "切至全局" else "切至规则"
+            val switchLabel = if (mode == ProxyMode.RULE) com.wisp.app.ui.AppLang.tr("切至全局", "Switch to Global")
+            else com.wisp.app.ui.AppLang.tr("切至智能", "Switch to Smart")
             builder.addAction(
                 R.drawable.ic_stat_mode,
                 switchLabel,
@@ -79,30 +80,37 @@ class ConnectionNotification(private val context: Context) {
             )
             builder.addAction(
                 R.drawable.ic_stat_pause,
-                "暂停 15 分",
+                com.wisp.app.ui.AppLang.tr("暂停 15 分", "Pause 15m"),
                 actionIntent(12, NotificationActionReceiver.ACTION_PAUSE_15M),
             )
         }
         builder.addAction(
             R.drawable.ic_stat_close,
-            context.getString(R.string.action_disconnect),
+            com.wisp.app.ui.AppLang.tr("断开连接", "Disconnect"),
             actionIntent(10, NotificationActionReceiver.ACTION_DISCONNECT),
         )
         return builder.build()
     }
 
-    fun buildConnecting(): Notification = build("正在连接…", "准备内核与代理通道")
+    fun buildConnecting(): Notification = build(
+        com.wisp.app.ui.AppLang.tr("正在连接…", "Connecting…"),
+        com.wisp.app.ui.AppLang.tr("准备内核与代理通道", "Preparing core and proxy tunnel"),
+    )
 
     fun buildPaused(untilMs: Long, profileName: String?): Notification {
         val clock = SimpleDateFormat("HH:mm", Locale.US).format(Date(untilMs))
         val text = buildString {
             if (!profileName.isNullOrBlank()) append(profileName).append(" · ")
-            append("将于 ").append(clock).append(" 自动恢复")
+            if (com.wisp.app.ui.AppLang.isEnglish) {
+                append("Resumes at ").append(clock)
+            } else {
+                append("将于 ").append(clock).append(" 自动恢复")
+            }
         }
         return NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(BRAND_COLOR)
-            .setContentTitle("已暂停代理")
+            .setContentTitle(com.wisp.app.ui.AppLang.tr("已暂停代理", "Proxy Paused"))
             .setContentText(text)
             .setContentIntent(contentIntent())
             .setOngoing(true)
@@ -112,12 +120,12 @@ class ConnectionNotification(private val context: Context) {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .addAction(
                 R.drawable.ic_stat_play,
-                "立即恢复",
+                com.wisp.app.ui.AppLang.tr("立即恢复", "Resume Now"),
                 actionIntent(13, NotificationActionReceiver.ACTION_RESUME_PAUSE),
             )
             .addAction(
                 R.drawable.ic_stat_close,
-                "取消暂停",
+                com.wisp.app.ui.AppLang.tr("取消暂停", "Cancel Pause"),
                 actionIntent(14, NotificationActionReceiver.ACTION_CANCEL_PAUSE),
             )
             .build()

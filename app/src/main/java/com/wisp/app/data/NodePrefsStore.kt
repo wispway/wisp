@@ -48,11 +48,19 @@ data class NodePrefsState(
     val profiles: Map<String, Map<String, NodePref>> = emptyMap(),
 )
 
+data class NodeFavoriteSnapshot(
+    val starred: Set<String> = emptySet(),
+    val known: Set<String> = emptySet(),
+)
+
 /**
  * Node aliases, favorites, pins and local parameter edits, keyed by profile id + node id.
  * Node ids are content hashes, so overlays survive reorder and renames and never migrate by row.
  */
-class NodePrefsStore(filesDir: File) {
+class NodePrefsStore(
+    filesDir: File,
+    private val onLocalFavoriteChange: () -> Unit = {},
+) {
     private val dir = File(filesDir, "node_prefs")
     private val file = File(dir, "node_prefs.json")
     private val mutex = Mutex()
@@ -100,12 +108,70 @@ class NodePrefsStore(filesDir: File) {
         return cleaned.takeIf { !it.isEmpty }
     }
 
-    suspend fun setPref(profileId: String, nodeId: String, pref: NodePref): Boolean = mutate { st ->
-        val current = st.profiles[profileId].orEmpty().toMutableMap()
-        val cleaned = pref.copy(alias = pref.alias?.trim()?.takeIf { it.isNotEmpty() }, edit = normalizeEdit(pref.edit))
-        if (cleaned.isEmpty) current.remove(nodeId) else current[nodeId] = cleaned
-        if (current.isEmpty()) st.copy(profiles = st.profiles - profileId)
-        else st.copy(profiles = st.profiles + (profileId to current))
+    suspend fun setPref(profileId: String, nodeId: String, pref: NodePref): Boolean {
+        var favoriteChanged = false
+        val ok = mutate { st ->
+            val current = st.profiles[profileId].orEmpty().toMutableMap()
+            val prevFav = current[nodeId]?.favorite == true
+            val cleaned = pref.copy(alias = pref.alias?.trim()?.takeIf { it.isNotEmpty() }, edit = normalizeEdit(pref.edit))
+            favoriteChanged = prevFav != cleaned.favorite
+            if (cleaned.isEmpty) current.remove(nodeId) else current[nodeId] = cleaned
+            if (current.isEmpty()) st.copy(profiles = st.profiles - profileId)
+            else st.copy(profiles = st.profiles + (profileId to current))
+        }
+        if (ok && favoriteChanged) onLocalFavoriteChange()
+        return ok
+    }
+
+    /** Collects starred and known `NodeFavoriteKey`s across installed profiles so missing-profile nodes never emit false tombstones. */
+    fun collectFavoriteSnapshot(profiles: List<Pair<String, List<Node>>>): NodeFavoriteSnapshot {
+        if (profiles.isEmpty()) return NodeFavoriteSnapshot()
+        val snap = _state.value.profiles
+        val starred = LinkedHashSet<String>()
+        val known = LinkedHashSet<String>()
+        for ((profileId, nodes) in profiles) {
+            val map = snap[profileId].orEmpty()
+            for (node in nodes) {
+                val key = com.wisp.core.sync.NodeFavoriteKey.forNode(node.type, node.server, node.port)
+                if (!com.wisp.core.sync.NodeFavoriteKey.isValid(key)) continue
+                known.add(key)
+                if (map[node.id]?.favorite == true) starred.add(key)
+            }
+        }
+        return NodeFavoriteSnapshot(starred = starred, known = known)
+    }
+
+    /** Applies cloud-synced favorite keys across profiles while preserving local alias/pin/edit. */
+    suspend fun applySyncedFavorites(
+        profiles: List<Pair<String, List<Node>>>,
+        activeKeys: Set<String>,
+    ): Boolean {
+        if (profiles.isEmpty()) return true
+        return mutate { st ->
+            var changed = false
+            val nextProfiles = st.profiles.toMutableMap()
+            for ((profileId, nodes) in profiles) {
+                val existing = nextProfiles[profileId].orEmpty()
+                val updated = existing.toMutableMap()
+                var profileChanged = false
+                for (node in nodes) {
+                    val key = com.wisp.core.sync.NodeFavoriteKey.forNode(node.type, node.server, node.port)
+                    if (!com.wisp.core.sync.NodeFavoriteKey.isValid(key)) continue
+                    val shouldFav = key in activeKeys
+                    val cur = updated[node.id] ?: NodePref()
+                    if (cur.favorite != shouldFav) {
+                        val nextPref = cur.copy(favorite = shouldFav)
+                        if (nextPref.isEmpty) updated.remove(node.id) else updated[node.id] = nextPref
+                        profileChanged = true
+                    }
+                }
+                if (profileChanged) {
+                    changed = true
+                    if (updated.isEmpty()) nextProfiles.remove(profileId) else nextProfiles[profileId] = updated
+                }
+            }
+            if (changed) st.copy(profiles = nextProfiles) else st
+        }
     }
 
     suspend fun migrateNodeIds(profileId: String, idRemap: Map<String, String>): Boolean {

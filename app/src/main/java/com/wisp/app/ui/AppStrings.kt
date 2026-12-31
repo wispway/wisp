@@ -3,7 +3,45 @@ package com.wisp.app.ui
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.wisp.app.data.AppSettings
+import com.wisp.core.compile.ProxyMode
+import com.wisp.core.policy.Scheme
 import java.util.Locale
+
+/**
+ * Lightweight process-wide mirror of the active app language for non-Composable formatters,
+ * status helpers, notifications, and toast strings. Composables should still read
+ * [LocalAppStrings.current] so language changes trigger immediate recomposition.
+ */
+object AppLang {
+    @Volatile
+    var isEnglish: Boolean = false
+
+    fun tr(zh: String, en: String): String = if (isEnglish) en else zh
+
+    fun schemeLabel(scheme: String, en: Boolean = isEnglish): String = when (Scheme.normalize(scheme)) {
+        Scheme.SMART -> if (en) "Smart" else "智能分流"
+        Scheme.ORIGINAL -> if (en) "Profile" else "原配置"
+        Scheme.PROXY_ONLY -> if (en) "Rule Only" else "仅指定"
+        else -> Scheme.label(scheme)
+    }
+
+    fun proxyModeLabel(mode: ProxyMode, en: Boolean = isEnglish): String = when (mode) {
+        ProxyMode.RULE -> if (en) "Smart" else "智能分流"
+        ProxyMode.GLOBAL -> if (en) "Global" else "全局"
+        ProxyMode.DIRECT -> if (en) "Direct" else "直连"
+    }
+
+    fun accentLabel(key: String, en: Boolean = isEnglish): String = if (en) {
+        when (key) {
+            AppSettings.ACCENT_CYAN -> "Cyan"
+            AppSettings.ACCENT_SLATE -> "Slate"
+            AppSettings.ACCENT_AMBER -> "Amber"
+            else -> "Cobalt"
+        }
+    } else {
+        AppSettings.ACCENT_THEMES.firstOrNull { it.first == key }?.second ?: "钴蓝"
+    }
+}
 
 @Immutable
 data class AppStrings(
@@ -170,7 +208,10 @@ fun resolveAppLanguage(setting: String?, defaultLocale: Locale = Locale.getDefau
         else -> if (defaultLocale.language.equals("zh", ignoreCase = true)) AppSettings.LANG_ZH else AppSettings.LANG_EN
     }
 
-fun appStringsFor(setting: String?, defaultLocale: Locale = Locale.getDefault()): AppStrings =
-    if (resolveAppLanguage(setting, defaultLocale) == AppSettings.LANG_EN) EnAppStrings else ZhAppStrings
+fun appStringsFor(setting: String?, defaultLocale: Locale = Locale.getDefault()): AppStrings {
+    val en = resolveAppLanguage(setting, defaultLocale) == AppSettings.LANG_EN
+    AppLang.isEnglish = en
+    return if (en) EnAppStrings else ZhAppStrings
+}
 
 val LocalAppStrings = staticCompositionLocalOf { ZhAppStrings }

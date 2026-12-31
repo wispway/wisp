@@ -59,7 +59,7 @@ class AppGraph(val app: Application) {
     val temporaryRuleStore = com.wisp.app.data.TemporaryRuleStore(app.filesDir)
     val store = ProfileStore(app.filesDir)
     val maintenanceStore = MaintenanceStore(app.filesDir)
-    val nodePrefs = NodePrefsStore(app.filesDir)
+    val nodePrefs = NodePrefsStore(app.filesDir, autoSync::onLocalEdit)
     val nodeQualityStore = com.wisp.app.data.NodeQualityStore(app.filesDir)
     val nodeTestStore = com.wisp.app.data.NodeTestStore(app.filesDir)
     val usageStore = UsageStore(app.filesDir)
@@ -142,6 +142,41 @@ class AppGraph(val app: Application) {
         activeProxyNodeId = { controller.activeProxyForDiagnostics()?.nodeId },
         onDataApplied = controller::applyPolicyData,
     )
+    private suspend fun installedProfileNodes(): List<Pair<String, List<com.wisp.core.model.Node>>> = withContext(Dispatchers.IO) {
+        repository.index.value.profiles.mapNotNull { summary ->
+            repository.loadProfile(summary.id)?.let { loaded -> summary.id to loaded.config.nodes }
+        }
+    }
+
+    /** Compiles the active profile's sing-box JSON in memory for Expert Mode inspection. */
+    suspend fun previewCompiledConfig(): Result<Pair<String, List<String>>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val st = controller.state.value
+            val id = st.runningProfileId ?: repository.index.value.currentId
+                ?: error(com.wisp.app.ui.AppLang.tr("尚未导入配置", "No profile imported"))
+            val loaded = repository.loadProfile(id)
+                ?: error(com.wisp.app.ui.AppLang.tr("无法读取当前配置", "Could not load active profile"))
+            val settings = settingsStore.current()
+            val mode = st.activeMode ?: st.mode
+            val effective = com.wisp.app.data.SettingsResolver.effectiveSettings(
+                config = loaded.config,
+                settings = settings,
+                dnsMappings = policyStore.current().dnsMappings,
+            )
+            val selections = settings.savedSelections[id].orEmpty()
+            val compiled = repository.compileRuntime(
+                config = loaded.config,
+                manifest = loaded.manifest,
+                mode = mode,
+                settings = effective,
+                selections = selections,
+                slot = com.wisp.app.data.RuntimeSlot.FIRST,
+            )
+            val warns = compiled.warnings.map { "[${it.code}] ${it.message}" }.distinct()
+            compiled.configJson to warns
+        }
+    }
+
     val cloudService = com.wisp.app.service.cloud.WispCloudService(
         accountStore = accountStore,
         policyStore = policyStore,
@@ -157,6 +192,12 @@ class AppGraph(val app: Application) {
         vaultImportHandler = { importVaultEntries(it) },
         onLocalPolicySynced = {
             controller.reapplySettings()
+        },
+        favoriteSnapshotProvider = {
+            nodePrefs.collectFavoriteSnapshot(installedProfileNodes())
+        },
+        applyFavoriteKeys = { activeKeys ->
+            nodePrefs.applySyncedFavorites(installedProfileNodes(), activeKeys)
         },
     )
 
@@ -223,6 +264,7 @@ class AppGraph(val app: Application) {
             previous = null,
             deviceId = deviceId,
             nowMs = now,
+            favoriteSnapshot = nodePrefs.collectFavoriteSnapshot(installedProfileNodes()),
         )
         val vault = repository.exportVaultPayload()
         val snapshot = com.wisp.core.sync.WispOfflineSnapshot(
@@ -247,6 +289,7 @@ class AppGraph(val app: Application) {
             previous = null,
             deviceId = deviceId,
             nowMs = now,
+            favoriteSnapshot = nodePrefs.collectFavoriteSnapshot(installedProfileNodes()),
         )
         val merged = snapshot.mergePolicyInto(localPayload)
         val localVault = repository.exportVaultPayload()
@@ -265,7 +308,15 @@ class AppGraph(val app: Application) {
                 ),
             ) { "本地规则写入失败" }
             try {
-                importVaultEntries(mergedVault.profiles, reportFailures = true)
+                val imported = importVaultEntries(mergedVault.profiles, reportFailures = true)
+                if (merged.favoriteNodes.isNotEmpty()) {
+                    val favKeys = com.wisp.core.sync.SyncMergeEngine.mergeRecords(merged.favoriteNodes, emptyList()).first
+                        .filter { !it.deleted && it.value == true }
+                        .map { it.id }
+                        .toSet()
+                    runCatching { nodePrefs.applySyncedFavorites(installedProfileNodes(), favKeys) }
+                }
+                imported
             } finally {
                 controller.reapplySettings()
             }
@@ -343,6 +394,9 @@ class AppGraph(val app: Application) {
                 runCatching { usageStore.initialize() }
                 runCatching { appUsageStore.initialize() }
                 val legacySettings = runCatching { settingsStore.current() }.getOrNull()
+                if (legacySettings != null) {
+                    com.wisp.app.ui.AppLang.isEnglish = com.wisp.app.ui.resolveAppLanguage(legacySettings.language) == com.wisp.app.data.AppSettings.LANG_EN
+                }
                 runCatching { networkSceneStore.initialize(legacySettings) }
                 runCatching { accountStore.initialize() }
                 accountReady.complete(Unit)

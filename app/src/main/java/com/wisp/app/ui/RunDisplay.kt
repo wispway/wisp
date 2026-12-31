@@ -6,10 +6,10 @@ import com.wisp.app.corebridge.CoreGroupItem
 import com.wisp.core.model.Targets
 import com.wisp.core.model.WispConfig
 
-fun kernelTargetName(config: WispConfig, id: String?): String {
-    if (id.isNullOrBlank()) return "未知"
-    if (id == "direct" || id == Targets.DIRECT) return "直连"
-    if (id == "reject" || id == Targets.REJECT) return "拒绝"
+fun kernelTargetName(config: WispConfig, id: String?, en: Boolean = AppLang.isEnglish): String {
+    if (id.isNullOrBlank()) return if (en) "Unknown" else "未知"
+    if (id == "direct" || id == Targets.DIRECT) return if (en) "Direct" else "直连"
+    if (id == "reject" || id == Targets.REJECT) return if (en) "Reject" else "拒绝"
     config.groups.firstOrNull { it.id == id }?.let { return it.name }
     config.nodes.firstOrNull { it.id == id }?.let { return it.name }
     return id

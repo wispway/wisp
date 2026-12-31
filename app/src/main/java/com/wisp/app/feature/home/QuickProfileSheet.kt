@@ -51,17 +51,18 @@ fun QuickProfileSheet(
     onManageProfiles: (ImportKind?) -> Unit,
 ) {
     val c = LocalWispColors.current
+    val s = com.wisp.app.ui.LocalAppStrings.current
     val index by graph.repository.index.collectAsStateWithLifecycle()
     val state by graph.controller.state.collectAsStateWithLifecycle()
 
     SheetHeader(
-        title = "切换配置",
-        subtitle = if (index.profiles.isEmpty()) "尚未导入配置" else "${index.profiles.size} 份配置",
+        title = s.tr("切换配置", "Switch Profile"),
+        subtitle = if (index.profiles.isEmpty()) s.tr("尚未导入配置", "No profiles yet") else s.tr("${index.profiles.size} 份配置", "${index.profiles.size} profiles"),
         controller = controller,
     )
 
     if (index.profiles.isEmpty()) {
-        SheetPanel { WispEmptyRow("导入订阅、节点链接或配置文件后即可在这里切换") }
+        SheetPanel { WispEmptyRow(s.tr("导入订阅、节点链接或配置文件后即可在这里切换", "Import a subscription, share link, or config to switch here")) }
     } else {
         SheetPanel {
             index.profiles.forEachIndexed { i, p ->
@@ -72,7 +73,7 @@ fun QuickProfileSheet(
                 val busy = upd?.busy == true
                 SheetRow(
                     title = p.name,
-                    subtitle = quickProfileSubtitle(p, isSub),
+                    subtitle = quickProfileSubtitle(p, isSub, s.isEnglish),
                     checked = selected,
                     trailing = if (isSub) {
                         {
@@ -81,7 +82,7 @@ fun QuickProfileSheet(
                             } else {
                                 IconTool(
                                     icon = WispIcons.Refresh,
-                                    label = "更新 ${p.name}",
+                                    label = s.tr("更新 ${p.name}", "Update ${p.name}"),
                                     onClick = { graph.controller.updateProfileFromUi(p.id) },
                                     tint = c.mid,
                                 )
@@ -103,7 +104,7 @@ fun QuickProfileSheet(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         PrimaryButton(
-            text = "导入配置",
+            text = s.tr("导入配置", "Import"),
             onClick = {
                 controller.close()
                 onManageProfiles(ImportKind.ADD)
@@ -111,7 +112,7 @@ fun QuickProfileSheet(
             modifier = Modifier.weight(1f),
         )
         LaterButton(
-            text = "管理全部",
+            text = s.tr("管理全部", "Manage All"),
             onClick = {
                 controller.close()
                 onManageProfiles(null)
@@ -127,15 +128,16 @@ fun QuickPauseSheet(
     graph: AppGraph,
     controller: SheetController,
 ) {
+    val s = com.wisp.app.ui.LocalAppStrings.current
     SheetHeader(
-        title = "临时暂停",
+        title = s.tr("临时暂停", "Pause Proxy"),
         controller = controller,
     )
     SheetPanel {
         val options = listOf(
-            "暂停 5 分钟" to 5 * 60_000L,
-            "暂停 15 分钟" to 15 * 60_000L,
-            "暂停 30 分钟" to 30 * 60_000L,
+            s.tr("暂停 5 分钟", "Pause for 5 min") to 5 * 60_000L,
+            s.tr("暂停 15 分钟", "Pause for 15 min") to 15 * 60_000L,
+            s.tr("暂停 30 分钟", "Pause for 30 min") to 30 * 60_000L,
         )
         options.forEachIndexed { idx, (label, ms) ->
             if (idx > 0) InsetDivider(16.dp)
@@ -150,18 +152,18 @@ fun QuickPauseSheet(
     }
 }
 
-private fun quickProfileSubtitle(p: ProfileSummary, isSub: Boolean): String {
+private fun quickProfileSubtitle(p: ProfileSummary, isSub: Boolean, en: Boolean = com.wisp.app.ui.AppLang.isEnglish): String {
     val parts = mutableListOf<String>()
-    parts += "${p.nodes} 个节点"
+    parts += if (en) "${p.nodes} nodes" else "${p.nodes} 个节点"
     val info = p.userinfo
     if (isSub && info != null) {
         when {
-            info.hasExpire && info.expireEpochSec!! <= System.currentTimeMillis() / 1000L -> parts += "已到期"
-            info.hasQuota && info.exhausted -> parts += "流量已用尽"
-            info.hasQuota && info.remainingBytes != null -> parts += "剩余 ${formatTrafficAmount(info.remainingBytes!!)}"
+            info.hasExpire && info.expireEpochSec!! <= System.currentTimeMillis() / 1000L -> parts += if (en) "Expired" else "已到期"
+            info.hasQuota && info.exhausted -> parts += if (en) "Quota exceeded" else "流量已用尽"
+            info.hasQuota && info.remainingBytes != null -> parts += if (en) "${formatTrafficAmount(info.remainingBytes!!)} left" else "剩余 ${formatTrafficAmount(info.remainingBytes!!)}"
         }
     } else {
-        parts += relativeTime(p.lastSuccessAt ?: p.updatedAt)
+        parts += relativeTime(p.lastSuccessAt ?: p.updatedAt, en = en)
     }
     return parts.joinToString("  ")
 }

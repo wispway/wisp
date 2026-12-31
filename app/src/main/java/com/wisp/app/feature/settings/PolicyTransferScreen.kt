@@ -284,8 +284,9 @@ fun PolicyTransferScreen(
         }
     }
 
+    val s = com.wisp.app.ui.LocalAppStrings.current
     WispPage(
-        title = "个人策略迁移",
+        title = s.tr("个人策略迁移", "Backup & Transfer"),
         onBack = onBack,
     ) {
         statusNotice?.let { (title, sub) ->
@@ -303,7 +304,7 @@ fun PolicyTransferScreen(
                             Text(sub, style = WispType.caption, color = c.mid)
                         }
                     }
-                    RowAction("知道了", onClick = { statusNotice = null })
+                    RowAction(s.tr("知道了", "Got it"), onClick = { statusNotice = null })
                 }
             }
         }
@@ -311,18 +312,18 @@ fun PolicyTransferScreen(
         errorMsg?.let { msg ->
             WispInlineError(
                 text = msg,
-                actionLabel = "清除",
+                actionLabel = s.tr("清除", "Clear"),
                 onAction = { errorMsg = null },
                 modifier = Modifier.padding(bottom = 12.dp),
             )
         }
 
         // ---- Cross-platform .wisp Offline Encrypted Backup (Android <-> Windows) ----
-        GroupTitle("离线加密备份（.wisp）", top = 2.dp)
+        GroupTitle(s.tr("离线加密备份（.wisp）", "Offline Encrypted Backup (.wisp)"), top = 2.dp)
         Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 12.dp)) {
             WispRow(
-                title = "导出加密备份（含规则与订阅）",
-                subtitle = "与 Windows 桌面端完全互通，使用 AES-256-GCM 加密",
+                title = s.tr("导出加密备份（含规则与订阅）", "Export Encrypted Backup"),
+                subtitle = s.tr("与 Windows 桌面端完全互通，使用 AES-256-GCM 加密", "AES-256-GCM encrypted; compatible with Windows Desktop"),
                 leading = { RowIconBadge(WispIcons.Lock, tint = c.accent, containerColor = c.focus) },
                 onClick = {
                     if (wispBusy) return@WispRow
@@ -335,14 +336,14 @@ fun PolicyTransferScreen(
             )
             InsetDivider(16.dp)
             WispRow(
-                title = "从 .wisp 文件恢复",
+                title = s.tr("从 .wisp 文件恢复", "Restore from .wisp File"),
                 leading = { RowIconBadge(WispIcons.FolderOutline, tint = c.mid, containerColor = c.neutralBg) },
                 onClick = {
                     if (wispBusy) return@WispRow
                     statusNotice = null
                     errorMsg = null
                     runCatching { openWispLauncher.launch(arrayOf("*/*")) }.onFailure {
-                        errorMsg = "无法打开系统文件选择器"
+                        errorMsg = s.tr("无法打开系统文件选择器", "Could not open file picker")
                     }
                 },
             )
@@ -355,12 +356,12 @@ fun PolicyTransferScreen(
                     com.wisp.app.ui.WispTextField(
                         value = wispPassphrase,
                         onValueChange = { if (!wispBusy) wispPassphrase = it },
-                        placeholder = if (wispMode == "export") "设置加密口令（至少 6 位）" else "输入备份加密口令",
+                        placeholder = if (wispMode == "export") s.tr("设置加密口令（至少 6 位）", "Set passphrase (min 6 chars)") else s.tr("输入备份加密口令", "Enter backup passphrase"),
                         visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         PrimaryButton(
-                            text = if (wispBusy) "处理中…" else if (wispMode == "export") "加密并保存" else "解密并恢复",
+                            text = if (wispBusy) s.tr("处理中…", "Working…") else if (wispMode == "export") s.tr("加密并保存", "Encrypt & Save") else s.tr("解密并恢复", "Decrypt & Restore"),
                             enabled = !wispBusy && (if (wispMode == "export") wispPassphrase.length >= 6 else wispPassphrase.isNotEmpty()),
                             onClick = {
                                 if (wispBusy) return@PrimaryButton

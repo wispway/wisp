@@ -154,12 +154,13 @@ internal fun CustomGroupsSection(
         }
     }
 
+    val s = com.wisp.app.ui.LocalAppStrings.current
     Row(
         modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        GroupTitle("自定义策略组", Modifier.weight(1f), top = 0.dp, bottom = 0.dp)
-        RowAction("新建", onClick = { openEditor(null) })
+        GroupTitle(s.tr("自定义策略组", "Custom Groups"), Modifier.weight(1f), top = 0.dp, bottom = 0.dp)
+        RowAction(s.tr("新建", "New"), onClick = { openEditor(null) })
     }
 
     if (defs.isEmpty()) {

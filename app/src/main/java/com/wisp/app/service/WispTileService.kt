@@ -48,27 +48,27 @@ class WispTileService : TileService() {
         tile.label = "Wisp"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             tile.subtitle = when {
-                s.isPaused -> "已暂停"
-                s.phase == ConnPhase.CONNECTING -> "连接中"
-                s.phase == ConnPhase.CONNECTED && health == ConnectionHealth.WAITING_NETWORK -> "无网络"
-                health == ConnectionHealth.CHECKING -> "确认中"
-                health == ConnectionHealth.UNCONFIRMED -> "连接待确认"
-                health == ConnectionHealth.RECOVERY_FAILED -> "恢复未完成"
-                s.phase == ConnPhase.CONNECTED && health == ConnectionHealth.RECOVERING -> "恢复中"
-                s.phase == ConnPhase.CONNECTED -> s.activeMode?.label() ?: "已连接"
-                else -> "未连接"
+                s.isPaused -> com.wisp.app.ui.AppLang.tr("已暂停", "Paused")
+                s.phase == ConnPhase.CONNECTING -> com.wisp.app.ui.AppLang.tr("连接中", "Connecting")
+                s.phase == ConnPhase.CONNECTED && health == ConnectionHealth.WAITING_NETWORK -> com.wisp.app.ui.AppLang.tr("无网络", "Offline")
+                health == ConnectionHealth.CHECKING -> com.wisp.app.ui.AppLang.tr("确认中", "Checking")
+                health == ConnectionHealth.UNCONFIRMED -> com.wisp.app.ui.AppLang.tr("连接待确认", "Unconfirmed")
+                health == ConnectionHealth.RECOVERY_FAILED -> com.wisp.app.ui.AppLang.tr("恢复未完成", "Recovery failed")
+                s.phase == ConnPhase.CONNECTED && health == ConnectionHealth.RECOVERING -> com.wisp.app.ui.AppLang.tr("恢复中", "Reconnecting")
+                s.phase == ConnPhase.CONNECTED -> s.activeMode?.let { com.wisp.app.ui.AppLang.proxyModeLabel(it) } ?: com.wisp.app.ui.AppLang.tr("已连接", "Connected")
+                else -> com.wisp.app.ui.AppLang.tr("未连接", "Disconnected")
             }
         }
         tile.contentDescription = when {
-            s.isPaused -> "Wisp 已暂停，点击恢复"
-            health == ConnectionHealth.CHECKING -> "Wisp 正在确认连接，点击断开"
-            health == ConnectionHealth.UNCONFIRMED -> "Wisp 连接待确认，点击断开"
-            health == ConnectionHealth.RECOVERY_FAILED -> "Wisp 恢复未完成，点击断开"
-            health == ConnectionHealth.RECOVERING -> "Wisp 恢复中，点击断开"
-            s.phase == ConnPhase.CONNECTED && health == ConnectionHealth.WAITING_NETWORK -> "Wisp 无网络，点击断开"
-            s.phase == ConnPhase.CONNECTED -> "Wisp 已连接，点击断开"
-            s.phase == ConnPhase.CONNECTING -> "Wisp 正在连接"
-            else -> "Wisp 未连接，点击连接"
+            s.isPaused -> com.wisp.app.ui.AppLang.tr("Wisp 已暂停，点击恢复", "Wisp paused, tap to resume")
+            health == ConnectionHealth.CHECKING -> com.wisp.app.ui.AppLang.tr("Wisp 正在确认连接，点击断开", "Wisp checking connectivity, tap to disconnect")
+            health == ConnectionHealth.UNCONFIRMED -> com.wisp.app.ui.AppLang.tr("Wisp 连接待确认，点击断开", "Wisp unconfirmed, tap to disconnect")
+            health == ConnectionHealth.RECOVERY_FAILED -> com.wisp.app.ui.AppLang.tr("Wisp 恢复未完成，点击断开", "Wisp recovery failed, tap to disconnect")
+            health == ConnectionHealth.RECOVERING -> com.wisp.app.ui.AppLang.tr("Wisp 恢复中，点击断开", "Wisp reconnecting, tap to disconnect")
+            s.phase == ConnPhase.CONNECTED && health == ConnectionHealth.WAITING_NETWORK -> com.wisp.app.ui.AppLang.tr("Wisp 无网络，点击断开", "Wisp offline, tap to disconnect")
+            s.phase == ConnPhase.CONNECTED -> com.wisp.app.ui.AppLang.tr("Wisp 已连接，点击断开", "Wisp connected, tap to disconnect")
+            s.phase == ConnPhase.CONNECTING -> com.wisp.app.ui.AppLang.tr("Wisp 正在连接", "Wisp connecting")
+            else -> com.wisp.app.ui.AppLang.tr("Wisp 未连接，点击连接", "Wisp disconnected, tap to connect")
         }
         runCatching { tile.updateTile() }
     }

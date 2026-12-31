@@ -119,7 +119,7 @@ fun ProfilesScreen(
 
     fun deleteProfileNow(p: ProfileSummary) {
         scope.launch {
-            busy = "正在删除配置…"
+            busy = com.wisp.app.ui.AppLang.tr("正在删除配置…", "Deleting profile…")
             val result = runCatching { graph.controller.deleteProfile(p.id) }
             busy = null
             if (result.isSuccess) {
@@ -177,7 +177,7 @@ fun ProfilesScreen(
     fun downloadSubscription(url: String, name: String?) {
         if (busy != null) return
         scope.launch {
-            busy = "正在下载订阅…"
+            busy = com.wisp.app.ui.AppLang.tr("正在下载订阅…", "Downloading subscription…")
             val report = try {
                 val response = graph.http.fetchSubscriptionWithHeader(url)
                 val info = SubscriptionUserinfo.parse(response.userinfoHeader)
@@ -196,11 +196,11 @@ fun ProfilesScreen(
                     suggestedIntervalHours = response.updateIntervalHours,
                 )
             } catch (e: SubFetchException) {
-                ImportReport(false, errors = listOf(Diagnostic(e.code, "subscription", e.message ?: "订阅下载失败")))
+                ImportReport(false, errors = listOf(Diagnostic(e.code, "subscription", e.message ?: com.wisp.app.ui.AppLang.tr("订阅下载失败", "Subscription download failed"))))
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                ImportReport(false, errors = listOf(Diagnostic(Codes.E_SUB_005, "subscription", "订阅下载失败")))
+                ImportReport(false, errors = listOf(Diagnostic(Codes.E_SUB_005, "subscription", com.wisp.app.ui.AppLang.tr("订阅下载失败", "Subscription download failed"))))
             } finally {
                 busy = null
             }
@@ -210,7 +210,7 @@ fun ProfilesScreen(
 
     fun importContentNow(text: String, name: String?) {
         scope.launch {
-            busy = "正在解析配置…"
+            busy = com.wisp.app.ui.AppLang.tr("正在解析配置…", "Parsing profile…")
             val r = withContext(Dispatchers.IO) { graph.controller.importProfile(text, name, null) }
             busy = null
             finishImport(null, r)
@@ -243,13 +243,13 @@ fun ProfilesScreen(
                             sourceTitle = plan.sourceTitle,
                             typeTitle = plan.typeTitle,
                             summary = plan.summary,
-                            duplicateNotice = "与已有配置「${dup.name}」地址相同",
-                            confirmLabel = "更新已有配置",
+                            duplicateNotice = com.wisp.app.ui.AppLang.tr("与已有配置「${dup.name}」地址相同", "Same URL as existing profile \"${dup.name}\""),
+                            confirmLabel = com.wisp.app.ui.AppLang.tr("更新已有配置", "Update Existing"),
                             onConfirm = {
                                 ctl.close()
                                 graph.controller.updateProfileFromUi(dup.id)
                             },
-                            secondaryLabel = "另存为新配置",
+                            secondaryLabel = com.wisp.app.ui.AppLang.tr("另存为新配置", "Save as New"),
                             onSecondary = {
                                 ctl.close()
                                 downloadSubscription(plan.rawUrl, plan.name)
@@ -283,14 +283,14 @@ fun ProfilesScreen(
                                 sourceTitle = plan.sourceTitle,
                                 typeTitle = plan.typeTitle,
                                 summary = plan.summary,
-                                duplicateNotice = "与已有配置「${dup.name}」节点相同",
-                                confirmLabel = "切换到已有配置",
+                                duplicateNotice = com.wisp.app.ui.AppLang.tr("与已有配置「${dup.name}」节点相同", "Same nodes as existing profile \"${dup.name}\""),
+                                confirmLabel = com.wisp.app.ui.AppLang.tr("切换到已有配置", "Switch to Existing"),
                                 onConfirm = {
                                     ctl.close()
                                     graph.controller.selectProfile(dup.id)
                                     onOpenHome()
                                 },
-                                secondaryLabel = "仍作为新配置导入",
+                                secondaryLabel = com.wisp.app.ui.AppLang.tr("仍作为新配置导入", "Import as New Anyway"),
                                 onSecondary = {
                                     ctl.close()
                                     importContentNow(plan.text, plan.name)
@@ -422,12 +422,12 @@ fun ProfilesScreen(
         title = s.tr("配置", "Profiles"),
         onBack = onBack,
         actions = {
-            IconTool(WispIcons.Scan, "扫描二维码", onClick = { startImport(ImportKind.SCAN) })
-            IconTool(WispIcons.Plus, "添加配置", onClick = { startImport(ImportKind.ADD) })
+            IconTool(WispIcons.Scan, s.tr("扫描二维码", "Scan QR"), onClick = { startImport(ImportKind.SCAN) })
+            IconTool(WispIcons.Plus, s.tr("添加配置", "Add Profile"), onClick = { startImport(ImportKind.ADD) })
         },
     ) {
         if (busy != null) {
-            Panel(modifier = Modifier.padding(bottom = 12.dp)) {
+            Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 12.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -440,20 +440,20 @@ fun ProfilesScreen(
         }
         actionError?.let { msg ->
             Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 12.dp)) {
-                IssueRow(text = msg, actionLabel = "知道了", onAction = { actionError = null })
+                IssueRow(text = msg, actionLabel = s.tr("知道了", "Got it"), onAction = { actionError = null })
             }
         }
         failedDelete?.let { p ->
             Panel(padding = PaddingValues(0.dp), modifier = Modifier.padding(bottom = 12.dp)) {
                 IssueRow(
-                    text = "删除「${p.name}」失败",
-                    actionLabel = "重试",
+                    text = s.tr("删除「${p.name}」失败", "Failed to delete \"${p.name}\""),
+                    actionLabel = s.tr("重试", "Retry"),
                     onAction = { deleteProfileNow(p) },
                 )
             }
         }
         if (index.profiles.isEmpty()) {
-            GroupTitle("添加配置", top = 0.dp)
+            GroupTitle(s.tr("添加配置", "Add Profile"), top = 0.dp)
             Panel(padding = PaddingValues(0.dp)) {
                 ImportOptions { pick ->
                     val kind = when (pick) {
@@ -615,10 +615,12 @@ internal fun profileRowSecondaryText(
     nodesCount: Int,
     updatedText: String,
     failureText: String?,
+    en: Boolean = com.wisp.app.ui.AppLang.isEnglish,
 ): String = if (isSubscription && failureText != null) {
-    "$failureText  点刷新重试"
+    if (en) "$failureText · Tap refresh" else "$failureText  点刷新重试"
 } else {
-    "${if (isSubscription) "订阅" else "本地"}  $nodesCount 个节点  $updatedText"
+    if (en) "${if (isSubscription) "Sub" else "Local"} · $nodesCount nodes · $updatedText"
+    else "${if (isSubscription) "订阅" else "本地"}  $nodesCount 个节点  $updatedText"
 }
 
 @Composable
@@ -634,6 +636,7 @@ private fun ProfileCard(
     onManage: () -> Unit,
 ) {
     val c = LocalWispColors.current
+    val s = com.wisp.app.ui.LocalAppStrings.current
     val isSubscription = !profile.sourceUrl.isNullOrBlank()
     val userinfo = profile.userinfo
     val retry = update?.takeIf { it.resourceRetry }
@@ -656,8 +659,8 @@ private fun ProfileCard(
                 Text(profile.name, style = WispType.bodyStrong, color = c.ink, maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 Spacer(Modifier.height(4.dp))
-                val updated = relativeTime(profile.lastSuccessAt ?: profile.updatedAt)
-                val secondary = profileRowSecondaryText(isSubscription, profile.nodes, updated, refresh?.takeIf { it.ok == false }?.failureText)
+                val updated = relativeTime(profile.lastSuccessAt ?: profile.updatedAt, en = s.isEnglish)
+                val secondary = profileRowSecondaryText(isSubscription, profile.nodes, updated, refresh?.takeIf { it.ok == false }?.failureText, en = s.isEnglish)
                 Text(
                     secondary,
                     style = WispType.caption,
@@ -756,16 +759,17 @@ private fun ProfileCard(
 @Composable
 private fun QuotaBlock(userinfo: com.wisp.app.data.SubscriptionUserinfo) {
     val c = LocalWispColors.current
+    val s = com.wisp.app.ui.LocalAppStrings.current
     val used = userinfo.usedBytes
     val total = userinfo.total
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (used != null && total != null && userinfo.exhausted) {
-                Text("已用尽", style = WispType.bodyStrong.copy(fontWeight = FontWeight.SemiBold, fontSize = 18.sp), color = c.warn)
+                Text(s.tr("已用尽", "Exhausted"), style = WispType.bodyStrong.copy(fontWeight = FontWeight.SemiBold, fontSize = 18.sp), color = c.warn)
             } else if (used != null && total != null) {
                 val remaining = (total - used).coerceAtLeast(0L)
                 Row(verticalAlignment = Alignment.Bottom) {
-                    Text("剩余 ", style = WispType.body, color = c.ink)
+                    Text(s.tr("剩余 ", "Remaining "), style = WispType.body, color = c.ink)
                     Text(
                         formatTrafficAmount(remaining),
                         style = WispType.bodyStrong.copy(fontWeight = FontWeight.Bold, fontSize = 21.sp),
@@ -773,7 +777,7 @@ private fun QuotaBlock(userinfo: com.wisp.app.data.SubscriptionUserinfo) {
                     )
                 }
             } else if (userinfo.hasExpire) {
-                Text("有效期", style = WispType.body, color = c.ink)
+                Text(s.tr("有效期", "Validity"), style = WispType.body, color = c.ink)
             }
             Spacer(Modifier.weight(1f))
             if (userinfo.hasExpire) {

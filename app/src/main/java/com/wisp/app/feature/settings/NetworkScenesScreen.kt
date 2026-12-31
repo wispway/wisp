@@ -132,17 +132,18 @@ fun NetworkScenesScreen(
         })
     }
 
+    val s = com.wisp.app.ui.LocalAppStrings.current
     WispPage(
-        title = "网络场景",
+        title = s.networkScenes,
         onBack = onBack,
         actions = {
-            IconTool(WispIcons.Plus, "新建场景", onClick = { openEditor() })
+            IconTool(WispIcons.Plus, s.tr("新建场景", "New Scene"), onClick = { openEditor() })
         },
     ) {
         // Master toggle + live current network status
         Panel(padding = PaddingValues(0.dp)) {
             ToggleRow(
-                title = "启用网络场景自动化",
+                title = s.tr("启用网络场景自动化", "Enable Network Scene Automation"),
                 checked = sceneState.enabled,
                 onChange = { on ->
                     scope.launch { graph.networkSceneStore.setEnabled(on) }
@@ -155,11 +156,11 @@ fun NetworkScenesScreen(
             ) {
                 val netLabel = netSnapshot?.let { snap ->
                     when {
-                        !snap.connected -> "当前无可用网络"
-                        snap.ssid != null -> "当前 Wi-Fi  ${snap.ssid}"
-                        else -> "当前网络 · ${snap.label}"
+                        !snap.connected -> s.tr("当前无可用网络", "No active network")
+                        snap.ssid != null -> s.tr("当前 Wi-Fi  ${snap.ssid}", "Wi-Fi · ${snap.ssid}")
+                        else -> s.tr("当前网络 · ${snap.label}", "Network · ${snap.label}")
                     }
-                } ?: "当前网络未知"
+                } ?: s.tr("当前网络未知", "Unknown network")
                 StatusDot(
                     tone = when {
                         state.activeSceneOverridden -> StatusTone.WARN
@@ -173,16 +174,16 @@ fun NetworkScenesScreen(
                     Text(netLabel, style = WispType.bodyStrong, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.height(2.dp))
                     val statusSub = when {
-                        !sceneState.enabled -> "未启用自动化，沿用默认配置"
-                        state.activeSceneOverridden && state.activeSceneName != null -> "已手动临时覆盖「${state.activeSceneName}」，离开网络后自动恢复"
-                        matchedScene != null -> "已匹配场景「${matchedScene.name}」"
-                        else -> "未匹配场景，沿用默认配置"
+                        !sceneState.enabled -> s.tr("未启用自动化，沿用默认配置", "Automation off; using default profile")
+                        state.activeSceneOverridden && state.activeSceneName != null -> s.tr("已手动临时覆盖「${state.activeSceneName}」，离开网络后自动恢复", "Temporarily overridden \"${state.activeSceneName}\"; resumes on network switch")
+                        matchedScene != null -> s.tr("已匹配场景「${matchedScene.name}」", "Matched scene \"${matchedScene.name}\"")
+                        else -> s.tr("未匹配场景，沿用默认配置", "No matching scene; using default profile")
                     }
                     Text(statusSub, style = WispType.caption, color = c.mid, maxLines = 2)
                 }
                 if (state.activeSceneOverridden) {
                     Spacer(Modifier.width(8.dp))
-                    RowAction("恢复场景", onClick = { graph.controller.restoreActiveScene() })
+                    RowAction(s.tr("恢复场景", "Restore"), onClick = { graph.controller.restoreActiveScene() })
                 }
             }
         }
@@ -199,25 +200,25 @@ fun NetworkScenesScreen(
                     StatusDot(tone = StatusTone.WARN, size = 7.dp)
                     Spacer(Modifier.width(9.dp))
                     Text(
-                        "识别指定 Wi-Fi 名称需要位置权限，未授权时将回退到「任意 Wi-Fi」或默认设置",
+                        s.tr("识别指定 Wi-Fi 名称需要位置权限，未授权时将回退到「任意 Wi-Fi」或默认设置", "Location permission is required to read Wi-Fi SSID; falls back to Any Wi-Fi or default without it"),
                         style = WispType.caption,
                         color = c.mid,
                         modifier = Modifier.weight(1f),
                     )
                     Spacer(Modifier.width(8.dp))
-                    RowAction("去授权", onClick = { locationLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) })
+                    RowAction(s.tr("去授权", "Grant"), onClick = { locationLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) })
                 }
             }
         }
 
         // Quick preset chips for common daily scenes
-        GroupTitle("快速添加常用场景", top = 16.dp, bottom = 8.dp)
+        GroupTitle(s.tr("快速添加常用场景", "Quick Presets"), top = 16.dp, bottom = 8.dp)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            ChoiceChip("家庭 Wi-Fi", selected = false, onClick = { openEditor(presetTrigger = SceneTrigger.WIFI_SSID, presetName = "家庭 Wi-Fi") })
-            ChoiceChip("公司 Wi-Fi", selected = false, onClick = { openEditor(presetTrigger = SceneTrigger.WIFI_SSID, presetName = "公司 Wi-Fi") })
+            ChoiceChip(s.tr("家庭 Wi-Fi", "Home Wi-Fi"), selected = false, onClick = { openEditor(presetTrigger = SceneTrigger.WIFI_SSID, presetName = s.tr("家庭 Wi-Fi", "Home Wi-Fi")) })
+            ChoiceChip(s.tr("公司 Wi-Fi", "Office Wi-Fi"), selected = false, onClick = { openEditor(presetTrigger = SceneTrigger.WIFI_SSID, presetName = s.tr("公司 Wi-Fi", "Office Wi-Fi")) })
             ChoiceChip("移动数据", selected = false, onClick = { openEditor(presetTrigger = SceneTrigger.CELLULAR, presetName = "移动数据") })
         }
 

@@ -22,19 +22,28 @@ fun formatDurationHms(ms: Long): String {
  * Human relative time for a stored ISO-8601 timestamp: "今天 09:10", "昨天 09:10" or "1 月 18 日 09:10".
  * Unparseable values are returned trimmed and never invented.
  */
-fun relativeTime(iso: String?, nowMs: Long = System.currentTimeMillis()): String {
+fun relativeTime(iso: String?, nowMs: Long = System.currentTimeMillis(), en: Boolean = AppLang.isEnglish): String {
     val raw = iso?.trim().orEmpty()
-    if (raw.isEmpty()) return "未知"
+    if (raw.isEmpty()) return if (en) "Unknown" else "未知"
     val instant = runCatching { Instant.parse(raw) }.getOrNull() ?: return raw.take(19).replace('T', ' ')
     val zone = ZoneId.systemDefault()
     val time = instant.atZone(zone)
     val now = Instant.ofEpochMilli(nowMs).atZone(zone)
     val hm = time.format(DateTimeFormatter.ofPattern("HH:mm", Locale.US))
-    return when {
-        time.toLocalDate() == now.toLocalDate() -> "今天 $hm"
-        time.toLocalDate() == now.toLocalDate().minusDays(1) -> "昨天 $hm"
-        time.year == now.year -> "${time.monthValue} 月 ${time.dayOfMonth} 日 $hm"
-        else -> "${time.year} 年 ${time.monthValue} 月 ${time.dayOfMonth} 日"
+    return if (en) {
+        when {
+            time.toLocalDate() == now.toLocalDate() -> "Today $hm"
+            time.toLocalDate() == now.toLocalDate().minusDays(1) -> "Yesterday $hm"
+            time.year == now.year -> time.format(DateTimeFormatter.ofPattern("MMM d HH:mm", Locale.US))
+            else -> time.format(DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US))
+        }
+    } else {
+        when {
+            time.toLocalDate() == now.toLocalDate() -> "今天 $hm"
+            time.toLocalDate() == now.toLocalDate().minusDays(1) -> "昨天 $hm"
+            time.year == now.year -> "${time.monthValue} 月 ${time.dayOfMonth} 日 $hm"
+            else -> "${time.year} 年 ${time.monthValue} 月 ${time.dayOfMonth} 日"
+        }
     }
 }
 
@@ -78,45 +87,70 @@ fun formatTrafficAmount(bytes: Long): String {
  * Expiry label for a subscription end date: "1 月 18 日到期", or with the year when it differs
  * from the current year. Past dates read "已到期". Never called without a valid timestamp.
  */
-fun expireLabel(expireEpochSec: Long, nowMs: Long = System.currentTimeMillis()): String {
+fun expireLabel(expireEpochSec: Long, nowMs: Long = System.currentTimeMillis(), en: Boolean = AppLang.isEnglish): String {
     val zone = ZoneId.systemDefault()
     val date = Instant.ofEpochSecond(expireEpochSec).atZone(zone)
     val now = Instant.ofEpochMilli(nowMs).atZone(zone)
-    val md = "${date.monthValue} 月 ${date.dayOfMonth} 日"
-    val labeled = if (date.year != now.year) "${date.year} 年 $md" else md
-    return if (!date.isAfter(now)) "已于 $labeled 到期" else "$labeled 到期"
+    return if (en) {
+        val pattern = if (date.year != now.year) "MMM d, yyyy" else "MMM d"
+        val labeled = date.format(DateTimeFormatter.ofPattern(pattern, Locale.US))
+        if (!date.isAfter(now)) "Expired $labeled" else "Expires $labeled"
+    } else {
+        val md = "${date.monthValue} 月 ${date.dayOfMonth} 日"
+        val labeled = if (date.year != now.year) "${date.year} 年 $md" else md
+        if (!date.isAfter(now)) "已于 $labeled 到期" else "$labeled 到期"
+    }
 }
 
 /** Compact update change summary: only categories that actually changed, e.g. "节点 新增 1、修改 2；规则 删除 1". */
-fun changeSummaryText(changes: ChangeSummary): String {
+fun changeSummaryText(changes: ChangeSummary, en: Boolean = AppLang.isEnglish): String {
     val parts = mutableListOf<String>()
-    fun part(label: String, added: Int, removed: Int, changed: Int) {
+    fun part(labelZh: String, labelEn: String, added: Int, removed: Int, changed: Int) {
         val bits = mutableListOf<String>()
-        if (added > 0) bits += "新增 $added"
-        if (removed > 0) bits += "删除 $removed"
-        if (changed > 0) bits += "修改 $changed"
-        if (bits.isNotEmpty()) parts += "$label ${bits.joinToString("、")}"
+        if (added > 0) bits += if (en) "+$added" else "新增 $added"
+        if (removed > 0) bits += if (en) "-$removed" else "删除 $removed"
+        if (changed > 0) bits += if (en) "~$changed" else "修改 $changed"
+        if (bits.isNotEmpty()) {
+            val sep = if (en) ", " else "、"
+            parts += "${if (en) labelEn else labelZh} ${bits.joinToString(sep)}"
+        }
     }
-    part("节点", changes.nodesAdded, changes.nodesRemoved, changes.nodesChanged)
-    part("策略组", changes.groupsAdded, changes.groupsRemoved, changes.groupsChanged)
-    part("规则", changes.rulesAdded, changes.rulesRemoved, changes.rulesChanged)
-    part("规则集", changes.ruleSetsAdded, changes.ruleSetsRemoved, changes.ruleSetsChanged)
-    return if (parts.isEmpty()) "内容无变化" else parts.joinToString("；")
+    part("节点", "Nodes", changes.nodesAdded, changes.nodesRemoved, changes.nodesChanged)
+    part("策略组", "Groups", changes.groupsAdded, changes.groupsRemoved, changes.groupsChanged)
+    part("规则", "Rules", changes.rulesAdded, changes.rulesRemoved, changes.rulesChanged)
+    part("规则集", "Rule sets", changes.ruleSetsAdded, changes.ruleSetsRemoved, changes.ruleSetsChanged)
+    return if (parts.isEmpty()) (if (en) "No changes" else "内容无变化") else parts.joinToString(if (en) "; " else "；")
 }
 
 /** One line in the expanded change list, e.g. "新增节点 · 香港 01（vless）". Labels carry no credentials. */
-fun changeItemText(item: ChangeItem): String {
-    val verb = when (item.action) {
-        "removed" -> "删除"
-        "changed" -> "修改"
-        else -> "新增"
+fun changeItemText(item: ChangeItem, en: Boolean = AppLang.isEnglish): String {
+    return if (en) {
+        val verb = when (item.action) {
+            "removed" -> "Removed"
+            "changed" -> "Updated"
+            else -> "Added"
+        }
+        val kind = when (item.kind) {
+            "node" -> "node"
+            "group" -> "group"
+            "rule" -> "rule"
+            "rule_set" -> "rule set"
+            else -> "item"
+        }
+        "$verb $kind · ${item.label}"
+    } else {
+        val verb = when (item.action) {
+            "removed" -> "删除"
+            "changed" -> "修改"
+            else -> "新增"
+        }
+        val kind = when (item.kind) {
+            "node" -> "节点"
+            "group" -> "策略组"
+            "rule" -> "规则"
+            "rule_set" -> "规则集"
+            else -> "项目"
+        }
+        "$verb$kind · ${item.label}"
     }
-    val kind = when (item.kind) {
-        "node" -> "节点"
-        "group" -> "策略组"
-        "rule" -> "规则"
-        "rule_set" -> "规则集"
-        else -> "项目"
-    }
-    return "$verb$kind · ${item.label}"
 }

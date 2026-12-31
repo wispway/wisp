@@ -75,12 +75,13 @@ import kotlinx.coroutines.withContext
 @Composable
 fun ConnectivityDetailSheet(graph: AppGraph, controller: SheetController) {
     val c = LocalWispColors.current
+    val s = com.wisp.app.ui.LocalAppStrings.current
     val scope = rememberCoroutineScope()
     val ui by graph.connectivityTester.ui.collectAsStateWithLifecycle()
     val index by graph.repository.index.collectAsStateWithLifecycle()
     val settings by graph.settingsStore.flow.collectAsStateWithLifecycle(initialValue = AppSettings())
     val runState by graph.controller.state.collectAsStateWithLifecycle()
-    val display = connectivityRowDisplay(ui)
+    val display = connectivityRowDisplay(ui, en = s.isEnglish)
     val sources = ui.catalog.sources
     val totalNodes = sources.sumOf { it.entries.size }
 
@@ -122,15 +123,15 @@ fun ConnectivityDetailSheet(graph: AppGraph, controller: SheetController) {
         }
     }
 
-    SheetHeader(title = "连通性测试", controller = controller)
+    SheetHeader(title = s.tr("连通性测试", "Latency Test"), controller = controller)
     if (sources.isEmpty() && !ui.running && ui.probeError == null) {
-        Text("暂无节点", style = WispType.label, color = c.mid, modifier = Modifier.padding(8.dp))
+        Text(s.tr("暂无节点", "No nodes available"), style = WispType.label, color = c.mid, modifier = Modifier.padding(8.dp))
         return
     }
 
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(
-            actionError ?: ui.probeError ?: display.text ?: "${totalNodes} 个节点",
+            actionError ?: ui.probeError ?: display.text ?: s.tr("${totalNodes} 个节点", "$totalNodes nodes"),
             style = WispType.label,
             color = if (actionError != null || ui.probeError != null) c.warn else c.mid,
             maxLines = 2,
@@ -138,11 +139,11 @@ fun ConnectivityDetailSheet(graph: AppGraph, controller: SheetController) {
             modifier = Modifier.weight(1f).padding(start = 4.dp, end = 4.dp),
         )
         if (ui.running) {
-            RowAction("取消", onClick = { graph.connectivityTester.cancel() })
+            RowAction(s.tr("取消", "Cancel"), onClick = { graph.connectivityTester.cancel() })
         } else {
             if (totalNodes > 1) {
                 IconTool(
-                    WispIcons.Filter, "排序与筛选",
+                    WispIcons.Filter, s.tr("排序与筛选", "Sort & Filter"),
                     onClick = { menuOpen = !menuOpen },
                     tint = if (menuOpen || sortMode != 0 || filterIndex != 0) c.accent else c.mid,
                 )
@@ -174,7 +175,7 @@ fun ConnectivityDetailSheet(graph: AppGraph, controller: SheetController) {
                         src.profileName, style = WispType.groupLabel, color = c.mid,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                     )
-                    if (src.profileId == index.currentId) Text("当前", style = WispType.caption, color = c.accent)
+                    if (src.profileId == index.currentId) Text(s.tr("当前", "Active"), style = WispType.caption, color = c.accent)
                 }
             }
 
@@ -190,7 +191,7 @@ fun ConnectivityDetailSheet(graph: AppGraph, controller: SheetController) {
                             Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 18.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("订阅地址不可达", style = WispType.body, color = c.warn, modifier = Modifier.weight(1f))
+                            Text(s.tr("订阅地址不可达", "Subscription URL unreachable"), style = WispType.body, color = c.warn, modifier = Modifier.weight(1f))
                             Text(
                                 (addr as AddressCheckState.Failed).reason, style = WispType.caption, color = c.mid,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -203,7 +204,7 @@ fun ConnectivityDetailSheet(graph: AppGraph, controller: SheetController) {
             if (arranged.isEmpty()) {
                 item(key = "empty:$sourceKey", contentType = "empty") {
                     Text(
-                        "没有符合筛选的节点", style = WispType.label, color = c.mid,
+                        s.tr("没有符合筛选的节点", "No matching nodes"), style = WispType.label, color = c.mid,
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(c.panel, groupShape(first = !showAddrError, last = true))
