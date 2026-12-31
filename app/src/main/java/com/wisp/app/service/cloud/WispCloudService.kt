@@ -1361,10 +1361,16 @@ class WispCloudService(
                     if (nextPolicy != expectedPolicy) policyStore.replaceState(nextPolicy, expectedPolicy, local = false)
                     return@withContext false
                 }
-                if (commit()) return@withContext true
-                if (nextSceneState != curSceneState) sceneStore.replaceState(nextSceneState, curSceneState)
-                if (nextPolicy != expectedPolicy) policyStore.replaceState(nextPolicy, expectedPolicy, local = false)
-                false
+                var committed = false
+                try {
+                    committed = commit()
+                    committed
+                } finally {
+                    if (!committed) {
+                        if (nextSceneState != curSceneState) sceneStore.replaceState(nextSceneState, curSceneState)
+                        if (nextPolicy != expectedPolicy) policyStore.replaceState(nextPolicy, expectedPolicy, local = false)
+                    }
+                }
             }
         }
     }

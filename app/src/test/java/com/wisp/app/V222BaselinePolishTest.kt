@@ -85,8 +85,13 @@ class V222BaselinePolishTest {
         val languageSheet = settingsSrc.substringAfter("private fun LanguageSheet(").substringBefore("@Composable")
         assertTrue("关闭语言面板不应取消写入", languageSheet.contains("graph.scope.launch"))
         assertEquals("轻盈、克制的多端网络引擎", com.wisp.app.ui.ZhAppStrings.brandTagline)
-        assertEquals("设置", com.wisp.app.ui.appStringsFor("zh", java.util.Locale.US).settingsTitle)
-        assertEquals("Settings", com.wisp.app.ui.appStringsFor("en", java.util.Locale.CHINA).settingsTitle)
+        val previousLanguage = com.wisp.app.ui.AppLang.isEnglish
+        try {
+            assertEquals("设置", com.wisp.app.ui.appStringsFor("zh", java.util.Locale.US).settingsTitle)
+            assertEquals("Settings", com.wisp.app.ui.appStringsFor("en", java.util.Locale.CHINA).settingsTitle)
+        } finally {
+            com.wisp.app.ui.AppLang.isEnglish = previousLanguage
+        }
         assertEquals("en", com.wisp.app.ui.resolveAppLanguage("system", java.util.Locale.US))
         assertEquals("zh", com.wisp.app.ui.resolveAppLanguage("system", java.util.Locale.SIMPLIFIED_CHINESE))
 
@@ -103,7 +108,7 @@ class V222BaselinePolishTest {
         assertTrue("应使用统一的 WispBentoMetricCard 锁定 2x2 对齐几何", homeCardsSrc.contains("internal fun WispBentoMetricCard("))
         val homeSrc = File(root, "app/src/main/java/com/wisp/app/feature/home/HomeScreen.kt").readText()
         val connBlock = homeSrc.substringAfter("private fun ConnectivityBentoCard(").substringBefore("private fun ProfileStatusBentoCard(")
-        assertTrue("连通性卡片标题应命名为 '连通性测试'", connBlock.contains("title = \"连通性测试\""))
+        assertTrue("连通性卡片标题应命名为 '连通性测试'", connBlock.contains("title = s.tr(\"连通性测试\", \"Latency Test\")"))
         assertTrue("连通性测试卡片应使用 WispBentoMetricCard", connBlock.contains("WispBentoMetricCard("))
         val proxyBentoBlock = homeSrc.substringAfter("private fun DefaultProxyBentoCard(").substringBefore("private fun ConnectivityBentoCard(")
         assertTrue("默认代理卡片应使用 WispBentoMetricCard", proxyBentoBlock.contains("WispBentoMetricCard("))

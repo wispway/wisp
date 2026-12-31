@@ -658,7 +658,7 @@ internal fun ServiceDetailSheet(
 
     val attachedRefs = policyState.policyFor(profileId).attachedNodes
     val attachedRes = rememberAttachedResolution(graph, profileId, attachedRefs) ?: AttachedNodeResolution()
-    val options = remember(config, attachedRes, policyState.customGroups, policyState.proxyChains) {
+    val options = remember(com.wisp.app.ui.LocalAppStrings.current.isEnglish, config, attachedRes, policyState.customGroups, policyState.proxyChains) {
         policyTargetOptions(
             config = config,
             includeFollow = true,

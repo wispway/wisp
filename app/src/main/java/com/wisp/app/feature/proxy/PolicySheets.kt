@@ -213,7 +213,7 @@ fun AppPolicySheet(
     val effectiveConfig = remember(config, attachedRes) {
         config?.let { com.wisp.core.policy.AttachedNodeResolver.injectOutbounds(it, attachedRes) }
     }
-    val options = remember(config, attachedRes, state.customGroups, state.proxyChains) {
+    val options = remember(com.wisp.app.ui.LocalAppStrings.current.isEnglish, config, attachedRes, state.customGroups, state.proxyChains) {
         policyTargetOptions(
             config, includeFollow = true, includeReject = false,
             attachedNodes = attachedRes, customGroups = state.customGroups,

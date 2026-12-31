@@ -201,7 +201,7 @@ class AppGraph(val app: Application) {
             nodePrefs.collectFavoriteSnapshot(installedProfileNodes())
         },
         applyFavoriteKeys = { activeKeys, expected, commit ->
-            nodePrefs.applySyncedFavorites(installedProfileNodes(), activeKeys, expected, commit)
+            nodePrefs.applySyncedFavorites(installedProfileNodes(), activeKeys, expected, commit = commit)
         },
     )
 
@@ -310,7 +310,11 @@ class AppGraph(val app: Application) {
                     sceneStore = networkSceneStore,
                     expectedPolicy = expectedPolicy,
                     curSceneState = expectedScenes,
-                    commit = { nodePrefs.applySyncedFavorites(installedProfileNodes(), merged.activeFavoriteKeys(), favorites) },
+                    commit = {
+                        nodePrefs.applySyncedFavorites(
+                            installedProfileNodes(), merged.activeFavoriteKeys(), favorites, cloudCheckpoint = false,
+                        )
+                    },
                 ),
             ) { com.wisp.app.ui.AppLang.tr("本地规则或收藏写入失败", "Could not save rules or favorites") }
             try {

@@ -826,7 +826,7 @@ internal fun PolicyImportPreviewSheet(
                 missingOverrides = emptyMap()
             })
         }
-        val repickOptions = remember(shownConfig, attached) {
+        val repickOptions = remember(com.wisp.app.ui.LocalAppStrings.current.isEnglish, shownConfig, attached) {
             shownConfig?.let { cfg ->
                 policyTargetOptions(cfg, includeFollow = false, includeReject = false, attachedNodes = requireNotNull(attached))
                     .filter { it.raw.startsWith("NODE:") || it.raw.startsWith("GROUP:") }

@@ -297,7 +297,7 @@ fun RulesSection(
         }
     }
 
-    val filteredRules = remember(combinedRules, ruleQuery, config, policy.attachedNodes, policyState.customGroups, policyState.proxyChains) {
+    val filteredRules = remember(s.isEnglish, combinedRules, ruleQuery, config, policy.attachedNodes, policyState.customGroups, policyState.proxyChains) {
         val q = ruleQuery.trim()
         if (q.isEmpty()) combinedRules
         else combinedRules.filter { (_, r) ->
@@ -307,7 +307,7 @@ fun RulesSection(
                 policyTargetLabel(config, r.target, policy.attachedNodes, policyState.customGroups, policyState.proxyChains).contains(q, ignoreCase = true)
         }
     }
-    val filteredAppMatches = remember(apps, ruleQuery, appIdentities, config, policy.attachedNodes, policyState.customGroups, policyState.proxyChains) {
+    val filteredAppMatches = remember(s.isEnglish, apps, ruleQuery, appIdentities, config, policy.attachedNodes, policyState.customGroups, policyState.proxyChains) {
         val q = ruleQuery.trim()
         if (q.isEmpty()) emptyList()
         else apps.entries.filter { (pkg, target) ->
@@ -785,9 +785,9 @@ private fun RulesDetailSheet(
     val c = LocalWispColors.current
     val scope = rememberCoroutineScope()
     val dataState by graph.policyDataUpdater.state.collectAsStateWithLifecycle()
-    val defaultName = com.wisp.app.data.DefaultProxyResolver.view(
+    val defaultView = com.wisp.app.data.DefaultProxyResolver.view(
         config, state.groups, settings.savedSelections[config.id].orEmpty(),
-    ).label
+    )
     val dns = state.appliedEffective ?: state.desiredEffective
     val metadata = remember { BundledPolicyData.metadata }
 
@@ -796,9 +796,9 @@ private fun RulesDetailSheet(
         SheetRow(title = "当前方案", value = Scheme.label(scheme))
         InsetDivider(16.dp)
         SheetRow(title = "其他流量", value = cleanPolicyTargetLabel(config, effectivePolicy.finalTarget))
-        if (defaultName != "默认代理") {
+        if (defaultView.selectedId != null || defaultView.groupName.isNotBlank()) {
             InsetDivider(16.dp)
-            SheetRow(title = "默认代理", value = defaultName)
+            SheetRow(title = "默认代理", value = defaultView.label)
         }
         InsetDivider(16.dp)
         SheetRow(

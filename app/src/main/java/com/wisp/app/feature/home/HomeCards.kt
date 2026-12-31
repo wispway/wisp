@@ -330,7 +330,7 @@ internal fun ConnectivityTestRow(
 ) {
     val c = LocalWispColors.current
     val s = com.wisp.app.ui.LocalAppStrings.current
-    val display = com.wisp.app.ui.connectivityRowDisplay(connectivity, latencyVisible)
+    val display = com.wisp.app.ui.connectivityRowDisplay(connectivity, latencyVisible, s.isEnglish)
     val addressFailed = connectivity.addresses.values.any { it is com.wisp.app.data.AddressCheckState.Failed }
     val showIssue = !display.running && (addressFailed || connectivity.probeError != null)
     Row(
@@ -360,7 +360,7 @@ internal fun ConnectivityTestRow(
                         style = WispType.value.copy(fontWeight = FontWeight.Medium),
                         color = when {
                             display.running -> c.accent
-                            showIssue || display.text == "未测得" || display.text == "Unmeasured" -> c.warn
+                            showIssue || display.noReply -> c.warn
                             else -> c.ink
                         },
                         maxLines = 1,

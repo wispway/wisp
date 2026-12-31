@@ -172,7 +172,7 @@ private fun CustomRuleSetRow(
 ) {
     val c = LocalWispColors.current
     val host = remember(rs.url) { hostOfUrl(rs.url) ?: "远程地址" }
-    val targetLabel = remember(config, rs.target, customGroups, proxyChains) {
+    val targetLabel = remember(com.wisp.app.ui.LocalAppStrings.current.isEnglish, config, rs.target, customGroups, proxyChains) {
         policyTargetLabel(config, rs.target, customGroups = customGroups, proxyChains = proxyChains)
     }
     val metaLine = remember(rs, host, targetLabel) {

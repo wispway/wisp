@@ -232,7 +232,7 @@ fun RuleManageSheet(
     val activeList = if (tab == 0) draftGlobal else draftProfile
     val dirty = draftGlobal != origGlobal || draftProfile != origProfile
 
-    val filtered = remember(activeList, query, config, attachedRefs, policyState.customGroups) {
+    val filtered = remember(com.wisp.app.ui.LocalAppStrings.current.isEnglish, activeList, query, config, attachedRefs, policyState.customGroups) {
         val q = query.trim()
         if (q.isEmpty()) activeList
         else activeList.filter { r ->

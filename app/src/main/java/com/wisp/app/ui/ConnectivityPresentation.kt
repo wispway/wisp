@@ -11,6 +11,7 @@ data class ConnectivityRowDisplay(
     val text: String?,
     val running: Boolean,
     val contentDescription: String,
+    val noReply: Boolean = false,
 ) {
     enum class Kind { UNTESTED, RUNNING, COMPLETED, PARTIAL }
 }
@@ -43,6 +44,7 @@ fun connectivityRowDisplay(state: ConnectivityUiState, latencyVisible: Boolean =
     return ConnectivityRowDisplay(
         kind, text, state.running,
         if (text == null) t("测试全部节点", "Test all nodes") else if (en) "Connectivity $text, view details" else "连通性测试 $text，查看明细",
+        noReply = kind == ConnectivityRowDisplay.Kind.COMPLETED && s.total == 1 && s.ok == 0 && !latencyVisible,
     )
 }
 

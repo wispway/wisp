@@ -246,6 +246,10 @@ internal suspend fun configPreview(raw: String, filter: String): ConfigPreview {
         out.append(line, start, end)
         if (end < line.length) out.append('…')
         if (start > 0 || end < line.length) truncated = true
+        if (out.length > 12_000) {
+            out.setLength(12_000)
+            truncated = true
+        }
     }
     return ConfigPreview(out.toString(), truncated, totalLines)
 }

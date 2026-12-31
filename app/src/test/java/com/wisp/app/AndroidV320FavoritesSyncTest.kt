@@ -105,6 +105,82 @@ class AndroidV320FavoritesSyncTest {
     }
 
     @Test
+    fun offlineRestoreAndMissingNodesDoNotAcknowledgePendingUnstars() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-pending").toFile()
+        try {
+            val store = NodePrefsStore(dir)
+            val profiles = listOf("p" to listOf(node("n", "vless", "a.example", 443)))
+            val key = NodeFavoriteKey.forNode("vless", "a.example", 443)
+            val previous = SyncPayload(favoriteNodes = listOf(SyncRecord(key, 1, "pc", false, true)))
+            assertTrue(store.applySyncedFavorites(profiles, setOf(key)))
+            assertTrue(store.updatePref("p", "n") { it.copy(favorite = false) })
+            val local = store.collectFavoriteSnapshot(profiles)
+            assertTrue(store.applySyncedFavorites(profiles, emptySet(), local, cloudCheckpoint = false))
+            val missing = store.collectFavoriteSnapshot(emptyList())
+            assertTrue(store.applySyncedFavorites(emptyList(), setOf(key), missing))
+            val reopened = NodePrefsStore(dir).also { it.initialize() }
+            assertTrue(reopened.restorePortableFavorites("p", profiles.single().second))
+            assertFalse(reopened.pref("p", "n").favorite)
+            val snapshot = reopened.collectFavoriteSnapshot(profiles)
+            val payload = WispCloudService.buildLocalPayload(PolicyState(), NetworkSceneState(), previous, "phone", 2, snapshot)
+            assertTrue(payload.favoriteNodes.single().deleted)
+            assertTrue(reopened.applySyncedFavorites(profiles, payload.activeFavoriteKeys(), snapshot))
+            assertTrue(reopened.collectFavoriteSnapshot(profiles).unstarred.isEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun remoteUnstarWhileNodeIsMissingSurvivesRefreshAndFailedCheckpoint() = runBlocking {
+        val dir = Files.createTempDirectory("wisp-missing").toFile()
+        try {
+            val store = NodePrefsStore(dir)
+            val nodes = listOf(node("n", "vless", "a.example", 443))
+            val profiles = listOf("p" to nodes)
+            val key = NodeFavoriteKey.forNode("vless", "a.example", 443)
+            assertTrue(store.setPref("p", "n", NodePref(alias = "Keep", pinned = true)))
+            assertTrue(store.applySyncedFavorites(profiles, setOf(key)))
+            val failed = runCatching { store.applySyncedFavorites(emptyList(), emptySet()) { error("checkpoint") } }
+            assertEquals("checkpoint", failed.exceptionOrNull()?.message)
+            val reopened = NodePrefsStore(dir).also { it.initialize() }
+            assertEquals(store.state.value, reopened.state.value)
+            assertTrue(reopened.pref("p", "n").favorite)
+            assertTrue(reopened.applySyncedFavorites(emptyList(), emptySet()))
+            assertTrue(reopened.restorePortableFavorites("p", nodes))
+            assertEquals(NodePref(alias = "Keep", pinned = true), reopened.pref("p", "n"))
+            assertTrue(reopened.collectFavoriteSnapshot(profiles).starred.isEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun previewCapsTheLastMatchingLineAndStillCountsAllLines() = runBlocking {
+        val raw = List(30) { "x".repeat(500) }.joinToString("\n")
+        val preview = com.wisp.app.feature.settings.configPreview(raw, "X")
+        assertTrue(preview.truncated)
+        assertEquals(12_000, preview.text.length)
+        assertEquals(30, preview.totalLines)
+    }
+
+    @Test
+    fun switchingLanguagesUpdatesPolicyOptionsAndFormatterMirror() {
+        val previous = AppLang.isEnglish
+        try {
+            for (code in listOf("zh", "en", "zh")) {
+                val strings = com.wisp.app.ui.appStringsFor(code)
+                assertEquals(code == "en", strings.isEnglish)
+                assertEquals(strings.isEnglish, AppLang.isEnglish)
+                val options = com.wisp.app.feature.proxy.policyTargetOptions(null, true, true)
+                assertEquals(strings.tr("直连", "Direct"), options.single { it.raw == "DIRECT" }.label)
+            }
+        } finally {
+            AppLang.isEnglish = previous
+        }
+    }
+
+    @Test
     fun formattersRespectEnglishFlag() {
         val prev = AppLang.isEnglish
         try {

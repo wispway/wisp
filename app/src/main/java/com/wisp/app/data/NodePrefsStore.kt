@@ -41,6 +41,8 @@ data class NodePref(
     val favorite: Boolean = false,
     val pinned: Boolean = false,
     val edit: LocalNodeEdit? = null,
+    // A synced overlay can outlive the subscription entry that supplied its endpoint.
+    val syncedFavoriteKey: String? = null,
 ) {
     val isEmpty: Boolean get() = alias.isNullOrBlank() && !favorite && !pinned && (edit == null || edit.isEmpty)
 }
@@ -128,7 +130,11 @@ class NodePrefsStore(
                 val current = st.profiles[profileId].orEmpty().toMutableMap()
                 val old = current[nodeId] ?: NodePref()
                 val pref = change(old)
-                val cleaned = pref.copy(alias = pref.alias?.trim()?.takeIf { it.isNotEmpty() }, edit = normalizeEdit(pref.edit))
+                val cleaned = pref.copy(
+                    alias = pref.alias?.trim()?.takeIf { it.isNotEmpty() },
+                    edit = normalizeEdit(pref.edit),
+                    syncedFavoriteKey = old.syncedFavoriteKey.takeIf { pref.favorite },
+                )
                 favoriteChanged = old.favorite != cleaned.favorite
                 if (cleaned.isEmpty) current.remove(nodeId) else current[nodeId] = cleaned
                 val pending = st.pendingUnstars[profileId].orEmpty()
@@ -171,30 +177,56 @@ class NodePrefsStore(
         profiles: List<Pair<String, List<Node>>>,
         activeKeys: Set<String>,
         expected: NodeFavoriteSnapshot? = null,
+        cloudCheckpoint: Boolean = true,
         commit: () -> Boolean = { true },
     ): Boolean = withContext(Dispatchers.IO + NonCancellable) {
         mutex.withLock {
             val st = _state.value
             if (expected?.source != null && expected.source !== st) return@withLock false
             val nextProfiles = st.profiles.toMutableMap()
-            for ((profileId, nodes) in profiles) {
-                val updated = nextProfiles[profileId].orEmpty().toMutableMap()
-                for (node in nodes) {
-                    val key = node.favoriteKey() ?: continue
-                    val pref = (updated[node.id] ?: NodePref()).copy(favorite = key in activeKeys)
-                    if (pref.isEmpty) updated.remove(node.id) else updated[node.id] = pref
+            // A subscription can temporarily drop a node. A remote deletion must also
+            // retire its old synced overlay, or the next refresh re-exports it as new.
+            for ((profileId, prefs) in st.profiles) {
+                val stale = prefs.filterValues { it.syncedFavoriteKey != null && it.syncedFavoriteKey !in activeKeys }
+                if (stale.isEmpty()) continue
+                val updated = prefs.toMutableMap()
+                for ((id, pref) in stale) {
+                    val cleared = pref.copy(favorite = false, syncedFavoriteKey = null)
+                    if (cleared.isEmpty) updated.remove(id) else updated[id] = cleared
                 }
                 if (updated.isEmpty()) nextProfiles.remove(profileId) else nextProfiles[profileId] = updated
             }
-            val next = NodePrefsState(nextProfiles, activeKeys)
+            // A backup restore is not a cloud acknowledgement. Nor can a sync
+            // acknowledge pending edits whose endpoints were unavailable at capture.
+            val pending = st.pendingUnstars.toMutableMap()
+            for ((profileId, nodes) in profiles) {
+                val updated = nextProfiles[profileId].orEmpty().toMutableMap()
+                val removed = pending[profileId].orEmpty().toMutableSet()
+                for (node in nodes) {
+                    val key = node.favoriteKey() ?: continue
+                    if (node.id in removed) {
+                        if (cloudCheckpoint && expected != null && key !in expected.unstarred) return@withLock false
+                        if (cloudCheckpoint || key in activeKeys) removed.remove(node.id)
+                    }
+                    val pref = (updated[node.id] ?: NodePref()).copy(
+                        favorite = key in activeKeys, syncedFavoriteKey = key.takeIf { it in activeKeys },
+                    )
+                    if (pref.isEmpty) updated.remove(node.id) else updated[node.id] = pref
+                }
+                if (updated.isEmpty()) nextProfiles.remove(profileId) else nextProfiles[profileId] = updated
+                if (removed.isEmpty()) pending.remove(profileId) else pending[profileId] = removed
+            }
+            val next = NodePrefsState(nextProfiles, activeKeys, pending)
             if (next == st) return@withLock commit()
             if (!persist(next)) return@withLock false
-            if (!commit()) {
-                if (!persist(st)) _state.value = next
-                return@withLock false
+            var committed = false
+            try {
+                committed = commit()
+                if (committed) _state.value = next
+                committed
+            } finally {
+                if (!committed && !persist(st)) _state.value = next
             }
-            _state.value = next
-            true
         }
     }
 
@@ -204,8 +236,9 @@ class NodePrefsStore(
         return mutate { st ->
             val updated = st.profiles[profileId].orEmpty().toMutableMap()
             for (node in nodes) {
-                if (node.id in st.pendingUnstars[profileId].orEmpty() || node.favoriteKey() !in st.portableFavorites) continue
-                updated[node.id] = (updated[node.id] ?: NodePref()).copy(favorite = true)
+                val key = node.favoriteKey() ?: continue
+                if (node.id in st.pendingUnstars[profileId].orEmpty() || key !in st.portableFavorites) continue
+                updated[node.id] = (updated[node.id] ?: NodePref()).copy(favorite = true, syncedFavoriteKey = key)
             }
             if (updated.isEmpty()) st else st.copy(profiles = st.profiles + (profileId to updated))
         }
